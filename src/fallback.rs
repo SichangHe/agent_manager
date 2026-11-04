@@ -503,14 +503,40 @@ pub fn watch(
                 }
             }
         }
-        // Every fresh failure of an agent that stays gets a retry message, whatever held back its swap.
+        // Every fresh failure of an agent that stays gets retried, whatever held back its swap.
         if fresh && !swapped {
-            let text =
-                "Your last turn failed on a provider error (429 or dropped stream). Retry it.";
-            logs.push(match omnigent::send(settings, address, text) {
-                Ok(()) => format!("{}: {counts}; asked it to retry", task.name),
-                Err(error) => format!("{}: {counts}; retry message failed: {error}", task.name),
-            });
+            let recent = health
+                .swaps_s
+                .iter()
+                .filter(|at| now_s - **at < HOUR_S)
+                .count();
+            match retry_kind(session["status"].as_str().unwrap_or_default(), recent) {
+                Retry::Message => {
+                    let text = "Your last turn failed on a provider error (429 or dropped stream). Retry it.";
+                    logs.push(match omnigent::send(settings, address, text) {
+                        Ok(()) => format!("{}: {counts}; asked it to retry", task.name),
+                        Err(error) => {
+                            format!("{}: {counts}; retry message failed: {error}", task.name)
+                        }
+                    });
+                }
+                Retry::FreshSession => {
+                    // A failed session takes messages but never starts a turn on them, so it restarts on the same tool, model and effort.
+                    health.swaps_s.push(now_s);
+                    let reason = format!("because its Codex session failed ({counts})");
+                    let message = "Your last turn failed on a provider error (429 or dropped stream); amh restarted you in a fresh session on the same model. Continue the task.";
+                    logs.push(
+                        match agents::replace(settings, store, &task.name, message, None, &reason) {
+                            Ok(new) => format!("{}: restarted in a fresh Codex session {new} {reason}", task.name),
+                            Err(error) => format!("{}: fresh-session restart failed: {error}", task.name),
+                        },
+                    );
+                }
+                Retry::Capped => logs.push(format!(
+                    "{}: {counts}; left failed: {MAX_SWAPS_H} restarts or swaps already happened in the last hour",
+                    task.name
+                )),
+            }
         }
     }
     if health.unhealthy() != before.unhealthy() {
@@ -531,6 +557,27 @@ pub fn watch(
     logs
 }
 
+/// How a fresh provider failure of an agent that stays on Codex is retried.
+#[derive(Debug, PartialEq)]
+enum Retry {
+    /// The session can still take a turn: ask it to retry.
+    Message,
+    /// The session failed and ignores new messages: restart it in a fresh session on the same tool, model and effort.
+    FreshSession,
+    /// The hourly cap on restarts and swaps is reached.
+    Capped,
+}
+
+/// Choose the retry for a session in `status`, given the restarts and swaps of the last hour.
+// 🧑 "I think we just need to retry aggressively on 429 if they actually succeed sometimes"
+fn retry_kind(status: &str, recent: usize) -> Retry {
+    match (status, recent >= MAX_SWAPS_H) {
+        ("failed", true) => Retry::Capped,
+        ("failed", false) => Retry::FreshSession,
+        _ => Retry::Message,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,6 +592,15 @@ mod tests {
             items: Vec::new(),
             body: String::new(),
         }
+    }
+
+    #[test]
+    fn failed_sessions_restart_fresh_within_the_cap_and_others_get_a_message() {
+        assert_eq!(retry_kind("failed", 0), Retry::FreshSession);
+        assert_eq!(retry_kind("failed", MAX_SWAPS_H - 1), Retry::FreshSession);
+        assert_eq!(retry_kind("failed", MAX_SWAPS_H), Retry::Capped);
+        assert_eq!(retry_kind("idle", MAX_SWAPS_H), Retry::Message);
+        assert_eq!(retry_kind("running", 0), Retry::Message);
     }
 
     #[test]
