@@ -123,7 +123,7 @@ Session errors identify a session's tool and pool, not an account, because the p
    - tool choice: a new task goes to the launch default (existing config); if that pool is projected to run out and the other is not, it goes to the other
      - no extra rule file, no tags; 🧑 on a tag rule: "No. Doesn't matter"
 3. Pause/resume (amh).
-   - pool gating is derived on every watcher pass from the snapshot plus the estimate, not stored as N pause records
+   - pool pausing is derived on every watcher pass from the snapshot plus the estimate, not stored as N pause records
      - so no stale pause can exist
    - paused or exhausted → no new admissions, no nudges, mail held
      - running sessions on an exhausted pool simply hit the provider limit and stop
