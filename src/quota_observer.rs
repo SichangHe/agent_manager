@@ -24,6 +24,8 @@ const PROXY_TIMEOUT_S: u64 = 30;
 const NOTICE_AFTER_FAILURES: u32 = 2;
 const EVENTS_MAX_BYTES: u64 = 8 << 20;
 const EVENTS: &str = "quota-events.jsonl";
+const PROBE_MODEL: &str = "claude-haiku-5-5";
+const PROBE_EVERY_S: i64 = 3600;
 const CREDITS_URL: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 
 fn log(text: &str) {
@@ -165,6 +167,23 @@ impl Proxy {
         }
     }
 
+    /// One tiny Claude request with the credential's own token; returns the provider's answer headers.
+    fn claude_probe(&self, r: &Reading) -> Result<Value, CallError> {
+        let data = json!({"model": PROBE_MODEL, "max_tokens": 1,
+            "system": [{"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."}],
+            "messages": [{"role": "user", "content": "hi"}]});
+        let payload = json!({"auth_index": r.auth_index, "method": "POST", "url": "https://api.anthropic.com/v1/messages?beta=true",
+            "header": {"Authorization": "Bearer $TOKEN$", "anthropic-version": "2023-06-01", "anthropic-beta": "claude-code-20250219,oauth-2025-04-20",
+                "User-Agent": "claude-cli/2.1.0 (external, cli)", "x-app": "cli", "Content-Type": "application/json"},
+            "data": data.to_string()});
+        let sent = self
+            .agent
+            .post(&format!("{}/api-call", self.url))
+            .header("Authorization", &self.key)
+            .send_json(payload);
+        Ok(self.json(sent)?["header"].clone())
+    }
+
     /// The available reset credits `(id, expires_at)`, earliest-expiring first.
     fn credits(&self, r: &Reading) -> Result<Vec<(String, String)>, CallError> {
         let answer = self.api_call(r, "GET", CREDITS_URL, None)?;
@@ -263,6 +282,8 @@ pub struct Memory {
     intended: BTreeSet<String>,
     shadow_redeem: BTreeSet<String>,
     recovered: bool,
+    /// When each credential was last probed for its reset time.
+    probed_at: BTreeMap<String, i64>,
 }
 
 /// Compare the journal's credit with the provider's list: redeemed means it is no longer available.
@@ -445,7 +466,44 @@ pub fn cycle(
         .filter(|r| !denied.contains(&r.name) && (!r.disabled || ours.contains(&r.name)))
         .cloned()
         .collect();
-    let (buckets, stepped) = core::step(&prev.buckets, &eligible, now);
+    let (mut buckets, stepped) = core::step(&prev.buckets, &eligible, now);
+    // A credential we disabled shows no signals, so without a reset hint it would stay off forever; its own answer headers give the hint.
+    for b in buckets.iter_mut().filter(|b| {
+        live && b.pool == "claude" && b.status == Status::Unknown && b.next_reset.is_none()
+    }) {
+        let Some(r) = readings
+            .iter()
+            .find(|r| b.creds.contains(&r.name) && r.disabled && ours.contains(&r.name))
+        else {
+            continue;
+        };
+        if memory
+            .probed_at
+            .get(&r.name)
+            .is_some_and(|at| now - at < PROBE_EVERY_S)
+        {
+            continue;
+        }
+        memory.probed_at.insert(r.name.clone(), now);
+        match proxy.claude_probe(r).map(|h| core::claude_reset(&h, now)) {
+            Ok(Some(at)) => {
+                b.next_reset = Some(at);
+                files.event(now, "reset_probed", &r.name, json!({"next_reset": at}));
+            }
+            Ok(None) => files.event(
+                now,
+                "probe_failed",
+                &r.name,
+                json!({"error": "no quota headers"}),
+            ),
+            Err(e) => files.event(
+                now,
+                "probe_failed",
+                &r.name,
+                json!({"error": format!("{e:?}")}),
+            ),
+        }
+    }
     events.extend(stepped);
     let acts = core::proxy_actions(&buckets, &readings, &denied, &ours, now);
     let mut intended: BTreeSet<String> = acts.iter().map(|a| format!("{a:?}")).collect();

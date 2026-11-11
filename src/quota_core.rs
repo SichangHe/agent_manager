@@ -632,6 +632,18 @@ pub fn confirmed_out(r: &Reading, now: i64) -> bool {
                 .is_some_and(|at| (0..=TTL_S).contains(&(now - at))))
 }
 
+/// The reset hint from a Claude answer's headers: now if the provider still allows the credential, else its `Anthropic-Ratelimit-Unified-Reset`.
+pub fn claude_reset(headers: &Value, now: i64) -> Option<i64> {
+    let get = |key: &str| {
+        let v = &headers[key];
+        v.as_str().or(v[0].as_str()).map(str::to_owned)
+    };
+    match get("Anthropic-Ratelimit-Unified-Status")?.as_str() {
+        "rejected" => get("Anthropic-Ratelimit-Unified-Reset")?.parse().ok(),
+        _ => Some(now),
+    }
+}
+
 /// The journaled steps of one redemption episode, oldest first.
 pub fn journal_steps<'a>(journal: &'a [Value], episode: &str) -> Vec<&'a str> {
     journal
@@ -1691,6 +1703,39 @@ mod tests {
         b["email"] = json!("same@x");
         let (buckets, _) = run(&[], vec![a, b], NOW);
         assert_eq!(buckets.len(), 2);
+    }
+
+    #[test]
+    fn probe_headers_set_the_reset_hint_and_the_credential_is_enabled_after_it() {
+        let rejected = json!({"Anthropic-Ratelimit-Unified-Status": ["rejected"], "Anthropic-Ratelimit-Unified-Reset": [(NOW + 100).to_string()]});
+        assert_eq!(claude_reset(&rejected, NOW), Some(NOW + 100));
+        assert_eq!(
+            claude_reset(
+                &json!({"Anthropic-Ratelimit-Unified-Status": "allowed"}),
+                NOW
+            ),
+            Some(NOW)
+        );
+        assert_eq!(claude_reset(&json!({}), NOW), None);
+        let mut r = read(vec![
+            json!({"name": "a", "provider": "claude", "auth_index": "a", "disabled": true}),
+        ]);
+        r[0].disabled = true;
+        let (mut b, _) = step(&[], &r, NOW);
+        assert_eq!((b[0].status, b[0].next_reset), (Status::Unknown, None));
+        b[0].next_reset = claude_reset(&rejected, NOW);
+        let (b, _) = step(&b, &r, NOW + 50);
+        assert_eq!(
+            b[0].next_reset,
+            Some(NOW + 100),
+            "the hint survives later polls"
+        );
+        let ours = BTreeSet::from(["a".to_owned()]);
+        assert!(proxy_actions(&b, &r, &BTreeSet::new(), &ours, NOW + 50).is_empty());
+        assert_eq!(
+            proxy_actions(&b, &r, &BTreeSet::new(), &ours, NOW + 100),
+            vec![Act::Enable("a".into())]
+        );
     }
 
     #[test]
