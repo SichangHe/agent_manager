@@ -173,7 +173,8 @@ pub fn pass(settings: &Settings, store: &Store) -> Vec<String> {
         if enforce && let Err(e) = omnigent::send(settings, address, RESUME_TEXT) {
             lines.push(format!("quota resume nudge to {address} failed: {e}"));
             // Still waiting, so the next pass resumes it again.
-            pause.paused
+            pause
+                .paused
                 .insert(address.clone(), "resume nudge pending".to_owned());
             unsent = true;
         }

@@ -83,6 +83,8 @@ pub struct Reading {
     pub windows: Vec<Window>,
     /// End of an active `credential_quota` cooldown: the proxy itself saw a quota error.
     pub quota_until: Option<i64>,
+    /// The provider's own answer rejected this credential for quota (Claude `Anthropic-Ratelimit-Unified-Status: rejected`).
+    pub rejected: bool,
     pub auth_error: bool,
 }
 
@@ -260,6 +262,8 @@ pub fn parse_auth_files(answer: &Value, now: i64) -> Vec<Reading> {
                 .unwrap_or(&name);
             let principal = match (pool, account_id) {
                 ("codex", id) if !id.is_empty() => format!("codex:{id}"),
+                // Two Claude credentials with one email were seen with different weekly resets, so the email does not identify the quota.
+                ("claude", _) => format!("claude:{name}"),
                 _ => format!("{pool}:{who}"),
             };
             let mut sources = vec![&file["quota"]];
@@ -302,6 +306,7 @@ pub fn parse_auth_files(answer: &Value, now: i64) -> Vec<Reading> {
                 observed_at,
                 windows,
                 quota_until,
+                rejected: signal(signals, "Anthropic-Ratelimit-Unified-Status") == Some("rejected"),
                 auth_error: message.contains("401") || message.contains("unauthorized"),
                 name,
             })
@@ -591,7 +596,10 @@ pub fn proxy_actions(
             continue;
         }
         match status {
-            Some(Status::Exhausted) if !r.disabled => acts.push(Act::Disable(r.name.clone())),
+            // 🧑 "disabling an account requires confirmation, e.g. a real 429/quota error from the provider for that credential ... never a prediction alone; predictions may only log."
+            Some(Status::Exhausted) if !r.disabled && confirmed_out(r, now) => {
+                acts.push(Act::Disable(r.name.clone()))
+            }
             Some(Status::Available) => {
                 if r.disabled && !ours.contains(&r.name) {
                     continue;
@@ -614,6 +622,14 @@ pub fn proxy_actions(
         }
     }
     acts
+}
+
+/// Whether the provider itself refused this credential for quota: an active proxy `credential_quota` cooldown, or a fresh rejected answer.
+pub fn confirmed_out(r: &Reading, now: i64) -> bool {
+    r.quota_until.is_some()
+        || (r.rejected
+            && r.observed_at
+                .is_some_and(|at| (0..=TTL_S).contains(&(now - at))))
 }
 
 /// The journaled steps of one redemption episode, oldest first.
@@ -1234,6 +1250,7 @@ mod tests {
             observed_at: Some(NOW),
             windows: vec![],
             quota_until: None,
+            rejected: false,
             auth_error: false,
         }
     }
@@ -1249,7 +1266,10 @@ mod tests {
         ];
         let readings = [
             reading("ok", "claude:ok", false, Some(3)),
-            reading("out", "claude:out", false, None),
+            Reading {
+                rejected: true,
+                ..reading("out", "claude:out", false, None)
+            },
             reading("back", "claude:back", true, None),
             reading("human", "claude:human", true, None),
             reading("unk", "claude:unk", false, Some(7)),
@@ -1600,7 +1620,11 @@ mod tests {
     /// Replay of the 2026-11-04 Midas incident: the account was disabled at 7d 100%, and came back after its reset.
     #[test]
     fn midas_is_disabled_when_out_and_enabled_again_after_its_reset() {
-        let out = |at: i64| claude_file("midas", None, "1.0", -at);
+        let out = |at: i64| {
+            let mut f = claude_file("midas", None, "1.0", -at);
+            f["quota"]["signals"]["Anthropic-Ratelimit-Unified-Status"] = json!("rejected");
+            f
+        };
         let (b, _) = run(&[], vec![out(0)], NOW);
         let r = read(vec![out(0)]);
         let acts = proxy_actions(&b, &r, &BTreeSet::new(), &BTreeSet::new(), NOW);
@@ -1639,6 +1663,34 @@ mod tests {
             proxy_actions(&b, &r, &BTreeSet::new(), &ours, later),
             vec![Act::Enable("a".into())]
         );
+    }
+
+    /// Replay of 2026-11-11 08:34: after a restart, buckets exhausted by readings hours old disabled credentials with no fresh provider refusal.
+    #[test]
+    fn exhaustion_without_a_provider_refusal_only_logs() {
+        let full = claude_file("a", None, "1.0", 10);
+        let (b, _) = run(&[], vec![full.clone()], NOW);
+        assert_eq!(b[0].status, Status::Exhausted);
+        let r = read(vec![full]);
+        assert!(proxy_actions(&b, &r, &BTreeSet::new(), &BTreeSet::new(), NOW).is_empty());
+        let mut stale = claude_file("a", None, "1.0", 9 * 3600);
+        stale["quota"]["signals"]["Anthropic-Ratelimit-Unified-Status"] = json!("rejected");
+        let r = read(vec![stale]);
+        assert!(
+            !confirmed_out(&r[0], NOW),
+            "a refusal hours old is no confirmation"
+        );
+        assert!(proxy_actions(&b, &r, &BTreeSet::new(), &BTreeSet::new(), NOW).is_empty());
+    }
+
+    #[test]
+    fn claude_credentials_sharing_an_email_get_their_own_buckets() {
+        let mut a = claude_file("one", None, "1.0", 10);
+        let mut b = claude_file("two", None, "0.1", 10);
+        a["email"] = json!("same@x");
+        b["email"] = json!("same@x");
+        let (buckets, _) = run(&[], vec![a, b], NOW);
+        assert_eq!(buckets.len(), 2);
     }
 
     #[test]

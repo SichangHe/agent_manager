@@ -1649,7 +1649,10 @@ mod tests {
         );
         // A send by a task the reminded one manages answers it; one before the email does not.
         assert_eq!(chased("99095 t_main.md m-11.txt 0", "99500 t_work\n"), []);
-        assert_eq!(chased("99095 t_main.md m-11.txt 0", "99000 t_work\n").len(), 1);
+        assert_eq!(
+            chased("99095 t_main.md m-11.txt 0", "99000 t_work\n").len(),
+            1
+        );
         let reminded = "99095 t_sub.md m-11.txt 1";
         assert_eq!(chased(reminded, ""), [Chase::Keep(reminded.to_owned())]);
         let late = chased("98195 t_sub.md m-11.txt 1", "");

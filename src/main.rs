@@ -4,12 +4,12 @@
 mod actions;
 mod agents;
 mod archive;
-mod history;
 mod cli;
 mod database;
 mod decide;
 mod fallback;
 mod guest;
+mod history;
 mod jobs;
 mod log;
 mod mail;
@@ -18,8 +18,8 @@ mod omnigent;
 mod org;
 mod quota;
 mod quota_core;
-mod quota_pause;
 mod quota_observer;
+mod quota_pause;
 mod requests;
 mod settings;
 mod store;
@@ -111,7 +111,9 @@ fn main() -> ExitCode {
     // 🤖 A start that must wait for a slot (2 per minute on the machine) blocked its caller for many minutes during restart storms, and callers' tool timeouts killed them (exit 144). Such a start now goes on in the background and the caller gets an answer at once.
     if matches!(
         (values["group"].as_str(), values["action"].as_str()),
-        (Some("task"), Some("start")) | (Some("agent"), Some("replace")) | (Some("manager"), Some("rotate"))
+        (Some("task"), Some("start"))
+            | (Some("agent"), Some("replace"))
+            | (Some("manager"), Some("rotate"))
     ) && !detached
     {
         let ahead = omnigent::start_backlog();
@@ -124,7 +126,9 @@ fn main() -> ExitCode {
                     log::record(&line, "detached");
                     return ExitCode::SUCCESS;
                 }
-                Err(error) => eprintln!("amh: cannot run the start in the background ({error}); waiting here"),
+                Err(error) => {
+                    eprintln!("amh: cannot run the start in the background ({error}); waiting here")
+                }
             }
         }
     }

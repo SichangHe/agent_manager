@@ -30,7 +30,9 @@ fn since_next() -> i128 {
 
 /// The start of the last complete full export, if recorded.
 fn stamp(database: &Database) -> Result<Option<i128>, String> {
-    Ok(database.record("export:stamp")?.and_then(|t| t.parse().ok()))
+    Ok(database
+        .record("export:stamp")?
+        .and_then(|t| t.parse().ok()))
 }
 
 /// True when `path` exists and was last modified before `since`.
@@ -315,11 +317,15 @@ impl Store {
             if lines.is_empty() {
                 return Ok(());
             }
-            let mut file = fs::OpenOptions::new().write(true).open(&path).map_err(failed)?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .map_err(failed)?;
             file.set_len(len - 4).map_err(failed)?;
             use std::io::{Seek, SeekFrom};
             file.seek(SeekFrom::End(0)).map_err(failed)?;
-            file.write_all(format!("{lines}{FENCE}").as_bytes()).map_err(failed)?;
+            file.write_all(format!("{lines}{FENCE}").as_bytes())
+                .map_err(failed)?;
             let len = file.metadata().map_err(failed)?.len();
             return database.set_record("export:events", &format!("{newest} {len}"));
         }
@@ -334,12 +340,16 @@ impl Store {
     /// The time before which an unchanged file needs no re-read: the start of the last complete export; none (read all) every 10 minutes or when unknown.
     fn export_since(&self, database: &Database) -> Result<Option<i128>, String> {
         let now = now_ns();
-        let full = database.record("export:full_at")?.and_then(|t| t.parse::<i128>().ok());
+        let full = database
+            .record("export:full_at")?
+            .and_then(|t| t.parse::<i128>().ok());
         if full.is_none_or(|at| now - at > 600 * 1_000_000_000) {
             database.set_record("export:full_at", &now.to_string())?;
             return Ok(None);
         }
-        Ok(database.record("export:stamp")?.and_then(|t| t.parse().ok()))
+        Ok(database
+            .record("export:stamp")?
+            .and_then(|t| t.parse().ok()))
     }
 
     /// Where a task file lives now: its month folder once done, else the root.
@@ -358,7 +368,10 @@ impl Store {
         };
         for entry in entries.flatten() {
             let month = entry.file_name().to_string_lossy().into_owned();
-            if month.len() != 6 || !month.bytes().all(|b| b.is_ascii_digit()) || !entry.path().is_dir() {
+            if month.len() != 6
+                || !month.bytes().all(|b| b.is_ascii_digit())
+                || !entry.path().is_dir()
+            {
                 continue;
             }
             for file in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
@@ -378,7 +391,11 @@ impl Store {
         if root_file.is_file() {
             return root_file;
         }
-        match self.month_files().into_iter().find(|(_, found)| found == name) {
+        match self
+            .month_files()
+            .into_iter()
+            .find(|(_, found)| found == name)
+        {
             Some((month, _)) => self.root.join(month).join(name),
             None => root_file,
         }
@@ -399,7 +416,14 @@ impl Store {
         let Ok(out) = std::process::Command::new("git")
             .arg("-C")
             .arg(&self.root)
-            .args(["log", "--format=%ct", "--name-only", "--no-renames", "--", "*.md"])
+            .args([
+                "log",
+                "--format=%ct",
+                "--name-only",
+                "--no-renames",
+                "--",
+                "*.md",
+            ])
             .output()
         else {
             return times;
@@ -418,9 +442,16 @@ impl Store {
     }
 
     /// When the task became done: its last `done` status event, else the last git commit of its file (`git_times`, read at most once per export), else now.
-    fn done_month(&self, database: &Database, name: &str, git: &mut Option<BTreeMap<String, i64>>) -> String {
+    fn done_month(
+        &self,
+        database: &Database,
+        name: &str,
+        git: &mut Option<BTreeMap<String, i64>>,
+    ) -> String {
         let from_event = database.done_time(name).ok().flatten().and_then(|time| {
-            chrono::DateTime::parse_from_rfc3339(&time).ok().map(|t| t.with_timezone(&chrono::Utc))
+            chrono::DateTime::parse_from_rfc3339(&time)
+                .ok()
+                .map(|t| t.with_timezone(&chrono::Utc))
         });
         let from_git = |git: &mut Option<BTreeMap<String, i64>>| {
             let seconds = *git.get_or_insert_with(|| self.git_times()).get(name)?;
@@ -438,7 +469,13 @@ impl Store {
     /// A done task goes to the `YYYYMM` folder of the month it became done; a reopened task returns to the root.
     /// A move that would overwrite a different file, or a stray root copy of a filed task, is left alone and reported.
     // 🧑 "when a task finishes, amh moves its file into its month folder ... so the root holds only active tasks"
-    fn settle(&self, database: &Database, name: &str, text: &str, git: &mut Option<BTreeMap<String, i64>>) -> Result<PathBuf, String> {
+    fn settle(
+        &self,
+        database: &Database,
+        name: &str,
+        text: &str,
+        git: &mut Option<BTreeMap<String, i64>>,
+    ) -> Result<PathBuf, String> {
         let key = format!("month:{name}");
         let done = name != "TODO.md"
             && text.contains("done")
@@ -1122,7 +1159,10 @@ mod tests {
             "---\nstatus: running\nrunat: omnigent://worker\n---\n\nbody\n",
         )?;
         taskfile::write(&root.join("TODO.md"), "current:\n\nprevious:\n")?;
-        let store = Store { root: root.clone(), state_dir: root.join("state") };
+        let store = Store {
+            root: root.clone(),
+            state_dir: root.join("state"),
+        };
         drop(store.lock()?);
         Ok((root, store))
     }
@@ -1137,19 +1177,46 @@ mod tests {
     }
 
     #[test]
-    fn the_month_is_when_the_task_became_done_not_the_file_time() -> Result<(), Box<dyn std::error::Error>> {
+    fn the_month_is_when_the_task_became_done_not_the_file_time()
+    -> Result<(), Box<dyn std::error::Error>> {
         let (root, store) = month_store("month-event")?;
         let mut db = Database::open(&store.state_dir.join("amh.sqlite3"))?;
         db.commit(&[], &[serde_json::json!({"time": "2026-08-03T10:00:00+00:00", "actor": "x", "kind": "agent record changed", "subject": "t.md", "data": {"status": "done", "address": "a"}})])?;
         assert_eq!(store.done_month(&db, "t.md", &mut None), "202608");
-        let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&root).args(args).env("GIT_COMMITTER_DATE", "2026-05-02T00:00:00Z").env("GIT_AUTHOR_DATE", "2026-05-02T00:00:00Z").output();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .env("GIT_COMMITTER_DATE", "2026-05-02T00:00:00Z")
+                .env("GIT_AUTHOR_DATE", "2026-05-02T00:00:00Z")
+                .output()
+        };
         git(&["init", "-q"])?;
         git(&["add", "t.md"])?;
-        git(&["-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "-qm", "x"])?;
-        assert_eq!(store.done_month(&db, "other.md", &mut None), chrono::Utc::now().format("%Y%m").to_string());
-        assert_eq!(store.done_month(&db, "t.md", &mut None), "202608", "events win over git");
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e.invalid",
+            "commit",
+            "-qm",
+            "x",
+        ])?;
+        assert_eq!(
+            store.done_month(&db, "other.md", &mut None),
+            chrono::Utc::now().format("%Y%m").to_string()
+        );
+        assert_eq!(
+            store.done_month(&db, "t.md", &mut None),
+            "202608",
+            "events win over git"
+        );
         db.commit(&[], &[])?;
-        let git_only = Store { root: root.clone(), state_dir: root.join("none") };
+        let git_only = Store {
+            root: root.clone(),
+            state_dir: root.join("none"),
+        };
         let empty = Database::open(&root.join("empty.sqlite3"))?;
         assert_eq!(git_only.done_month(&empty, "t.md", &mut None), "202605");
         fs::remove_dir_all(&root)?;
@@ -1157,27 +1224,36 @@ mod tests {
     }
 
     #[test]
-    fn a_name_collision_in_the_month_folder_leaves_the_task_at_the_root_and_reports() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_name_collision_in_the_month_folder_leaves_the_task_at_the_root_and_reports()
+    -> Result<(), Box<dyn std::error::Error>> {
         let (root, store) = month_store("month-collide")?;
         let month = chrono::Utc::now().format("%Y%m").to_string();
         fs::create_dir(root.join(&month))?;
         fs::write(root.join(&month).join("t.md"), "different\n")?;
         close(&store)?;
         assert!(root.join("t.md").is_file());
-        assert_eq!(fs::read_to_string(root.join(&month).join("t.md"))?, "different\n");
+        assert_eq!(
+            fs::read_to_string(root.join(&month).join("t.md"))?,
+            "different\n"
+        );
         assert!(store.record("filing-problems")?.contains("already exists"));
         fs::remove_dir_all(&root)?;
         Ok(())
     }
 
     #[test]
-    fn a_root_edit_of_a_filed_task_is_reported_and_month_tasks_survive_reinit() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_root_edit_of_a_filed_task_is_reported_and_month_tasks_survive_reinit()
+    -> Result<(), Box<dyn std::error::Error>> {
         let (root, store) = month_store("month-stray")?;
         close(&store)?;
         let month = chrono::Utc::now().format("%Y%m").to_string();
         fs::write(root.join("t.md"), "stray\n")?;
         drop(store.lock()?);
-        assert!(store.record("filing-problems")?.contains("edited at the root"));
+        assert!(
+            store
+                .record("filing-problems")?
+                .contains("edited at the root")
+        );
         assert!(root.join(&month).join("t.md").is_file());
         fs::remove_file(root.join("t.md"))?;
         // Losing the database re-imports the filed task from its month folder.

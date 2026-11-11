@@ -448,7 +448,23 @@ pub fn cycle(
     let (buckets, stepped) = core::step(&prev.buckets, &eligible, now);
     events.extend(stepped);
     let acts = core::proxy_actions(&buckets, &readings, &denied, &ours, now);
-    let intended: BTreeSet<String> = acts.iter().map(|a| format!("{a:?}")).collect();
+    let mut intended: BTreeSet<String> = acts.iter().map(|a| format!("{a:?}")).collect();
+    for r in &readings {
+        let out = buckets
+            .iter()
+            .any(|b| b.principal == r.principal && b.status == Status::Exhausted);
+        if out && !r.disabled && !denied.contains(&r.name) && !core::confirmed_out(r, now) {
+            let key = format!("unconfirmed_disable {}", r.name);
+            if !memory.intended.contains(&key) {
+                files.event(now, "unconfirmed_exhaustion", &r.name, json!({}));
+                log(&format!(
+                    "predicted out, not disabled without a provider quota error: {}",
+                    r.name
+                ));
+            }
+            intended.insert(key);
+        }
+    }
     for act in &acts {
         let key = format!("{act:?}");
         if !live {
