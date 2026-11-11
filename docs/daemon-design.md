@@ -68,9 +68,10 @@ Each candidate bottleneck, and the decision:
    - Rejected alternatives: per-agent DB files (cross-agent queries and the events log get harder, with no measured need); Postgres (a second service to run).
 3. `amh.lock` held by the daemon for the fallback — removed.
    - It made every fallback client wait for the daemon to die, which is a global lock again.
-   - Replaced by the spool: when the daemon is unreachable for 1 s, mutating commands write a request file to `~/.local/state/amh/spool/` (write temp, fsync, rename, fsync dir), print "amh: queued <id> in spool; amhd down" to stderr, and exit 73 (a new code meaning "accepted durably, not yet applied"), never plain 0, so callers can tell. The daemon ingests the spool continuously (inotify on the spool dir, plus at start before serving), in ULID order; each file is removed only after its request commits. Spooled requests carry their id, and the outbox has a unique constraint on it, so ingesting twice is harmless.
+   - Replaced by the spool: when the daemon is unreachable for 1 s, mutating commands write a request file to `~/.local/state/amh/spool/` (write temp, fsync, rename, fsync dir), print "amh: queued <id> in spool; amhd down; it will be delivered, do not retry" to stderr, and exit 73 (a new code meaning "accepted durably, not yet applied"), never plain 0, so callers can tell.
+   - Spooled id is content-derived, not a fresh ULID: `id = hash(caller, recipient, body, argv)` plus a 10-minute time bucket. So a script that treats 73 as failure and resends the same tell within the window produces the same id, and the outbox unique constraint drops the duplicate. The file name is `<ULID>-<id>` so ingest order stays ULID order. Tradeoff: two intentionally identical tells from the same caller within 10 minutes while the daemon is down become one; the online path (daemon up) keeps client ULIDs and is unaffected. The daemon ingests the spool continuously (inotify on the spool dir, plus at start before serving), in ULID order; each file is removed only after its request commits. Spooled requests carry their id, and the outbox has a unique constraint on it, so ingesting twice is harmless.
    - Commands that must return a result from the daemon (e.g. `start` waiting for the session) exit 75 with "amhd is down" after 1 s.
-   - So no client ever blocks unboundedly: connect retry is 1 s; the spool write is local fsync + rename, taking no lock (each file has a unique ULID name); the only other waits are a start waiting for its own session, bounded by the old 30-minute timeout and interruptible.
+   - So no client ever blocks unboundedly: connect retry is 1 s; the spool write is local fsync + rename, taking no lock (each file has a unique ULID-prefixed name); the only other waits are a start waiting for its own session, bounded by the old 30-minute timeout and interruptible.
    - Read-only commands open SQLite read-only (WAL) and need no daemon.
    - `AMH_NO_DAEMON=1` (today's in-process path) stays for one release, for debugging only; it refuses to run while `amhd.pid` is held.
 4. Omnigent connection pool — split, no shared pool.
@@ -94,7 +95,11 @@ Each candidate bottleneck, and the decision:
 - Request: one JSON line `{"v":1,"id":..,"argv":[...],"cwd":..,"env":{AMH_*, OMNIGENT_*},"tty":bool}`. The client parses with clap as today, so errors and help stay identical and are produced locally.
 - Response: `{"stdout":".."}` / `{"stderr":".."}` frames, then `{"exit":N}`. Handlers write to a `Sink` instead of `println!`/`eprintln!`. Handlers read env from the request, not `std::env` (needs an audit of `std::env` in `src/`).
 - The client binary's start cost must stay < 5 ms (no DB open, no settings parse beyond what clap needs).
-- Version handshake: the client sends its binary hash. On mismatch the client runs `systemctl --user restart amhd` (the daemon re-executes the binary on disk), waits up to 1 s, and resends. Only if the restart fails does it spool (exit 73). `amh install` also restarts the unit after replacing the binary.
+- Version handshake: clients never restart the daemon (many clients would race to restart it). Instead:
+  - The daemon checks the on-disk binary (inode + mtime, every 1 s and on each handshake). When it differs from its own, it drains in-flight commits and re-execs itself once (`execv` of the on-disk path), keeping the socket fd open across exec so no connect is refused.
+  - A client newer than the daemon gets `restarting`; it waits and reconnects for up to 2 s, then resends. Only if the daemon is still old after that does it spool (exit 73).
+  - A client older than the on-disk binary (a long-running script started before `amh install`) gets `stale_client`; it re-execs itself from the on-disk binary with the same argv and env, so it never speaks an old protocol.
+  - `amh install` only replaces the binary; the daemon notices on its own.
 
 ### Delivery semantics
 
@@ -122,7 +127,7 @@ Definition: at-least-once transport plus dedup at the recipient boundary, which 
 ### Task-file export and typed edits
 
 - Exporter: after each commit, rewrites only changed task files and appends to `events.md` from its cursor, by temp file + rename.
-- Edit importer: inotify on the task-file tree. A change whose content hash differs from the daemon's own last write runs today's `take_in_edits` for that file on the request side: it parses and diffs against the DB, then submits writes. A diff over 64 statements (e.g. a large rewrite of one file) is split into chunks of ≤ 64, each with the task's version as precondition and the next chunk's precondition being the version the previous one set; the chunk set is recorded in one `edit_import` row first, so a crash mid-way resumes from the last chunk. The human's typed edit still wins over the export. A 10-minute full mtime scan catches missed events; startup always runs it before serving.
+- Edit importer: inotify on the task-file tree. A change whose content hash differs from the daemon's own last write runs today's `take_in_edits` for that file on the request side: it parses and diffs against the DB, then submits writes. A diff over 64 statements (e.g. a large rewrite of one file) is split into chunks of ≤ 64, each with the task's version as precondition and the next chunk's precondition being the version the previous one set; the chunk set is recorded in one `edit_import` row first, so a crash mid-way resumes from the last chunk. The human's typed edit still wins over the export. While a task has an open `edit_import` row, the exporter skips that task (its file is the human's newer copy; exporting it would overwrite the edit with a half-imported state); it exports the task once the row closes. A 10-minute full mtime scan catches missed events; startup always runs it before serving.
 - Git commits of work_logs stay a watcher job inside the daemon.
 
 ### Migration from today's files
@@ -134,7 +139,8 @@ Definition: at-least-once transport plus dedup at the recipient boundary, which 
 
 ### CLI compatibility
 
-- Same binary; arguments, help, output, and exit codes are unchanged, except new exits 73 (queued in spool), 75 (daemon down for a command needing a result) and 74 (disk full). Agents' scripts need no change.
+- Same binary; arguments, help, output, and exit codes are unchanged, except new exits 73 (queued in spool), 75 (daemon down for a command needing a result) and 74 (disk full).
+- Agents' scripts need no change to stay correct: a script that ignores the exit code loses nothing (73 means accepted); a script that retries on any non-zero code creates no duplicate (content-derived spool id). Scripts that want to tell "applied" from "accepted" can check for 73. The new codes appear only while the daemon is down or the disk is full.
 
 ### `amh helpers close-all`
 
@@ -206,7 +212,8 @@ Observed: 80+ standing items, repeated reminders, duplicate notices, and the wat
   5. Disk full: state dir on an 8 MB tmpfs (`sudo mount -t tmpfs` in CI); tells fail with exit 74 and no partial rows; after freeing space, no loss of earlier messages.
   6. Daemon down: mutating commands spool and exit 73 within 1 s; spool ingested once, in ULID order, after restart.
   7. Late history: the Omnigent stub accepts a send but shows it in history only after 0.5–3 s; kill -9 right after the send. Count duplicates; pass if 0 at 0.5 s and the rate at 3 s is recorded.
-  8. Version mismatch: install a new binary while load runs; clients restart the daemon, nothing is spooled, no request is lost.
+  8. Version mismatch: install a new binary while load runs; the daemon re-execs itself exactly once, no client restarts it, a client started from the old binary re-execs, nothing is spooled, no request is lost.
+  9. Spool resend: with the daemon stopped, a script sends a tell, gets 73, resends it 3 times; after restart the agent receives it once.
 - Real end-to-end delivery (target 2) runs nightly on this host against real Omnigent, not in GitHub Actions.
 - Feature tests: pinning (empty pool fails before session creation; running session gets `pool_empty`, not "unknown provider"), TTL (reaper stops a 1-min lease; kill -9 the daemon past a deadline and the restarted reaper still stops it; an Omnigent-direct `burner/` session is adopted and stopped), hygiene (10 identical stall reports give 1 item; a stale prompt is answered once).
 - Benchmark old vs new: `bench/run.sh BINARY` runs the load workload against a given binary. CI runs it on the old amh (commit 71d2194, in-process path) and the new one, and appends both runs to `docs/bench-results.md`: date, commit, tell p50/p99, delivery p50/p99, start wall time for 100, lock waits. The old amh's numbers are recorded in stage 1 as the baseline, before any change.
@@ -216,8 +223,8 @@ Observed: 80+ standing items, repeated reminders, duplicate notices, and the wat
 Each stage ships behind `AMH_DAEMON=1` until all CI gates pass.
 
 1. Benchmark harness first (2 days): Omnigent and proxy stubs, `bench/run.sh`, CI job; record the old amh baseline.
-2. Daemon core + DB (3 days): `amh daemon`, systemd unit, commit thread with group commit, readers, migrations, exporter, edit importer, watcher loops moved in; `amh.lock` removed.
-3. Client protocol (3–4 days): `Sink` refactor, socket server, client, handshake, env pass-through, spool.
+2. Daemon core + DB (3 days): `amh daemon`, systemd unit, commit thread with group commit, readers, migrations, exporter (skips tasks with an open `edit_import` row), edit importer, watcher loops moved in; `amh.lock` removed.
+3. Client protocol (3–4 days): `Sink` refactor, socket server, client, handshake with daemon self-re-exec and stale-client re-exec, env pass-through, spool with content-derived ids.
 4. Delivery (2 days): outbox/inbox tables, per-recipient workers, recovery by message id, separate HTTP clients.
 5. Starts (1–2 days): `spawn_jobs`, parallel tasks, coalescing, reconciliation; delete `amh-starts.*`, `start_slot`, `detach()`.
 6. Pinning and TTL (3 days): pools, cached pool check, quota guard, leases, reaper, `amh lease`, `amh helpers close-all`; proxy `pool_empty` error. 6b (optional): model-alias backstop in the proxy fork.
