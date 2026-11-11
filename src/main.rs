@@ -6,6 +6,7 @@ mod agents;
 mod archive;
 mod history;
 mod cli;
+mod daemon;
 mod database;
 mod decide;
 mod fallback;

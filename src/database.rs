@@ -32,6 +32,11 @@ impl Database {
             .map_err(error)?;
         Ok(value.filter(|value| value != "received"))
     }
+    /// The connection, for the daemon's own reads of its tables.
+    pub fn sql(&self) -> &Connection {
+        &self.0
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         let connection = Connection::open(path).map_err(error)?;
         connection
@@ -208,6 +213,30 @@ impl Database {
         {
             crate::wake::notify(Path::new(path));
         }
+    }
+
+    /// Tasks with an open daemon `edit_import` row; none before the daemon's migration made the table.
+    pub fn open_imports(&self) -> Result<std::collections::BTreeSet<String>, String> {
+        let migrated: bool = self
+            .0
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'edit_import')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        if !migrated {
+            return Ok(Default::default());
+        }
+        let mut query = self
+            .0
+            .prepare("SELECT DISTINCT task FROM edit_import WHERE state = 'open'")
+            .map_err(error)?;
+        query
+            .query_map([], |row| row.get(0))
+            .map_err(error)?
+            .collect::<Result<_, _>>()
+            .map_err(error)
     }
 
     /// The text of a small named record of the watcher; `None` when it was never written.
@@ -407,14 +436,10 @@ fn commit_records(
     snapshots: &[(String, String)],
     events: &[Value],
 ) -> Result<(), String> {
-    for (name, text) in snapshots {
-        transaction.execute(
-            "INSERT INTO tasks (name, text) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET text = excluded.text",
-            params![name, text]
-        ).map_err(error)?;
-    }
-    for event in events {
-        insert_event(transaction, event, true)?;
+    for statement in record_statements(snapshots, events)? {
+        transaction
+            .execute(&statement.sql, rusqlite::params_from_iter(&statement.params))
+            .map_err(error)?;
     }
     Ok(())
 }
@@ -424,28 +449,10 @@ fn insert_event(
     event: &Value,
     queue: bool,
 ) -> Result<(), String> {
-    let field = |name: &str| {
-        event
-            .get(name)
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("amh: event has no string {name}"))
-    };
-    transaction
-        .execute(
-            "INSERT INTO events (time, actor, kind, subject, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                field("time")?,
-                field("actor")?,
-                field("kind")?,
-                field("subject")?,
-                event
-                    .get("data")
-                    .map_or_else(|| "null".to_owned(), Value::to_string)
-            ],
-        )
-        .map_err(error)?;
-    if queue && field("kind")? == "message queued" {
-        enqueue(transaction, field("subject")?, &event["data"])?;
+    for statement in event_statements(event, queue)? {
+        transaction
+            .execute(&statement.sql, rusqlite::params_from_iter(&statement.params))
+            .map_err(error)?;
     }
     Ok(())
 }
@@ -455,6 +462,64 @@ fn enqueue(
     source: &str,
     data: &Value,
 ) -> Result<(), String> {
+    let statement = enqueue_statement(source, data)?;
+    transaction
+        .execute(&statement.sql, rusqlite::params_from_iter(&statement.params))
+        .map_err(error)?;
+    Ok(())
+}
+
+/// One SQL statement with its parameters, so the daemon's commit thread can apply writes built elsewhere.
+pub struct Statement {
+    pub sql: String,
+    pub params: Vec<rusqlite::types::Value>,
+}
+
+/// The writes that commit task snapshots and their events, queuing a message for each `message queued` event.
+pub fn record_statements(
+    snapshots: &[(String, String)],
+    events: &[Value],
+) -> Result<Vec<Statement>, String> {
+    let mut statements: Vec<Statement> = snapshots
+        .iter()
+        .map(|(name, text)| Statement {
+            sql: "INSERT INTO tasks (name, text) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET text = excluded.text".into(),
+            params: vec![name.clone().into(), text.clone().into()],
+        })
+        .collect();
+    for event in events {
+        statements.extend(event_statements(event, true)?);
+    }
+    Ok(statements)
+}
+
+fn event_statements(event: &Value, queue: bool) -> Result<Vec<Statement>, String> {
+    let field = |name: &str| {
+        event
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("amh: event has no string {name}"))
+    };
+    let data = event
+        .get("data")
+        .map_or_else(|| "null".to_owned(), Value::to_string);
+    let mut statements = vec![Statement {
+        sql: "INSERT INTO events (time, actor, kind, subject, data) VALUES (?1, ?2, ?3, ?4, ?5)".into(),
+        params: vec![
+            field("time")?.to_owned().into(),
+            field("actor")?.to_owned().into(),
+            field("kind")?.to_owned().into(),
+            field("subject")?.to_owned().into(),
+            data.into(),
+        ],
+    }];
+    if queue && field("kind")? == "message queued" {
+        statements.push(enqueue_statement(field("subject")?, &event["data"])?);
+    }
+    Ok(statements)
+}
+
+fn enqueue_statement(source: &str, data: &Value) -> Result<Statement, String> {
     let target = data
         .get("to")
         .and_then(Value::as_str)
@@ -467,13 +532,15 @@ fn enqueue(
         .get("channel")
         .and_then(Value::as_str)
         .unwrap_or("agent");
-    transaction
-        .execute(
-            "INSERT INTO messages (channel, target, text, source) VALUES (?1, ?2, ?3, ?4)",
-            params![channel, target, text, source],
-        )
-        .map_err(error)?;
-    Ok(())
+    Ok(Statement {
+        sql: "INSERT INTO messages (channel, target, text, source) VALUES (?1, ?2, ?3, ?4)".into(),
+        params: vec![
+            channel.to_owned().into(),
+            target.to_owned().into(),
+            text.to_owned().into(),
+            source.to_owned().into(),
+        ],
+    })
 }
 
 fn error(error: rusqlite::Error) -> String {

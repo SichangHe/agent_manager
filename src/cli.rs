@@ -243,6 +243,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("mail").required(true).value_name("MAIL.txt").help("the routed email's file, as in the notification, e.g. `manager_mail/routed-human-1-26558.txt`"))
             )
         )
+        .subcommand(Command::new("daemon").hide(true).about("Run amhd, the state-owning daemon; only with `AMH_DAEMON=1`."))
         .subcommand(Command::new("quota").about("Quota of Claude and Codex: what is left, when it resets, and the observer service.").subcommand_required(true).arg_required_else_help(true)
             .subcommand(Command::new("status").about("Pools, accounts, projections, and the latest quota events."))
             .subcommand(Command::new("serve").about("The observer: read the proxy, keep its routing in line with the quota, redeem reset credits; run as a systemd user unit.").long_about("The observer: read the proxy's management API every 5 minutes, publish `quota-snapshot.json`, and keep the proxy's `disabled` and `priority` in line with the quota.\n\nWithout --live it only logs what it would do (shadow mode).")

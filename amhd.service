@@ -1,0 +1,21 @@
+[Unit]
+Description=amhd: the amh daemon that owns amh state (replaces amh-watch)
+After=network.target
+Conflicts=amh-watch.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+WorkingDirectory=%h
+UMask=0077
+Environment=PATH=%h/.nix-profile/bin:%h/.config/bin:/usr/bin:/bin
+Environment=AMH_DAEMON=1
+ExecStart=%h/.cargo/bin/amh daemon
+StandardOutput=append:%h/.local/state/amh/amhd.log
+StandardError=append:%h/.local/state/amh/amhd.log
+Restart=always
+RestartSec=200ms
+WatchdogSec=10
+
+[Install]
+WantedBy=default.target

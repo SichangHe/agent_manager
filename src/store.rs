@@ -208,49 +208,62 @@ impl Store {
     // lost_work_mgr.md: "amh task start rewrote vd_lit_venues.md's body and dropped the added opc line"
     fn take_in_edits(&self, database: &Database, since: Option<i128>) -> Result<(), String> {
         for (name, text) in database.tasks()? {
-            if untouched_since(&self.path_of(database, &name)?, since) {
-                continue;
+            if let Some(task) = self.typed_edit(database, &name, &text, since)? {
+                self.save(&task)?;
             }
-            let Ok(file) = fs::read_to_string(self.path_of(database, &name)?) else {
-                continue;
-            };
-            let Some(last) = database.record(&format!("export:{name}"))? else {
-                continue;
-            };
-            if file == text || file == last || name == "TODO.md" {
-                continue;
-            }
-            let (Ok(typed), Ok(exported)) = (Task::parse(&name, &file), Task::parse(&name, &last))
-            else {
-                continue;
-            };
-            let mut known: Vec<&str> = exported.body.lines().collect();
-            let added: Vec<&str> = typed
-                .body
-                .lines()
-                .filter(|line| match known.iter().position(|seen| seen == line) {
-                    Some(at) => {
-                        known.remove(at);
-                        false
-                    }
-                    None => true,
-                })
-                .collect();
-            if added.iter().all(|line| line.trim().is_empty()) {
-                continue;
-            }
-            let mut task = Task::parse(&name, &text)?;
-            task.body = format!(
-                "{}\n{}\n",
-                task.body.trim_end_matches('\n'),
-                added.join("\n")
-            );
-            self.save(&task)?;
         }
         Ok(())
     }
 
-    fn database(&self) -> Result<Option<Database>, String> {
+    /// The task `name` (stored as `text`) with the body lines typed into its file appended; `None` when nothing was typed.
+    pub fn typed_edit(
+        &self,
+        database: &Database,
+        name: &str,
+        text: &str,
+        since: Option<i128>,
+    ) -> Result<Option<Task>, String> {
+        let path = self.path_of(database, name)?;
+        if untouched_since(&path, since) {
+            return Ok(None);
+        }
+        let Ok(file) = fs::read_to_string(path) else {
+            return Ok(None);
+        };
+        let Some(last) = database.record(&format!("export:{name}"))? else {
+            return Ok(None);
+        };
+        if file == text || file == last || name == "TODO.md" {
+            return Ok(None);
+        }
+        let (Ok(typed), Ok(exported)) = (Task::parse(name, &file), Task::parse(name, &last)) else {
+            return Ok(None);
+        };
+        let mut known: Vec<&str> = exported.body.lines().collect();
+        let added: Vec<&str> = typed
+            .body
+            .lines()
+            .filter(|line| match known.iter().position(|seen| seen == line) {
+                Some(at) => {
+                    known.remove(at);
+                    false
+                }
+                None => true,
+            })
+            .collect();
+        if added.iter().all(|line| line.trim().is_empty()) {
+            return Ok(None);
+        }
+        let mut task = Task::parse(name, text)?;
+        task.body = format!(
+            "{}\n{}\n",
+            task.body.trim_end_matches('\n'),
+            added.join("\n")
+        );
+        Ok(Some(task))
+    }
+
+    pub fn database(&self) -> Result<Option<Database>, String> {
         let path = self.state_dir.join("amh.sqlite3");
         if !path.exists() {
             return Ok(None);
@@ -262,7 +275,11 @@ impl Store {
     /// Regenerate exports on every lock, repairing an interrupted export from committed state.
     fn export(&self, database: &Database, since: Option<i128>) -> Result<(), String> {
         let mut git = None;
+        let importing = database.open_imports()?;
         for (name, text) in database.tasks()? {
+            if importing.contains(&name) {
+                continue;
+            }
             let path = self.settle(database, &name, &text, &mut git)?;
             let key = format!("export:{name}");
             let recorded = database.record(&key)?;
@@ -677,7 +694,7 @@ impl Store {
         Ok(())
     }
 
-    fn prepare(&self, task: &Task) -> Result<(Task, Vec<serde_json::Value>), String> {
+    pub fn prepare(&self, task: &Task) -> Result<(Task, Vec<serde_json::Value>), String> {
         let mut task = task.clone();
         let current = requests::sync(&mut task)?;
         requests::validate(&task)?;

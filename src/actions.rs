@@ -622,6 +622,9 @@ pub fn run(values: &Value) -> Result<u8, String> {
         given.filter_map(Value::as_str).collect()
     };
     let action = (need("group"), need("action"));
+    if action == ("short", "daemon") {
+        return Ok(crate::daemon::run());
+    }
     if action.0 == "short" {
         return short(values);
     }
