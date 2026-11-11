@@ -17,9 +17,11 @@ Human words this design answers:
 The design is accepted only if CI measures all of these on every change:
 
 1. `amh tell` p99 < 100 ms, from command start to exit, with 100 sessions starting concurrently.
-2. Delivery p99 < 100 ms, from `tell` returning to Omnigent acknowledging the message, with an Omnigent stub that answers in ≤ 10 ms. With real Omnigent the same number is recorded, minus Omnigent's own time.
+2. Delivery, two numbers, both gated:
+   - amh overhead p99 < 100 ms: from `tell` returning to the message leaving amh, plus amh's own time after Omnigent answers; measured with an Omnigent stub answering in ≤ 10 ms. This is the part amh controls.
+   - Real end-to-end p99, from `tell` returning to real Omnigent acknowledging, measured on this host in a nightly run and recorded in `docs/bench-results.md`. Gate: no worse than the old amh's end-to-end p99 on the same workload, and amh overhead stays < 100 ms of it. amh cannot promise Omnigent's own latency, so we do not claim < 100 ms end-to-end.
 3. 100 concurrent `amh start` all run in parallel: none waits on another start, and no delivery waits on any start.
-4. No point of contention: no lock, queue, or pool is shared between tell/delivery, starts, and reads (each one is examined in "Contention audit").
+4. No contention between classes of work: no lock, connection pool, or worker is shared between tell/delivery, starts, and reads. The one shared resource is the SQLite commit queue (SQLite allows one writer); its wait is gated directly (p99 < 10 ms under the full load test). Each choice is examined in "Contention audit".
 5. No lost messages across kill -9, Omnigent down, proxy down, or disk full; no message shown twice to an agent (definition in "Delivery semantics").
 6. Old amh vs new amh on the same workload, numbers recorded in `docs/bench-results.md`.
 
@@ -66,7 +68,7 @@ Each candidate bottleneck, and the decision:
    - Rejected alternatives: per-agent DB files (cross-agent queries and the events log get harder, with no measured need); Postgres (a second service to run).
 3. `amh.lock` held by the daemon for the fallback — removed.
    - It made every fallback client wait for the daemon to die, which is a global lock again.
-   - Replaced by the spool: when the daemon is unreachable for 1 s, mutating commands write a request file to `~/.local/state/amh/spool/` (write temp, fsync, rename, fsync dir), print what they would normally print with "(queued; amhd down)", and exit 0. The daemon ingests the spool in order at start, before serving. Spooled requests carry their message id, so ingesting twice is harmless.
+   - Replaced by the spool: when the daemon is unreachable for 1 s, mutating commands write a request file to `~/.local/state/amh/spool/` (write temp, fsync, rename, fsync dir), print "amh: queued <id> in spool; amhd down" to stderr, and exit 73 (a new code meaning "accepted durably, not yet applied"), never plain 0, so callers can tell. The daemon ingests the spool continuously (inotify on the spool dir, plus at start before serving), in ULID order; each file is removed only after its request commits. Spooled requests carry their id, and the outbox has a unique constraint on it, so ingesting twice is harmless.
    - Commands that must return a result from the daemon (e.g. `start` waiting for the session) exit 75 with "amhd is down" after 1 s.
    - So no client ever blocks unboundedly: connect retry is 1 s; the spool write is local fsync + rename, taking no lock (each file has a unique ULID name); the only other waits are a start waiting for its own session, bounded by the old 30-minute timeout and interruptible.
    - Read-only commands open SQLite read-only (WAL) and need no daemon.
@@ -74,7 +76,7 @@ Each candidate bottleneck, and the decision:
 4. Omnigent connection pool — split, no shared pool.
    - Delivery and starts each have their own HTTP client and connections. Neither can starve the other.
    - Delivery: one worker per recipient session, so messages to one agent stay ordered and a slow agent delays no one else.
-   - Starts: concurrent, with a bounded number in flight (`launch.max_in_flight`, default 128, above the 100-start target). Each start is its own task; over the bound, starts wait in `spawn_jobs` (persisted), never in memory and never holding anything delivery uses. If Omnigent answers 429/503, that one start retries with backoff, without affecting others.
+   - Starts: concurrent, with a bounded number in flight (`launch.max_in_flight`). Its default is set from a measurement in stage 1: ramp concurrent first LLM requests through the real proxy until p99 latency doubles or errors appear, and take 80% of that burst. If that is below 100, the 100-start target is still met for amh (every start is accepted and in flight on Omnigent), and the measured limit is recorded as the real capacity. Each start is its own task; over the bound, starts wait in `spawn_jobs` (persisted), never in memory and never holding anything delivery uses. If Omnigent answers 429/503, that one start retries with backoff, without affecting others.
 5. Start rate limit (`launch.starts_per_minute`) — removed from the default path.
    - It contradicts "fully parallel". It existed to avoid bursts to the proxy accounts, which pools (B) and the proxy's own account rotation now handle.
    - Kept as an optional per-pool setting, default unset; when set, it delays only starts in that pool, never delivery.
@@ -92,7 +94,7 @@ Each candidate bottleneck, and the decision:
 - Request: one JSON line `{"v":1,"id":..,"argv":[...],"cwd":..,"env":{AMH_*, OMNIGENT_*},"tty":bool}`. The client parses with clap as today, so errors and help stay identical and are produced locally.
 - Response: `{"stdout":".."}` / `{"stderr":".."}` frames, then `{"exit":N}`. Handlers write to a `Sink` instead of `println!`/`eprintln!`. Handlers read env from the request, not `std::env` (needs an audit of `std::env` in `src/`).
 - The client binary's start cost must stay < 5 ms (no DB open, no settings parse beyond what clap needs).
-- Version handshake: the client sends its binary hash; on mismatch the daemon answers `restart_required` and the client uses the spool path. `amh install` restarts the unit after replacing the binary.
+- Version handshake: the client sends its binary hash. On mismatch the client runs `systemctl --user restart amhd` (the daemon re-executes the binary on disk), waits up to 1 s, and resends. Only if the restart fails does it spool (exit 73). `amh install` also restarts the unit after replacing the binary.
 
 ### Delivery semantics
 
@@ -100,7 +102,11 @@ Definition: at-least-once transport plus dedup at the recipient boundary, which 
 
 - Outbox: `tell` inserts the message (`id` = a ULID made by the client, recipient, body, state `pending`) in one group commit and returns. When `tell` exits 0, the message is durable on disk (fsynced) or in the spool. That is the "no lost messages" boundary.
 - Delivery worker: marks the row `sending` with an attempt number, posts to Omnigent with the message id embedded in the message metadata (and as an idempotency key if Omnigent supports one; open question 1), then marks it `delivered` with Omnigent's item id.
-- Recovery after a crash, for rows left `sending`: read the recipient session's recent items from Omnigent and look for the message id. Found: mark `delivered`. Not found: send again. So a message is never duplicated unless Omnigent accepted it but does not yet show it; the worker therefore waits until Omnigent's history is consistent (re-read after 1 s) before resending.
+- Recovery after a crash, for rows left `sending`:
+  - Page the recipient session's items (`/v1/sessions/{id}/items`, newest first) back until an item older than the row's first send time, not a fixed window. Today's `limit=100` read (src/omnigent.rs:904) can miss the message on a busy session, so it is not reused.
+  - Match only user-role items whose text ends with the exact trailer `[amh:<id>]`. An agent quoting the trailer in its own output (assistant role) does not count.
+  - Found: mark `delivered`. Not found: wait 1 s, page again (Omnigent may show history late), and only then resend.
+  - Residual risk: if Omnigent shows the item later than that second read, the agent sees it twice. The chaos suite measures how often.
 - Omnigent down: rows stay `pending`; the worker retries with backoff capped at 10 s; `tell` is unaffected. Delivery never depends on a spawn: a message to a recipient with no live session stays `pending` in the outbox, and its worker parks (holding no thread, connection, or permit) until the session exists. Whether to start that session is the watcher's decision, made separately; other recipients are unaffected.
 - Dedup marker: Omnigent 0.16.0 has no idempotency key or client metadata on a sent message (fact: no `idempotency`/`client_message_id` field in its routes or schemas). So the message id is appended to the delivered text as a short trailer (`[amh:<id>]`), and recovery searches the session history for it.
 - Inbox (mail, Zulip): each incoming item is stored with its source id (IMAP UID, Zulip message id) under a unique constraint before it is acknowledged at the source, so a crash between fetch and store re-fetches and the duplicate is ignored.
@@ -116,7 +122,7 @@ Definition: at-least-once transport plus dedup at the recipient boundary, which 
 ### Task-file export and typed edits
 
 - Exporter: after each commit, rewrites only changed task files and appends to `events.md` from its cursor, by temp file + rename.
-- Edit importer: inotify on the task-file tree. A change whose content hash differs from the daemon's own last write runs today's `take_in_edits` for that file, as a write. The human's typed edit still wins over the export. A 10-minute full mtime scan catches missed events; startup always runs it before serving.
+- Edit importer: inotify on the task-file tree. A change whose content hash differs from the daemon's own last write runs today's `take_in_edits` for that file on the request side: it parses and diffs against the DB, then submits writes. A diff over 64 statements (e.g. a large rewrite of one file) is split into chunks of ≤ 64, each with the task's version as precondition and the next chunk's precondition being the version the previous one set; the chunk set is recorded in one `edit_import` row first, so a crash mid-way resumes from the last chunk. The human's typed edit still wins over the export. A 10-minute full mtime scan catches missed events; startup always runs it before serving.
 - Git commits of work_logs stay a watcher job inside the daemon.
 
 ### Migration from today's files
@@ -128,7 +134,7 @@ Definition: at-least-once transport plus dedup at the recipient boundary, which 
 
 ### CLI compatibility
 
-- Same binary; arguments, help, output, and exit codes are unchanged, except new exits 75 (daemon down for a command needing a result) and 74 (disk full). Agents' scripts need no change.
+- Same binary; arguments, help, output, and exit codes are unchanged, except new exits 73 (queued in spool), 75 (daemon down for a command needing a result) and 74 (disk full). Agents' scripts need no change.
 
 ### `amh helpers close-all`
 
@@ -190,7 +196,7 @@ Observed: 80+ standing items, repeated reminders, duplicate notices, and the wat
 
 ## Tests, chaos, and benchmarks (CI)
 
-- CI: the repo has no CI today. Add a CI job (GitHub Actions if the remote is GitHub; else a systemd timer on this host running the same script and mailing failures) that runs `cargo test` plus `tests/chaos.sh` and `bench/run.sh` on every push. All tests use an isolated state dir, an Omnigent stub (configurable latency, failure, and history), and a proxy stub.
+- CI: the repo has no CI today. Add a GitHub Actions workflow (the remote is github.com/SichangHe/agent_manager) that runs `cargo test` plus `tests/chaos.sh` and `bench/run.sh` on every push. All tests use an isolated state dir, an Omnigent stub (configurable latency, failure, and history), and a proxy stub.
 - Load (gates targets 1–4): 100 concurrent `amh start`, while 10 clients each send 100 `amh tell` and 20 clients run `amh status`. Measured directly, not from logs: the client records each tell's wall time; the daemon records per write the commit-queue wait (enqueue to batch start) and per message tell-return to Omnigent-ack time, exported as histograms. Pass if: tell p99 < 100 ms; delivery p99 < 100 ms; commit-queue wait p99 < 10 ms; all 100 sessions created, with the stub showing ≥ 90 creation requests in flight at once; zero tells or deliveries waiting on a start (checked by timestamps); no `SQLITE_BUSY`; no flock syscall on the request path (strace count in CI).
 - Chaos (gates target 5); each case ends by checking every tell that exited 0 was delivered exactly once to the stub:
   1. kill -9 the daemon mid-delivery (sending rows present), 20 times at random points.
@@ -198,7 +204,10 @@ Observed: 80+ standing items, repeated reminders, duplicate notices, and the wat
   3. Omnigent stub down for 60 s during load; tell p99 still < 100 ms; all delivered after recovery.
   4. Proxy stub down; amh unaffected; one alert to the human.
   5. Disk full: state dir on an 8 MB tmpfs (`sudo mount -t tmpfs` in CI); tells fail with exit 74 and no partial rows; after freeing space, no loss of earlier messages.
-  6. Daemon down: mutating commands spool and exit 0 within 1 s; spool ingested once after restart.
+  6. Daemon down: mutating commands spool and exit 73 within 1 s; spool ingested once, in ULID order, after restart.
+  7. Late history: the Omnigent stub accepts a send but shows it in history only after 0.5–3 s; kill -9 right after the send. Count duplicates; pass if 0 at 0.5 s and the rate at 3 s is recorded.
+  8. Version mismatch: install a new binary while load runs; clients restart the daemon, nothing is spooled, no request is lost.
+- Real end-to-end delivery (target 2) runs nightly on this host against real Omnigent, not in GitHub Actions.
 - Feature tests: pinning (empty pool fails before session creation; running session gets `pool_empty`, not "unknown provider"), TTL (reaper stops a 1-min lease; kill -9 the daemon past a deadline and the restarted reaper still stops it; an Omnigent-direct `burner/` session is adopted and stopped), hygiene (10 identical stall reports give 1 item; a stale prompt is answered once).
 - Benchmark old vs new: `bench/run.sh BINARY` runs the load workload against a given binary. CI runs it on the old amh (commit 71d2194, in-process path) and the new one, and appends both runs to `docs/bench-results.md`: date, commit, tell p50/p99, delivery p50/p99, start wall time for 100, lock waits. The old amh's numbers are recorded in stage 1 as the baseline, before any change.
 
@@ -218,9 +227,9 @@ Each stage ships behind `AMH_DAEMON=1` until all CI gates pass.
 ## Open questions
 
 1. Answered: Omnigent 0.16.0 has no idempotency key, so delivery uses the `[amh:<id>]` trailer. Is a visible trailer acceptable to agents and the human?
-2. Where should CI run: is the repo on GitHub, or should CI be a timer on this host?
+2. Answered: CI is GitHub Actions; the real-Omnigent nightly run is a timer on this host.
 3. Answered: Omnigent cannot give per-session proxy keys; the reaper is the sole enforcer. Is the optional model-alias backstop worth a proxy fork change?
 7. Why does `sys_session_close` refuse a helper that has a parent? Needs a reproduction and an Omnigent bug report.
 4. Is changing our CLIProxyAPI fork acceptable? Without it, the `pool_empty` error and the proxy TTL check are lost.
 5. Should important agents be pinned to `reserved` explicitly, or stay untagged with only burners tagged?
-6. Defaults: burner TTL (2 h), item TTLs per kind, open-item cap (30), exit codes 74 and 75.
+6. Defaults: burner TTL (2 h), item TTLs per kind, open-item cap (30), exit codes 73, 74 and 75.
