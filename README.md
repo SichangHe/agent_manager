@@ -21,6 +21,7 @@ one program for agents and managers; usage lives in `amh --help`, not here
 - test: `cargo test`
     - the pure decisions on small made-up inputs: what each action changes in a task record or prints, the refusals, the texts, the tree, closing, replacing a manager, mail threads and building and parsing, the watcher, the guest mailbox, starting agents
     - no fake Omnigent or mail server: input and output is tested in production
+    - load benchmark against an Omnigent stub: `bench/run.sh BINARY`; harness in `docs/bench.md`, numbers in `docs/bench-results.md`; CI in `.github/workflows/ci.yml`
     - before deploying a change, try it on a copy that touches nothing live: `AMH_STATE_DIR` = a temporary folder holding a copy of `env.toml` whose `work_logs` is a temporary root, whose `mail.human_address` is the agent's own address, and without `[guest]`
         - there, compare the old and the new binary on throwaway tasks: same output, exit status, and resulting files
         - the watcher: run it once there with made-up agent addresses and no mail login

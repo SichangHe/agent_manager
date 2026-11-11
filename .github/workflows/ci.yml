@@ -1,0 +1,31 @@
+name: ci
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+      - name: chaos suite (stage 8)
+        run: if [ -x tests/chaos.sh ]; then tests/chaos.sh; else echo "tests/chaos.sh not written yet"; fi
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get install -y strace
+      - name: build old amh (71d2194) and this commit
+        run: |
+          git worktree add /tmp/old 71d2194
+          cargo build --release --manifest-path /tmp/old/Cargo.toml --target-dir /tmp/old-target
+          cargo build --release
+      - name: benchmark both
+        run: |
+          bench/run.sh /tmp/old-target/release/amh >old.json
+          bench/run.sh target/release/amh >new.json
+          cat old.json new.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench
+          path: "*.json"
