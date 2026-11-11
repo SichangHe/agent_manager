@@ -25,7 +25,7 @@ The design is accepted only if CI measures all of these on every change:
 4. No contention between classes of work: no lock, connection pool, or worker is shared between tell/delivery, starts, and reads. The one shared resource is the SQLite commit queue (SQLite allows one writer); its wait is gated directly (p99 < 10 ms under the full load test). Each choice is examined in "Contention audit".
 5. No lost messages across kill -9, Omnigent down, proxy down, or disk full; no message shown twice to an agent (definition in "Delivery semantics").
 6. Old amh vs new amh on the same workload, numbers recorded in `docs/bench-results.md`.
-7. Seamless upgrade and downgrade between adjacent releases under load: no refused connection, no lost or duplicated message, longest pause in delivery < 200 ms, tell p99 still < 100 ms (section "Upgrades and mixed versions").
+7. Seamless upgrade and downgrade between adjacent releases under load: no refused connection, no lost message, no duplicate beyond the stated leftover risk, measured planned-upgrade gap < 200 ms and crash-restart gap < 1 s, tell p99 still < 100 ms (section "Upgrades and mixed versions").
 
 ## A. Daemon
 
@@ -52,7 +52,7 @@ amh <cmd>  ──(daemon down)──▶  spool dir (durable files) ──▶ ing
 ```
 
 - Service: `amhd.socket` (systemd owns the listening socket) plus `amhd.service` (`Type=notify`, `NotifyAccess=all`, `Restart=always`, `RestartSec=200ms`, `WatchdogSec=10`) runs `amh daemon`. Because systemd holds the socket, connections queue in the kernel backlog while no daemon is accepting; none is refused during restarts or upgrades. It replaces `amh manager watch` and `amh-watch.service`.
-- `amh.lock` is gone. No command and no daemon thread takes a file lock on the request path. Exactly one daemon is the writer at a time; this is enforced by a fenced leader row in SQLite, not a flock (see "Upgrades and mixed versions").
+- `amh.lock` is gone. No command and no daemon thread takes a file lock on the request path. Exactly one daemon serves at a time: it holds a lifetime flock on `amhd.lock` (liveness), and every write checks its epoch (fence); see "Upgrades and mixed versions". Clients never take it.
 
 ### Contention audit
 
@@ -71,11 +71,11 @@ Each candidate bottleneck, and the decision:
 3. `amh.lock` held by the daemon for the fallback — removed.
    - It made every fallback client wait for the daemon to die, which is a global lock again.
    - Replaced by the spool: when the daemon is unreachable for 1 s, mutating commands write a request file to `~/.local/state/amh/spool/` (write temp, fsync, rename, fsync dir), print "amh: queued <id> in spool; amhd down; it will be delivered, do not retry" to stderr, and exit 73 (a new code meaning "accepted durably, not yet applied"), never plain 0, so callers can tell.
-   - Spooled id is content-derived, not a fresh ULID: `id = hash(caller, recipient, body, argv)` plus a 10-minute time bucket. So a script that treats 73 as failure and resends the same tell within the window produces the same id, and the outbox unique constraint drops the duplicate. The file name is `<ULID>-<id>` so ingest order stays ULID order. Tradeoff: two intentionally identical tells from the same caller within 10 minutes while the daemon is down become one; the online path (daemon up) keeps client ULIDs and is unaffected. The daemon ingests the spool continuously (inotify on the spool dir, plus at start before serving), in ULID order; each file is removed only after its request commits. Spooled requests carry their id, and the outbox has a unique constraint on it, so ingesting twice is harmless.
+   - Spooled id is content-derived, not a fresh ULID: `id = hash(caller, recipient, body, argv)`, deduplicated over a sliding 10-minute window: ingest drops a request whose id matches any outbox row created in the 10 minutes before its spool time (fixed buckets would split resends that straddle a bucket edge). So a script that treats 73 as failure and resends the same tell within the window produces the same id, and the outbox unique constraint drops the duplicate. The file name is `<ULID>-<id>` so ingest order stays ULID order. Tradeoff: two intentionally identical tells from the same caller within 10 minutes while the daemon is down become one; the online path (daemon up) keeps client ULIDs and is unaffected. The daemon ingests the spool continuously (inotify on the spool dir, plus at start before serving), in ULID order; each file is removed only after its request commits. Spooled requests carry their id, and the outbox has a unique constraint on it, so ingesting twice is harmless.
    - Commands that must return a result from the daemon (e.g. `start` waiting for the session) exit 75 with "amhd is down" after 1 s.
    - So no client ever blocks unboundedly: connect retry is 1 s; the spool write is local fsync + rename, taking no lock (each file has a unique ULID-prefixed name); the only other waits are a start waiting for its own session, bounded by the old 30-minute timeout and interruptible.
    - Read-only commands open SQLite read-only (WAL) and need no daemon.
-   - `AMH_NO_DAEMON=1` (today's in-process path) stays for one release, for debugging only; it refuses to run while `amhd.pid` is held.
+   - `AMH_NO_DAEMON=1` (today's in-process path) stays for one release, for debugging only; it takes the same `amhd.lock` flock, so it refuses to run while a daemon is up.
 4. Omnigent connection pool — split, no shared pool.
    - Delivery and starts each have their own HTTP client and connections. Neither can starve the other.
    - Delivery: one worker per recipient session, so messages to one agent stay ordered and a slow agent delays no one else.
@@ -101,45 +101,71 @@ Each candidate bottleneck, and the decision:
 
 ### Upgrades and mixed versions
 
-Goal: upgrade (or roll back) amh while agents keep sending, with no delivery gap a user can notice, and with old and new clients, daemons, spool files, and DB rows coexisting.
-
-Model: amh is treated as a small distributed system of versioned parts: clients, daemon instances, spool files, and the DB schema. Compatibility is promised between adjacent releases N-1 and N in both directions. Older skew is refused with a clear message, never misread.
+Goal: upgrade (or roll back) amh while agents keep sending, with old and new clients, daemon binaries, spool files, and DB rows coexisting. Compatibility is promised between adjacent releases N-1 and N in both directions; larger skew is refused with a clear message, never misread.
 
 Wire protocol:
-- Every request and response carries `proto` (an integer). The client sends `proto_min`/`proto_max`; the daemon answers with the highest version both support. Each release supports at least the previous `proto` too.
-- Both sides ignore unknown fields. A new field is always optional with a default that keeps old behaviour. Changing a field's meaning needs a new field name, never a reuse.
-- Commands are versioned by name: a client asking an old daemon for a command it does not know gets `unsupported_command`. The client prints "amh: this daemon (vX) does not support <cmd>; upgrade in progress?" and exits 69 (EX_UNAVAILABLE). It does not guess or fall back to the in-process path, since that path could write with an old schema view.
-- Old client with new daemon: the daemon serves the old `proto` (it keeps the old encoder for one release). New client with old daemon: works for every command the old daemon knows.
-- Spool files carry `proto` too; the daemon ingests N-1 and N files.
-- The stale-client re-exec and the self-re-exec on binary change from the previous draft are dropped: version skew is now normal, so nothing needs to be killed or re-executed to match.
+- Every request and response carries `proto` (an integer). The client sends `proto_min`/`proto_max`; the daemon answers with the highest version both support. Each release supports at least the previous `proto`.
+- Both sides ignore unknown fields. A new field is always optional with a default that keeps old behaviour. Changing a field's meaning needs a new name, never a reuse.
+- A command an older daemon does not know gets `unsupported_command`; the client prints "amh: this daemon (vX) does not support <cmd>; upgrade in progress?" and exits 69 (EX_UNAVAILABLE). It never falls back to the in-process path.
+- Spool files carry `proto`; the daemon ingests N-1 and N files.
 
 State schema (expand/contract):
-- Migrations are additive only within a release: new tables, new nullable columns or columns with defaults, new indexes. No rename, no drop, no type change, no meaning change (expand).
-- Removing or renaming something takes two more releases: N+1 stops reading and writing it; N+2 drops it (contract), and only once the `versions` table shows no running daemon or client older than N+1.
-- Migrations are numbered rows in a `migrations` table (replacing `PRAGMA user_version`), each idempotent, run by whichever daemon first becomes leader with a newer binary. An old daemon tolerates a newer schema because every query names its columns and every insert relies on defaults for columns it does not know.
-- Readers outside the daemon (direct read-only SQLite access while it is down) follow the same rule.
-- A `versions` table records each running daemon's and recent client's version (heartbeat every 10 s, rows expire after 1 min), so contract steps and `amh status` can see the skew.
+- Within a release, migrations only add: new tables, new nullable or defaulted columns, new indexes. No rename, drop, type change, or meaning change.
+- Removing or renaming takes two more releases: N+1 stops reading and writing it; N+2 drops it, and only once the `versions` table shows no daemon binary older than N+1 has run in the last 24 h. Clients are not counted: they never touch the schema directly except read-only, which ignores columns it does not name.
+- Migrations are numbered rows in a `migrations` table (replacing `PRAGMA user_version`), each idempotent, and run only by the daemon holding the flock (below), before it serves.
+- Every query names its columns and every insert relies on defaults for columns it does not know, so an N-1 daemon runs correctly on an N schema (needed for rollback).
 
-Rolling upgrade, one leader at a time with hand-off:
-1. `amh install` puts the new binary at a new versioned path and starts a second instance (`amhd@<version>.service`) beside the old one, on the same `amhd.socket`.
-2. The new instance opens SQLite, runs any expand migrations (the old one keeps working, by the rules above), and reports ready as a follower: it accepts connections and serves reads, and forwards writes to the leader over a local control socket (or, if it cannot reach the leader within 1 s, holds them up to 2 s).
-3. Hand-off: the new instance asks the leader to step down. The old leader stops starting new deliveries and starts, finishes in-flight commits, lets in-flight Omnigent calls finish (bounded by their timeouts; those rows stay `sending` and are resolved by the new leader's normal crash recovery if they don't), then sets the leader row to the new instance with epoch+1 and exits.
-4. The new instance, now leader, starts the writer, delivery workers, starts, reaper, exporter, and watcher loops. Leases, spawn jobs, and outbox rows are all in SQLite, so nothing is handed over in memory.
-5. Rollback is the same procedure with the old binary.
+Forward tolerance, from the first release: a daemon leaves anything it does not understand untouched. Outbox rows with an unknown `kind` stay `pending` (not failed, not sent); migration rows with a higher number are left alone (the daemon runs on, by the additive rule); unknown `proto` values in spool files leave the file in place. A newer daemon later handles them. Tested in stage 3b (case 13).
 
-Fencing:
-- The leader row holds `(instance_id, epoch, heartbeat_at)`. Every write transaction and every "mark delivered/sending" update checks `epoch = mine` inside the same transaction, so a former leader that did not die (paused, partitioned from systemd) cannot write.
-- A leader that stops heartbeating for 3 s loses the role; any follower takes it with epoch+1. This also replaces the old `amhd.pid` flock for crash takeover.
-- An Omnigent call the old leader made just before losing the role may still land. That is the same case as a crash mid-send, and the trailer recovery handles it.
+One daemon at a time: the flock is liveness, the epoch is the fence.
+- Liveness: the serving daemon holds a flock on `amhd.lock` for its lifetime. The kernel drops it the instant the process dies, so a successor learns "old process gone" without timeouts or heartbeats.
+- Fence: a `leader` row holds `epoch`. A daemon that takes the flock does `epoch += 1` in one transaction and remembers its value. Every write transaction starts with `BEGIN IMMEDIATE` (takes SQLite's write lock at once) and checks `epoch = mine` inside it; a mismatch aborts and the daemon exits. A delivery worker re-reads the epoch immediately before each Omnigent POST and drops the send if it changed.
+- `AMH_NO_DAEMON=1` (in-process debug path, one release only) takes the same flock, so it refuses to run while a daemon is up.
 
-Delivery during upgrade: tells are accepted by whichever instance holds the connection (writes forwarded to the leader, < 1 ms locally). The only pause is the hand-off itself (finish commits, flip the row, start workers), expected tens of ms and gated at < 200 ms.
+Upgrade (planned), no follower mode and no write forwarding:
+1. `amh install` checks the installed and new versions and refuses a jump of more than one release (N→N+2) with "install N+1 first". It replaces the binary and runs `systemctl --user restart amhd.service`.
+2. The old daemon on SIGTERM: stops accepting (connections queue in the kernel backlog held by `amhd.socket`), finishes in-flight commits, does not wait for in-flight Omnigent calls (their rows stay `sending`), and exits, which releases the flock.
+3. The new daemon takes the flock, bumps the epoch, runs migrations, recovers previous-epoch `sending` rows by the normal trailer recovery (safe now: the old process is gone, and the epoch check stops any late write), then accepts from the queued socket.
+4. Rollback is the same with the old binary.
+
+Target 7, measured, not assumed: planned upgrade gap (old stops accepting → new accepts) < 200 ms; after a crash (kill -9) < 1 s, including the systemd restart. Both are recorded in `docs/bench-results.md`.
+
+Systemd units:
+```
+# ~/.config/systemd/user/amhd.socket
+[Socket]
+ListenStream=%t/amh/amhd.sock
+SocketMode=0600
+Backlog=1024
+[Install]
+WantedBy=sockets.target
+
+# ~/.config/systemd/user/amhd.service
+[Unit]
+Requires=amhd.socket
+After=amhd.socket
+[Service]
+Type=notify
+ExecStart=%h/.local/bin/amh daemon
+Restart=always
+RestartSec=200ms
+WatchdogSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=5
+[Install]
+WantedBy=default.target
+```
+
+Leftover risk: an Omnigent POST that the old daemon sent before exiting may land after the new daemon's recovery read. Recovery's second read (1 s later) usually sees it; if Omnigent shows it later still, the agent sees the message twice. Case 11 measures this.
 
 Rejected, and why:
-- Multiple active daemons sharing SQLite with per-job leader election: more moving parts (election per job class, writer contention brings back `SQLITE_BUSY`, which target 4 forbids) for no benefit at this load. Followers exist only during hand-off.
-- Passing the listening socket by `SCM_RIGHTS` between processes: systemd socket activation does the same with no code.
-- Blue/green with two DBs: needs replication and a cutover, far beyond the need.
-- Self re-exec on binary change (previous draft): a single process cannot overlap old and new code, so it cannot roll back without downtime, and it forced clients to match its version.
-- Network (TCP) distribution across hosts: amh runs on one host; "distributed" here means many versioned processes, not many machines.
+- Follower mode with write forwarding (previous draft): a second request path and forwarding protocol to save ~100 ms of queued connections, which the socket backlog already makes invisible to clients.
+- Multiple active daemons sharing SQLite with per-job election: brings back write contention (`SQLITE_BUSY`, forbidden by target 4) for no gain at this load.
+- Heartbeat-based leader lease: needs timeouts and clock assumptions; the flock gives instant, exact liveness on one host.
+- Passing the socket by `SCM_RIGHTS`: `amhd.socket` does it with no code.
+- Blue/green with two DBs, or multi-host distribution: amh runs on one host; replication is far beyond the need.
+- Self re-exec on binary change: replaced by the systemd restart above, which is simpler and the same for upgrade, rollback, and crash.
+
 ### Delivery semantics
 
 Message kinds: the outbox has a `kind` column (added in stage 4) so other delivery features are rows, not new paths. Known kinds: `tell` (agent to agent), `human` (human mail/Zulip to an agent), `human_bare` (the human's message delivered with no amh wrapping; being added by a separate child), and `final_turn` (an agent's final turn text sent on automatically to its manager or the human; also a separate child). Each kind has its own priority (human kinds first) and its own dedup rule; all share the outbox, workers, and recovery.
@@ -155,7 +181,7 @@ Definition: at-least-once transport plus dedup at the recipient boundary, which 
   - Residual risk: if Omnigent shows the item later than that second read, the agent sees it twice. The chaos suite measures how often.
 - Omnigent down: rows stay `pending`; the worker retries with backoff capped at 10 s; `tell` is unaffected. Delivery never depends on a spawn: a message to a recipient with no live session stays `pending` in the outbox, and its worker parks (holding no thread, connection, or permit) until the session exists. Whether to start that session is the watcher's decision, made separately; other recipients are unaffected.
 - Dedup marker: Omnigent 0.16.0 has no idempotency key or client metadata on a sent message (fact: no `idempotency`/`client_message_id` field in its routes or schemas). So the message id is appended to the delivered text as a short trailer (`[amh:<id>]`), and recovery searches the session history for it.
-- Dedup for `human_bare`: no visible trailer is allowed in a bare message. Recovery instead matches a user-role item after the send time whose text equals the body exactly, and records Omnigent's returned item id on every successful send so most recoveries need no search. Residual risk: the human sends the same text twice within one recovery window; then both are delivered only if the first was already marked. Tested in chaos.
+- Dedup for `human_bare`: no visible trailer is allowed in a bare message. Omnigent's returned item id is recorded on every successful send, so most recoveries need no search. Otherwise recovery compares after whitespace normalization (trim, collapse runs of whitespace, normalize line endings), and by count and order: with n `sending` rows for a recipient with equal normalized text, it counts m matching user-role items after the first send time T; the oldest min(n, m) rows are marked delivered and the rest resent. Leftover risk: if Omnigent rewrites the text beyond whitespace, recovery finds no match and resends, so the agent sees it twice; if the human legitimately sent the same text through another path after T, one bare message may be wrongly marked delivered and lost. Chaos case 12 includes an Omnigent stub that alters whitespace and one that alters text.
 - `final_turn`: the source is Omnigent's turn-end item. The inbox stores it keyed by `(session_id, item_id)` with a unique constraint, so a watcher restart or two instances during hand-off cannot forward it twice; forwarding is then an ordinary outbox row with a content-derived id.
 - Inbox (mail, Zulip): each incoming item is stored with its source id (IMAP UID, Zulip message id) under a unique constraint before it is acknowledged at the source, so a crash between fetch and store re-fetches and the duplicate is ignored.
 - Disk full: the commit fails, `tell` exits 74 with "amh: disk full, message not sent" and nothing half-written (SQLite rolls back). The spool is not used for disk full (it would fail too). The daemon keeps serving reads and alerts the human once (via whatever channel still works; mail is sent from memory).
@@ -256,9 +282,11 @@ Observed: 80+ standing items, repeated reminders, duplicate notices, and the wat
   6. Daemon down: mutating commands spool and exit 73 within 1 s; spool ingested once, in ULID order, after restart.
   7. Late history: the Omnigent stub accepts a send but shows it in history only after 0.5–3 s; kill -9 right after the send. Count duplicates; pass if 0 at 0.5 s and the rate at 3 s is recorded.
   8. Old client, new daemon and new client, old daemon: every command of the older release gives the same output and exit code as on a same-version pair; a newer-only command on an old daemon exits 69 with its message; unknown fields in either direction are ignored.
-  10. Mixed versions (gate for target 7): CI builds the previous release tag and HEAD. Under the full load workload, with clients of both versions sending concurrently, it upgrades old→new and rolls back new→old 10 times each, plus kill -9 of the leader during 5 hand-offs. Pass: zero refused connections, zero lost and zero duplicated messages (checked per id at the stub), longest delivery pause < 200 ms, tell p99 < 100 ms, schema still readable by the older daemon after each upgrade.
-  11. Fencing: pause the old leader with SIGSTOP during hand-off, let the new one take over, then SIGCONT: the old one must make no write and no delivery.
+  10. Mixed versions (gate for target 7): CI builds the previous release tag and HEAD. Under full load, with clients of both versions sending concurrently, it upgrades N-1→N and rolls back N→N-1 10 times each, plus kill -9 during 5 upgrades. Pass: zero refused connections, zero lost messages, duplicates only within case 11's leftover risk, planned gap < 200 ms, crash gap < 1 s, tell p99 < 100 ms, N-1 daemon runs on the N schema.
+  11. Fencing and late sends: SIGSTOP the old daemon right after it reads the epoch for a POST, upgrade, then SIGCONT. Pass: no write from the old process after the new epoch, and no message delivered twice; the leftover risk (POST already on the wire) is counted and recorded, not hidden.
   12. Message kinds: `human_bare` and `final_turn` rows under kill -9 and hand-off: each delivered exactly once.
+  13. Forward tolerance: an N-1 daemon given an outbox row of unknown `kind`, a higher migration row, and an unknown-`proto` spool file leaves all three untouched; N later handles them.
+  14. `amh install` refuses an N→N+2 jump.
   9. Spool resend: with the daemon stopped, a script sends a tell, gets 73, resends it 3 times; after restart the agent receives it once.
 - Real end-to-end delivery (target 2) runs nightly on this host against real Omnigent, not in GitHub Actions.
 - Feature tests: pinning (empty pool fails before session creation; running session gets `pool_empty`, not "unknown provider"), TTL (reaper stops a 1-min lease; kill -9 the daemon past a deadline and the restarted reaper still stops it; an Omnigent-direct `burner/` session is adopted and stopped), hygiene (10 identical stall reports give 1 item; a stale prompt is answered once).
@@ -271,7 +299,7 @@ Each stage ships behind `AMH_DAEMON=1` until all CI gates pass.
 1. Benchmark harness first (2 days): Omnigent and proxy stubs, `bench/run.sh`, CI job; record the old amh baseline.
 2. Daemon core + DB (3 days): `amh daemon`, systemd unit, commit thread with group commit, readers, migrations, exporter (skips tasks with an open `edit_import` row), edit importer, watcher loops moved in; `amh.lock` removed.
 3. Client protocol (3–4 days): `Sink` refactor, socket server via `amhd.socket`, client, `proto` negotiation with unknown-field tolerance, env pass-through, versioned spool with content-derived ids.
-3b. Upgrades (3 days): `migrations` and `versions` tables, leader row with epoch fencing, follower mode with write forwarding, hand-off, `amhd@<version>.service`, `amh install` driving the rolling upgrade; mixed-version CI test. Must land before the daemon is enabled by default, since every later stage ships as an upgrade.
+3b. Upgrades (2 days): `migrations` and `versions` tables, `amhd.lock` flock and epoch fence with `BEGIN IMMEDIATE`, pre-POST epoch check, forward tolerance, systemd units above, `amh install` with the adjacent-release check; mixed-version and forward-tolerance CI tests. Must land before the daemon is enabled by default, since every later stage ships as an upgrade.
 4. Delivery (2 days): outbox/inbox tables with `kind` (ready for `human_bare` and `final_turn`), per-recipient workers, recovery by message id, separate HTTP clients.
 5. Starts (1–2 days): `spawn_jobs`, parallel tasks, coalescing, reconciliation; delete `amh-starts.*`, `start_slot`, `detach()`.
 6. Pinning and TTL (3 days): pools, cached pool check, quota guard, leases, reaper, `amh lease`, `amh helpers close-all`; proxy `pool_empty` error. 6b (optional): model-alias backstop in the proxy fork.
@@ -286,5 +314,5 @@ Each stage ships behind `AMH_DAEMON=1` until all CI gates pass.
 7. Why does `sys_session_close` refuse a helper that has a parent? Needs a reproduction and an Omnigent bug report.
 4. Is changing our CLIProxyAPI fork acceptable? Without it, the `pool_empty` error and the proxy TTL check are lost.
 5. Should important agents be pinned to `reserved` explicitly, or stay untagged with only burners tagged?
-8. Is supporting only adjacent releases (N-1 ↔ N) enough, or must amh skip versions (e.g. install N+2 over N)?
+8. Answered: only adjacent releases; `amh install` refuses N→N+2.
 6. Defaults: burner TTL (2 h), item TTLs per kind, open-item cap (30), exit codes 69, 73, 74 and 75.
