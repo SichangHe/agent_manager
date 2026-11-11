@@ -19,9 +19,12 @@ export function createVoice({zulip, cfg, log}) {
     const waiter = pending.get(body.id);
     if (waiter) { pending.delete(body.id); waiter(body); }
     else if (body.proactive && body.bundle && body.audioURL) {
-      const parts = bundles.get(body.messageId) ?? [];
-      if (!parts.some(p => p.id === body.id)) parts.push({...body, arrivedMs: Math.min(Date.now(), message.timestamp * 1000)});
-      bundles.set(body.messageId, parts);
+      const part = {...body, arrivedMs: Math.min(Date.now(), message.timestamp * 1000)};
+      for (const id of new Set((body.spans ?? [{messageId: body.messageId}]).map(sp => sp.messageId))) {   // a bundle may hold the chunks of several messages (`spans`, in play order)
+        const parts = bundles.get(id) ?? [];
+        if (!parts.some(p => p.id === body.id)) parts.push(part);
+        bundles.set(id, parts);
+      }
       for (const [key, list] of bundles) if (Date.now() - list[0].arrivedMs > PREPARED_TTL_MS) bundles.delete(key);
     }
   }
@@ -52,8 +55,15 @@ export function createVoice({zulip, cfg, log}) {
   }
 
   /** The bundle (one upload holding several chunks) containing chunk `idx` of message `msgId`, if the service rendered it. */
-  function bundleFor(msgId, idx) {
-    return bundles.get(msgId)?.find(p => idx >= p.firstIdx && idx < p.firstIdx + p.texts.length);
+  function bundleFor(msgId, idx, text) {
+    return bundles.get(msgId)?.findLast(p => { const k = chunkIndex(p, msgId, idx); return k >= 0 && (text === undefined || p.texts[k] === text); });   // the newest bundle whose text still matches (an edit makes the old audio stale)
+  }
+  /** Position of chunk `idx` of message `msgId` inside bundle `p` (its audio and `texts` order), or -1. */
+  function chunkIndex(p, msgId, idx) {
+    if (!p.spans) return p.messageId === msgId && idx >= p.firstIdx && idx < p.firstIdx + p.texts.length ? idx - p.firstIdx : -1;
+    let base = 0;
+    for (const sp of p.spans) { if (sp.messageId === msgId && idx >= sp.firstIdx && idx < sp.firstIdx + sp.n) return base + idx - sp.firstIdx; base += sp.n; }
+    return -1;
   }
 
   /** On-demand speech for several chunks in ONE request: `{ok: true, clip}` with `clip.texts`/`offsetsMs`; used when the service has no bundle. */
@@ -69,7 +79,7 @@ export function createVoice({zulip, cfg, log}) {
    * Sends a voice reply without waiting for transcripts: uploads clips not yet transcribed (in parallel) and asks the service to join the pieces and post them.
    * `sendId` makes retries idempotent. `items`: `{text}` for finished transcripts, `{blob}` for the rest.
    */
-  async function sendVoice({sendId, topic, items}) {
+  async function sendVoice({sendId, topic, streamId, items, cancelWord, commandWord}) {
     await Promise.all(items.filter(i => i.blob && !i.uri).map(async i => {
       const form = new FormData(); form.append('file', i.blob, `dictation-${Date.now()}.wav`);
       const up = await zulip.call('POST', 'user_uploads', form, {timeoutMs: 30000});
@@ -77,10 +87,16 @@ export function createVoice({zulip, cfg, log}) {
     }));
     if (items.some(i => i.blob && !i.uri)) return {ok: false, error: 'upload failed'};
     const wire = items.map(i => i.blob ? {uri: i.uri} : {text: i.text});
-    const r = await request('send', {topic, items: wire, attachment: wire.filter(i => i.uri).map(i => `[audio](${i.uri})`).join(' ')}, 90000, sendId);
-    return r.ok ? {ok: true, messageId: r.result.messageId, empty: !!r.result.empty} : r;
+    const r = await request('send', {topic, ...(streamId ? {streamId} : {}), ...(cancelWord ? {cancelWord} : {}), ...(commandWord ? {commandWord} : {}), items: wire, attachment: wire.filter(i => i.uri).map(i => `[audio](${i.uri})`).join(' ')}, 90000, sendId);
+    return r.ok ? {ok: true, messageId: r.result.messageId, empty: !!r.result.empty, discarded: r.result.discarded} : r;
   }
 
+  const sttTimes = [];   // recent clips: `{at, roundTrip, work}` (work = the relay's transcription time, i.e. GPU contention)
+  /** Median and p90 of the last 5 minutes of speech-to-text, for the debug sheet. */
+  function sttStats() {
+    const xs = sttTimes.filter(t => Date.now() - t.at < 300000), q = (k, f) => { const a = xs.map(f).sort((p, r) => p - r); return a.length ? a[Math.min(a.length - 1, Math.floor(a.length * k))] : 0; };
+    return {n: xs.length, p50: q(0.5, t => t.roundTrip), p90: q(0.9, t => t.roundTrip), workP50: q(0.5, t => t.work)};
+  }
   /** `{ok: true, text}` for a WAV blob. */
   async function stt(blob, prompt, kws) {
     const form = new FormData();
@@ -89,6 +105,7 @@ export function createVoice({zulip, cfg, log}) {
     if (!up.ok) return {ok: false, error: up.error};
     for (let attempt = 0; attempt < 3; attempt++) {
       const r = await request('stt', {uri: up.data.uri, attachment: `[audio](${up.data.uri})`, ...(prompt ? {prompt} : {}), ...(kws ? {kws: true} : {})}, 60000);
+      if (r.ok) { sttTimes.push({at: Date.now(), roundTrip: r.totalMs, work: r.result.timings?.workMs ?? 0}); if (sttTimes.length > 30) sttTimes.shift(); }
       if (r.ok) return {ok: true, text: r.result.text.trim(), timings: {...r.result.timings, roundTripMs: r.totalMs}, noSpeechProb: r.result.noSpeechProb, avgLogprob: r.result.avgLogprob, kws: r.result.kws};
       if (attempt === 2) return r;
     }
@@ -119,5 +136,5 @@ export function createVoice({zulip, cfg, log}) {
     return r.ok ? {ok: true, ...r.result, totalMs: r.totalMs} : r;
   }
 
-  return {onMessage, backfill, sendVoice, bundleFor, ttsBatch, preparedEntries: () => [...bundles.values()].flat(), sendLog, stt, clipUrl, ping, preparedCount: () => bundles.size, pendingCount: () => pending.size};
+  return {sttStats, onMessage, backfill, sendVoice, bundleFor, chunkIndex, ttsBatch, preparedEntries: () => [...bundles.values()].flat(), sendLog, stt, clipUrl, ping, preparedCount: () => bundles.size, pendingCount: () => pending.size};
 }

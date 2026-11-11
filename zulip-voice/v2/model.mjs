@@ -21,6 +21,7 @@ export function itemsOf(message, fromIdx = 0) {
 }
 
 export function createModel({botId, humanId}) {
+  const authoritativeSkip = false;
   const byTopic = new Map();
   const topics = new Map();
   const loaded = new Set();
@@ -34,7 +35,7 @@ export function createModel({botId, humanId}) {
     add(message) {
       let map = byTopic.get(message.subject);
       if (!map) { map = new Map(); byTopic.set(message.subject, map); }
-      if (map.has(message.id)) return false;
+      if (map.has(message.id)) { const old = map.get(message.id); if (message.flags && !authoritativeSkip) old.flags = [...message.flags]; return false; }   // the server's flags win over a cached copy
       map.set(message.id, message);
       const t = topicInfo(message.subject);
       t.maxId = Math.max(t.maxId, message.id);
@@ -42,9 +43,15 @@ export function createModel({botId, humanId}) {
     },
     find(id) { for (const map of byTopic.values()) if (map.has(id)) return map.get(id); },
     remove(topic, id) { byTopic.get(topic)?.delete(id); },
+    /** Replaces the content of message `id` (a new object, so cached parsing is dropped); returns it, or undefined. */
+    edit(id, content) { for (const map of byTopic.values()) if (map.has(id)) { const m = {...map.get(id), content}; map.set(id, m); return m; } },
     messages: topic => [...(byTopic.get(topic)?.values() ?? [])].sort((a, b) => a.id - b.id),
     agentMessages(topic) { return this.messages(topic).filter(m => isAgent(m) && !m.local); },
     unreadAgentMessages(topic) { return this.agentMessages(topic).filter(m => !m.flags?.includes('read')); },
+    /** The server says `ids` are unread (read elsewhere then unread again, or a stale cache): they lose the read flag. */
+    markUnread(ids) { for (const map of byTopic.values()) for (const id of ids) { const m = map.get(id); if (m?.flags?.includes('read')) m.flags = m.flags.filter(f => f !== 'read'); } },
+    /** Marks every cached message of ours that the server no longer lists as unread as read. Returns the ids changed. */
+    reconcileUnread(unreadIds, mine) { const out = []; for (const map of byTopic.values()) for (const m of map.values()) if (mine(m) && !m.flags?.includes('read') && !unreadIds.has(m.id) && !m.local) { m.flags = [...(m.flags ?? []), 'read']; out.push(m.id); } return out; },
     markRead(ids) {
       for (const map of byTopic.values()) for (const id of ids) {
         const m = map.get(id);
@@ -71,7 +78,7 @@ export function createModel({botId, humanId}) {
       const names = [current, ...this.topics().map(t => t.name).filter(n => n !== current)];
       for (const name of names) {
         if (budget <= 0) break;
-        msgs[name] = this.messages(name).filter(m => !m.local).slice(-Math.min(name === current ? 50 : 20, budget)).map(({id, sender_id, subject, content, timestamp, flags}) => ({id, sender_id, subject, content, timestamp, flags}));
+        msgs[name] = this.messages(name).filter(m => !m.local).slice(-Math.min(name === current ? 50 : 20, budget)).map(({id, sender_id, subject, content, timestamp, flags, stream_id, t0}) => ({id, sender_id, subject, content, timestamp, flags, ...(t0 !== undefined ? {stream_id, t0} : {})}));
         budget -= msgs[name].length;
       }
       return {topics: this.topics().slice(0, 150), msgs, current};

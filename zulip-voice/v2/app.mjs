@@ -6,6 +6,7 @@ import {createZulip, createEvents} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
 import {createPlayer} from './player.mjs';
 import {createRecorder, EARCON_NOTES, EARCON_NOTE_S} from './recorder.mjs';
+import {assembleReply, looksLikeClippedEndWord, soundsLikeWord, soundsLike, removeControlWords, stripTrailingControl, leadingControlCount, DOMAIN_PROMPT} from './text.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
 
@@ -110,12 +111,25 @@ const locals = new Map();
 const els = new Map();
 const feed = $('feed');
 
+// ---- channels: AMH plus the other subscribed channels the user includes (Settings). A non-AMH topic's key is "channel · topic". ----
+const channelNames = new Map(Object.entries(store.get('voice2-subs', {})).map(([id, n]) => [Number(id), n]));   // stream id -> name, from the subscriptions (cached)
+const keyInfo = new Map();   // topic key -> {streamId, topic}
+const isOurChannel = id => id !== cfg.streamId && id !== cfg.relayStreamId && channelNames.has(id) && includedChannels().includes(id);
+/** Subscribed channels offered by default: everything except AMH, the relay and test channels. */
+const mutedChannels = new Set(store.get('voice2-muted-subs', []));
+const defaultChannels = () => [...channelNames].filter(([id, n]) => !mutedChannels.has(id) && id !== cfg.streamId && id !== cfg.relayStreamId && !/^(voice-|vtest)/i.test(n)).map(([id]) => id);
+const includedChannels = () => store.get('voice2-channels', null) ?? defaultChannels();   // no UI: only tests pin it   // every subscribed, non-muted channel except the relay and test ones: all topics in one recency-sorted list
+const keyFor = (streamId, topic) => { if (streamId === cfg.streamId) return topic; const key = `${channelNames.get(streamId)} · ${topic}`; keyInfo.set(key, {streamId, topic}); return key; };
+/** A message with its topic replaced by the key (the model, caches and the UI only know keys). */
+const ing = m => m.stream_id === cfg.streamId || m.t0 !== undefined ? m : {...m, t0: m.subject, subject: keyFor(m.stream_id, m.subject)};
+const streamOf = key => keyInfo.get(key)?.streamId ?? cfg.streamId, topicOf = key => keyInfo.get(key)?.topic ?? key;
+
 const cache = store.get('voice2-cache', null);
-if (cache) { model.restore(cache); current ??= cache.current; }
+if (cache) { for (const list of Object.values(cache.msgs ?? {})) for (const m of list) if (m.t0 !== undefined) keyInfo.set(m.subject, {streamId: m.stream_id, topic: m.t0}); model.restore(cache); current ??= cache.current; }
 
 const player = createPlayer({
   log, voice,
-  onItemStart(item) { log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); if (burst?.pending) return; store.set('voice2-pos', {topic: current, msgId: item.msgId, idx: item.idx}); store.set('voice2-last', {topic: current, msgId: item.msgId, idx: item.idx}); if (after(item, watermark())) store.set(wmKey(current), {msgId: item.msgId, idx: item.idx}); pausedItem = {topic: current, msgId: item.msgId, idx: item.idx}; const before = model.unreadAgentMessages(current).filter(m => m.id < item.msgId).map(m => m.id); if (before.length) markRead(before); nowMsgId = item.msgId; nowIdx = item.idx; highlight(); $('jump').hidden = follow; if (follow) scrollToNow(); setMediaSession(item); },
+  onItemStart(item) { log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); if (burst?.pending) return; store.set('voice2-pos', {topic: current, msgId: item.msgId, idx: item.idx}); store.set('voice2-last', {topic: current, msgId: item.msgId, idx: item.idx}); if (after(item, watermark())) store.set(wmKey(current), {msgId: item.msgId, idx: item.idx}); pausedItem = {topic: current, msgId: item.msgId, idx: item.idx}; const before = model.unreadAgentMessages(current).filter(m => m.id < item.msgId).map(m => m.id); if (before.length) markRead(before); nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
   onItemEnd(item) {
     if (!item.last) return;
     store.set('voice2-pos', null); if (pausedItem?.msgId === item.msgId) pausedItem = null;
@@ -125,7 +139,7 @@ const player = createPlayer({
     if (pendingSwitch?.msgId === item.msgId) runSwitch();
   },
   onIdle() { store.set('voice2-pos', null); nowMsgId = null; highlight(); $('jump').hidden = true; if (pendingSwitch && (pendingSwitch.msgId === null || model.find(pendingSwitch.msgId)?.flags?.includes('read'))) runSwitch(); else if (pendingSwitch) pendingSwitch = null; /* an unplayed message's directive does not fire */ maybeAutoplay(); },
-  onStatus: renderTransport,
+  onStatus: renderTransport, onInterrupt: reason => interrupted(reason),
 });
 player.setRate(rate);
 
@@ -195,6 +209,14 @@ function highlight() {
   if (nowMsgId === null) return;
   const node = els.get(nowMsgId)?.querySelectorAll('.s');
   for (const s of node ?? []) if (+s.dataset.from <= nowIdx && nowIdx <= +s.dataset.to) s.classList.add('now');
+  updateJump();
+}
+/** The "jump to playing" pill shows exactly when the playing chunk is outside the visible feed, recomputed on every chunk change, scroll and layout change. */
+function updateJump() {
+  const n = nowMsgId === null ? null : feed.querySelector('.s.now');
+  if (!n) { $('jump').hidden = true; return; }
+  const box = feed.getBoundingClientRect(), r = n.getBoundingClientRect();
+  $('jump').hidden = r.bottom > box.top && r.top < box.bottom;
 }
 
 function scrollToNow(force = false) {
@@ -213,13 +235,14 @@ function renderUnread() {
 }
 
 // ---- data loading ----
-const topicQuery = topic => [{operator: 'stream', operand: cfg.streamId}, {operator: 'topic', operand: topic}];
+const topicQuery = key => [{operator: 'stream', operand: streamOf(key)}, {operator: 'topic', operand: topicOf(key)}];
 
 /** Loads recent messages of `topic`; returns the newly seen ones. */
 async function loadTopic(topic) {
   const r = await zulip.call('GET', 'messages', {narrow: topicQuery(topic), anchor: 'newest', num_before: 40, num_after: 0, apply_markdown: false});
   if (!r.ok) return [];
-  const fresh = r.data.messages.filter(m => model.add(m));
+  const fresh = r.data.messages.map(ing).filter(m => model.add(m));
+  model.markRead([...readQueue]);   // our reads the server has not confirmed yet stay read
   model.markLoaded(topic);
   if (topic === current) { if (fresh.length === r.data.messages.length) hasEarlier = !r.data.found_oldest; for (const m of fresh) appendMessage(m); }
   return fresh;
@@ -229,7 +252,7 @@ async function loadEarlier() {
   const oldest = model.messages(current)[0];
   const r = await zulip.call('GET', 'messages', {narrow: topicQuery(current), anchor: oldest?.id ?? 'newest', num_before: 40, num_after: 0, include_anchor: false, apply_markdown: false});
   if (!r.ok) return toast(r.error);
-  for (const m of r.data.messages) model.add(m);
+  for (const m of r.data.messages) model.add(ing(m));
   hasEarlier = !r.data.found_oldest;
   const before = feed.scrollHeight - feed.scrollTop;
   renderFeed();
@@ -240,17 +263,43 @@ async function loadEarlier() {
 async function loadRecent() {
   const r = await zulip.call('GET', 'messages', {narrow: [{operator: 'stream', operand: cfg.streamId}], anchor: 'newest', num_before: 800, num_after: 0, apply_markdown: false});   // one call buckets every topic, so a switch never waits for the network
   if (r.ok) for (const m of r.data.messages) model.add(m);
+  for (const id of includedChannels()) {   // one call per extra channel buckets all its topics
+    if (!channelNames.has(id)) continue;
+    const x = await zulip.call('GET', 'messages', {narrow: [{operator: 'stream', operand: id}], anchor: 'newest', num_before: 300, num_after: 0, apply_markdown: false});
+    if (x.ok) for (const m of x.data.messages) model.add(ing(m));
+  }
+  model.markRead([...readQueue]);
 }
 
+async function loadChannels() {
+  const r = await zulip.call('GET', 'users/me/subscriptions');
+  if (!r.ok) return;
+  channelNames.clear();
+  mutedChannels.clear();
+  for (const sub of r.data.subscriptions) { channelNames.set(sub.stream_id, sub.name); if (sub.is_muted) mutedChannels.add(sub.stream_id); }
+  store.set('voice2-subs', Object.fromEntries(channelNames)); store.set('voice2-muted-subs', [...mutedChannels]);
+}
 async function loadTopics(unreadByTopic) {
   const r = await zulip.call('GET', `users/me/${cfg.streamId}/topics`);
-  if (r.ok) model.setTopics(r.data.topics, unreadByTopic ?? new Map(model.topics().map(t => [t.name, t.unread])));
+  const list = r.ok ? [...r.data.topics] : [];
+  for (const id of includedChannels()) {
+    if (!channelNames.has(id)) continue;
+    const x = await zulip.call('GET', `users/me/${id}/topics`);
+    if (x.ok) for (const t of x.data.topics) list.push({name: keyFor(id, t.name), max_id: t.max_id});
+  }
+  if (r.ok) model.setTopics(list, unreadByTopic ?? new Map(model.topics().map(t => [t.name, t.unread])));
 }
 
 async function onInit(state, isResync) {
   if (cfg.relayStreamId) voice.backfill();
   const unread = new Map();
-  for (const s of state.unread_msgs?.streams ?? []) if (s.stream_id === cfg.streamId) unread.set(s.topic, s.unread_message_ids.length);
+  await loadChannels();
+  for (const s of state.unread_msgs?.streams ?? []) if (s.stream_id === cfg.streamId || isOurChannel(s.stream_id)) unread.set(keyFor(s.stream_id, s.topic), s.unread_message_ids.length);
+  { const unreadIds = new Set(); for (const st of state.unread_msgs?.streams ?? []) for (const id of st.unread_message_ids ?? []) unreadIds.add(id);
+    const changed = model.reconcileUnread(unreadIds, m => model.isAgent(m) && !readQueue.has(m.id));   // cached copies the server no longer lists as unread were read elsewhere
+    if (changed.length) log('read', `${changed.length} cached messages were already read on the server`);
+    for (const id of [...readQueue]) if (!model.find(id)) { /* keep: still to confirm */ } }
+  flushRead();   // our own unconfirmed reads go out first
   const topicsLoaded = loadTopics(unread);
   if (!current) { await topicsLoaded; current = model.topics()[0]?.name ?? null; }
   if (current) {
@@ -285,9 +334,17 @@ function onEvent(event) {
   if (event.type === 'message') {
     const m = event.message;
     voice.onMessage(m);
-    if (m.type === 'stream' && m.stream_id === cfg.streamId) onTaskMessage(m);
-  } else if (event.type === 'update_message_flags' && event.flag === 'read' && event.op === 'add') {
-    model.markRead(event.messages);
+    if (m.type === 'stream' && (m.stream_id === cfg.streamId || isOurChannel(m.stream_id))) onTaskMessage(ing(m));
+  } else if (event.type === 'delete_message') {
+    for (const id of event.message_ids ?? [event.message_id]) onMessageDeleted(id);
+  } else if (event.type === 'update_message') {
+    if (event.content !== undefined) onMessageEdited(event.message_id, event.content);
+  } else if (event.type === 'update_message_flags' && event.flag === 'read') {
+    if (event.op === 'add') {   // read on another device: never played here (a chunk already playing finishes, the rest of that message is dropped), no tone
+      model.markRead(event.messages);
+      for (const id of event.messages) { readQueue.delete(id); player.removeFuture(id); }
+      store.set('voice2-readq', [...readQueue]);
+    } else { model.markUnread(event.messages); }
     renderUnread();
   }
 }
@@ -312,6 +369,8 @@ const userSpeaking = () => !!dict || !!vc || utterancePending || Date.now() < an
 const utteranceDone = () => { utterancePending = false; clearTimeout(utteranceTimer); if (!userSpeaking()) maybeAutoplay(); };
 
 function onNewAgentMessage(m) {
+  if (takeReplacement(m)) return;
+  if (inheritReadFromDeleted(m)) return;
   lat.begin('play:' + m.id, 'playback', performance.now() - Math.max(0, Date.now() - m.timestamp * 1000));   // starts at the server's timestamp
   lat.stage('play:' + m.id, 'to-client');
   const items = itemsOf(m);
@@ -324,6 +383,76 @@ function onNewAgentMessage(m) {
     else player.append(items);
   }
   if (pendingSwitch && !items.length && player.position().status === 'idle') runSwitch();
+}
+
+
+// ---- edited and deleted messages (amh replaces a message by deleting it and posting a new one) ----
+let replacementWait = null;   // `{topic, until, timer}` while the message being read was deleted and its replacement may still arrive
+const reading = id => nowMsgId === id && ['playing', 'loading', 'paused'].includes(player.position().status);
+function forgetReadState(id) {
+  const pos = store.get('voice2-pos', null); if (pos?.msgId === id) store.set('voice2-pos', null);
+  const last = store.get('voice2-last', null); if (last?.msgId === id) store.set('voice2-last', null);
+  if (pausedItem?.msgId === id) pausedItem = null;
+  readQueue.delete(id); store.set('voice2-readq', [...readQueue]);
+}
+function replaceNode(m) {
+  const node = els.get(m.id); if (!node) return;
+  const fresh = model.isAgent(m) ? agentEl(m, attUrl) : mineEl(m.content, 'sent', {}, attUrl);
+  fresh.dataset.id = m.id; node.replaceWith(fresh); els.set(m.id, fresh);
+}
+function onMessageEdited(id, content) {
+  if (!model.find(id)) return;
+  const wasReading = reading(id), m = model.edit(id, content);
+  log('app', `message ${id} edited${wasReading ? ' while being read' : ''}`);
+  replaceNode(m); highlight();
+  if (!model.isAgent(m)) return;
+  if (wasReading) { player.stop(); player.earcon(EARCON_NOTES.updated, EARCON_NOTE_S); setTimeout(() => playFrom(m, 0), 700); }   // the changed text is read from its start
+  else if (!m.flags?.includes('read') && player.position().status !== 'idle') { player.removeFuture(id); player.append(itemsOf(m)); }
+  renderUnread(); persist();
+}
+function onMessageDeleted(id) {
+  const m = model.find(id); if (!m) return;
+  const wasReading = reading(id), topic = m.subject;
+  if (model.isAgent(m)) { recentlyDeleted.push({topic, content: m.content, read: !!m.flags?.includes('read') || wasReading && false, at: Date.now()}); if (recentlyDeleted.length > 10) recentlyDeleted.shift(); }
+  model.remove(topic, id);
+  { const d = recentlyDeleted.at(-1); if (d && d.read && d.topic === topic) for (const x of model.unreadAgentMessages(topic)) if (x.id > id && Math.abs(Date.now() - x.timestamp * 1000) <= REPLACEMENT_WINDOW_MS && inheritReadFromDeleted(x)) break; }   // the replacement was already here
+  els.get(id)?.remove(); els.delete(id); forgetReadState(id);
+  log('app', `message ${id} deleted${wasReading ? ' while being read' : ''}`);
+  player.removeFuture(id);
+  if (wasReading && model.isAgent(m)) {
+    player.stop(); player.earcon(EARCON_NOTES.updated, EARCON_NOTE_S);
+    const recent = x => model.isAgent(x) && x.id > id && !x.flags?.includes('read') && Math.abs(Date.now() - x.timestamp * 1000) <= REPLACEMENT_WINDOW_MS;
+    const found = model.agentMessages(topic).find(recent);
+    if (found) setTimeout(() => playFrom(found, 0), 700);
+    else {   // the replacement is usually posted a moment after the delete; if none comes, reading carries on with whatever is queued
+      const timer = setTimeout(() => { replacementWait = null; maybeAutoplay(); }, 3000);
+      replacementWait = {topic, until: Date.now() + REPLACEMENT_WINDOW_MS, timer};
+    }
+  }
+  renderUnread(); persist();
+}
+
+// ---- amh replaces a message by delete + new post: a replacement of an already-read message with (nearly) the same text is read too ----
+const recentlyDeleted = [];   // {topic, content, read, at}
+const words = t => new Set(normalize(t).split(' ').filter(w => w.length > 2));
+const similarText = (a, b) => { const x = words(a), y = words(b); if (!x.size || !y.size) return false; let n = 0; for (const w of x) if (y.has(w)) n++; return n / (x.size + y.size - n) >= 0.8; };
+/** True (and the message is marked read) when `m` replaces a read predecessor deleted within the window with near-identical text. */
+function inheritReadFromDeleted(m) {
+  const now = Date.now(), pred = recentlyDeleted.find(d => d.topic === m.subject && d.read && Math.abs(now - d.at) <= REPLACEMENT_WINDOW_MS && similarText(d.content, m.content));
+  if (!pred) return false;
+  log('app', `replacement ${m.id} of a read message with the same text: marked read`);
+  const i = recentlyDeleted.indexOf(pred); recentlyDeleted.splice(i, 1);
+  model.markRead([m.id]); readQueue.add(m.id); store.set('voice2-readq', [...readQueue]); flushRead(); renderUnread();
+  return true;
+}
+const REPLACEMENT_WINDOW_MS = 10000;
+/** A new agent message that replaces the one just deleted (same topic, within the window): read it from its start. */
+function takeReplacement(m) {
+  if (!replacementWait || replacementWait.topic !== m.subject || Date.now() > replacementWait.until) return false;
+  clearTimeout(replacementWait.timer); replacementWait = null;
+  log('app', `replacement ${m.id} read from its start`);
+  setTimeout(() => playFrom(m, 0), 700);
+  return true;
 }
 
 // ---- reading ----
@@ -345,7 +474,7 @@ const pastWatermark = it => after(it, watermark());
 let pausedItem = null;
 let lastVoiceReply = {key: '', ms: 0};
 function resumeAfterPause() {
-  player.unlock();
+  player.unlock(); setFollow(true); if (nowMsgId !== null) scrollToNow();
   const st = player.position().status;
   if (st === 'paused') { player.resume(); return; }
   const m = pausedItem && model.find(pausedItem.msgId);
@@ -359,6 +488,7 @@ function resumeAfterPause() {
 }
 
 function maybeAutoplay() {
+  if (replacementWait) return;
   if (!autoplay || !current || userSpeaking() || player.position().status !== 'idle') return;   // never start speech while the user speaks
   // Forward only: anything older than the newest read message counts as read and is never played again.
   const newestRead = model.agentMessages(current).filter(m => m.flags?.includes('read')).at(-1);
@@ -382,6 +512,7 @@ function maybeAutoplay() {
 
 /** Skipped past the last chunk: stop, mark everything read, play nothing. */
 function endOfQueue() {
+  setFollow(true);
   clearTimeout(burst?.timer); burst = null;
   player.stop(); nowMsgId = null; highlight();
   markRead(model.agentMessages(current).map(m => m.id));
@@ -424,12 +555,36 @@ function jump(direction, whole = false, noRestart = false) {
   burst.timer = setTimeout(() => { const b = burst; burst = null; if (b.pending) play(); }, SKIP_DEBOUNCE_MS);
 }
 
+
+// ---- waiting and interruptions: the user always knows whether audio is coming ----
+let lastInterruptMs = 0, waitingSinceMs = 0, lastPlayTapMs = 0, lastErrorTapMs = 0;
+const WAITING_SOUND_AFTER_MS = 5000;
+/** Playback stopped unexpectedly (load error, stall, play rejected): one distinct falling tone, at most every 20 s. */
+function interrupted(reason) {
+  log('audio', `interrupted: ${reason}`);
+  if (userSpeaking() || Date.now() - lastInterruptMs < 20000) return;
+  lastInterruptMs = Date.now();
+  player.earcon(EARCON_NOTES.interrupted, EARCON_NOTE_S);
+}
+/** Every second: is the user waiting for audio (loading or retrying, queue not empty)? After 5 s, a soft ambient pad fades in; it fades out when audio plays or the wait ends. */
+setInterval(() => {
+  const {status} = player.position(), waiting = (status === 'loading' || status === 'error' || status === 'blocked') && !userSpeaking() && !vc && !dict;
+  if (!waiting) { waitingSinceMs = 0; if (player.ambientOn()) { log('audio', 'waiting sound off'); player.ambient(false); } return; }
+  waitingSinceMs ||= Date.now();
+  if (Date.now() - waitingSinceMs >= WAITING_SOUND_AFTER_MS && !player.ambientOn()) { log('audio', `waiting sound on (${status} for ${Math.round((Date.now() - waitingSinceMs) / 1000)} s)`); player.ambient(true); }
+}, 1000);
+
 function togglePlay() {
   const {status} = player.position();
   player.unlock();
-  if (status === 'playing' || status === 'loading') player.pause();
+  if (status === 'loading') {   // idempotent: a quick second tap never restarts or queues; a later tap cancels
+    if (Date.now() - lastPlayTapMs < 1500) { toast(navigator.onLine ? 'Loading audio…' : 'Waiting for the connection…'); lastPlayTapMs = Date.now(); return; }
+    player.pause(); return;
+  }
+  lastPlayTapMs = Date.now();
+  if (status === 'playing') player.pause();
   else if (status === 'paused') player.resume();
-  else if (status === 'error' || status === 'blocked') player.retry();
+  else if (status === 'error' || status === 'blocked') { if (Date.now() - lastErrorTapMs < 1500) { toast(navigator.onLine ? 'Still trying to load audio…' : 'Waiting for the connection…'); return; } lastErrorTapMs = Date.now(); player.retry(); }
   else {
     const agents = model.agentMessages(current);
     const start = model.unreadAgentMessages(current).find(m => itemsOf(m).length) ?? agents.findLast(m => itemsOf(m).length);
@@ -481,8 +636,10 @@ async function flushRead() {
   const r = await zulip.call('POST', 'messages/flags', {messages: ids, op: 'add', flag: 'read'});
   if (r.ok) { for (const id of ids) readQueue.delete(id); store.set('voice2-readq', [...readQueue]); }
   flushing = false;
+  if (readQueue.size && r.ok) flushRead();   // ids added while this call was in flight (the last message ends moments after the previous one) go out now, not 15 s later
 }
 setInterval(flushRead, 15000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flushRead(); });
 
 // ---- switching agents ----
 let previousTopic = store.get('voice2-prev', null);
@@ -498,7 +655,8 @@ function switchBack() {
   return true;
 }
 
-function switchTopic(topic) {
+function switchTopic(topic, confirmed = false) {
+  setFollow(true);
   lat.begin('switchfeed', 'switch-render');
   lat.finish('switch', 'switched');
   if (topic === current) { $('picker').close(); return; }
@@ -516,20 +674,27 @@ function switchTopic(topic) {
   $('picker').close();
   loading = model.messages(topic).length ? null : topic;
   lat.finish('switchfeed', model.messages(topic).length ? 'from-cache' : 'EMPTY-cache');
+  announceSwitch(topic, confirmed);   // before any playback starts: the click or "Now on X" is sequenced ahead of the messages, never over them
   if (model.messages(topic).length) maybeAutoplay();
   loadTopicUntilLoaded(topic);
   renderUnread();
-  announceSwitch(topic);
 }
 
 let announcingUntil = 0;
 /** Earcon plus "Now on <agent>", so a switch to an agent with nothing to play is still noticeable; unread messages play afterwards. */
-function announceSwitch(topic) {
+function announceSwitch(topic, confirmed = false) {
   if (!voiceControl) return;   // silent (visual only) unless voice control is on
-  recorder.beep('switch');
+  const willPlay = model.unreadAgentMessages(topic).some(m => itemsOf(m).length);
+  if (confirmed) { recorder.beep('command'); log('vc', 'switch confirmed: click'); }   // heard at once: the same double click as entering command mode
+  if (confirmed && willPlay) {   // the messages start right after the click: "Now on X" would only delay or overlap them
+    const ms = EARCON_NOTES.command.length * EARCON_NOTE_S * 1000 + 300;
+    announcingUntil = Date.now() + ms; setTimeout(() => { if (current === topic) maybeAutoplay(); }, ms + 50);
+    return;
+  }
   announcingUntil = Date.now() + 4000;
-  recorder.muteFor(3500);
-  player.say(`Now on ${topic}`).then(ms => { recorder.muteFor(ms); announcingUntil = Date.now() + ms + 300; setTimeout(() => { if (current === topic) maybeAutoplay(); }, ms + 350); });
+  recorder.muteFor(3500, true); sayingUntil = Date.now() + 3500;
+  const speak = () => player.say(`Now on ${topic}`).then(ms => { sayingUntil = Date.now() + ms; recorder.muteFor(ms, true); announcingUntil = Date.now() + ms + 300; setTimeout(() => { if (current === topic) maybeAutoplay(); }, ms + 350); });
+  if (confirmed) setTimeout(() => { if (current === topic) speak(); else announcingUntil = 0; }, EARCON_NOTES.command.length * EARCON_NOTE_S * 1000 + 100); else speak();
 }
 
 let loading = null;
@@ -636,9 +801,9 @@ async function startDictation() {
   maybeFinish();
 }
 
-function onClip(blob) {
+function onClip(blob, meta = {}) {
   if (!dict || dict.cancelled) return;
-  const part = {state: 'pending', text: '', blob};
+  const part = {state: 'pending', text: '', blob, speechMs: meta.speechMs};
   dict.parts.push(part);
   transcribe(part, dict);
   syncDictation();
@@ -650,7 +815,7 @@ function transcribe(part, owner) {
   (async () => {
     let r;
     for (let attempt = 0; attempt < 12; attempt++) {
-      r = await voice.stt(part.blob);
+      r = await voice.stt(part.blob, (part.speechMs ?? 9e9) >= 1500 ? DOMAIN_PROMPT : undefined);   // domain words bias reply dictation only; start-word clips keep their own prompt
       if (r.ok) break;
       log('stt', `clip attempt ${attempt + 1} failed: ${r.error}`);
       for (let waited = 0; waited < 20000 && events.info().state !== 'live'; waited += 500) await new Promise(res => setTimeout(res, 500));
@@ -715,25 +880,37 @@ function maybeFinish() {
 }
 
 const kwsSpotter = createKeywordSpotter({log});
-let lastKwsHitMs = 0, sttInFlight = 0;
-/** The on-device keyword spotter heard a keyword: "attention" opens a reply session at once (pausing playback, no upload); "kangaroo" inside a reply ends it. */
+const kwsHitMs = {};
+let lastHitAt = 0;   // when the latest local keyword fired, to log hit -> feedback
+let sttInFlight = 0, lastAttentionHitMs = 0;
+/** The on-device keyword spotter heard a keyword: "attention" opens a reply session at once (pausing playback, no upload); "tomato" inside a reply ends it. */
 function onKwsHit(word) {
-  if (!voiceControl || !store.get('voice2-kws', false) || dict || Date.now() - lastKwsHitMs < 1500) return;
-  lastKwsHitMs = Date.now();
+  if (!voiceControl || !kwsEnabled() || dict || Date.now() - (kwsHitMs[word] ?? 0) < 1500) return;   // the same word twice in a row is one hit; a different word may follow at once ("attention katana")
+  kwsHitMs[word] = lastHitAt = Date.now();
+  if (Date.now() < sayingUntil && word !== 'TOMATO') { player.stopSay(); sayingUntil = 0; announcingUntil = 0; recorder.unmute(); log('vc', `prompt interrupted by ${word}`); }   // "attention" right after a switch cuts "Now on X" short
   log('vc', `on-device keyword: ${word}`);
   if (word === 'ATTENTION' && startWord() === 'attention' && !vc && !(pendingChoice && Date.now() < pendingChoice.until)) {
     if (!lat.has('sw')) lat.begin('sw', 'startword');
     lat.stage('sw', 'kws-local');
+    lastAttentionHitMs = Date.now();
     openSession('');
-  } else if (word === 'KANGAROO' && vc && normalize(store.get('voice2-resume-phrase', RESUME_DEFAULT)) === 'kangaroo') {
+  } else if (word === 'BAMBOO' && cancelWord() === 'bamboo') {
+    if (vc) cancelSession(); else if (pendingChoice) cancelChoice();
+  } else if (word === 'KATANA' && commandWord() === 'katana' && (!vc || vc.mode !== 'command') && katanaEntersCommand() && !(!vc && pendingChoice && Date.now() < pendingChoice.until)) {
+    if (!vc) { lastAttentionHitMs = Date.now(); openSession('', true); }   // the command word alone enters command mode: no start word first, one sound
+    enterCommandMode('');
+  } else if (word === 'TOMATO' && vc?.mode === 'command') {
+    leaveCommandMode('end word on device');
+  } else if (word === 'TOMATO' && vc && normalize(store.get('voice2-resume-phrase', RESUME_DEFAULT)) === 'tomato') {
     sendVoiceReplyNow('end word on device');
   }
 }
-const recorder = createRecorder({log, onKwsAudio: samples => { for (const w of kwsSpotter.feed(samples)) onKwsHit(w); }, onClip, onLevel: drawLevel, onBarge, onCommandClip, onEarcon: kind => player.earcon(EARCON_NOTES[kind], EARCON_NOTE_S)});
+const kwsEnabled = () => store.get('voice2-kws', null) ?? true;   // on-device recognition is the default; the toggle in Settings turns it off
+const recorder = createRecorder({log, onSpeechOnset: () => { if (!kwsSpotter.ready()) return; for (const w of kwsSpotter.restart(0.6)) onKwsHit(w); if (vc?.mode === 'command' || choiceOpen()) for (const tag of kwsSpotter.restartCommands(0.6)) onCommandHit(tag); }, onKwsAudio: samples => { for (const w of kwsSpotter.feed(samples)) onKwsHit(w); if (vc?.mode === 'command' || choiceOpen()) for (const tag of kwsSpotter.feedCommands(samples)) onCommandHit(tag); }, onClip, onLevel: drawLevel, onBarge, onCommandClip, onEarcon: kind => { player.earcon(EARCON_NOTES[kind], EARCON_NOTE_S); if (lastHitAt && Date.now() - lastHitAt < 1500) log('lat', `local hit -> ${kind} sound started in ${Date.now() - lastHitAt}ms`); }});
 let voiceControl = store.get('voice2-vc', false), voiceListening = false;   // a saved "on" needs one tap after load before the microphone may open
 
-const RESUME_DEFAULT = 'kangaroo';   // chosen from the end-word study: 100% detection in every condition, 0 false accepts, never in agent text
-if (store.get('voice2-resume-phrase', null) === 'over') store.set('voice2-resume-phrase', RESUME_DEFAULT);   // the old default migrates; a customised phrase stays
+const RESUME_DEFAULT = 'tomato';   // the human's pick from the end-word study: 99% on-device detection, 0 false accepts in 4.9 h of speech
+if (['over', 'kangaroo'].includes(store.get('voice2-resume-phrase', null))) store.set('voice2-resume-phrase', RESUME_DEFAULT);   // the old default migrates; a customised phrase stays
 const RESUME_SILENCE_MS = 1000;   // plus the recorder's 0.7 s end-of-utterance silence: about 1.7 s of quiet after the phrase
 const normalize = t => t.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 function editDistance(a, b) {
@@ -746,15 +923,11 @@ function editDistance(a, b) {
 function stripResumePhrase(text) {
   const words = text.trim().split(/\s+/).filter(Boolean), norm = words.map(w => normalize(w));
   const phrase = normalize(store.get('voice2-resume-phrase', RESUME_DEFAULT));
-  if (phrase === 'kangaroo' || phrase === 'over') {
-    const forms = phrase === 'over' ? ['over'] : ['kangaroo', 'kangaroos', 'kangeroo', 'kangaru', 'kangarew', 'kanguru'];
-    const endIdx = () => norm.length;
-    let n = endIdx();
+  if (phrase === 'tomato' || phrase === 'over') {
+    let n = norm.length;
     if (phrase === 'over' && n >= 3 && norm[n - 1] === 'out' && norm[n - 2] === 'and' && norm[n - 3] === 'over') n -= 2;
-    const end = n;
-    const isForm = (i) => forms.includes(norm[i]);
-    while (n > 0 && (isForm(n - 1) || (phrase === 'kangaroo' && n >= 2 && norm[n - 2] + norm[n - 1] === 'kangaroo'))) n -= (phrase === 'kangaroo' && n >= 2 && norm[n - 2] + norm[n - 1] === 'kangaroo' && !isForm(n - 1)) ? 2 : 1;
-    return n < end ? words.slice(0, n).join(' ') : null;
+    const kept = phrase === 'over' ? (() => { let m = n; while (m > 0 && norm[m - 1] === 'over') m--; return m; })() : stripTrailingControl(words.slice(0, n), 'tomato').length;   // "kangaroo" is matched by sound (Cangaroo, Canguro, kanga roo ...)
+    return kept < norm.length ? words.slice(0, kept).join(' ') : null;
   }
   for (const q of [phrase]) {
     const k = q.split(' ').length;
@@ -770,7 +943,6 @@ const START_ALIASES = {attention: ['attention', 'attension', 'attentions', 'atte
 /** A saved start word of "pause" (the old default) moves to the new default; a customised word stays. */
 if (store.get('voice2-start-word', null) === 'pause') store.set('voice2-start-word', START_DEFAULT);
 const startWord = () => normalize(store.get('voice2-start-word', START_DEFAULT));
-const VC_PROMPT = 'Attention. Attention. Kangaroo.';   // biases Whisper toward the control words
 const EMPTY_SESSION_MS = 8000;
 let vc = null;   // an open voice-control session: `{base, text, timer, emptyTimer}`
 const setVcState = (state, label) => { $('listen').dataset.state = state; $('listen-label').textContent = label; $('listen').title = 'Voice control: ' + label; $('listen').setAttribute('aria-label', 'Voice control: ' + label); };
@@ -781,6 +953,7 @@ function afterStartWord(text) {
   const word = startWord();
   const accepted = new Set([word, ...(START_ALIASES[word] ?? [])]);
   const words = text.trim().split(/\s+/).filter(Boolean);
+  if (word === 'attention') { const c = leadingControlCount('attention', words); if (c) return words.slice(c).join(' '); }
   const isStart = w => { const n = normalize(w); return n && (accepted.has(n) || editDistance(n, word) <= Math.floor(word.length / 4)); };
   if (!words.length || !isStart(words[0])) return null;
   let i = 0;
@@ -807,7 +980,7 @@ function onBarge() {
 }
 async function onCommandClip(blob, meta = {}) {
   if (dict) return;
-  if (vc) { meta.part = {blob, text: null}; (vc.parts ??= []).push(meta.part); }   // kept so a spotted end word can send the audio itself
+  if (vc) { meta.part = {blob, text: vc.mode === 'command' ? '' : null, fromCommand: vc.mode === 'command'}; (vc.parts ??= []).push(meta.part); }   // speech in command mode is never reply text   // kept so a spotted end word can send the audio itself
   try { await handleCommandClip(blob, meta); } finally { utterancePending = false; clearTimeout(utteranceTimer); if (!userSpeaking()) maybeAutoplay(); }
 }
 const START_MIN_SPEECH_MS = 250, START_MAX_NO_SPEECH = 0.6, START_MIN_LOGPROB = -1.0;
@@ -819,7 +992,10 @@ function noteStartResult(useful) {
   if (emptyRun >= EMPTY_RUN_BACKOFF && Date.now() > backoffUntil) { backoffUntil = Date.now() + BACKOFF_MS; recorder.setBackoff(true); log('vc', `noisy room: ${emptyRun} useless clips in a row, stricter detection for 60 s`); setTimeout(() => { recorder.setBackoff(false); emptyRun = 0; }, BACKOFF_MS); }
 }
 async function handleCommandClip(blob, meta) {
+  if (Date.now() - lastLocalCommandMs < (meta.ms ?? 0) + 800 && lastLocalCommandMs) { log('vc', 'clip already handled on-device: not sent to the server'); if (vc?.parts?.length) vc.parts.at(-1).text ||= ''; if (vc?.mode === 'command') armCommandTimer(); return; }
+  log('vc', `clip ${Math.round(meta.ms ?? 0)}ms (${Math.round(meta.speechMs ?? 0)}ms speech) ${vc ? 'in reply' : pendingChoice ? 'for the question' : 'for the start word'}`);
   lat.stage('sw', 'clip-end');
+  if (!vc && !pendingChoice && kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500) { log('vc', 'start-word clip with no local keyword: not uploaded'); recorder.setReplyMode(false); resumeBarge(); vcIdle(); return; }   // the on-device spotter hears start words; an upload per noise clip is the biggest source of Zulip calls
   if (!vc && !pendingChoice) {
     startWordUploads = startWordUploads.filter(t => Date.now() - t < 60000);
     if (startWordUploads.length >= UPLOADS_PER_MIN || zulip.rateLimitedForMs() > 0) { log('vc', `dropped a clip without uploading (${startWordUploads.length} uploads this minute${zulip.rateLimitedForMs() ? ', Zulip rate limit' : ''})`); recorder.setReplyMode(false); vcIdle(); return; }
@@ -828,9 +1004,15 @@ async function handleCommandClip(blob, meta) {
   const listening = !!vc || (!!pendingChoice && Date.now() < pendingChoice.until);
   // The "Pause. Over." hint only helps inside an open reply or a question; for start-word detection it can make Whisper hear "Pause." in noise.
   sttInFlight++;
-  const r = await voice.stt(blob, listening ? VC_PROMPT : undefined, !listening).finally(() => { sttInFlight--; });   // start-word clips also get keyword spotting on the server
-  if (!r.ok) { log('vc', `stt failed: ${r.error}`); recorder.beep('error'); resumeBarge(); vcIdle(); return; }
-  const heard = r.text.trim();
+  const r = await voice.stt(blob, vc && vc.mode !== 'command' && (meta.speechMs ?? 0) >= 1500 ? DOMAIN_PROMPT : undefined, !listening)   // never a prompt that names the control words: the model echoes it back on noise.finally(() => { sttInFlight--; });   // start-word clips also get keyword spotting on the server
+  if (!r.ok) {   // a transient failure is silent: inside a reply the clip stays as audio and goes out with the reply; the user is told what to do only once
+    log('vc', `stt failed: ${r.error}`);
+    if (vc && !vc.toldOffline) { vc.toldOffline = true; sayAndMute("Connection lost. Keep talking; I'll send when it's back."); }
+    if (vc) armSessionTimer();
+    resumeBarge(); vcIdle(); return;
+  }
+  let heard = r.text.trim();
+  { const w = heard.split(/\s+/).filter(Boolean); if (w.length >= 2 && removeControlWords(removeControlWords(w, 'tomato'), 'attention').length === 0 && w.some(x => soundsLike('tomato', [x])) && w.some(x => soundsLike('attention', [x]))) { log('vc', `dropped "${heard}": only control words, an echo of noise`); heard = ''; } }
   if (meta.part) { if (meta.part.sentAway) return; meta.part.text = heard; }   // already sent from the audio: nothing more to do with this transcript
   lat.stage('sw', 'stt-roundtrip', `relay q${r.timings?.queueMs ?? '?'} w${r.timings?.workMs ?? '?'} lag${r.timings?.eventLagMs ?? '?'}`);
   log('vc', `heard "${heard}" (speech ${Math.round(meta.speechMs ?? 0)}ms, no_speech ${r.noSpeechProb?.toFixed(2)}, logprob ${r.avgLogprob?.toFixed(2)})`);
@@ -838,57 +1020,161 @@ async function handleCommandClip(blob, meta) {
     log('vc', 'rejected as noise: too short or low confidence'); recorder.setReplyMode(false); resumeBarge(); vcIdle(); return;
   }
   if (!normalize(heard)) { if (!vc) { noteStartResult(false); recorder.setReplyMode(false); resumeBarge(); } else armSessionTimer(); vcIdle(); return; }   // noise must not cancel the end-of-reply timer for good
+  if (lastLocalNav && Date.now() - lastLocalNav.ms < 10000) {   // "skip forward three": the device already skipped once, add the rest
+    const nav = navCommand(normalize(afterStartWord(heard) ?? heard).replace(/^katana\s+/, ''));
+    if (nav && nav.dir === lastLocalNav.dir && nav.count > 1) { log('vc', `count from the transcript: ${nav.count - 1} more`); navigate({...nav, count: nav.count - 1}); lastLocalNav = null; vcIdle(); return; }
+    lastLocalNav = null;
+  }
   if (pendingChoice && Date.now() < pendingChoice.until) {   // while a switch question is open, answers are matched first, even inside or after "pause"
     const w = (afterStartWord(heard) !== null ? normalize(afterStartWord(heard)) : normalize(heard));
     const NUMBERS = ['one first 1', 'two second 2', 'three third 3'];
     let pick = null;
-    if (pendingChoice.confirm) { if (/^(yes|yeah|yep|sure|ok|okay|correct)$/.test(w)) pick = pendingChoice.names[0]; }
-    else { const i = NUMBERS.findIndex(g => g.split(' ').includes(w)); if (i >= 0) pick = pendingChoice.names[i]; }
+    if (pendingChoice.confirm) { if (/^(positive|yes|yeah|yep|sure|ok|okay|correct)$/.test(w)) pick = pendingChoice.names[0]; }
+    else { const i = NUMBERS.findIndex(g => g.split(' ').includes(w.replace(/^number /, ''))); if (i >= 0) pick = pendingChoice.names[i]; else { const r = rankTopics(w.replace(/^(switch to|go to|agent)\s+/, '')); if (w && r.length && r[0].score >= SWITCH_MIN_SCORE && (r.length === 1 || r[0].score - r[1].score >= 0.15)) pick = r[0].t.name; } }   // the name itself answers a numbered list ("Human manager")
     const closeSession = () => { if (vc) { clearTimeout(vc.timer); clearTimeout(vc.emptyTimer); draftEl.value = vc.base; autosize(); vc = null; } recorder.setReplyMode(false); };
-    if (pick) { pendingChoice = null; closeSession(); switchTopic(pick); vcIdle(); return; }   // the switch tone and "Now on X" follow; no voice state lingers
-    if (/^(no|nope|cancel|cancel that|none|never mind|scratch that|stop)$/.test(w)) { pendingChoice = null; closeSession(); recorder.beep('cancel'); vcIdle(); maybeAutoplay(); return; }
+    if (pick) { pendingChoice = null; lat.stage('switch', 'answer-heard'); closeSession(); switchTopic(pick, true); vcIdle(); return; }   // the switch tone and "Now on X" follow; no voice state lingers
+    if (/^(negative|no|nope|cancel|cancel that|none|never mind|scratch that|stop)$/.test(w) || CANCEL_RE.test(w)) { pendingChoice = null; closeSession(); recorder.beep('cancel'); vcIdle(); maybeAutoplay(); return; }
     if (!vc) { log('vc', `ignored during the switch question: "${heard}"`); vcIdle(); return; }   // "pause" must not open a reply while we wait for the answer
   }
   if (!vc) {
     // With server keyword spotting on (r.kws is a list): it must have heard PAUSE, and Whisper must confirm the standalone word, so "paused"/"paws" never open a session.
     const kwsOn = Array.isArray(r.kws) && startWord() === 'attention' && Date.now() - lastReplyEndMs >= FOLLOW_UP_GRACE_MS;   // the server spots "attention" only   // a follow-up right after a send needs no start word
-    if (kwsOn && !r.kws.includes('ATTENTION')) { noteStartResult(false); log('vc', `ignored: "${heard}" (keyword spotter did not hear the start word)`); resumeBarge(); recorder.setReplyMode(false); vcIdle(); return; }
+    const commandFirst = isCommandWord(normalize(heard).split(' ')[0] ?? '');   // "katana next two": the command word alone starts command mode
+    if (kwsOn && !commandFirst && !r.kws.includes('ATTENTION')) { noteStartResult(false); log('vc', `ignored: "${heard}" (keyword spotter did not hear the start word)`); resumeBarge(); recorder.setReplyMode(false); vcIdle(); return; }
     let rest = afterStartWord(heard);
     // Whisper sometimes drops the leading start word but keeps the command after it: with a spotter hit, a bare command still counts.
-    const commandLike = t => { const n = normalize(t); return SWITCH_RE.test(n) || !!navCommand(n) || CANCEL_RE.test(n) || n === 'send'; };
+    const commandLike = t => { const n = normalize(t); return CANCEL_RE.test(n) || n === 'send'; };   // commands live in command mode, behind the command word
+    if (commandFirst && rest === null) rest = heard;
     if (kwsOn && rest === null && commandLike(heard)) rest = heard;
-    if (kwsOn && rest !== null && afterStartWord(heard) === null && !commandLike(heard)) { log('vc', `ignored: "${heard}" (transcript is not the start word)`); rest = null; resumeBarge(); recorder.setReplyMode(false); vcIdle(); return; }
+    if (kwsOn && rest !== null && afterStartWord(heard) === null && !commandLike(heard) && !commandFirst) { log('vc', `ignored: "${heard}" (transcript is not the start word)`); rest = null; resumeBarge(); recorder.setReplyMode(false); vcIdle(); return; }
+    if (rest === null && Date.now() - lastReplyEndMs < FOLLOW_UP_GRACE_MS && commandLike(heard)) rest = heard;   // a command right after a send is still a command, never reply text
     if (rest === null && Date.now() - lastReplyEndMs < FOLLOW_UP_GRACE_MS) { log('vc', `follow-up right after a send: "${heard}"`); openSession(''); addToSession(heard); return; }
     if (rest === null) { noteStartResult(false); resumeBarge(); log('vc', `ignored: "${heard}" (no start word)`); toast(`Ignored (no start word): ${heard.slice(0, 60)}`); recorder.setReplyMode(false); vcIdle(); return; }
     noteStartResult(true);
+    if (commandFirst && afterStartWord(heard) === null) { const w = heard.trim().split(/\s+/); openSession('', true); enterCommandMode(w.slice(1).join(' ')); return; }   // "katana next two" from standby: command mode directly
     openSession(rest);
     return;
   }
-  const body = normalize(afterStartWord(heard) ?? heard);   // a clip that begins with the start word (the on-device spotter already opened the session) still holds the command after it
-  const nav = navCommand(body);   // inside an open reply, navigation words alone are a command, not reply text
-  if (nav) {
-    clearTimeout(vc.timer); clearTimeout(vc.emptyTimer);
-    const keep = vc.text.trim();
-    if (!keep) draftEl.value = vc.base; else log('vc', 'reply kept as a draft, not sent');
-    autosize(); saveDraft();
-    vc = null; recorder.setReplyMode(false);
-    if (keep) recorder.beep('done');
-    navigate(nav); vcIdle();
-    return;
+  const body = normalize(afterStartWord(heard) ?? heard);   // a clip that begins with the start word (the on-device spotter already opened the session) still holds what follows it
+  if (vc.mode === 'command') {   // COMMAND mode: the closed list only; the end word returns to input, cancel discards
+    const words = body.split(' ').filter(Boolean);
+    if (stripResumePhrase(body) !== null && !words.some(w => CANCEL_RE.test(w))) { leaveCommandMode('end word'); return; }
+    runCommands(body); return;
   }
-  if (SWITCH_BACK_RE.test(body)) { clearTimeout(vc.timer); clearTimeout(vc.emptyTimer); draftEl.value = vc.base; autosize(); vc = null; recorder.setReplyMode(false); bargePaused = false; switchBack(); vcIdle(); return; }
-  const sw = body.match(SWITCH_RE);   // inside an open reply, a whole utterance "switch agent to X" is a command, not reply text
   if (CANCEL_RE.test(body)) { cancelSession(); return; }   // discards this reply and carries on
-  if (sw) {
-    clearTimeout(vc.timer); clearTimeout(vc.emptyTimer);
-    log('vc', 'switch command inside an open session');
-    draftEl.value = vc.base; autosize();
-    vc = null; recorder.setReplyMode(false);
-    voiceSwitch(sw[1]); vcIdle();
-    return;
-  }
   addToSession(heard);
 }
+
+// ---- On-device command phrases (command mode only). The study (research-kws/trig/cmdstudy.py) found only these reliable: "switch to <agent>" (78-98% hit, no confusions, 0 false accepts in 4.9 h),
+// "cancel" (98%), "stop" (82%). next/back/skip/again/play/yes/no and number chains are confused with each other, so the server transcript stays their path. ----
+const LOCAL_CMD_THRESHOLD = 0.3;
+const SPOKEN_EXPANSIONS = {mgr: 'manager', impl: 'implementation', cfg: 'config', dev: 'developer', eval: 'evaluation', exp: 'experiment', ops: 'operations'};
+/** How an agent name is said: underscores and dashes become spaces, abbreviations are spelled out ("human_mgr" -> "human manager"). */
+const spokenName = key => normalize(topicOf(key).replace(/[_-]/g, ' ')).split(' ').filter(Boolean).map(w => SPOKEN_EXPANSIONS[w] ?? w).join(' ');
+function commandPhrases() {
+  const names = model.topics().slice(0, 40).map(t => spokenName(t.name)).filter(Boolean);
+  const unique = [...new Set(names)].filter(n => !names.some(o => o !== n && o.startsWith(n + ' ')));   // "alpha" is left out while "alpha beta" exists: it would fire first
+  return [{tag: 'CANCEL', text: 'cancel', threshold: LOCAL_CMD_THRESHOLD}, {tag: 'STOP', text: 'stop', threshold: LOCAL_CMD_THRESHOLD},
+    {tag: 'POSITIVE', text: 'positive', threshold: LOCAL_CMD_THRESHOLD}, {tag: 'NEGATIVE', text: 'negative', threshold: LOCAL_CMD_THRESHOLD},
+    {tag: 'SKIP_FORWARD', text: 'skip forward', threshold: LOCAL_CMD_THRESHOLD}, {tag: 'SKIP_BACKWARD', text: 'skip backward', threshold: LOCAL_CMD_THRESHOLD},
+    ...unique.map(n => ({tag: 'SWITCH_TO_' + n.toUpperCase().replace(/[^A-Z0-9]+/g, '_'), text: 'switch to ' + n, threshold: LOCAL_CMD_THRESHOLD, say: 'switch to ' + n}))];
+}
+let lastLocalCommandMs = 0, lastLocalTag = '', lastLocalTagMs = 0, localPhrases = new Map();
+let lastLocalNav = null;   // {dir, ms}: a "skip forward/backward" heard on the device; the transcript may add a count
+const choiceOpen = () => !!pendingChoice && Date.now() < pendingChoice.until;
+function onCommandHit(tag) {
+  const inCommand = vc?.mode === 'command';
+  if ((!inCommand && !choiceOpen()) || (tag === lastLocalTag && Date.now() - lastLocalTagMs < 1000)) return;
+  lastLocalTag = tag; lastLocalTagMs = lastHitAt = Date.now();
+  if (Date.now() < sayingUntil) { player.stopSay(); sayingUntil = 0; announcingUntil = 0; recorder.unmute(); log('vc', `prompt interrupted by ${tag}`); }
+  log('vc', `on-device command: ${localPhrases.get(tag) ?? tag.toLowerCase().replace(/_/g, ' ')} (${Math.round(Date.now() - (lastCommandWindowMs || Date.now()))}ms into the window)`);
+  if (choiceOpen() && (tag === 'POSITIVE' || tag === 'NEGATIVE')) {   // the switch question: answered at once
+    lastLocalCommandMs = Date.now(); lat.stage('switch', 'answer-heard');
+    const names = pendingChoice.names, confirm = pendingChoice.confirm; pendingChoice = null;
+    if (tag === 'POSITIVE' && confirm) { if (vc) { clearTimeout(vc.timer); clearTimeout(vc.emptyTimer); draftEl.value = vc.base; autosize(); vc = null; recorder.setReplyMode(false); } switchTopic(names[0], true); vcIdle(); }
+    else { recorder.beep('cancel'); if (vc) { clearTimeout(vc.timer); draftEl.value = vc.base; vc = null; recorder.setReplyMode(false); } vcIdle(); maybeAutoplay(); }
+    return;
+  }
+  if (!inCommand) return;
+  if (tag === 'SKIP_FORWARD' || tag === 'SKIP_BACKWARD') {   // runs once now; a spoken count ("skip forward three") is added when the transcript arrives
+    lastLocalNav = {dir: tag === 'SKIP_FORWARD' ? 1 : -1, ms: Date.now()};
+    runCommands(tag === 'SKIP_FORWARD' ? 'skip forward' : 'skip backward'); return;   // does not set lastLocalCommandMs: the clip still goes to the server for the count
+  }
+  lastLocalCommandMs = Date.now();
+  runCommands(localPhrases.get(tag) ?? tag.toLowerCase().replace(/_/g, ' '));
+}
+let lastCommandWindowMs = 0, prebuildTimer = 0;
+/** Rebuilds the command spotter ahead of time (about 0.7 s of work) whenever the agent list changes, so opening command mode never waits for it. */
+function prebuildCommands() {
+  clearTimeout(prebuildTimer);
+  prebuildTimer = setTimeout(() => { if (kwsSpotter.ready() && kwsEnabled() && !vc) { const phrases = commandPhrases(); localPhrases = new Map(phrases.map(p => [p.tag, p.say ?? p.text])); kwsSpotter.setCommands(phrases); } }, 2500);
+}
+function armLocalCommands() {
+  lastCommandWindowMs = Date.now();
+  if (!kwsSpotter.ready() || !kwsEnabled()) return;
+  const phrases = commandPhrases(); localPhrases = new Map(phrases.map(p => [p.tag, p.say ?? p.text]));
+  kwsSpotter.setCommands(phrases); kwsSpotter.resetCommands();
+}
+
+// ---- Command mode: start word -> INPUT mode (dictation) -> command word -> COMMAND mode (a closed list, chainable, never text) ----
+const CMD_DEFAULT = 'katana', COMMAND_SILENCE_MS = 4000, ATTENTION_COMMAND_WINDOW_MS = 1500;
+/** Mode names as the human reads them (help text and toasts); rename here only. Log keys stay `command mode` etc. */
+const MODE_NAMES = {standby: 'standby', input: 'input', command: 'command'};
+/** Flip to false and "attention katana" back to back stops entering command mode: katana then works from standby only. */
+const ATTENTION_KATANA_BACK_TO_BACK = false, BACK_TO_BACK_WINDOW_MS = 4000;
+/** May the command word start command mode now? From standby always; in input mode only as the very first words after the start word (nothing dictated yet). */
+const katanaEntersCommand = () => !vc || (ATTENTION_KATANA_BACK_TO_BACK && vc.mode !== 'command' && !vc.text.trim() && Date.now() - (vc.openedAt ?? 0) < BACK_TO_BACK_WINDOW_MS);
+const commandWord = () => normalize(store.get('voice2-cmd-word', CMD_DEFAULT)) || CMD_DEFAULT;
+const isCommandWord = w => { const n = normalize(w); return !!n && (n === commandWord() || soundsLikeWord(commandWord(), [n])); };
+/** Index of the first command word in `words`, or -1. */
+const commandWordAt = words => words.findIndex(isCommandWord);
+function enterCommandMode(rest) {
+  if (!vc) return;
+  clearTimeout(vc.timer); clearTimeout(vc.emptyTimer); clearTimeout(vc.readyTimer);
+  const first = vc.mode !== 'command';
+  vc.mode = 'command'; vc.sawCommand = true;
+  if (first) { armLocalCommands(); recorder.beep('command'); log('vc', 'command mode'); log('lat', `command mode ready ${Math.round(Date.now() - (vc.openedAt ?? Date.now()))}ms after the session opened`); }
+  setVcState('command', MODE_NAMES.command + ' mode');
+  toast(MODE_NAMES.command[0].toUpperCase() + MODE_NAMES.command.slice(1) + ' mode: back, next, switch to…, cancel');
+  armCommandTimer();
+  if (rest) runCommands(rest);
+}
+function armCommandTimer() { clearTimeout(vc.timer); vc.timer = setTimeout(() => leaveCommandMode('silence'), COMMAND_SILENCE_MS); }
+/** Back to INPUT mode with the draft kept. */
+function leaveCommandMode(why) {
+  if (!vc || vc.mode !== 'command') return;
+  clearTimeout(vc.timer); vc.mode = 'input'; log('vc', `command mode left (${why}); back to input`);
+  recorder.beep('ready'); setVcState('dictating', 'say your reply');
+  armSessionTimer();
+}
+/** Words after the command word, executed in order: "next three back one switch to human manager". Unknown words are ignored; nothing here becomes text. */
+function runCommands(text) {
+  let tokens = normalize(text).split(' ').filter(Boolean).filter(t => !isCommandWord(t));
+  const done = [];
+  const tick = name => { done.push(name); recorder.beep('tick'); };
+  let navigated = false, left = false;
+  const finishSession = (discard = false) => { if (!vc) return; clearTimeout(vc.timer); clearTimeout(vc.emptyTimer); draftEl.value = discard ? vc.base : vc.base + (vc.text ? (vc.base ? ' ' : '') + vc.text : ''); autosize(); saveDraft(); vc = null; recorder.setReplyMode(false); };
+  while (tokens.length && vc) {
+    const t = tokens[0], two = tokens.slice(0, 2).join(' ');
+    if (SWITCH_BACK_RE.test(tokens.slice(0, 3).join(' ')) || SWITCH_BACK_RE.test(two)) { tokens.splice(0, SWITCH_BACK_RE.test(two) ? 2 : 3); log('vc', 'switch back to the previous agent'); done.push('switch back'); finishSession(true); bargePaused = false; switchBack(); left = true; break; }
+    if (/^(switch|switched|switching|go)$/.test(t) && /^(to|agent|agents)$/.test(tokens[1] ?? '')) {   // Whisper often hears "switched to"   // the name is free-form: it takes the rest of the utterance and ends the chain
+      const name = tokens.slice(/^(agent|agents)$/.test(tokens[1]) && tokens[2] === 'to' ? 3 : 2).join(' ');
+      done.push('switch'); finishSession(true); recorder.setReplyMode(false); voiceSwitch(name); left = true; break;
+    }
+    if (CANCEL_RE.test(tokens.slice(0, 2).join(' ')) || CANCEL_RE.test(t)) { cancelSession(); return done; }
+    const navTokens = []; let used = 0;   // longest prefix that is one navigation command ("next three", "previous message", "back")
+    for (const take of [3, 2, 1]) { const nav = navCommand(tokens.slice(0, take).join(' ')); if (nav) { used = take; navTokens.push(nav); break; } }
+    if (used) { tokens.splice(0, used); navigate(navTokens[0], true); tick('navigate'); navigated = true; continue; }
+    if (/^(stop|pause|wait)$/.test(t)) { tokens.shift(); player.pause(); tick('pause'); continue; }
+    if (/^(play|resume|continue)$/.test(t)) { tokens.shift(); tick('play'); navigated = true; resumeAfterPause(); continue; }
+    log('vc', `command mode ignored "${t}"`); tokens.shift();
+  }
+  if (done.length) log('vc', `commands: ${done.join(', ')}`);
+  if (navigated && vc && !left) { finishSession(); vcIdle(); left = true; }
+  if (vc && !left) armCommandTimer();
+  return done;
+}
+
 /**
  * A whole utterance that is only navigation: "back", "previous", "back back", "previous message", "next", "again".
  * `{dir: -1|0|1, whole, count}` (dir 0 = replay the current chunk), or null.
@@ -897,7 +1183,9 @@ function navCommand(words) {
   const tokens = words.split(' ').filter(Boolean);
   const whole = tokens.includes('message') || tokens.includes('messages');
   const rest = tokens.filter(t => t !== 'message' && t !== 'messages');
-  const NUMBERS = {one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, '1': 1, '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, '10': 10};
+  const NUMBERS = {to: 2, too: 2, won: 1, for: 4, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, '1': 1, '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, '10': 10};
+  { const dirWord = {forward: 1, forwards: 1, ahead: 1, backward: -1, backwards: -1}[rest[1]];   // "skip forward [two]" / "skip backward [three]": no count means one
+    if (rest[0] === 'skip' && dirWord && rest.length <= 3) { const c = rest.length === 3 ? NUMBERS[rest[2]] : 1; if (c) return {dir: dirWord, whole, count: c}; } }
   const n = NUMBERS[rest.at(-1)];
   if (rest.length === 2 && n && !NUMBERS[rest[0]]) {   // "next three", "skip five", "back two"
     const d = ['back', 'previous', 'last'].includes(rest[0]) ? -1 : ['next', 'skip', 'forward'].includes(rest[0]) ? 1 : null;
@@ -923,17 +1211,22 @@ function navigate({dir, whole, count}) {
 
 const SWITCH_RE = /^(?:switch agents? to|switch agents?|switch to|go to agents?)\s+(.+)$/;   // never bare "open" or "go to": those are ordinary words
 const SWITCH_BACK_RE = /^(switch back|go back|previous agent|(go|switch) back to (the )?previous agent|switch to (the )?previous agent)$/;
-const CANCEL_RE = /^(?:cancel|cancel that|never mind|scratch that|forget it)$/;
+const CANCEL_WORD_DEFAULT = 'bamboo';   // the rare word the human picked (study: 90% hit, 0 false accepts in 4.9 h); "cancel" and friends keep working as server-path aliases
+const cancelWord = () => normalize(store.get('voice2-cancel-word', CANCEL_WORD_DEFAULT)) || CANCEL_WORD_DEFAULT;
+const hasCancelWord = text => { const w = cancelWord(); return normalize(text).split(' ').some(t => t === w || soundsLikeWord(w, [t])); };   // the rare word counts anywhere in an utterance
+const CANCEL_RE = {test: t => /^(?:cancel|cancel that|never mind|scratch that|forget it)$/.test(t) || (t.split(' ').every(x => x === cancelWord() || soundsLikeWord(cancelWord(), [x])))};
 const SWITCH_MIN_SCORE = 0.8;
 /** "switch to <name>": one clear match switches (with a chime); otherwise show the top 3 and accept first/second/third. */
-function sayAndMute(text) { recorder.muteFor(2500 + text.length * 70); player.say(text).then(ms => recorder.muteFor(ms)); }
-function cancelChoice() { if (pendingChoice) { pendingChoice = null; recorder.beep('error'); toast('Switch cancelled'); maybeAutoplay(); } }
+let sayingUntil = 0;   // our own prompt is playing until then: a keyword spotted meanwhile interrupts it
+function sayAndMute(text) { sayingUntil = Date.now() + 2500 + text.length * 70; recorder.muteFor(2500 + text.length * 70, true); player.say(text).then(ms => { sayingUntil = Date.now() + ms; recorder.muteFor(ms, true); }); }
+function cancelChoice() { if (pendingChoice) { pendingChoice = null; recorder.beep('cancel'); toast('Switch cancelled'); maybeAutoplay(); } }
 const ranksConfident = spoken => (rankTopics(spoken)[0]?.score ?? 0) >= SWITCH_MIN_SCORE;
 function voiceSwitch(spoken) {
   lat.begin('switch', 'switch');
+  if (!normalize(spoken)) { const names = model.topics().slice(0, 3).map(t => t.name); pendingChoice = {names, until: Date.now() + 20000, confirm: false}; setTimeout(() => { if (pendingChoice && Date.now() >= pendingChoice.until) cancelChoice(); }, 20500); toast('Switch to which agent?'); sayAndMute('Which agent?'); armLocalCommands(); return true; }   // "switch to" with no name: wait for the name
   const ranked = rankTopics(spoken);
   log('vc', `switch to "${spoken}" -> ${ranked.slice(0, 3).map(x => `${x.t.name}:${x.score.toFixed(2)}`).join(', ') || 'no match'}`);
-  if (!ranked.length) { log('vc', 'no agent matches'); recorder.beep('error'); toast(`No agent called “${spoken}”`); sayAndMute(`No agent called ${spoken}`); return false; }
+  if (!ranked.length) { log('vc', 'no agent matches'); toast(`No agent called “${spoken}”`); sayAndMute(`No agent called ${spoken}`); return false; }
   const clear = ranked[0].score >= SWITCH_MIN_SCORE && (ranked.length === 1 || ranked[0].score - ranked[1].score >= 0.15);
   pendingChoice = {names: clear ? [ranked[0].t.name] : ranked.slice(0, 3).map(x => x.t.name), until: Date.now() + 20000, confirm: clear};
   setTimeout(() => { if (pendingChoice && Date.now() >= pendingChoice.until) cancelChoice(); }, 20500);
@@ -941,24 +1234,24 @@ function voiceSwitch(spoken) {
   const prompt = clear ? `Switch to ${readable(ranked[0].t.name)}?` : pendingChoice.names.map((n, i) => `${i + 1}, ${readable(n)}.`).join(' ');
   toast(prompt);
   sayAndMute(prompt);
+  armLocalCommands();
+  lat.stage('switch', 'question-shown');
   return true;
 }
 
-function openSession(rest) {
+function openSession(rest, quiet = false) {
   bargePaused = false;
   if (['playing', 'loading'].includes(player.position().status)) player.pause();
   lat.finish('sw', 'pause-applied');
  
-  vc = {base: draftEl.value, text: '', timer: 0, emptyTimer: 0};
-  recorder.setReplyMode(true); recorder.beep('ready');
+  vc = {base: draftEl.value, text: '', timer: 0, emptyTimer: 0, openedAt: Date.now()};
+  recorder.setReplyMode(true);
+  const direct = ATTENTION_KATANA_BACK_TO_BACK && !!rest && isCommandWord(normalize(rest).split(' ')[0]);   // "attention katana ..." in one transcript: straight to command mode, one sound
+  if (direct || quiet) { /* the command sound follows */ }
+  else recorder.beep('ready');
   log('vc', `session opened by start word; rest "${rest}"`);
   const words = normalize(rest);
-  if (SWITCH_BACK_RE.test(words)) { log('vc', 'switch back to the previous agent'); vc = null; recorder.setReplyMode(false); bargePaused = false; switchBack(); vcIdle(); return; }
-  const sw = words.match(SWITCH_RE);
-  if (sw) { vc = null; recorder.setReplyMode(false); voiceSwitch(sw[1]); vcIdle(); return; }   // a switch phrase is never sent as a reply
   if (CANCEL_RE.test(words)) { log('vc', 'cancel right after the start word'); vc = null; recorder.setReplyMode(false); recorder.beep('cancel'); resumeAfterPause(); vcIdle(); return; }
-  const nav = navCommand(words);
-  if (nav) { vc = null; recorder.setReplyMode(false); navigate(nav); vcIdle(); return; }
   if (rest) addToSession(rest);
   else { setVcState('dictating', 'say your reply'); vc.emptyTimer = setTimeout(closeEmptySession, EMPTY_SESSION_MS); }
 }
@@ -975,18 +1268,23 @@ function cancelSession() {
   vc = null; recorder.setReplyMode(false); recorder.beep('cancel');
   resumeAfterPause(); vcIdle();
 }
+const withoutStrayEndWords = t => removeControlWords(t.split(/\s+/).filter(Boolean)).join(' ');   // "Tomato." said mid-reply is a command, never text
 function addToSession(heard) {
+  if (hasCancelWord(heard)) { cancelSession(); return; }   // the rare cancel word fires wherever it is said
+  { const words = (afterStartWord(heard) ?? heard).split(/\s+/).filter(Boolean), at = commandWordAt(words);   // the command word switches to COMMAND mode: what follows it is commands, what precedes it is reply text
+    if (at >= 0 && vc && !(at === 0 && katanaEntersCommand()) && vc.mode !== 'command') { log('vc', 'command word inside dictation: ignored, not a mode switch'); words.splice(at, 1); heard = words.join(' '); if (!heard.trim()) { armSessionTimer(); return; } }   // in input mode the command word is not a command
+    else if (at >= 0 && vc) { const before = words.slice(0, at).join(' '); if (before) { vc.text = [vc.text, withoutStrayEndWords(before)].filter(Boolean).join(' '); draftEl.value = [vc.base.trim(), vc.text].filter(Boolean).join(' '); autosize(); } enterCommandMode(words.slice(at + 1).join(' ')); return; } }
   if (endsWithCancel(heard)) { cancelSession(); return; }   // "... cancel" at the end of any utterance cancels the whole reply
   clearTimeout(vc.emptyTimer); vc.emptyTimer = 0;
   if (stripResumePhrase(heard) !== null && !vc.sending) { vc.text = [vc.text, (afterStartWord(heard) ?? heard).trim()].filter(Boolean).join(' '); draftEl.value = [vc.base.trim(), vc.text].filter(Boolean).join(' '); autosize(); sendVoiceReplyNow('end word in the transcript'); return; }   // no quiet window
-  vc.text = [vc.text, (afterStartWord(heard) ?? heard).trim()].filter(Boolean).join(' ');
+  vc.text = [vc.text, withoutStrayEndWords((afterStartWord(heard) ?? heard).trim())].filter(Boolean).join(' ');
   draftEl.value = [vc.base.trim(), vc.text].filter(Boolean).join(' '); autosize();
   setVcState('dictating', 'dictating reply');
   armSessionTimer();
 }
 /** (Re)starts the end-of-reply timer: "over" + short silence, else the long silence; an empty session gets the empty timeout. */
 function armSessionTimer() {
-  if (!vc) return;
+  if (!vc || vc.ending) return;
   clearTimeout(vc.timer); clearTimeout(vc.emptyTimer);
   const silenceMs = stripResumePhrase(vc.text) !== null ? RESUME_SILENCE_MS : Number(store.get('voice2-long-silence-s', LONG_SILENCE_DEFAULT_S)) * 1000;
   if (vc.text.trim() && silenceMs > 0) vc.timer = setTimeout(finishVcReply, silenceMs);
@@ -995,6 +1293,7 @@ function armSessionTimer() {
 /** A pause with nothing said after it never hangs: close it and carry on. */
 function closeEmptySession() {
   if (!vc || vc.text.trim()) return;
+  if (!vc.sawCommand && (vc.parts ?? []).some(p => p.text === null && !p.sentAway)) { sendVoiceReplyNow('clips could not be transcribed here'); return; }   // offline: the audio is sent and transcribed by the server later
   log('vc', 'empty session timed out: resuming');
   vc = null; recorder.setReplyMode(false); recorder.beep('done');
   player.unlock();
@@ -1004,16 +1303,20 @@ function closeEmptySession() {
 
 /** The resume phrase was followed by silence: drop it, send the reply if there is one, then resume reading. */
 /** The end word was heard: no quiet window, no waiting for transcripts. The clip in progress is cut here and the service transcribes whatever is not yet text. */
-function sendVoiceReplyNow(why) {
-  const reply = vc; if (!reply) return;
+async function sendVoiceReplyNow(why) {
+  const reply = vc; if (!reply || reply.ending) return;
+  reply.ending = true;
   recorder.flush();   // hands the last clip to onCommandClip, which records it in reply.parts
   clearTimeout(reply.timer); clearTimeout(reply.emptyTimer);
+  // no waiting: clips still in transcription go with the send as audio and the relay joins them (6 s deadline, late text added by edit)
+  if (why.includes('on device')) { const w = reply.text.trim().split(/\s+/); if (w.length && looksLikeClippedEndWord(w.at(-1))) { log('vc', `dropped the clipped end word "${w.at(-1)}"`); reply.text = w.slice(0, -1).join(' '); } }
   const items = [];
   if (reply.base.trim()) items.push({text: reply.base.trim()});
   if (reply.text.trim()) items.push({text: reply.text.trim()});   // everything already transcribed, in arrival order
-  for (const p of reply.parts ?? []) { p.sentAway = true; if (p.text === null) items.push({blob: p.blob}); }   // clips still waiting for text go as audio
+  for (const p of reply.parts ?? []) { p.sentAway = true; if (p.text === null && !reply.sawCommand) items.push({blob: p.blob}); }   // after a command word the audio may hold commands: only text already transcribed is trusted   // clips still waiting for text go as audio
   vc = null; recorder.setReplyMode(false); lastReplyEndMs = Date.now();
   log('vc', `${why}: sending now (${items.filter(i => i.blob).length} clips for the server to transcribe)`);
+  if (!items.some(i => i.blob)) { const asm = assembleReply(items.map(i => i.text ?? ''), {cancelWord: cancelWord(), commandWord: commandWord()}); if (asm.discard || !asm.text) { log('vc', `reply not sent (${asm.why ?? 'only control words'})`); draftEl.value = reply.base; autosize(); saveDraft(); recorder.beep('cancel'); resumeAfterPause(); vcIdle(); return; } }   // the relay applies the same rules; nothing is even uploaded
   recorder.beep('done');
   if (!items.some(i => i.blob || (i.text && i.text.trim()))) { resumeAfterPause(); vcIdle(); return; }
   const local = {localId: `l${Date.now()}_${localCounter++}`, sendId: 'send_' + Array.from(crypto.getRandomValues(new Uint8Array(9)), b => b.toString(16).padStart(2, '0')).join(''), topic: current, text: reply.text || '…', items, state: 'sending', sentAtMs: Date.now()};
@@ -1027,7 +1330,10 @@ function sendVoiceReplyNow(why) {
 }
 
 function finishVcReply() {
-  const reply = vc, stripped = stripResumePhrase(reply.text) ?? reply.text;
+  if (!vc || vc.ending) return;   // a timer re-armed while a send was waiting for clips must not fire on a closed session
+  if (!vc.sawCommand && (vc?.parts ?? []).some(p => p.text === null && !p.sentAway)) { sendVoiceReplyNow('clips still untranscribed'); return; }
+  const reply = vc, asm = assembleReply([stripResumePhrase(reply.text) ?? reply.text], {cancelWord: cancelWord(), commandWord: commandWord()}), stripped = asm.text;   // same rules as the relay: a cancel word discards it all, command speech and keywords are never text
+  if (asm.discard || !stripped) log('vc', `reply not sent (${asm.why ?? 'only control words'}): "${reply.text}"`);
   vc = null; recorder.setReplyMode(false); lastReplyEndMs = Date.now();
   draftEl.value = [reply.base.trim(), stripped].filter(Boolean).join(' '); autosize(); saveDraft();
   log('vc', `resume phrase + silence: reply "${stripped}"`);
@@ -1041,27 +1347,36 @@ function finishVcReply() {
   resumeAfterPause();
   vcIdle();
 }
+async function loadKws(retry = true) {
+  const r = await kwsSpotter.load();
+  if (r.ok) prebuildCommands();
+  if (!r.ok && retry && voiceControl && kwsEnabled()) { setTimeout(() => { if (voiceControl && kwsEnabled() && !kwsSpotter.ready()) loadKws(false); }, 8000); }
+  if (!r.ok && voiceControl) { toast('On-device start word failed to load; using the server (slower)'); setTimeout(() => $('set-kws').checked = kwsEnabled(), 0); }
+}
 async function setVoiceControl(on) {
   voiceControl = on; voiceListening = on; store.set('voice2-vc', on);
   $('set-voice').checked = on; if (on) vcIdle(); else setVcState('off', 'off');
   if (!on) { recorder.listen(false); kwsSpotter.unload(); return; }
-  if (store.get('voice2-kws', false)) kwsSpotter.load();   // opt-in beta, lazy: the model (about 21 MB over the wire, once) loads only when voice control is switched on
+  if (kwsEnabled()) loadKws(); else log('kws', 'on-device start word is OFF in Settings: start words take the server path (slower)');   // opt-in beta, lazy: the model (about 21 MB over the wire, once) loads only when voice control is switched on
   const r = await recorder.listen(true);
   if (r.ok && !r.running) { voiceListening = false; setVcState('waiting', 'tap'); log('vc', 'armed, waiting for a tap'); return; }
-  if (!r.ok) { toast(r.error); voiceControl = false; store.set('voice2-vc', false); $('set-voice').checked = false; setVcState('off', 'off'); }
+  if (!r.ok) { toast(r.error); player.say('Microphone stopped. Tap the microphone button to restart.'); voiceControl = false; store.set('voice2-vc', false); $('set-voice').checked = false; setVcState('off', 'off'); }
   log('vc', `voice control ${r.ok ? 'on' : 'failed'}`);
   if (r.ok && r.running) recorder.beep('ready');
 }
+document.querySelectorAll('.mn').forEach(e => { e.textContent = MODE_NAMES[e.dataset.m]; });   // help text uses the names above
 $('set-phrase').value = store.get('voice2-resume-phrase', RESUME_DEFAULT);
 $('set-phrase').onchange = e => store.set('voice2-resume-phrase', e.target.value.trim() || RESUME_DEFAULT);
 $('set-start').value = store.get('voice2-start-word', START_DEFAULT);
+$('set-cmd').value = store.get('voice2-cmd-word', CMD_DEFAULT);
+$('set-cmd').onchange = e => store.set('voice2-cmd-word', e.target.value.trim().toLowerCase() || CMD_DEFAULT);
 $('set-start').onchange = e => store.set('voice2-start-word', e.target.value.trim().toLowerCase() || START_DEFAULT);
 $('set-silence').value = store.get('voice2-long-silence-s', LONG_SILENCE_DEFAULT_S);
 $('set-silence').onchange = e => store.set('voice2-long-silence-s', Math.max(0, Number(e.target.value) || 0));
-$('set-kws').checked = store.get('voice2-kws', false);
-$('set-kws').onchange = e => { store.set('voice2-kws', e.target.checked); if (e.target.checked && voiceControl) kwsSpotter.load(); else if (!e.target.checked) kwsSpotter.unload(); };
+$('set-kws').checked = kwsEnabled();
+$('set-kws').onchange = e => { store.set('voice2-kws', e.target.checked); if (e.target.checked && voiceControl) loadKws(); else if (!e.target.checked) kwsSpotter.unload(); };
 $('set-voice').onchange = e => setVoiceControl(e.target.checked);
-$('listen').onclick = e => { e.stopPropagation(); setVoiceControl(!voiceControl); toast(voiceControl ? 'Voice control on: say attention, then your reply, and finish with "kangaroo"' : 'Voice control off'); };
+$('listen').onclick = e => { e.stopPropagation(); setVoiceControl(!voiceControl); toast(voiceControl ? 'Voice control on: say attention, then your reply, and finish with "tomato"' : 'Voice control off'); };
 function drawLevel(level) {
   const canvas = $('level'), ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -1135,14 +1450,14 @@ async function deliver(l) {
       if (found.ok && found.data.messages.some(m => m.sender_id === cfg.humanId && m.content === l.text && m.timestamp * 1000 > l.sentAtMs - 5000)) { log('send', 'uncertain send was delivered'); removeLocal(l); for (const m of found.data.messages) if (model.add(m) && l.topic === current) appendMessage(m); return; }
     }
     if (l.items) {   // a voice reply: the service joins the transcripts and posts it, so nothing here waits for text
-      const v = await voice.sendVoice({sendId: l.sendId, topic: l.topic, items: l.items});
-      if (v.ok) { lat.finish('send:' + l.localId, 'server-posted'); l.state = 'sent'; removeLocal(l); saveOutbox(); if (v.empty) toast('Nothing was recognised in that recording'); return; }
+      const v = await voice.sendVoice({sendId: l.sendId, topic: topicOf(l.topic), streamId: streamOf(l.topic), items: l.items, cancelWord: cancelWord(), commandWord: commandWord()});
+      if (v.ok) { lat.finish('send:' + l.localId, 'server-posted'); l.state = 'sent'; removeLocal(l); saveOutbox(); if (v.empty) toast(v.discarded ? 'Reply cancelled' : 'Nothing was recognised in that recording'); return; }
       l.attempts = (l.attempts ?? 0) + 1;
       if (l.attempts <= 12) { l.state = 'queued'; refreshLocal(l); setTimeout(() => { if (l.state === 'queued') deliver(l); }, Math.min(1500 * 2 ** l.attempts, 15000)); }
       else { l.state = 'failed'; refreshLocal(l); toast(v.error); }
       return;
     }
-    const r = await zulip.call('POST', 'messages', {type: 'stream', to: cfg.streamId, topic: l.topic, content: l.text, queue_id: events.queueId() ?? '', local_id: l.localId});
+    const r = await zulip.call('POST', 'messages', {type: 'stream', to: streamOf(l.topic), topic: topicOf(l.topic), content: l.text, queue_id: events.queueId() ?? '', local_id: l.localId});
     if (r.ok) { lat.stage('send:' + l.localId, 'post'); l.state = 'sent'; l.sentId = r.data.id; saveOutbox(); setTimeout(() => { if ((locals.get(l.topic) ?? []).includes(l)) removeLocal(l); }, 4000); l.node?.querySelector('.state')?.replaceChildren(); l.node?.classList.remove('sending'); return; }
     l.uncertain = r.uncertain;
     l.attempts = (l.attempts ?? 0) + 1;
@@ -1178,7 +1493,7 @@ feed.addEventListener('scroll', () => {
   if (Math.abs(delta) > 6) { scrolledAway = delta > 0 && top > 80 && !atBottom(); $('bar').classList.toggle('away', scrolledAway); $('dock').classList.toggle('min', scrolledAway && player.position().status === 'idle'); lastScroll = top; }
 }, {passive: true});
 /** A manual scroll while audio plays suspends following and offers a pill to resume. */
-const setFollow = on => { follow = on; $('jump').hidden = on || nowMsgId === null; };
+const setFollow = on => { follow = on; updateJump(); };
 feed.addEventListener('touchmove', () => { if (nowMsgId !== null) setFollow(false); }, {passive: true});
 feed.addEventListener('wheel', () => { if (nowMsgId !== null) setFollow(false); }, {passive: true});
 let userScrollMs = 0, scrollPastTimer = 0;
@@ -1193,6 +1508,11 @@ feed.addEventListener('scroll', () => {
   }, 700);
 }, {passive: true});
 $('jump').onclick = () => { setFollow(true); scrollToNow(true); };
+let jumpFrame = 0;
+const scheduleJump = () => { if (!jumpFrame) jumpFrame = requestAnimationFrame(() => { jumpFrame = 0; updateJump(); }); };
+feed.addEventListener('scroll', scheduleJump, {passive: true});
+addEventListener('resize', scheduleJump);
+new MutationObserver(scheduleJump).observe(feed, {childList: true, subtree: true});
 /** Tapping the feed: while audio plays, a tap on empty space or on the playing sentence pauses (another sentence seeks); while paused, a tap on empty space resumes and a tap on a sentence reads from there; idle, a tap on a message reads it. */
 function flash(text) { const el = $('tap-flash'); el.textContent = text; el.classList.remove('show'); void el.offsetWidth; el.classList.add('show'); }
 feed.addEventListener('click', event => {
@@ -1202,7 +1522,7 @@ feed.addEventListener('click', event => {
   const span = event.target.closest('.s');
   const other = span && node && !span.classList.contains('now');   // a different sentence still seeks
   if ((status === 'playing' || status === 'loading') && !other) { player.unlock(); player.pause(); flash('❚❚'); return; }
-  if (span && node) { const m = model.messages(current).find(x => x.id === +node.dataset.id); playFrom(m, +span.dataset.from); return; }
+  if (span && node) { const m = model.messages(current).find(x => x.id === +node.dataset.id); clearTimeout(burst?.timer); burst = null; playFrom(m, +span.dataset.from); return; }
   if (status === 'paused') { player.unlock(); resumeAfterPause(); flash('▶'); return; }
   if (node) { const m = model.messages(current).find(x => x.id === +node.dataset.id); playFrom(m, 0); }
 });
@@ -1257,8 +1577,11 @@ function debugStatus() {
   const info = events.info();
   return [
     `build ${BUILD}  ${new Date().toISOString()}`,
+    `ua: ${navigator.userAgent}`,
     `page: ${document.visibilityState}, navigator.onLine=${navigator.onLine}`,
     `events: ${info.state} queue=${info.queueId} lastOk=${info.lastOkAgoMs ?? '-'}ms fails=${info.failures} poll=${info.pollAgeMs ?? '-'}ms`,
+    `on-device start word: setting ${kwsEnabled() ? 'on' : 'OFF'}, ${kwsSpotter.state().status}${kwsSpotter.state().detail ? ' (' + kwsSpotter.state().detail + ')' : ''}`,
+    (st => `stt: n=${st.n} p50=${st.p50}ms p90=${st.p90}ms server-work p50=${st.workP50}ms${st.n >= 3 && st.p50 > 1500 ? '  WARNING: speech-to-text is slow (>1.5 s), the server GPU is probably busy' : ''}`)(voice.sttStats()),
     `voice: ${voiceState.text}; prepared=${voice.preparedCount()} pending=${voice.pendingCount()}`,
     `player: ${JSON.stringify(player.snapshot())}`,
     `api: ${zulip.callsLastMinute()} calls in the last minute${zulip.rateLimitedForMs() ? '; RATE LIMITED for ' + Math.ceil(zulip.rateLimitedForMs() / 1000) + 's' : ''}`,
@@ -1294,9 +1617,9 @@ async function checkVoice() {
   return voiceState;
 }
 
-function persist() { clearTimeout(persist.t); persist.t = setTimeout(() => store.set('voice2-cache', model.snapshot(current)), 800); }
+function persist() { prebuildCommands(); clearTimeout(persist.t); persist.t = setTimeout(() => store.set('voice2-cache', model.snapshot(current)), 800); }
 
-const events = createEvents({zulip, log, eventTypes: ['message', 'update_message_flags'], onInit, onEvent, onState: renderConn});
+const events = createEvents({zulip, log, eventTypes: ['message', 'update_message_flags', 'update_message', 'delete_message'], onInit, onEvent, onState: renderConn});
 
 // Blank-feed watchdog and uncaught errors ship the debug log to the server.
 let lastErrLogMs = 0;

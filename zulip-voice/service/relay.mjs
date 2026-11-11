@@ -8,12 +8,20 @@ import {spawn} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {unlink} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
-import {speechPieces} from './text.mjs';
+import {speechPieces, assembleReply, removeControlWords, stripTrailingControl, leadingControlCount, DOMAIN_PROMPT} from './text.mjs';
 
 const MAX_TEXT_CHARS = 10000;
 const MAX_BATCH = 20;
+const MAX_TAIL_BATCH = 60;       // chunks in one pre-rendered tail bundle (about 4 minutes of speech)
+const SHORT_MESSAGE_CHUNKS = 3;  // messages up to this many chunks are rendered as a single bundle
+const SEND_DEADLINE_MS = 6000;   // `send` posts what is transcribed by now; slower clips are added by an edit
+const COALESCE_MS = 3000;        // messages arriving within this window of the first share one tail bundle
 const ORPHAN_SWEEP_MS = 1000 * Number(process.env.VOICE_ORPHAN_SWEEP_S || 300);   // listing 500 messages and attachments costs 3+ calls; deletes are capped below
 const MAX_DELETES_PER_SWEEP = 40;
+const SWEEP_INTERVAL_MS = 3600000;   // cleanup runs once an hour: at about 100 KB per clip even 500 clips an hour stay far below the 100 MB cap, and deletes are the main Zulip API cost
+const EARLY_SWEEP_FRACTION = 0.8;    // ...unless the stored clips pass this share of the cap
+const HUMAN_CLEANUP_PER_MIN = 5;   // the human key is shared with the phone (200 calls/min): cleanup may use only a trickle of it, per relay
+const HUMAN_RESERVE = 120;         // and none at all once fewer calls than this are left in the window
 const ID_PATTERN = /^[a-zA-Z0-9_-]{8,100}$/;
 const OPS = ['stt', 'tts', 'ack', 'ping', 'log', 'send'];
 const MAX_SEND_ITEMS = 40;
@@ -28,10 +36,11 @@ export function parseRequest(message, humanId, streamId) {
   try { request = JSON.parse(message.content); } catch { return null; }
   if (request?.voice !== 1 || !ID_PATTERN.test(request.id) || !OPS.includes(request.op) || message.subject !== request.op) return null;
   if (request.op === 'tts' && request.texts !== undefined) {
-    if (!Array.isArray(request.texts) || !request.texts.length || request.texts.length > MAX_BATCH || request.texts.some(t => typeof t !== 'string' || !t.trim()) || request.texts.join('').length > MAX_TEXT_CHARS) return null;
+    if (!Array.isArray(request.texts) || !request.texts.length || request.texts.length > (request.proactive ? MAX_TAIL_BATCH : MAX_BATCH) || request.texts.some(t => typeof t !== 'string' || !t.trim()) || request.texts.join('').length > (request.proactive ? 4 * MAX_TEXT_CHARS : MAX_TEXT_CHARS)) return null;
   } else if (request.op === 'tts' && (typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_TEXT_CHARS)) return null;
   if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean'))) return null;
   if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return null;
+  if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return null;
   if (request.op === 'log' && (typeof request.text !== 'string' || request.text.length > MAX_LOG_REQUEST_CHARS)) return null;
   if (request.op === 'ack' && !(request.ids ?? [request.id]).every(id => typeof id === 'string')) return null;
   return request;
@@ -136,10 +145,12 @@ export function createAPI({site, email, key, fetchImpl = fetch}) {
   if (!site.startsWith('https://')) throw Error('Zulip must use HTTPS');
   const authorization = 'Basic ' + Buffer.from(email + ':' + key).toString('base64');
   const calls = {};
+  let remainingCalls = Infinity;   // from the X-RateLimit-Remaining header of the latest response
   async function call(method, path, fields = {}, attempt = 0) {
     calls[method] = (calls[method] ?? 0) + 1;
     const form = fields instanceof FormData ? fields : new URLSearchParams(Object.entries(fields).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
     const response = await fetchImpl(site + '/api/v1/' + path + (method === 'GET' ? '?' + form : ''), {method, headers: {Authorization: authorization}, body: method === 'GET' ? undefined : form, signal: AbortSignal.timeout(path === 'events' ? 90000 : 20000), redirect: 'error'});
+    const left = Number(response.headers.get('x-ratelimit-remaining')); if (Number.isFinite(left) && response.headers.has('x-ratelimit-remaining')) remainingCalls = left;
     const data = await response.json();
     if (response.status === 429 && attempt < 3) {
       const waitS = Number(data['retry-after'] ?? response.headers.get('retry-after')) || 5;
@@ -169,7 +180,7 @@ export function createAPI({site, email, key, fetchImpl = fetch}) {
   }
   /** API calls made since the last read, by method. */
   const takeCalls = () => { const c = {...calls}; for (const k of Object.keys(calls)) delete calls[k]; return c; };
-  return {site, call, download, takeCalls};
+  return {site, call, download, takeCalls, remaining: () => remainingCalls};
 }
 
 /** Runs async jobs with at most `limit` at once, lowest `priority` first. */
@@ -188,7 +199,7 @@ function createPool(limit) {
   return {add(priority, fn) { waiting.push({priority, fn, seq: seq++}); pump(); }, stats: () => ({running, waiting: waiting.length})};
 }
 
-export async function createRelay({api, humanId, botId, streamId, taskStreamId = 0, stateDir, workers = {stt: 'http://127.0.0.1:8771', tts: 'http://127.0.0.1:8770'}, fetchImpl = fetch, now = Date.now, ttlMs = 30 * 86400000, maxActive = 200, maxUploadBytes = 100 * 1024 * 1024, humanApi = null, orphanTtlMs = 120000}) {
+export async function createRelay({api, humanId, botId, streamId, taskStreamId = 0, extraStreamIds = [], stateDir, workers = {stt: 'http://127.0.0.1:8771', tts: 'http://127.0.0.1:8770'}, fetchImpl = fetch, now = Date.now, ttlMs = 30 * 86400000, maxActive = 200, maxUploadBytes = 100 * 1024 * 1024, humanApi = null, orphanTtlMs = 120000}) {
   if (!Number.isSafeInteger(streamId) || streamId <= 0) throw Error('Relay channel required');
   await mkdir(stateDir, {recursive: true, mode: 0o700});
   const statePath = resolve(stateDir, 'requests.json');
@@ -199,15 +210,29 @@ export async function createRelay({api, humanId, botId, streamId, taskStreamId =
   const save = () => { saving = saving.catch(() => {}).then(async () => { await writeFile(statePath + '.tmp', JSON.stringify(records), {mode: 0o600}); await rename(statePath + '.tmp', statePath); }); return saving; };
   const pools = {stt: createPool(2), tts: createPool(3)};
   const startedMs = now();
-  let lastPruneMs = 0, lastOrphanMs = 0;
+  const sttSamples = [];   // transcription times (ms) since the last per-minute summary
+  const bursts = new Map();   // topic -> messages arriving close together, rendered as one tail bundle
+  let lastPruneMs = 0, lastOrphanMs = 0, lastSweepMs = now(), humanCleanups = [];
+  /** Whether a cleanup call with the human's key may go out now (rate: HUMAN_CLEANUP_PER_MIN, reserve: HUMAN_RESERVE); counts it when it may. */
+  function humanMayClean(owner) {
+    if (owner !== humanApi) return true;
+    humanCleanups = humanCleanups.filter(t => t > now() - 60000);
+    if (humanCleanups.length >= HUMAN_CLEANUP_PER_MIN || (humanApi.remaining?.() ?? Infinity) < HUMAN_RESERVE) return false;
+    humanCleanups.push(now());
+    return true;
+  }
 
   async function transcribe(request, result) {
     const audio = await api.download(request.uri);
     const t = now();
-    const response = await fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.kws ? {'X-Kws': '1'} : {})}, signal: AbortSignal.timeout(15000)});
+    const sttCall = () => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.kws ? {'X-Kws': '1'} : {})}, signal: AbortSignal.timeout(15000)});
+    const response = await sttCall().catch(() => sttCall());   // one retry: the single-threaded speech service can drop a connection under load
     if (!response.ok) throw Error('Transcription failed: HTTP ' + response.status);
     const data = await response.json();
     if (typeof data.text !== 'string') throw Error('Invalid transcript');
+    sttSamples.push(now() - t);
+    const flat = t => t.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (request.prompt && flat(data.text) && (flat(data.text).includes(flat(request.prompt)) || (flat(data.text).split(' ').length >= 2 && flat(data.text).split(' ').every(w => flat(request.prompt).split(' ').includes(w))))) data.text = '';   // the model echoed its prompt back: that is noise
     result.text = data.text;
     result.kws = data.kws;
     result.noSpeechProb = data.no_speech_prob;
@@ -251,37 +276,42 @@ export async function createRelay({api, humanId, botId, streamId, taskStreamId =
     result.audioURLExpiresAt = now() + 55000;
   }
 
-  /** Trailing end word ("kangaroo", with common mishearings; repeats allowed) removed from `text`. */
-  function stripEndWord(text) {
-    const words = text.trim().split(/\s+/).filter(Boolean), flat = w => w.toLowerCase().replace(/[^a-z]/g, '');
-    const forms = new Set(['kangaroo', 'kangaroos', 'kangeroo', 'kangaru', 'kangarew', 'kanguru', 'over']);
-    let n = words.length;
-    while (n > 0 && (forms.has(flat(words[n - 1])) || (n >= 2 && flat(words[n - 2]) + flat(words[n - 1]) === 'kangaroo'))) n -= forms.has(flat(words[n - 1])) ? 1 : 2;
-    return words.slice(0, n).join(' ');
-  }
+  /** Trailing end word ("tomato", matched by sound; repeats allowed; also "over") removed from `text`. */
+  function stripEndWord(text) { return removeControlWords(stripTrailingControl(text.trim().split(/\s+/).filter(Boolean), 'tomato', ['over'])).join(' '); }
 
-  /** Leading start word(s) ("attention") removed: a clip recorded around the on-device detection still contains it. */
-  function stripStartWord(text) { return text.replace(/^\s*(?:attention\b[\s,.!?]*)+/i, ''); }
+  /** Leading start word(s) ("attention", matched by sound) removed: a clip recorded around the on-device detection still contains it. */
+  function stripStartWord(text) { const w = text.trim().split(/\s+/).filter(Boolean); return w.slice(leadingControlCount('attention', w)).join(' '); }
 
   /** `send`: joins the client's typed/transcribed text with the transcripts of its not-yet-transcribed clips, in order, and posts it to the topic as the human. */
   async function sendMessage(request, result) {
     if (!humanApi) throw Error('no human key on the server');
-    const parts = await Promise.all(request.items.map(async item => {
-      if (typeof item.text === 'string') return item.text;
-      const piece = {}; await transcribe({uri: item.uri}, piece); return piece.text ?? '';
-    }));
-    const text = stripEndWord(stripStartWord(parts.map(p => p.trim()).filter(Boolean).join(' '))).trim();
-    if (!text) { result.empty = true; return 'empty message, nothing posted'; }
-    const sent = await humanApi.call('POST', 'messages', {type: 'stream', to: taskStreamId, topic: request.topic, content: text});
-    result.messageId = sent.id; result.text = text;
-    return `posted ${sent.id} (${text.length} chars from ${parts.length} parts)`;
+    // Every clip starts transcribing at once. Whatever is done by the deadline is posted; a slower clip's text is added to the message by an edit.
+    const texts = request.items.map(item => typeof item.text === 'string' ? item.text : null);
+    const jobs = request.items.map(async (item, i) => { if (texts[i] === null) { const piece = {}; await transcribe({uri: item.uri, prompt: DOMAIN_PROMPT}, piece); texts[i] = piece.text ?? ''; } });
+    const settled = Promise.allSettled(jobs);
+    const timedOut = await Promise.race([settled.then(() => false), new Promise(r => setTimeout(() => r(true), SEND_DEADLINE_MS))]);
+    let discarded = null;
+    const compose = () => { const r = assembleReply(texts.map(t => stripStartWord(t ?? '')), {cancelWord: request.cancelWord, commandWord: request.commandWord}); if (r.discard) discarded = r.why; return r.text; };
+    const text = compose();
+    if (discarded) { result.empty = true; result.discarded = discarded; return `discarded (${discarded}), nothing posted`; }
+    if (!text && !timedOut) { result.empty = true; return 'empty message, nothing posted'; }
+    if (!text) await settled;   // nothing to post yet: wait for the first text
+    const first = compose();
+    if (discarded) { result.empty = true; result.discarded = discarded; return `discarded (${discarded}), nothing posted`; }
+    if (!first) { result.empty = true; return 'empty message, nothing posted'; }
+    const sent = await humanApi.call('POST', 'messages', {type: 'stream', to: [taskStreamId, ...extraStreamIds].includes(request.streamId) ? request.streamId : taskStreamId, topic: request.topic, content: first});
+    result.messageId = sent.id; result.text = first;
+    if (timedOut) settled.then(async () => { const full = compose(); if (full && full !== first) await humanApi.call('PATCH', 'messages/' + sent.id, {content: full}).then(() => console.log(`send ${request.id}: late clips added by edit`), error => console.log('late edit failed: ' + error.message)); });
+    const parts = texts;
+    const textFinal = first;
+    return `posted ${sent.id} (${textFinal.length} chars from ${parts.length} parts${timedOut ? ', deadline hit' : ''})`;
   }
 
   /** Does the work for an accepted request, then posts the result message; never throws. */
   async function process(request, record, queuedMs, eventLagMs = null) {
     const t = now();
     const result = {voice: 1, id: request.id, op: 'result', of: request.op};
-    if (request.op === 'tts' && request.proactive) Object.assign(result, {proactive: true, bundle: true, messageId: request.messageId, firstIdx: request.firstIdx});
+    if (request.op === 'tts' && request.proactive) Object.assign(result, {proactive: true, bundle: true, messageId: request.messageId, firstIdx: request.firstIdx, ...(request.spans ? {spans: request.spans} : {})});
     let detail = '';
     try {
       detail = request.op === 'stt' ? await transcribe(request, result) : request.op === 'send' ? await sendMessage(request, result) : await synthesize(request, result, record);
@@ -380,20 +410,53 @@ export async function createRelay({api, humanId, botId, streamId, taskStreamId =
       if (request.op === 'ping') { await ping(request).catch(error => console.log('ping failed: ' + error.message)); return; }
       const inflight = Object.values(records).filter(r => r.status === 'working' || r.status === 'sending').length;
       if (inflight >= maxActive + (request.proactive ? 0 : 50)) return;
-      const record = records[request.id] = {created: now(), status: 'working', proactive: !!request.proactive, messageId: request.messageId};
+      const record = records[request.id] = {created: now(), status: 'working', proactive: !!request.proactive, messageId: request.messageId, ...(request.messageIds ? {messageIds: request.messageIds} : {})};
       await save();
       const enqueuedMs = now();
       const eventLagMs = message.timestamp ? Math.max(0, now() - message.timestamp * 1000) : null;
       (pools[request.op] ?? pools.stt).add(request.proactive ? 1 : 0, () => process(request, record, now() - enqueuedMs, eventLagMs));
     },
-    /** Pre-renders speech for a new agent message so playback starts instantly. */
+    /**
+     * Pre-renders speech for new agent messages so playback starts instantly. Policy: the first message of a burst gets a one-chunk head bundle at once
+     * (fast start); everything else that arrives within COALESCE_MS, plus the rest of the first message, goes into ONE tail bundle with a `spans` index
+     * (message id, first chunk, count) so the client can find every chunk. A lone message costs the same as before (head + tail); a backlog of N messages
+     * costs 2 bundles instead of 2N (3 Zulip calls per bundle: upload, temporary URL, result post).
+     */
     async prepare(message, taskStreamId) {
-      if (message.type !== 'stream' || message.stream_id !== taskStreamId || message.sender_id !== botId) return;
+      if (message.type !== 'stream' || ![taskStreamId, ...extraStreamIds].includes(message.stream_id) || message.sender_id !== botId) return;
       const pieces = speechPieces(message.content);
-      // A small head bundle starts playback sooner; the rest of the message follows as one bundle.
-      for (const [firstIdx, texts] of [[0, pieces.slice(0, 1)], [1, pieces.slice(1)]]) {
-        if (!texts.length) continue;
-        await this.handle({type: 'stream', stream_id: streamId, subject: 'tts', sender_id: humanId, content: JSON.stringify({voice: 1, id: `proactive_${message.id}_${firstIdx}`, op: 'tts', texts, proactive: true, messageId: message.id, firstIdx})});
+      if (!pieces.length) return;
+      const ver = message.last_edit_timestamp ? 'e' + message.last_edit_timestamp : '';   // an edited message gets fresh ids, so clients accept the new audio
+      const topic = 'all';   // one burst across all threads: messages of different topics that arrive together share one tail bundle (spans index them)
+      let burst = bursts.get(topic);
+      if (!burst && pieces.length <= SHORT_MESSAGE_CHUNKS) {   // short: one bundle, no separate head (saves 3 Zulip calls; rendering it whole is already quick)
+        await this.handle({type: 'stream', stream_id: streamId, subject: 'tts', sender_id: humanId, content: JSON.stringify({voice: 1, id: `proactive_${message.id}${ver}_0`, op: 'tts', texts: pieces, proactive: true, messageId: message.id, firstIdx: 0})});
+        return;
+      }
+      if (!burst) {
+        burst = {spans: [], texts: [], firstId: message.id, ver};
+        bursts.set(topic, burst);
+        burst.spans.push({messageId: message.id, firstIdx: 1, n: pieces.length - 1}); burst.texts.push(...pieces.slice(1));
+        burst.timer = setTimeout(() => { bursts.delete(topic); this.renderTails(burst).catch(error => console.log('tail render failed: ' + error.message)); }, COALESCE_MS);
+        await this.handle({type: 'stream', stream_id: streamId, subject: 'tts', sender_id: humanId, content: JSON.stringify({voice: 1, id: `proactive_${message.id}${ver}_0`, op: 'tts', texts: pieces.slice(0, 1), proactive: true, messageId: message.id, firstIdx: 0})});
+      } else { burst.spans.push({messageId: message.id, firstIdx: 0, n: pieces.length}); burst.texts.push(...pieces); }
+    },
+    /** Renders a burst's tail as bundles of at most MAX_TAIL_BATCH chunks (normally one). */
+    async renderTails(burst) {
+      const spans = burst.spans.filter(sp => sp.n > 0);
+      let n = 0;
+      while (spans.length) {
+        const group = []; let count = 0;
+        while (spans.length && count < MAX_TAIL_BATCH) {
+          const sp = spans[0], take = Math.min(sp.n, MAX_TAIL_BATCH - count);
+          group.push({messageId: sp.messageId, firstIdx: sp.firstIdx, n: take}); count += take;
+          if (take === sp.n) spans.shift(); else { sp.firstIdx += take; sp.n -= take; }
+        }
+        const flat = burst.flatTexts ??= [...burst.texts];
+        const part = flat.splice(0, count);
+        const single = group.length === 1 && group[0].messageId === burst.firstId;   // the first message's own tail keeps its old id
+        await this.handle({type: 'stream', stream_id: streamId, subject: 'tts', sender_id: humanId, content: JSON.stringify({voice: 1, id: `proactive_${burst.firstId}${burst.ver ?? ''}_${single ? group[0].firstIdx : 't' + n}`.slice(0, 100), op: 'tts', texts: part, proactive: true, messageId: group[0].messageId, firstIdx: group[0].firstIdx, ...(single ? {} : {spans: group}), messageIds: group.map(g => g.messageId)})});
+        n++;
       }
     },
     /**
@@ -410,7 +473,7 @@ export async function createRelay({api, humanId, botId, streamId, taskStreamId =
         if (age < (proactive ? ttlMs : orphanTtlMs)) continue;
         const owner = m.sender_id === botId ? api : m.sender_id === humanId ? humanApi : null;
         if (n >= MAX_DELETES_PER_SWEEP) break;
-        if (owner && await owner.call('DELETE', 'messages/' + m.id).then(() => true, () => false)) n++;
+        if (owner && humanMayClean(owner) && await owner.call('DELETE', 'messages/' + m.id).then(() => true, () => false)) n++;
       }
       let u = 0;
       for (const [owner, prefix] of [[api, 'voice-'], [humanApi, 'dictation-']]) {
@@ -418,14 +481,23 @@ export async function createRelay({api, humanId, botId, streamId, taskStreamId =
         const {attachments} = await owner.call('GET', 'attachments');
         for (const a of attachments) {
           if (u >= MAX_DELETES_PER_SWEEP) break;   // the human key is shared with the phone: never burn its rate limit on cleanup
-          if (a.name.startsWith(prefix) && now() - a.create_time * 1000 > (prefix === 'voice-' ? ttlMs : orphanTtlMs) && await owner.call('DELETE', 'attachments/' + a.id).then(() => true, () => false)) u++;
+          if (a.name.startsWith(prefix) && now() - a.create_time * 1000 > (prefix === 'voice-' ? ttlMs : orphanTtlMs) && humanMayClean(owner) && await owner.call('DELETE', 'attachments/' + a.id).then(() => true, () => false)) u++;
         }
       }
       if (n || u) console.log(`swept ${n} orphan messages and ${u} uploads`);
     },
     /** Records which agent messages the human has read, so their clips are evicted first. */
-    markRead(ids) { for (const r of Object.values(records)) if (r.messageId && ids.includes(r.messageId)) r.read = true; },
-    syncUnread(unreadIds) { for (const r of Object.values(records)) if (r.messageId) r.read = !unreadIds.has(r.messageId); },
+    /** p50/p90 of transcription time since the last call (one log line a minute); warns above 1.5 s: the GPU is contended. */
+    sttSummary() { if (!sttSamples.length) return; const a = sttSamples.splice(0).sort((x, y) => x - y), q = k => a[Math.min(a.length - 1, Math.floor(a.length * k))]; console.log(`stt last minute: n=${a.length} p50=${q(0.5)}ms p90=${q(0.9)}ms${q(0.5) > 1500 ? ' WARNING: slow, GPU contended' : ''}`); },
+    /** A message was deleted or edited: its pre-rendered audio is stale. Records covering only that message are dropped (upload and result deleted); a shared bundle just stops matching on the client. Returns the number dropped. */
+    async messageGone(id) {
+      const stale = Object.values(records).filter(r => r.proactive && r.status === 'sent' && (r.messageIds ?? [r.messageId]).length === 1 && r.messageId === id);
+      if (stale.length) await cleanup(stale);
+      for (const [key, r] of Object.entries(records)) if (stale.includes(r) && r.status === 'done') delete records[key];
+      return stale.length;
+    },
+    markRead(ids) { for (const r of Object.values(records)) if (r.messageId && (r.messageIds ?? [r.messageId]).every(m => ids.includes(m))) r.read = true; },
+    syncUnread(unreadIds) { for (const r of Object.values(records)) if (r.messageId) r.read = !(r.messageIds ?? [r.messageId]).some(m => unreadIds.has(m)); },
     /** Reconciles interrupted posts, then deletes acked or expired items. */
     async expire() {
       for (const [id, record] of Object.entries(records)) {
@@ -439,6 +511,10 @@ export async function createRelay({api, humanId, botId, streamId, taskStreamId =
       // Clips rendered with an older loudness chain are dropped (a few per sweep); the next unread render makes fresh ones.
       const quiet = Object.entries(records).filter(([, r]) => r.proactive && r.status === 'sent' && r.uri && r.chain !== CHAIN).slice(0, MAX_DELETES_PER_SWEEP);
       if (quiet.length) { await cleanup(quiet.map(([, r]) => r)); for (const [id, r] of quiet) if (r.status === 'done') delete records[id]; console.log(`replaced ${quiet.length} quiet legacy clips`); }
+      const stored = Object.values(records).filter(r => r.status === 'sent' && r.uri).reduce((n, r) => n + (r.bytes ?? 0), 0);
+      const sweepDue = now() - lastSweepMs >= SWEEP_INTERVAL_MS || stored > EARLY_SWEEP_FRACTION * maxUploadBytes;
+      if (!sweepDue) { await save(); return; }
+      lastSweepMs = now();
       const sent = Object.values(records).filter(r => r.status === 'sent');
       const age = r => now() - r.created;
       const full = new Set(sent.filter(r => (r.acked && !r.proactive) || age(r) > ttlMs || (!r.uri && age(r) > orphanTtlMs)));
@@ -451,7 +527,7 @@ export async function createRelay({api, humanId, botId, streamId, taskStreamId =
         if (await api.call('DELETE', 'messages/' + r.responseId).then(() => true, () => false)) delete r.responseId;
       }
       await save();
-      if (now() - lastOrphanMs > ORPHAN_SWEEP_MS) { lastOrphanMs = now(); await this.sweepOrphans(); }
+      lastOrphanMs = now(); await this.sweepOrphans();
       if (now() - lastPruneMs > 3600000) { lastPruneMs = now(); await pruneLogs().catch(error => console.log('log prune failed: ' + error.message)); }
     },
   };
@@ -474,29 +550,43 @@ export async function run(env = process.env) {
   if (!me.is_bot || me.user_id === humanId) throw Error('Expected separate bot identity');
   const streamId = Number(env.VOICE_RELAY_STREAM_ID);
   const taskStreamId = Number(env.VOICE_TASK_STREAM_ID);
+  const extraStreamIds = (env.VOICE_EXTRA_STREAM_IDS || '').split(',').map(Number).filter(Boolean);   // more channels whose agent messages are pre-rendered: the human's subscribed, non-muted channels (refreshed below)
+  async function refreshChannels() {
+    if (env.VOICE_EXTRA_STREAM_IDS || !humanApi) return;
+    const subs = await humanApi.call('GET', 'users/me/subscriptions');
+    const ids = subs.subscriptions.filter(x => !x.is_muted && x.stream_id !== taskStreamId && x.stream_id !== streamId && !/^(voice-|vtest)/i.test(x.name)).map(x => x.stream_id);
+    extraStreamIds.splice(0, extraStreamIds.length, ...ids);
+    console.log(`extra channels: ${ids.join(', ') || 'none'}`);
+  }
   const humanApi = await readHumanApi(env);
   console.log(humanApi ? 'human key loaded: orphan sweep covers client requests and recordings' : 'NO human key: client-owned messages and uploads are not swept');
-  const relay = await createRelay({api, humanId, botId: me.user_id, streamId, taskStreamId, stateDir: env.VOICE_RELAY_STATE, humanApi, ttlMs: 1000 * Number(env.VOICE_PROACTIVE_TTL_S || 6 * 3600), orphanTtlMs: 1000 * Number(env.VOICE_ORPHAN_TTL_S || 120), maxUploadBytes: 1048576 * Number(env.VOICE_MAX_UPLOAD_MB || 150)});
+  const relay = await createRelay({api, humanId, botId: me.user_id, streamId, taskStreamId, extraStreamIds, stateDir: env.VOICE_RELAY_STATE, humanApi, ttlMs: 1000 * Number(env.VOICE_PROACTIVE_TTL_S || 6 * 3600), orphanTtlMs: 1000 * Number(env.VOICE_ORPHAN_TTL_S || 120), maxUploadBytes: 1048576 * Number(env.VOICE_MAX_UPLOAD_MB || 150)});
+  await refreshChannels().catch(error => console.log('channel list failed: ' + error.message));
   const stats = {events: 0, errors: 0};
   let queue = null, backoffMs = 1000;
   const guard = (what, promise) => promise.catch(error => console.log(`${what} failed: ${error.message}`));
   /** Pre-renders every unread agent message (also the backlog after a restart); one listing call. */
   async function renderUnread() {
     if (!humanApi) return;
-    const r = await humanApi.call('GET', 'messages', {narrow: [{operator: 'stream', operand: taskStreamId}, {operator: 'is', operand: 'unread'}], anchor: 'newest', num_before: 100, num_after: 0, apply_markdown: false});
-    const mine = (r.messages ?? []).filter(m => m.sender_id === me.user_id);
+    await refreshChannels().catch(() => {});
+    const mine = [];
+    for (const [i, id] of [taskStreamId, ...extraStreamIds].entries()) {   // one listing per channel; the extra channels are news-like, so only their newest 20 unread are rendered ahead
+      const r = await humanApi.call('GET', 'messages', {narrow: [{operator: 'stream', operand: id}, {operator: 'is', operand: 'unread'}], anchor: 'newest', num_before: i === 0 ? 100 : 20, num_after: 0, apply_markdown: false});
+      mine.push(...(r.messages ?? []).filter(m => m.sender_id === me.user_id));
+    }
     relay.syncUnread(new Set(mine.map(m => m.id)));
     for (const m of mine) await relay.prepare(m, taskStreamId);
   }
   guard('unread render', renderUnread());
   setInterval(() => guard('unread render', renderUnread()), 10 * 60000);
   setInterval(() => guard('sweep', relay.expire()), 60000);
+  setInterval(() => relay.sttSummary(), 60000);
   setInterval(() => console.log(`api calls last 60s: bot=${JSON.stringify(api.takeCalls())} human=${JSON.stringify(humanApi?.takeCalls() ?? {})}`), 60000);
   console.log(`voice service up: bot=${me.user_id} human=${humanId} relay=${streamId} task=${taskStreamId}`);
   for (;;) {
     try {
       if (!queue) {
-        queue = await api.call('POST', 'register', {event_types: ['message', 'update_message_flags'], apply_markdown: false});
+        queue = await api.call('POST', 'register', {event_types: ['message', 'update_message_flags', 'update_message', 'delete_message'], apply_markdown: false});
         const backlog = await api.call('GET', 'messages', {narrow: [{operator: 'stream', operand: streamId}], anchor: 'newest', num_before: 100, num_after: 0, apply_markdown: false});
         for (const message of backlog.messages || []) if (Date.now() - message.timestamp * 1000 < 3600000) await guard('backlog', relay.handle(message));
         console.log(`registered queue ${queue.queue_id}`);
@@ -505,6 +595,12 @@ export async function run(env = process.env) {
       for (const event of data.events) {
         queue.last_event_id = event.id;
         if (event.type === 'update_message_flags' && event.flag === 'read' && event.op === 'add') relay.markRead(event.messages ?? []);
+        if (event.type === 'delete_message') { for (const id of event.message_ids ?? [event.message_id]) guard('gone', relay.messageGone(id)); continue; }
+        if (event.type === 'update_message') {   // an edit: stale audio goes, the new text is rendered again
+          if (event.content === undefined) continue;
+          guard('edit', (async () => { await relay.messageGone(event.message_id); const r = await humanApi?.call('GET', 'messages/' + event.message_id, {apply_markdown: false}); if (r?.message) await relay.prepare(r.message, taskStreamId); })());
+          continue;
+        }
         if (event.type !== 'message') continue;
         stats.events++;
         await guard('handle', relay.handle(event.message));

@@ -18,26 +18,29 @@ const WARM_AHEAD = 3;
 const HEARD_FRACTION = 0.8;
 const RESUME_BACKUP_MS = 2000;
 
-export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStatus}) {
+export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStatus, onInterrupt}) {
   const variantId = part => part.id;
   const slots = Array.from({length: N_SLOTS}, () => ({used: 0, el: Object.assign(new Audio(), {preload: 'auto', playsInline: true}), index: -1, ready: false, bundleId: null, chunk: null}));
   for (const slot of slots) { slot.el.setAttribute('playsinline', ''); slot.el.hidden = true; document.body.append(slot.el); }
   let items = [], index = -1, active = null, status = 'idle', gen = 0, unlocked = false, error = '';
   const sayEl = Object.assign(new Audio(), {preload: 'auto', playsInline: true});
   const earEl = Object.assign(new Audio(), {preload: 'auto', playsInline: true});
+  const ambientEl = Object.assign(new Audio(), {loop: true, playsInline: true, volume: 0});   // the waiting sound (generated locally on first use)
+  let ambientUrl = '', ambientOn = false, ambientFade = 0;
   let rate = 1, lastTimeMs = 0, lastProgressMs = 0;
   const clips = new Map();
   try { navigator.audioSession.type = 'playback'; } catch { /* unsupported */ }
 
   const setStatus = next => { if (next !== status) { log('audio', `${status} -> ${next}${index >= 0 ? ' item ' + index : ''}${next === 'error' ? ' ' + error : ''}`); status = next; } onStatus?.({status, index, error}); };
 
+  let sayGen = 0;
   const localParts = new Map();   // bundles this client asked for on demand: `${msgId}:${firstIdx}` -> part
 
   /** `{part, startMs, endMs}`: the bundle holding item `it` (from the service's pre-render or an on-demand batch) and its time range. */
   function bundleOf(it) {
-    const part = voice.bundleFor(it.msgId, it.idx) ?? [...localParts.values()].find(p => p.messageId === it.msgId && it.idx >= p.firstIdx && it.idx < p.firstIdx + p.texts.length);
-    if (!part || part.texts[it.idx - part.firstIdx] !== it.text) return null;
-    const k = it.idx - part.firstIdx;
+    const part = voice.bundleFor(it.msgId, it.idx, it.text) ?? [...localParts.values()].find(p => p.messageId === it.msgId && it.idx >= p.firstIdx && it.idx < p.firstIdx + p.texts.length);
+    const k = part ? voice.chunkIndex(part, it.msgId, it.idx) : -1;
+    if (k < 0 || part.texts[k] !== it.text) return null;
     return {part, startMs: part.offsetsMs[k], endMs: part.offsetsMs[k + 1] ?? part.durationMs};
   }
 
@@ -132,7 +135,7 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     warming = false;
   }
 
-  async function playIndex(i, attempt = 0) {
+  async function playIndex(i, attempt = 0, auto = false) {
     const myGen = ++gen;
     index = i;
     const item = items[i];
@@ -143,16 +146,27 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     if (r.stale) return;
     if (r.error) {
       error = r.error;
+      onInterrupt?.('load-error');
       setStatus('error');
       await new Promise(res => setTimeout(res, Math.min(1000 * 2 ** attempt, RETRY_CAP_MS)));
       if (myGen === gen) playIndex(i, attempt + 1);
       return;
     }
     if (status === 'paused') { active = r.slot; r.slot.el.currentTime = r.seekMs / 1000; r.slot.chunk = {endMs: r.bundle.endMs}; return; }
-    start(r.slot, myGen, r.seekMs, r.bundle);
+    start(r.slot, myGen, r.seekMs, r.bundle, auto);
   }
 
-  function start(slot, myGen, seekMs, bundle) {
+  function start(slot, myGen, seekMs, bundle, auto = false) {
+    if (auto && bundle && !slot.el.paused && pausedMs === null) {   // chunk-to-chunk inside one playing bundle: the audio clock decides, never the timer (a starved timer must not replay or desync)
+      const cur = slot.el.currentTime * 1000;
+      if (cur >= bundle.endMs - 25 && items[index + 1]) {   // the timer was late and the audio already passed this whole chunk: it was heard, move on
+        const done = index, before = gen; log('audio', `late: chunk ${items[done]?.key} already passed (${Math.round(cur - bundle.endMs)}ms ago)`);
+        clips.delete(done); onItemStart?.(items[done], done); onItemEnd?.(items[done], done);
+        if (gen === before) playIndex(done + 1, 0, true);
+        return;
+      }
+      if (cur >= seekMs - 120 && cur < bundle.endMs - 25) seekMs = cur;   // already inside this chunk: keep playing, do not jump back
+    }
     if (pausedMs !== null && seekMs !== undefined && (!bundle || pausedMs - RESUME_BACKUP_MS < bundle.endMs)) { seekMs = Math.max(seekMs, pausedMs - RESUME_BACKUP_MS); }
     pausedMs = null;
     for (const s of slots) if (s !== slot) { s.appPause = true; s.el.pause(); }
@@ -170,7 +184,7 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     }, err => {
       if (myGen !== gen) return;
       log('audio', `play() rejected: ${err.name}`);
-      if (err.name === 'NotAllowedError') setStatus('blocked'); else { error = err.name; setStatus('error'); }
+      if (err.name === 'NotAllowedError') setStatus('blocked'); else { error = err.name; onInterrupt?.('play-rejected'); setStatus('error'); }
     });
   }
 
@@ -182,7 +196,7 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     const before = gen;
     onItemEnd?.(items[done], done);
     if (gen !== before) return; // `onItemEnd` replaced the queue
-    playIndex(done + 1);
+    playIndex(done + 1, 0, true);
   }
 
   for (const slot of slots) {
@@ -202,14 +216,18 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
 
   setInterval(() => {   // chunk boundaries inside a bundle
     if (status !== 'playing' || !active?.chunk || active.el.paused) return;
-    if (active.el.currentTime * 1000 >= active.chunk.endMs - 25) { active.chunk = null; itemEnded(); } else warmNext();
+    if (active.el.currentTime * 1000 >= active.chunk.endMs - 25) {
+      const next = items[index + 1], nb = next && bundleOf(next);
+      if (!nb || active.bundleId !== variantId(nb.part) || Math.abs(nb.startMs - active.chunk.endMs) > 60) { active.appPause = true; active.el.pause(); }   // the next chunk is not the audio that follows: never let the old bundle play on under the next highlight
+      active.chunk = null; itemEnded();
+    } else warmNext();
   }, 40);
 
   setInterval(() => {
     if (status !== 'playing' || !active) return;
     const t = active.el.currentTime;
     if (t !== lastTimeMs) { lastTimeMs = t; lastProgressMs = performance.now(); }
-    else if (performance.now() - lastProgressMs > STALL_MS) { log('audio', `stalled ${STALL_MS}ms at item ${index}; reloading`); pausedMs = t * 1000;   // reload continues near where it stopped, not from the chunk start
+    else if (performance.now() - lastProgressMs > STALL_MS) { log('audio', `stalled ${STALL_MS}ms at item ${index}; reloading`); onInterrupt?.('stall'); pausedMs = t * 1000;   // reload continues near where it stopped, not from the chunk start
  clips.delete(index); active.index = -1; active.ready = false; active.bundleId = null; playIndex(index); }
   }, 1000);
 
@@ -225,6 +243,29 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
       if (status === 'blocked') start(active, gen);
     },
     isUnlocked: () => unlocked,
+    /** Faint relaxing music (soft bell-like pentatonic notes), made locally; `ambient(true)` fades it in over 2 s, `ambient(false)` fades it out. */
+    ambient(on) {
+      if (on === ambientOn) return;
+      ambientOn = on; clearInterval(ambientFade);
+      if (on) {
+        if (!unlocked) { ambientOn = false; return; }
+        if (!ambientUrl) {
+          const hz = 16000, secs = 20, n = hz * secs, pcm = new Int16Array(n), buf = new Float32Array(n);   // slow bell-like pentatonic notes, 2 s apart, each ringing out for ~4 s; the tail wraps round so the loop is seamless
+          const tune = [523, 659, 784, 659, 587, 784, 880, 659, 523, 587];
+          tune.forEach((f, k) => { const start = Math.round(k * 2 * hz); for (let i = 0; i < hz * 4.5; i++) { const t = i / hz, env = Math.min(1, t / 0.05) * Math.exp(-t * 1.1), v = (Math.sin(2 * Math.PI * f * t) + 0.25 * Math.sin(4 * Math.PI * f * t) * Math.exp(-t * 2)) * env; buf[(start + i) % n] += v; } });
+          for (let i = 0; i < n; i++) pcm[i] = Math.round(Math.max(-1, Math.min(1, buf[i] * 0.09)) * 32767);
+          const head = new DataView(new ArrayBuffer(44)), w = (o, t) => [...t].forEach((c, i) => head.setUint8(o + i, c.charCodeAt(0)));
+          w(0, 'RIFF'); head.setUint32(4, 36 + pcm.byteLength, true); w(8, 'WAVEfmt '); head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, hz, true); head.setUint32(28, hz * 2, true); head.setUint16(32, 2, true); head.setUint16(34, 16, true); w(36, 'data'); head.setUint32(40, pcm.byteLength, true);
+          ambientUrl = URL.createObjectURL(new Blob([head, pcm], {type: 'audio/wav'}));
+        }
+        if (!ambientEl.src) ambientEl.src = ambientUrl;
+        ambientEl.volume = 0; ambientEl.play().catch(() => {});
+        ambientFade = setInterval(() => { ambientEl.volume = Math.min(1, ambientEl.volume + 0.05); if (ambientEl.volume >= 1) clearInterval(ambientFade); }, 100);   // iOS ignores volume: the pad is already quiet
+      } else {
+        ambientFade = setInterval(() => { ambientEl.volume = Math.max(0, ambientEl.volume - 0.5); if (ambientEl.volume <= 0) { clearInterval(ambientFade); ambientEl.pause(); } }, 60);
+      }
+    },
+    ambientOn: () => ambientOn,
     /** Plays a short synthesized earcon on the speech element (no AudioContext): same output path and level as speech, about -13 LUFS like the clips. */
     earcon(notes, noteS) {
       const hz = 24000, gain = 0.45, n = Math.round(noteS * hz), pcm = new Int16Array(n * notes.length);
@@ -235,11 +276,14 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
       earEl.src = url; earEl.play().catch(() => {}); earEl.onended = () => URL.revokeObjectURL(url);
     },
     /** Speaks `text` (a short prompt) on its own element, without touching the queue. Resolves with the spoken duration in ms (0 on failure). */
+    stopSay() { sayGen++; sayEl.pause(); },
     async say(text) {
+      const myGen = ++sayGen;
       const r = await voice.ttsBatch([text.replace(/[_-]/g, ' ')]);
       if (!r.ok) return 0;
       const u = await voice.clipUrl(r.clip, URL_FRESH_MS);
       if (!u.ok) return 0;
+      if (myGen !== sayGen) return 0;   // interrupted while it was being made
       sayEl.src = u.url;
       await sayEl.play().catch(() => {});
       return r.clip.durationMs ?? 2000;
@@ -247,6 +291,8 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     /** Replaces the queue and plays `startIndex`. */
     play(newItems, startIndex = 0) { items = newItems; clips.clear(); if (status === 'paused') status = 'idle'; playIndex(startIndex); },
     /** Adds items; if the queue had drained, plays the first new one. */
+    /** Drops the queued (not yet playing) items of a message that no longer exists. */
+    removeFuture(msgId) { items = items.filter((it, i) => i <= index || it.msgId !== msgId); for (const k of [...clips.keys()]) if (k > index) clips.delete(k); },
     append(more) { const wasIdle = status === 'idle' && index >= items.length - 1; items = items.concat(more); if (wasIdle && more.length) playIndex(items.length - more.length); else if (status === 'playing') prefetch(index + 1); },
     /** Remembers where in the chunk it stopped; a chunk that was mostly heard counts as heard on resume. */
     pause() {
@@ -264,6 +310,13 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     setRate(value) { rate = value; for (const s of slots) { s.el.playbackRate = value; s.el.defaultPlaybackRate = value; } },
     currentTime: () => (status === 'playing' || status === 'paused') && active ? active.el.currentTime : 0,
     position: () => ({index, status, queued: items.length}),
+    /** Key of the chunk the audio clock is in right now (null when not playing from a known bundle). */
+    audible() {
+      if (status !== 'playing' || !active || active.el.paused) return null;
+      const t = active.el.currentTime * 1000;
+      for (let j = Math.max(0, index - 2); j < Math.min(items.length, index + 4); j++) { const b = bundleOf(items[j]); if (b && active.bundleId === variantId(b.part) && t >= b.startMs - 1 && t < b.endMs) return items[j].key; }
+      return null;
+    },
     snapshot: () => ({status, index, queued: items.length, rate, unlocked, slots: slots.map(s => ({bundle: s.bundleId?.slice(-12), ready: s.ready, paused: s.el.paused, t: +s.el.currentTime.toFixed(1), rs: s.el.readyState})), clips: clips.size}),
   };
 }
