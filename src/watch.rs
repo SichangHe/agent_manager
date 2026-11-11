@@ -1279,16 +1279,27 @@ fn scan_agents() {
         stalls: BTreeMap::new(),
         stalls_loaded: false,
     };
+    let mut stats = crate::stats::Sampler::open(&settings::state_dir())
+        .inspect_err(|error| log(&format!("stats off: {error}")))
+        .ok();
     loop {
         let began = Instant::now();
         let scanned = settings::load().and_then(|settings| {
             let store = Store::new(&settings);
-            let addresses: Vec<String> = store
-                .active()?
+            let active = store.active()?;
+            let addresses: Vec<String> = active
                 .iter()
                 .map(|task| task.address().to_owned())
                 .collect();
             omnigent::begin_scan(&settings, &addresses);
+            if let Some(stats) = stats.as_mut() {
+                match stats.sample(epoch_s() as i64, &active, |address| {
+                    omnigent::status(&settings, address).0
+                }) {
+                    Ok(report) => report.iter().for_each(|line| log(line)),
+                    Err(error) => log(&format!("stats sample failed: {error}")),
+                }
+            }
             let scanned = answer_prompts(&settings, &store)
                 .and_then(|()| scanner.nudge(&settings, &store))
                 .and_then(|()| chase_answers(&settings, &store));

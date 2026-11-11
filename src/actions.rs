@@ -404,6 +404,26 @@ fn short(values: &Value) -> Result<u8, String> {
             serde_json::json!({"who": values["who"], "read_only": values["read_only"]}),
         ),
         "edit" => long("task", "edit", serde_json::json!({"task": name})),
+        "stats" => {
+            let days: f64 = text("days")
+                .unwrap_or("1")
+                .parse()
+                .map_err(|_| "amh: --days takes a number".to_owned())?;
+            let now = chrono::Utc::now().timestamp();
+            let span = format!("last {days} day(s)");
+            let rows = crate::stats::load(
+                &settings::state_dir().join("stats"),
+                now - (days * 86400.0) as i64,
+                now + 60,
+                days > 2.0,
+            );
+            if let Some(path) = text("html") {
+                fs::write(path, crate::stats::html(&rows, &span))
+                    .map_err(|e| format!("amh: cannot write {path}: {e}"))?;
+            }
+            say(&crate::stats::summary(&rows, &span));
+            Ok(0)
+        }
         // 🧑 "Let's call it `amh human`"
         "human" => {
             let settings = settings::load().map_err(|message| format!("amh: {message}"))?;

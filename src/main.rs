@@ -21,6 +21,7 @@ mod quota_core;
 mod quota_observer;
 mod requests;
 mod settings;
+mod stats;
 mod store;
 mod taskfile;
 mod tasks;
