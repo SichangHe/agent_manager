@@ -2103,6 +2103,52 @@ scenarios.chatterNotUploaded = async ({srv}) => {
   } finally { await c.close(); await srv2.close(); }
 };
 
+scenarios.resumeKeepsSync = async ({srv}) => {
+  // 🧑 "a desync between text highlighted and voice played"; "After the dictation, it restarts from the beginning of the whole message."
+  // Pause and resume inside a multi-chunk bundle: the highlighted chunk keeps following the audio, and a second pause/resume continues from the right chunk.
+  await L.wipeTasks();
+  await L.agentSays('alpha', '[alpha] Long\n\n' + Array.from({length: 8}, (_, i) => `Paragraph ${i} is a chunk of its own, long enough to take a few seconds.`).join('\n\n'));
+  const c = await L.openClient({url: srv.url, prefs: {'voice2-topic': 'alpha', 'voice2-autoplay': false}});
+  const p = c.page;
+  const state = () => p.evaluate(() => {
+    const now = document.querySelector('.s.now');
+    return {index: window.__voice.player.position().index, audible: window.__voice.player.audible(), status: window.__voice.player.snapshot().status,
+      hl: now && {msg: now.closest('.msg').dataset.id, from: +now.dataset.from, to: +now.dataset.to}};
+  });
+  const synced = async what => {   // sampled while playing: the highlighted sentence is the chunk the audio clock is in
+    let checked = 0;
+    for (let i = 0; i < 6; i++) {
+      await L.sleep(1200);
+      const inSync = x => { const [msg, idx] = x.audible.split(':'); return x.hl && x.hl.msg === msg && x.hl.from <= +idx && +idx <= x.hl.to; };
+      let s = await state();
+      if (s.status !== 'playing' || s.audible === null) continue;
+      if (!inSync(s)) { await L.sleep(300); s = await state(); if (s.status !== 'playing' || s.audible === null) continue; }   // a sample right at a chunk boundary
+      const [msg, idx] = s.audible.split(':');
+      assert.ok(s.hl && s.hl.msg === msg && s.hl.from <= +idx && +idx <= s.hl.to, `${what}: audio in chunk ${s.audible}, highlight ${JSON.stringify(s.hl)}`);
+      checked++;
+    }
+    assert.ok(checked >= 2, `${what}: only ${checked} samples while playing`);
+  };
+  try {
+    await L.waitFor(p, 'message', () => document.querySelector('.msg.agent'));
+    await p.locator('.msg.agent .s').nth(1).tap();
+    await L.waitFor(p, 'playing', () => window.__voice.player.snapshot().status === 'playing', 30000);
+    await L.sleep(1500);
+    await p.evaluate(() => window.__voice.player.pause());
+    await L.sleep(1000);
+    await p.evaluate(() => window.__voice.player.resume());
+    await synced('after the first resume');
+    const before = await state();
+    await p.evaluate(() => window.__voice.player.pause());
+    await L.sleep(1000);
+    await p.evaluate(() => window.__voice.player.resume());
+    await L.waitFor(p, 'playing again', () => window.__voice.player.snapshot().status === 'playing' && window.__voice.player.audible() !== null, 10000);
+    const after = await state();
+    assert.ok(after.index >= before.index && after.index <= before.index + 1, `second resume went from item ${before.index} to ${after.index}`);
+    await synced('after the second resume');
+  } finally { await c.close(); }
+};
+
 const wanted = Object.keys(scenarios).filter(n => !only || n === only);
 const srv = await L.serve();
 for (const name of wanted) {
