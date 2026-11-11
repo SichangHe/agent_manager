@@ -579,7 +579,7 @@ pub fn proxy_actions(
     ours: &BTreeSet<String>,
     now: i64,
 ) -> Vec<Act> {
-    let ranks = priorities(buckets);
+    let _ranks = priorities(buckets);
     let mut acts = Vec::new();
     for r in readings {
         let bucket = buckets.iter().find(|b| b.principal == r.principal);
@@ -599,9 +599,7 @@ pub fn proxy_actions(
                 if r.disabled {
                     acts.push(Act::Enable(r.name.clone()));
                 }
-                if let Some(rank) = ranks.get(&r.name).filter(|rank| r.priority != Some(**rank)) {
-                    acts.push(Act::Priority(r.name.clone(), *rank));
-                }
+                // 🧑 "Don't rewrite priority, calculate effective priority based on set priority": the proxy does that, so the observer never writes priority.
             }
             Some(Status::Unknown)
                 if r.disabled
@@ -1269,7 +1267,7 @@ mod tests {
                 .any(|a| matches!(a, Act::Priority(n, _) if n == "ok")),
             "already at its rank"
         );
-        assert!(acts.contains(&Act::Priority("back".into(), 2)));
+        assert!(!acts.iter().any(|a| matches!(a, Act::Priority(..))));
         assert!(
             !acts
                 .iter()
