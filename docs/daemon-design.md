@@ -61,18 +61,20 @@ Each candidate bottleneck, and the decision:
 2. Single SQLite writer — kept, with group commit, justified by numbers.
    - SQLite allows one writer at a time whatever we do; a dedicated commit thread just turns that into a queue without lock retries (no `SQLITE_BUSY`).
    - Group commit: the thread takes all pending writes (up to 256 or 2 ms), runs them in one transaction with one fsync, then answers each caller. Cost is about one fsync (~1–5 ms on this SSD) per batch, not per write, so throughput is thousands of writes per second, far above amh's load (assumption: < 50 writes/s at peak; to be measured by the benchmark).
-   - No I/O other than SQLite runs on this thread. A write that needs a read first does it inside the batch transaction.
+   - The commit thread runs only short SQL. Handler logic (parsing, decisions, formatting, any HTTP or file I/O) runs on the request thread, which reads through its own WAL connection and then submits a write: a small list of SQL statements plus preconditions (e.g. `task.version = 7`, `message id not present`). The commit thread checks preconditions and applies the statements, nothing else. A failed precondition returns `conflict`, and the handler re-reads and retries (at most 3 times).
+   - Bound: one write may hold at most 64 statements; the commit thread logs any batch over 5 ms, and the gate checks the queue wait (below).
    - Rejected alternatives: per-agent DB files (cross-agent queries and the events log get harder, with no measured need); Postgres (a second service to run).
 3. `amh.lock` held by the daemon for the fallback — removed.
    - It made every fallback client wait for the daemon to die, which is a global lock again.
    - Replaced by the spool: when the daemon is unreachable for 1 s, mutating commands write a request file to `~/.local/state/amh/spool/` (write temp, fsync, rename, fsync dir), print what they would normally print with "(queued; amhd down)", and exit 0. The daemon ingests the spool in order at start, before serving. Spooled requests carry their message id, so ingesting twice is harmless.
    - Commands that must return a result from the daemon (e.g. `start` waiting for the session) exit 75 with "amhd is down" after 1 s.
+   - So no client ever blocks unboundedly: connect retry is 1 s; the spool write is local fsync + rename, taking no lock (each file has a unique ULID name); the only other waits are a start waiting for its own session, bounded by the old 30-minute timeout and interruptible.
    - Read-only commands open SQLite read-only (WAL) and need no daemon.
    - `AMH_NO_DAEMON=1` (today's in-process path) stays for one release, for debugging only; it refuses to run while `amhd.pid` is held.
 4. Omnigent connection pool — split, no shared pool.
    - Delivery and starts each have their own HTTP client and connections. Neither can starve the other.
    - Delivery: one worker per recipient session, so messages to one agent stay ordered and a slow agent delays no one else.
-   - Starts: no global cap in amh. Each start is its own task. Omnigent's own capacity is the only limit; if it answers 429/503, that one start retries with backoff, without affecting others.
+   - Starts: concurrent, with a bounded number in flight (`launch.max_in_flight`, default 128, above the 100-start target). Each start is its own task; over the bound, starts wait in `spawn_jobs` (persisted), never in memory and never holding anything delivery uses. If Omnigent answers 429/503, that one start retries with backoff, without affecting others.
 5. Start rate limit (`launch.starts_per_minute`) — removed from the default path.
    - It contradicts "fully parallel". It existed to avoid bursts to the proxy accounts, which pools (B) and the proxy's own account rotation now handle.
    - Kept as an optional per-pool setting, default unset; when set, it delays only starts in that pool, never delivery.
@@ -99,14 +101,15 @@ Definition: at-least-once transport plus dedup at the recipient boundary, which 
 - Outbox: `tell` inserts the message (`id` = a ULID made by the client, recipient, body, state `pending`) in one group commit and returns. When `tell` exits 0, the message is durable on disk (fsynced) or in the spool. That is the "no lost messages" boundary.
 - Delivery worker: marks the row `sending` with an attempt number, posts to Omnigent with the message id embedded in the message metadata (and as an idempotency key if Omnigent supports one; open question 1), then marks it `delivered` with Omnigent's item id.
 - Recovery after a crash, for rows left `sending`: read the recipient session's recent items from Omnigent and look for the message id. Found: mark `delivered`. Not found: send again. So a message is never duplicated unless Omnigent accepted it but does not yet show it; the worker therefore waits until Omnigent's history is consistent (re-read after 1 s) before resending.
-- Omnigent down: rows stay `pending`; the worker retries with backoff capped at 10 s; `tell` is unaffected. Messages to a session that does not exist yet wait for its start; the start job is created at once, in parallel.
+- Omnigent down: rows stay `pending`; the worker retries with backoff capped at 10 s; `tell` is unaffected. Delivery never depends on a spawn: a message to a recipient with no live session stays `pending` in the outbox, and its worker parks (holding no thread, connection, or permit) until the session exists. Whether to start that session is the watcher's decision, made separately; other recipients are unaffected.
+- Dedup marker: Omnigent 0.16.0 has no idempotency key or client metadata on a sent message (fact: no `idempotency`/`client_message_id` field in its routes or schemas). So the message id is appended to the delivered text as a short trailer (`[amh:<id>]`), and recovery searches the session history for it.
 - Inbox (mail, Zulip): each incoming item is stored with its source id (IMAP UID, Zulip message id) under a unique constraint before it is acknowledged at the source, so a crash between fetch and store re-fetches and the duplicate is ignored.
 - Disk full: the commit fails, `tell` exits 74 with "amh: disk full, message not sent" and nothing half-written (SQLite rolls back). The spool is not used for disk full (it would fail too). The daemon keeps serving reads and alerts the human once (via whatever channel still works; mail is sent from memory).
 
 ### Starts
 
 - `spawn_jobs` table: id, agent, request JSON, state (queued/running/done/failed), attempts, error, created_at, caller. It replaces `amh-starts.json`, `amh-starts.lock`, `amh-starts.queue.json`, `start_slot`, and `detach()`.
-- Every job runs at once in its own task. A second start for the same agent joins the existing job.
+- Every job runs at once in its own task, up to `launch.max_in_flight`. A second start for the same agent joins the existing job.
 - `start` blocks by default until the session exists (today's semantics); `--no-wait` returns the job id. A blocked client holds nothing shared.
 - Crash recovery: `running` jobs are reconciled against Omnigent at startup (adopt the session if it exists, else run again), so no duplicate session.
 
@@ -130,7 +133,8 @@ Definition: at-least-once transport plus dedup at the recipient boundary, which 
 ### `amh helpers close-all`
 
 - Closes every helper session (a session made with `sys_session_create` rather than `amh start`) of one owner, or all with `--all`; `--dry-run` lists them; `--older-than DUR` limits by age.
-- The daemon learns helpers by polling Omnigent's session list: any non-archived session not in amh's own records, with its creator session recorded as owner.
+- The daemon learns helpers by polling Omnigent's session list: any non-archived session not in amh's own records.
+- Owner: Omnigent exposes it. Fact: `sys_session_create` "forces `parent_session_id` to the caller" (omnigent/tools/builtins/spawn.py, `SysSessionCreateTool` docstring), and session info returns `parent_session_id`; e.g. helper 3539c80697844b9c8a731a89b20e6a78 shows `"parent_session_id": "51b4cdd0a1f348dda9fc41dfb53a602e"`, the session of `vl_collector_steer.md`. amh maps that id to a task. A session with no parent is never a helper and is never closed by `close-all`.
 - Close path: the one in C (stop event, then archive), so it works for top-level helpers.
 
 ## B. Account pinning
@@ -145,7 +149,7 @@ Definition: at-least-once transport plus dedup at the recipient boundary, which 
 
 - Three pools, each a proxy tag: `reserved` (important agents), `burner` (burner sessions), and untagged (default). Every session is in exactly one pool; the pool is stored on the task (`account`) and on the lease (C).
 - Invariant 1, isolation: a tagged model only uses its tag's accounts; an untagged model only uses untagged accounts. The proxy enforces it, so Omnigent-direct sessions obey it too. `force-model-prefix: true` gives this but must be paired with invariant 3.
-- Invariant 2, burner sessions only burn burner accounts: amh refuses `start --ttl` (C) without `--account burner`, and the proxy refuses `burner/` requests without a live lease (C).
+- Invariant 2, burner sessions only burn burner accounts: amh refuses `start --ttl` (C) without `--account burner`, `--account burner` without `--ttl`, and the reaper stops any `burner` session without a live lease (C).
 - Invariant 3, fail clearly: when a pool has no enabled account, the proxy answers 503 `pool_empty` with "no enabled account tagged <tag> for <model>" instead of "unknown provider". This is a small change in our fork (`cli-proxy-api.fork-8.0.22`).
 - amh checks before acting:
   - `amh start` reads the proxy's pool status (cached by the daemon, refreshed every 10 s, so no start waits on it) and fails with "account pool <tag> has no enabled account" before creating a session.
@@ -157,17 +161,18 @@ Definition: at-least-once transport plus dedup at the recipient boundary, which 
 ### Why `sys_session_close` refuses helpers
 
 - Fact, Omnigent 0.16.0 `omnigent/runner/tool_dispatch.py:6256`: `if target_snap.get("parent_session_id") is None: return ... "session_not_a_sub_agent"`. `omnigent/tools/builtins/spawn.py:1354` has the same check with the message "target conversation is a top-level conversation, not a sub-agent session; peek/close only operate on sub-agents."
-- Inference: `sys_session_create` makes a top-level session (no parent), so session 3539c80697844b9c8a731a89b20e6a78 can never be closed with `sys_session_close`. Only sub-agents spawned through `sys_session_send` have a parent and can be.
-- Right close path for a top-level session: what `omnigent::retire` (src/omnigent.rs) already does: post event `stop_session`, then `PATCH /v1/sessions/{id}` with `{"archived": true}`, then verify it is no longer running.
+- Correction to the first draft: the helper is not top-level. Its info shows `"parent_session_id": "51b4cdd0a1f348dda9fc41dfb53a602e"` (its creator, `vl_collector_steer.md`, which itself has no parent, so both share the same root). By the server's data, the REST check should pass.
+- So the refusal must come from the in-process check (spawn.py:1354), which reads `target.parent_conversation_id` from the runner's local conversation store, not the server. Hypothesis, unverified: for sessions made by `sys_session_create`, the runner's local row lacks the parent link. Confirming it needs a reproduction against a test Omnigent; it is an Omnigent bug to report, not something amh can fix.
+- Right close path, which works for any session regardless of parent: what `omnigent::retire` (src/omnigent.rs) already does: post event `stop_session`, then `PATCH /v1/sessions/{id}` with `{"archived": true}`, then verify it is no longer running.
 
 ### Leases
 
 - A lease is a row: session id, pool, deadline, owner, proxy key, state (live/expired/closed).
 - `amh start --ttl DUR` (required with `--account burner`; default `burner.ttl` = 2h, max `burner.max_ttl`) creates the lease before the session.
-- Two independent enforcers, so either alone stops the session:
-  1. Daemon reaper: every 30 s, closes sessions past their deadline by the path above, retrying until Omnigent shows them stopped; it marks the lease closed and tells the owner. Leases are in SQLite, so a daemon restart loses none.
-  2. Proxy: each lease gets its own proxy API key with an expiry. Our proxy fork rejects an expired key with 403 `lease_expired`, and rejects any `burner/` request not made with a live lease key.
-- Sessions created directly through Omnigent: the proxy refuses their `burner/` requests ("burner requires a lease; use amh start --account burner --ttl"). The reaper also adopts any unknown session whose model starts with `burner/`, with deadline = first seen + `burner.ttl`.
+- The daemon reaper is the sole guaranteed enforcer. Every 30 s it closes sessions past their deadline by the path above, retrying until Omnigent shows them stopped, then marks the lease closed and tells the owner. Leases are in SQLite, so a restart loses none. If a session still runs 5 min after its deadline, the reaper tells the human once.
+- Why the proxy cannot enforce per session: Omnigent 0.16.0 takes provider keys only as `api_key_ref` (`env:VAR`, `$VAR`, `keychain:name`) or `auth_command` (omnigent/inference_config.py:43-58), set per provider, not per session. So all sessions send the same key, and the proxy cannot tell them apart by key.
+- Optional proxy backstop, not counted in the guarantee: the session model string is per session and passes through to the proxy verbatim (amh's `pinned_model` relies on this). A lease could use model `burner.<lease_id>/<model>`; our proxy fork would serve it from `burner` accounts only while the daemon's lease file says the lease is live. This needs a proxy fork change and a check that Omnigent accepts such model names; stage 6b, after the reaper works.
+- Sessions created directly through Omnigent: the reaper adopts any session not in amh's records whose model starts with `burner`, with deadline = first seen + `burner.ttl`.
 - `amh lease extend NAME DUR` moves a deadline, within `burner.max_ttl`.
 
 ## D. Keeping the main manager's items from building up
@@ -176,6 +181,7 @@ Observed: 80+ standing items, repeated reminders, duplicate notices, and the wat
 
 - Dedup key: every item and notice gets a key (source, subject agent, kind, e.g. `stall:vl_bt_3720`). Adding an item with an existing open key updates it (count, last seen) instead of adding another. Notices to the human reuse `--replaces` with the previous notice of the same key.
 - Supersession: a new item may name the keys it supersedes; those close with "superseded by". Latest-only kinds (status, stall, quota) always supersede their own older items.
+- Human-originated items (from the human's mail, Zulip, or typed edits) are exempt from expiry, supersession by agents, reminder budget, and the cap. Only the human or an explicit done closes them.
 - Expiry: each item kind has a TTL (e.g. stall 1 day, approval 2 h, info 3 days). Expired items close with an event; nothing is deleted. An item whose subject agent is retired closes at once.
 - Reminder budget: one reminder per item per `remind.repeat_report_s`, at most `remind.max_per_item` (default 3), then the item is marked stale and reported once in a digest.
 - Standing cap: past `items.max_open` (default 30) open items for a manager, new low-priority items go into a daily digest.
@@ -185,7 +191,7 @@ Observed: 80+ standing items, repeated reminders, duplicate notices, and the wat
 ## Tests, chaos, and benchmarks (CI)
 
 - CI: the repo has no CI today. Add a CI job (GitHub Actions if the remote is GitHub; else a systemd timer on this host running the same script and mailing failures) that runs `cargo test` plus `tests/chaos.sh` and `bench/run.sh` on every push. All tests use an isolated state dir, an Omnigent stub (configurable latency, failure, and history), and a proxy stub.
-- Load (gates targets 1–4): 100 concurrent `amh start`, while 10 clients each send 100 `amh tell` and 20 clients run `amh status`. Pass if: tell p99 < 100 ms; delivery p99 < 100 ms; all 100 sessions created, with the stub showing ≥ 90 creation requests in flight at once; zero tells or deliveries waiting on a start (checked by timestamps); no `SQLITE_BUSY`, no file lock taken.
+- Load (gates targets 1–4): 100 concurrent `amh start`, while 10 clients each send 100 `amh tell` and 20 clients run `amh status`. Measured directly, not from logs: the client records each tell's wall time; the daemon records per write the commit-queue wait (enqueue to batch start) and per message tell-return to Omnigent-ack time, exported as histograms. Pass if: tell p99 < 100 ms; delivery p99 < 100 ms; commit-queue wait p99 < 10 ms; all 100 sessions created, with the stub showing ≥ 90 creation requests in flight at once; zero tells or deliveries waiting on a start (checked by timestamps); no `SQLITE_BUSY`; no flock syscall on the request path (strace count in CI).
 - Chaos (gates target 5); each case ends by checking every tell that exited 0 was delivered exactly once to the stub:
   1. kill -9 the daemon mid-delivery (sending rows present), 20 times at random points.
   2. kill -9 mid-start; no duplicate session.
@@ -193,7 +199,7 @@ Observed: 80+ standing items, repeated reminders, duplicate notices, and the wat
   4. Proxy stub down; amh unaffected; one alert to the human.
   5. Disk full: state dir on an 8 MB tmpfs (`sudo mount -t tmpfs` in CI); tells fail with exit 74 and no partial rows; after freeing space, no loss of earlier messages.
   6. Daemon down: mutating commands spool and exit 0 within 1 s; spool ingested once after restart.
-- Feature tests: pinning (empty pool fails before session creation; running session gets `pool_empty`, not "unknown provider"), TTL (reaper stops a 1-min lease; with the reaper killed the proxy refuses the next request; Omnigent-direct `burner/` is refused), hygiene (10 identical stall reports give 1 item; a stale prompt is answered once).
+- Feature tests: pinning (empty pool fails before session creation; running session gets `pool_empty`, not "unknown provider"), TTL (reaper stops a 1-min lease; kill -9 the daemon past a deadline and the restarted reaper still stops it; an Omnigent-direct `burner/` session is adopted and stopped), hygiene (10 identical stall reports give 1 item; a stale prompt is answered once).
 - Benchmark old vs new: `bench/run.sh BINARY` runs the load workload against a given binary. CI runs it on the old amh (commit 71d2194, in-process path) and the new one, and appends both runs to `docs/bench-results.md`: date, commit, tell p50/p99, delivery p50/p99, start wall time for 100, lock waits. The old amh's numbers are recorded in stage 1 as the baseline, before any change.
 
 ## Staged plan
@@ -205,15 +211,16 @@ Each stage ships behind `AMH_DAEMON=1` until all CI gates pass.
 3. Client protocol (3–4 days): `Sink` refactor, socket server, client, handshake, env pass-through, spool.
 4. Delivery (2 days): outbox/inbox tables, per-recipient workers, recovery by message id, separate HTTP clients.
 5. Starts (1–2 days): `spawn_jobs`, parallel tasks, coalescing, reconciliation; delete `amh-starts.*`, `start_slot`, `detach()`.
-6. Pinning and TTL (3 days): pools, cached pool check, quota guard, leases, reaper, `amh lease`, `amh helpers close-all`; proxy fork changes.
+6. Pinning and TTL (3 days): pools, cached pool check, quota guard, leases, reaper, `amh lease`, `amh helpers close-all`; proxy `pool_empty` error. 6b (optional): model-alias backstop in the proxy fork.
 7. Item hygiene (2 days): keys, supersession, expiry, reminder budget, cap and digest, prompt-once rule, `amh items audit`.
 8. Chaos suite and cutover (2 days): all chaos cases in CI; enable the daemon by default once load, chaos, and benchmark gates pass for a week.
 
 ## Open questions
 
-1. Does Omnigent accept an idempotency key or client metadata on a sent message? With it, dedup is exact; without it, recovery relies on finding the message id in the session history.
+1. Answered: Omnigent 0.16.0 has no idempotency key, so delivery uses the `[amh:<id>]` trailer. Is a visible trailer acceptable to agents and the human?
 2. Where should CI run: is the repo on GitHub, or should CI be a timer on this host?
-3. Can Omnigent give each session its own proxy API key? If not, the proxy enforcer degrades to "burner needs a key only amh hands out", with stopping left to the reaper.
+3. Answered: Omnigent cannot give per-session proxy keys; the reaper is the sole enforcer. Is the optional model-alias backstop worth a proxy fork change?
+7. Why does `sys_session_close` refuse a helper that has a parent? Needs a reproduction and an Omnigent bug report.
 4. Is changing our CLIProxyAPI fork acceptable? Without it, the `pool_empty` error and the proxy TTL check are lost.
 5. Should important agents be pinned to `reserved` explicitly, or stay untagged with only burners tagged?
 6. Defaults: burner TTL (2 h), item TTLs per kind, open-item cap (30), exit codes 74 and 75.
