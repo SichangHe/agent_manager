@@ -536,7 +536,7 @@ mod tests {
             serde_json::json!({"time":"later", "actor":"agent", "kind":"test", "subject":"second", "data":null}),
         ];
         db.commit(&[], &events)?;
-        let rendered = db.event_lines()?;
+        let rendered = db.event_lines_after(0)?.0;
         let values = rendered
             .lines()
             .map(serde_json::from_str::<Value>)
