@@ -7,86 +7,125 @@ Scope: (A) a daemon that owns state, (B) account pinning, (C) guaranteed stoppin
 Human words this design answers:
 
 - A: "a multi-threaded daemon who owns the DB etc. and not have a lock shared by every command."
+- A: "Such slowness in amh can never happen again. Rework amh to be as efficient and reliable as agents can possible design"
 - B: "We need some mechanism to pin agent session to. Specific account, so we ensure that. Quota would always be. Reserved for important. Sessions and burner sessions would be separate."
 - C: "What we really need is a reliable way to guarantee the stopping of those burner sessions."
 - D: "ask an agent to devise methods to prevent this buildup from happening in the future"
+
+## Hard targets
+
+The design is accepted only if CI measures all of these on every change:
+
+1. `amh tell` p99 < 100 ms, from command start to exit, with 100 sessions starting concurrently.
+2. Delivery p99 < 100 ms, from `tell` returning to Omnigent acknowledging the message, with an Omnigent stub that answers in ≤ 10 ms. With real Omnigent the same number is recorded, minus Omnigent's own time.
+3. 100 concurrent `amh start` all run in parallel: none waits on another start, and no delivery waits on any start.
+4. No point of contention: no lock, queue, or pool is shared between tell/delivery, starts, and reads (each one is examined in "Contention audit").
+5. No lost messages across kill -9, Omnigent down, proxy down, or disk full; no message shown twice to an agent (definition in "Delivery semantics").
+6. Old amh vs new amh on the same workload, numbers recorded in `docs/bench-results.md`.
 
 ## A. Daemon
 
 ### Problem
 
-Every amh command takes one flock (`~/.local/state/amh/amh.lock`, `Store::lock_timed` in `src/store.rs`). On each lock it imports typed edits (`take_in_edits`) and exports task files and `amh_views/events.md`. Commit fafd421 made the export incremental (waits fell from ~57 s to ~28 s), but the lock still serializes everything: `actions.rs` and `agents.rs` take `store.lock()` about 15 times, and some holds span Omnigent HTTP calls and start-slot waits (`omnigent::start_slot`, its own flock on `amh-starts.json`). `amh-lock-waits.log` still shows waits today, e.g. "2026-11-11 09:25:50 waited 6 s for the amh lock held by: pid 3728956 amh --task-file vl_sat_vr.md agent".
+Every amh command takes one flock (`~/.local/state/amh/amh.lock`, `Store::lock_timed` in `src/store.rs`), imports typed edits, and exports task files and `amh_views/events.md` while holding it. Some holds span Omnigent HTTP calls and start-slot waits (`omnigent::start_slot`, its own flock on `amh-starts.json`). `amh-lock-waits.log` still shows waits today, e.g. "2026-11-11 09:25:50 waited 6 s for the amh lock held by: pid 3728956 amh --task-file vl_sat_vr.md agent". The cause is structural: one lock serializes fast work (tell) behind slow work (HTTP, export, start pacing).
+
+Principle of the redesign: a request does only durable local work on its own path (one small SQLite transaction, sub-millisecond). Everything slow runs asynchronously, on resources no other class of work shares.
 
 ### Shape
 
 ```
 amh <cmd>  ──(Unix socket, JSON lines)──▶  amhd (systemd --user)
-                                             ├─ writer thread    (sole SQLite writer + event log)
-                                             ├─ reader pool      (WAL read connections, N≈4)
-                                             ├─ delivery workers (human mail/Zulip → agents; top priority)
-                                             ├─ spawn queue      (Omnigent session creation, rate-limited)
-                                             ├─ reaper           (session deadlines, section C)
-                                             ├─ exporter         (task files + events.md, debounced)
-                                             ├─ edit importer    (inotify on task files → typed edits)
-                                             └─ watcher loops    (today's watch.rs threads)
+                                             ├─ request threads   (one per connection)
+                                             ├─ commit thread     (group-commits SQLite writes)
+                                             ├─ readers           (one WAL connection per request thread)
+                                             ├─ delivery workers  (one per recipient, own HTTP client)
+                                             ├─ start workers     (one task per start, own HTTP client)
+                                             ├─ reaper            (session deadlines, section C)
+                                             ├─ exporter          (task files + events.md, async)
+                                             ├─ edit importer     (inotify on task files)
+                                             └─ watcher loops     (today's watch.rs threads)
+amh <cmd>  ──(daemon down)──▶  spool dir (durable files) ──▶ ingested at daemon start
 ```
 
-- Service: `amhd.service` (`Type=notify`, `Restart=always`, `RestartSec=1`) runs `amh daemon`. It replaces `amh manager watch`; the watcher becomes threads inside the daemon.
-- DB ownership: only the daemon opens `amh.sqlite3` for writing. Writes go through one writer thread over a channel. Each write is one SQLite transaction that updates state and appends to `events` together. Reads use separate WAL connections and never wait on writes.
-- No global flock: mutations are serialized only inside the writer thread and last milliseconds. Slow work (Omnigent HTTP, git, IMAP, Zulip) runs outside transactions as read → I/O → commit, with a per-row version check where a race matters.
-- Read-your-writes: any command that mutates runs its whole handler on the writer side (reads and writes); only pure reads use the pool.
+- Service: `amhd.service` (`Type=notify`, `Restart=always`, `RestartSec=200ms`, `WatchdogSec=10`) runs `amh daemon`. It replaces `amh manager watch` and `amh-watch.service`.
+- `amh.lock` is gone. No command and no daemon thread takes a file lock on the request path. The daemon's single-instance guard is a flock on `amhd.pid`, taken once at startup and never by clients.
+
+### Contention audit
+
+Each candidate bottleneck, and the decision:
+
+1. Single daemon process — kept, justified.
+   - Why: one owner removes all cross-process locking, which caused the slowness.
+   - Risk: the daemon is down. Mitigation: restart in ~200 ms by systemd; while it is down, writes go to the spool (below), reads go straight to SQLite read-only. No command blocks on a dead daemon for more than 1 s.
+   - Inside the daemon nothing is serialized except the commit thread.
+2. Single SQLite writer — kept, with group commit, justified by numbers.
+   - SQLite allows one writer at a time whatever we do; a dedicated commit thread just turns that into a queue without lock retries (no `SQLITE_BUSY`).
+   - Group commit: the thread takes all pending writes (up to 256 or 2 ms), runs them in one transaction with one fsync, then answers each caller. Cost is about one fsync (~1–5 ms on this SSD) per batch, not per write, so throughput is thousands of writes per second, far above amh's load (assumption: < 50 writes/s at peak; to be measured by the benchmark).
+   - No I/O other than SQLite runs on this thread. A write that needs a read first does it inside the batch transaction.
+   - Rejected alternatives: per-agent DB files (cross-agent queries and the events log get harder, with no measured need); Postgres (a second service to run).
+3. `amh.lock` held by the daemon for the fallback — removed.
+   - It made every fallback client wait for the daemon to die, which is a global lock again.
+   - Replaced by the spool: when the daemon is unreachable for 1 s, mutating commands write a request file to `~/.local/state/amh/spool/` (write temp, fsync, rename, fsync dir), print what they would normally print with "(queued; amhd down)", and exit 0. The daemon ingests the spool in order at start, before serving. Spooled requests carry their message id, so ingesting twice is harmless.
+   - Commands that must return a result from the daemon (e.g. `start` waiting for the session) exit 75 with "amhd is down" after 1 s.
+   - Read-only commands open SQLite read-only (WAL) and need no daemon.
+   - `AMH_NO_DAEMON=1` (today's in-process path) stays for one release, for debugging only; it refuses to run while `amhd.pid` is held.
+4. Omnigent connection pool — split, no shared pool.
+   - Delivery and starts each have their own HTTP client and connections. Neither can starve the other.
+   - Delivery: one worker per recipient session, so messages to one agent stay ordered and a slow agent delays no one else.
+   - Starts: no global cap in amh. Each start is its own task. Omnigent's own capacity is the only limit; if it answers 429/503, that one start retries with backoff, without affecting others.
+5. Start rate limit (`launch.starts_per_minute`) — removed from the default path.
+   - It contradicts "fully parallel". It existed to avoid bursts to the proxy accounts, which pools (B) and the proxy's own account rotation now handle.
+   - Kept as an optional per-pool setting, default unset; when set, it delays only starts in that pool, never delivery.
+6. Exporter — off the request path.
+   - Task-file and `events.md` export run asynchronously after commit. No command waits for it except ones that print a task-file path, which wait only for that one file (a few ms).
+7. The proxy (CLIProxyAPI) — kept, justified.
+   - It is not on the tell or delivery path: amh talks to Omnigent; only agent LLM calls go through the proxy.
+   - It is a stateless Go HTTP server handling concurrent requests; a single process is enough for our load (assumption, measured in the start benchmark, where every new session makes its first LLM call).
+   - Risk: it is down. Then agents stall, not amh. The daemon health-checks it every 10 s, reports to the human once when it goes down, and systemd restarts it.
+8. Omnigent itself — outside amh's control; amh only makes sure an outage cannot block amh (all calls are async with timeouts, and delivery is durable).
 
 ### Client protocol
 
-- Socket `$XDG_RUNTIME_DIR/amh/amhd.sock`, mode 0600, peer uid checked with `SO_PEERCRED`.
+- Socket `$XDG_RUNTIME_DIR/amh/amhd.sock`, mode 0600, peer uid checked with `SO_PEERCRED`. Persistent per-connection thread; no shared accept queue beyond the kernel backlog (set to 1024).
 - Request: one JSON line `{"v":1,"id":..,"argv":[...],"cwd":..,"env":{AMH_*, OMNIGENT_*},"tty":bool}`. The client parses with clap as today, so errors and help stay identical and are produced locally.
-- Response: `{"stdout":".."}` / `{"stderr":".."}` frames, then `{"exit":N}`. Handlers write to a `Sink` instead of `println!`/`eprintln!` (the largest mechanical refactor). Handlers read env from the request, not `std::env` (needs an audit of `std::env` in `src/`).
-- Version handshake: the client sends its binary hash; on mismatch the daemon answers `restart_required` and the client falls back (below) and logs it. `amh install` restarts the unit after replacing the binary.
+- Response: `{"stdout":".."}` / `{"stderr":".."}` frames, then `{"exit":N}`. Handlers write to a `Sink` instead of `println!`/`eprintln!`. Handlers read env from the request, not `std::env` (needs an audit of `std::env` in `src/`).
+- The client binary's start cost must stay < 5 ms (no DB open, no settings parse beyond what clap needs).
+- Version handshake: the client sends its binary hash; on mismatch the daemon answers `restart_required` and the client uses the spool path. `amh install` restarts the unit after replacing the binary.
 
-### Spawn queue and backpressure
+### Delivery semantics
 
-- Persistent `spawn_jobs` table: id, agent, request JSON, priority, state (queued/running/done/failed), attempts, error, created_at, caller. It replaces `amh-starts.json`, `amh-starts.lock`, `amh-starts.queue.json`, `start_slot`, and the `detach()` path in `main.rs`.
-- A token bucket paces creation at `launch.starts_per_minute`; it is rebuilt from `spawn_jobs` timestamps at startup.
-- Queue depth is capped by `launch.max_queued` (default 200). Past it, start fails fast with exit 75 (EX_TEMPFAIL) and "start queue full (N queued)". `amh starts` shows the queue and ETA.
-- A second start for the same agent joins the existing job instead of adding one.
-- `start` blocks by default until the session exists (today's semantics); `--no-wait` returns the job id at once. A blocked client holds no lock, so it costs nothing.
+Definition: at-least-once transport plus dedup at the recipient boundary, which gives effectively exactly-once: every accepted message reaches the agent, and the agent never sees it twice.
 
-### Delivery before spawns
+- Outbox: `tell` inserts the message (`id` = a ULID made by the client, recipient, body, state `pending`) in one group commit and returns. When `tell` exits 0, the message is durable on disk (fsynced) or in the spool. That is the "no lost messages" boundary.
+- Delivery worker: marks the row `sending` with an attempt number, posts to Omnigent with the message id embedded in the message metadata (and as an idempotency key if Omnigent supports one; open question 1), then marks it `delivered` with Omnigent's item id.
+- Recovery after a crash, for rows left `sending`: read the recipient session's recent items from Omnigent and look for the message id. Found: mark `delivered`. Not found: send again. So a message is never duplicated unless Omnigent accepted it but does not yet show it; the worker therefore waits until Omnigent's history is consistent (re-read after 1 s) before resending.
+- Omnigent down: rows stay `pending`; the worker retries with backoff capped at 10 s; `tell` is unaffected. Messages to a session that does not exist yet wait for its start; the start job is created at once, in parallel.
+- Inbox (mail, Zulip): each incoming item is stored with its source id (IMAP UID, Zulip message id) under a unique constraint before it is acknowledged at the source, so a crash between fetch and store re-fetches and the duplicate is ignored.
+- Disk full: the commit fails, `tell` exits 74 with "amh: disk full, message not sent" and nothing half-written (SQLite rolls back). The spool is not used for disk full (it would fail too). The daemon keeps serving reads and alerts the human once (via whatever channel still works; mail is sent from memory).
 
-- Separate pools: delivery (≥2 threads) never takes a start token; spawn (1 thread) is paced by the bucket.
-- A delivery that needs a missing session enqueues its start at priority 0 (ordinary starts are 1). Priority-0 jobs may run one token ahead of the rate, at most once per minute, so a burst of mail cannot defeat the limit.
-- One shared Omnigent HTTP client with a semaphore of 8 permits; 4 are reserved for delivery.
+### Starts
 
-### Crash safety
-
-- Each state change, with its event row, is one transaction; WAL and `synchronous=FULL` stay.
-- At startup, `running` spawn jobs are reconciled against Omnigent: adopt an existing session, else requeue. Messages keep today's pending/sent state, with sent recorded only after Omnigent acknowledges.
-- Exports are derived from the DB and written by temp file + rename.
-- If the daemon dies, systemd restarts it in ~1 s; clients retry the connect for 5 s, then fall back.
-- Startup always runs the full task-file mtime scan before serving, to take in edits made while the daemon was down.
+- `spawn_jobs` table: id, agent, request JSON, state (queued/running/done/failed), attempts, error, created_at, caller. It replaces `amh-starts.json`, `amh-starts.lock`, `amh-starts.queue.json`, `start_slot`, and `detach()`.
+- Every job runs at once in its own task. A second start for the same agent joins the existing job.
+- `start` blocks by default until the session exists (today's semantics); `--no-wait` returns the job id. A blocked client holds nothing shared.
+- Crash recovery: `running` jobs are reconciled against Omnigent at startup (adopt the session if it exists, else run again), so no duplicate session.
 
 ### Task-file export and typed edits
 
-- Exporter: subscribes to commit notifications, debounces ~500 ms, rewrites only changed task files, and appends to `events.md` from its cursor. Commands that print a task file path first wait for the export cursor to pass their commit (a few ms).
-- Edit importer: inotify on the task-file tree. A change whose content hash differs from the daemon's own last write runs today's `take_in_edits` for that one file, as a write. The human's typed edit still wins over the export. A 10-minute full mtime scan catches missed events.
+- Exporter: after each commit, rewrites only changed task files and appends to `events.md` from its cursor, by temp file + rename.
+- Edit importer: inotify on the task-file tree. A change whose content hash differs from the daemon's own last write runs today's `take_in_edits` for that file, as a write. The human's typed edit still wins over the export. A 10-minute full mtime scan catches missed events; startup always runs it before serving.
 - Git commits of work_logs stay a watcher job inside the daemon.
-
-### Fallback to the in-process path
-
-- `AMH_NO_DAEMON=1`, or no socket after the retry, runs today's code path with the flock.
-- The daemon holds `amh.lock` for its whole lifetime, so a fallback client blocks while a daemon runs (it cannot share the writer) and behaves exactly like today when none runs.
-- Keep the fallback for two releases; remove it after the benchmark gate passes and a week of logs shows no fallback use.
 
 ### Migration from today's files
 
-- DB: same `amh.sqlite3`; new tables only (`spawn_jobs`, `leases`, `items` columns in D). Migrations run in the writer at startup inside one transaction, guarded by `PRAGMA user_version`.
-- `amh-starts.queue.json` entries become `spawn_jobs` rows on first start; the file is renamed `.migrated`.
-- `amh-notices.json`, `amh-holds.json`, `amh-quota-pauses.json`: imported into tables on first start, then renamed `.migrated`. The daemon stops reading them.
-- `amh-watch.lock`/`amh manager watch`: `amh install` stops the old watcher and enables `amhd.service`. `amh manager watch` prints a pointer to the unit and exits 0.
+- DB: same `amh.sqlite3`; new tables only (`outbox`, `inbox`, `spawn_jobs`, `leases`, item columns for D). Migrations run at startup in one transaction, guarded by `PRAGMA user_version`.
+- `amh-starts.queue.json`, `amh-notices.json`, `amh-holds.json`, `amh-quota-pauses.json`: imported once, then renamed `.migrated`.
+- Pending messages in today's table become `outbox` rows with state `pending`.
+- `amh install` stops `amh-watch.service`, enables `amhd.service`. `amh manager watch` prints a pointer to the unit and exits 0.
 
 ### CLI compatibility
 
-- Same binary; arguments, help, output, and exit codes are unchanged, except the new exit 75. Agents' scripts need no change.
+- Same binary; arguments, help, output, and exit codes are unchanged, except new exits 75 (daemon down for a command needing a result) and 74 (disk full). Agents' scripts need no change.
 
 ### `amh helpers close-all`
 
@@ -106,11 +145,11 @@ amh <cmd>  ──(Unix socket, JSON lines)──▶  amhd (systemd --user)
 
 - Three pools, each a proxy tag: `reserved` (important agents), `burner` (burner sessions), and untagged (default). Every session is in exactly one pool; the pool is stored on the task (`account`) and on the lease (C).
 - Invariant 1, isolation: a tagged model only uses its tag's accounts; an untagged model only uses untagged accounts. The proxy enforces it, so Omnigent-direct sessions obey it too. `force-model-prefix: true` gives this but must be paired with invariant 3.
-- Invariant 2, burner sessions only burn burner accounts: amh refuses `start --ttl` (C) without `--account burner`, and the proxy refuses `burner/` requests without a live lease (C). So burner work cannot spill into other pools, and other work cannot spill into burner accounts.
-- Invariant 3, fail clearly, never confusingly: when a pool has no enabled account, the proxy answers 503 `pool_empty` with "no enabled account tagged <tag> for <model>" instead of "unknown provider". This is a small change in our fork (`cli-proxy-api.fork-8.0.22`).
+- Invariant 2, burner sessions only burn burner accounts: amh refuses `start --ttl` (C) without `--account burner`, and the proxy refuses `burner/` requests without a live lease (C).
+- Invariant 3, fail clearly: when a pool has no enabled account, the proxy answers 503 `pool_empty` with "no enabled account tagged <tag> for <model>" instead of "unknown provider". This is a small change in our fork (`cli-proxy-api.fork-8.0.22`).
 - amh checks before acting:
-  - `amh start` reads the proxy's pool status (`/v0/management` account list) and fails with "account pool <tag> has no enabled account" before creating a session.
-  - `amh quota` (which disabled accounts at 08:34) refuses to disable the last enabled account of a pool that has live sessions, unless `--empty-pool`; it then tells each affected manager.
+  - `amh start` reads the proxy's pool status (cached by the daemon, refreshed every 10 s, so no start waits on it) and fails with "account pool <tag> has no enabled account" before creating a session.
+  - `amh quota` refuses to disable the last enabled account of a pool that has live sessions, unless `--empty-pool`; it then tells each affected manager.
 - `amh quota status` shows per pool: enabled accounts, remaining quota, live sessions.
 
 ## C. Guaranteed stopping of burner sessions
@@ -119,16 +158,16 @@ amh <cmd>  ──(Unix socket, JSON lines)──▶  amhd (systemd --user)
 
 - Fact, Omnigent 0.16.0 `omnigent/runner/tool_dispatch.py:6256`: `if target_snap.get("parent_session_id") is None: return ... "session_not_a_sub_agent"`. `omnigent/tools/builtins/spawn.py:1354` has the same check with the message "target conversation is a top-level conversation, not a sub-agent session; peek/close only operate on sub-agents."
 - Inference: `sys_session_create` makes a top-level session (no parent), so session 3539c80697844b9c8a731a89b20e6a78 can never be closed with `sys_session_close`. Only sub-agents spawned through `sys_session_send` have a parent and can be.
-- Right close path for a top-level session: what `omnigent::retire` (src/omnigent.rs) already does: post event `stop_session`, then `PATCH /v1/sessions/{id}` with `{"archived": true}`, then verify it is no longer running. `amh helpers close-all` and the reaper use exactly this.
+- Right close path for a top-level session: what `omnigent::retire` (src/omnigent.rs) already does: post event `stop_session`, then `PATCH /v1/sessions/{id}` with `{"archived": true}`, then verify it is no longer running.
 
 ### Leases
 
 - A lease is a row: session id, pool, deadline, owner, proxy key, state (live/expired/closed).
 - `amh start --ttl DUR` (required with `--account burner`; default `burner.ttl` = 2h, max `burner.max_ttl`) creates the lease before the session.
 - Two independent enforcers, so either alone stops the session:
-  1. Daemon reaper: every 30 s, closes sessions past their deadline by the path above, retrying until Omnigent shows them stopped; it marks the lease closed and tells the owner.
-  2. Proxy: each lease gets its own proxy API key with an expiry. The session's Omnigent config uses that key. Our proxy fork rejects an expired key with 403 `lease_expired`, and rejects any `burner/` request that is not made with a live lease key. So a session the reaper failed to stop can no longer spend quota.
-- Sessions created directly through Omnigent: they have no lease key, so the proxy refuses their `burner/` requests ("burner requires a lease; use amh start --account burner --ttl"). The reaper also adopts any unknown session whose model starts with `burner/`, giving it a lease with deadline = first seen + `burner.ttl`, so it gets stopped even if the proxy check is off.
+  1. Daemon reaper: every 30 s, closes sessions past their deadline by the path above, retrying until Omnigent shows them stopped; it marks the lease closed and tells the owner. Leases are in SQLite, so a daemon restart loses none.
+  2. Proxy: each lease gets its own proxy API key with an expiry. Our proxy fork rejects an expired key with 403 `lease_expired`, and rejects any `burner/` request not made with a live lease key.
+- Sessions created directly through Omnigent: the proxy refuses their `burner/` requests ("burner requires a lease; use amh start --account burner --ttl"). The reaper also adopts any unknown session whose model starts with `burner/`, with deadline = first seen + `burner.ttl`.
 - `amh lease extend NAME DUR` moves a deadline, within `burner.max_ttl`.
 
 ## D. Keeping the main manager's items from building up
@@ -136,37 +175,45 @@ amh <cmd>  ──(Unix socket, JSON lines)──▶  amhd (systemd --user)
 Observed: 80+ standing items, repeated reminders, duplicate notices, and the watcher re-answering stale prompts ten times.
 
 - Dedup key: every item and notice gets a key (source, subject agent, kind, e.g. `stall:vl_bt_3720`). Adding an item with an existing open key updates it (count, last seen) instead of adding another. Notices to the human reuse `--replaces` with the previous notice of the same key.
-- Supersession: a new item may name the keys it supersedes; those close automatically with "superseded by". Kinds that are inherently latest-only (status, stall, quota) supersede their own older items always.
+- Supersession: a new item may name the keys it supersedes; those close with "superseded by". Latest-only kinds (status, stall, quota) always supersede their own older items.
 - Expiry: each item kind has a TTL (e.g. stall 1 day, approval 2 h, info 3 days). Expired items close with an event; nothing is deleted. An item whose subject agent is retired closes at once.
-- Reminder budget: one reminder per item per `remind.repeat_report_s`, at most `remind.max_per_item` (default 3), then the item is marked stale and reported once in a digest, not again.
-- Standing cap: when a manager has more than `items.max_open` (default 30) open items, new low-priority items go into a daily digest instead of the list.
-- Stale prompts: before answering a prompt, the watcher records (session, prompt id). It answers each prompt id once. If the same prompt is still pending after the answer, it does not answer again; it retries once after 2 min, then marks the session `stuck` and tells its manager once. Prompts older than `prompts.max_age` (default 30 min) on a session whose turn has ended are cleared, not answered.
-- Hygiene check: `amh items audit` lists duplicates, expired, and orphan items; the daemon runs it hourly and applies the closing rules above.
+- Reminder budget: one reminder per item per `remind.repeat_report_s`, at most `remind.max_per_item` (default 3), then the item is marked stale and reported once in a digest.
+- Standing cap: past `items.max_open` (default 30) open items for a manager, new low-priority items go into a daily digest.
+- Stale prompts: the watcher answers each (session, prompt id) once. If still pending, it retries once after 2 min, then marks the session `stuck` and tells its manager once. Prompts older than `prompts.max_age` (default 30 min) on a session whose turn has ended are cleared, not answered.
+- `amh items audit` lists duplicates, expired, and orphan items; the daemon runs it hourly and applies the rules above.
+
+## Tests, chaos, and benchmarks (CI)
+
+- CI: the repo has no CI today. Add a CI job (GitHub Actions if the remote is GitHub; else a systemd timer on this host running the same script and mailing failures) that runs `cargo test` plus `tests/chaos.sh` and `bench/run.sh` on every push. All tests use an isolated state dir, an Omnigent stub (configurable latency, failure, and history), and a proxy stub.
+- Load (gates targets 1–4): 100 concurrent `amh start`, while 10 clients each send 100 `amh tell` and 20 clients run `amh status`. Pass if: tell p99 < 100 ms; delivery p99 < 100 ms; all 100 sessions created, with the stub showing ≥ 90 creation requests in flight at once; zero tells or deliveries waiting on a start (checked by timestamps); no `SQLITE_BUSY`, no file lock taken.
+- Chaos (gates target 5); each case ends by checking every tell that exited 0 was delivered exactly once to the stub:
+  1. kill -9 the daemon mid-delivery (sending rows present), 20 times at random points.
+  2. kill -9 mid-start; no duplicate session.
+  3. Omnigent stub down for 60 s during load; tell p99 still < 100 ms; all delivered after recovery.
+  4. Proxy stub down; amh unaffected; one alert to the human.
+  5. Disk full: state dir on an 8 MB tmpfs (`sudo mount -t tmpfs` in CI); tells fail with exit 74 and no partial rows; after freeing space, no loss of earlier messages.
+  6. Daemon down: mutating commands spool and exit 0 within 1 s; spool ingested once after restart.
+- Feature tests: pinning (empty pool fails before session creation; running session gets `pool_empty`, not "unknown provider"), TTL (reaper stops a 1-min lease; with the reaper killed the proxy refuses the next request; Omnigent-direct `burner/` is refused), hygiene (10 identical stall reports give 1 item; a stale prompt is answered once).
+- Benchmark old vs new: `bench/run.sh BINARY` runs the load workload against a given binary. CI runs it on the old amh (commit 71d2194, in-process path) and the new one, and appends both runs to `docs/bench-results.md`: date, commit, tell p50/p99, delivery p50/p99, start wall time for 100, lock waits. The old amh's numbers are recorded in stage 1 as the baseline, before any change.
 
 ## Staged plan
 
-Each stage ships behind `AMH_DAEMON=1` until stage 7 passes.
+Each stage ships behind `AMH_DAEMON=1` until all CI gates pass.
 
-1. Daemon core + DB (2–3 days): `amh daemon`, systemd unit, writer thread, reader pool, lifetime `amh.lock`, migrations, exporter, edit importer, watcher loops moved in.
-2. Client protocol (3–4 days): `Sink` refactor, socket server, client, version handshake, env pass-through, fallback.
-3. Spawn queue (2 days): `spawn_jobs`, token bucket, coalescing, cap and exit 75, `amh starts`; delete `amh-starts.*`, `start_slot`, `detach()`.
-4. Delivery (1–2 days): delivery pool, priority lane, reserved HTTP permits.
-5. Pinning and TTL (3 days): pools, pre-start pool check, quota guard, leases, reaper, `amh lease`, `amh helpers close-all`; proxy fork changes (`pool_empty`, per-lease keys, `lease_expired`).
-6. Item hygiene (2 days): keys, supersession, expiry, reminder budget, cap and digest, prompt-once rule, `amh items audit`.
-7. Tests + benchmarks (2 days):
-   - Integration tests on an isolated state dir with an Omnigent stub and a proxy stub.
-   - Gate: 50 concurrent `amh start` plus 20 concurrent `amh status`, a human mail injected mid-run. Pass only if: zero lines in `amh-lock-waits.log`; status p99 < 200 ms; starts paced at exactly `launch.starts_per_minute`; mail delivered < 10 s after injection; output and exit codes match golden files from the old path.
-   - Crash: kill -9 mid-spawn and mid-export; no duplicate session, no lost message.
-   - Pinning: disable every untagged account; an untagged start fails before session creation with the pool message; a running untagged session gets 503 `pool_empty`, not "unknown provider".
-   - TTL: a burner session with TTL 1 min is stopped by the reaper; with the reaper killed, the proxy refuses its next request; an Omnigent-direct `burner/` session is refused.
-   - Hygiene: 10 identical stall reports give 1 item; a stale prompt is answered once.
+1. Benchmark harness first (2 days): Omnigent and proxy stubs, `bench/run.sh`, CI job; record the old amh baseline.
+2. Daemon core + DB (3 days): `amh daemon`, systemd unit, commit thread with group commit, readers, migrations, exporter, edit importer, watcher loops moved in; `amh.lock` removed.
+3. Client protocol (3–4 days): `Sink` refactor, socket server, client, handshake, env pass-through, spool.
+4. Delivery (2 days): outbox/inbox tables, per-recipient workers, recovery by message id, separate HTTP clients.
+5. Starts (1–2 days): `spawn_jobs`, parallel tasks, coalescing, reconciliation; delete `amh-starts.*`, `start_slot`, `detach()`.
+6. Pinning and TTL (3 days): pools, cached pool check, quota guard, leases, reaper, `amh lease`, `amh helpers close-all`; proxy fork changes.
+7. Item hygiene (2 days): keys, supersession, expiry, reminder budget, cap and digest, prompt-once rule, `amh items audit`.
+8. Chaos suite and cutover (2 days): all chaos cases in CI; enable the daemon by default once load, chaos, and benchmark gates pass for a week.
 
 ## Open questions
 
-1. Can Omnigent give each session its own proxy API key (per-session provider config)? If not, the proxy cannot tell sessions apart, and the proxy enforcer degrades to "burner needs a key only amh hands out", with stopping left to the reaper.
-2. Is changing our CLIProxyAPI fork acceptable, or must the proxy stay stock? Without the fork, invariant 3 and the proxy TTL check are lost.
-3. Should important agents be pinned to `reserved` explicitly, or should untagged be the important pool and only burners be tagged?
-4. Default burner TTL (2 h proposed) and maximum.
-5. Item TTLs per kind and the open-item cap (30 proposed).
-6. Exit 75 for "queue full", or reuse an existing amh code?
-7. Install the systemd unit from `amh install` automatically (proposed) or by hand?
+1. Does Omnigent accept an idempotency key or client metadata on a sent message? With it, dedup is exact; without it, recovery relies on finding the message id in the session history.
+2. Where should CI run: is the repo on GitHub, or should CI be a timer on this host?
+3. Can Omnigent give each session its own proxy API key? If not, the proxy enforcer degrades to "burner needs a key only amh hands out", with stopping left to the reaper.
+4. Is changing our CLIProxyAPI fork acceptable? Without it, the `pool_empty` error and the proxy TTL check are lost.
+5. Should important agents be pinned to `reserved` explicitly, or stay untagged with only burners tagged?
+6. Defaults: burner TTL (2 h), item TTLs per kind, open-item cap (30), exit codes 74 and 75.
