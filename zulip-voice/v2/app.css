@@ -213,3 +213,6 @@ body.offline [data-needs-server] { opacity: .35; filter: grayscale(1); }
 /* every tap is acknowledged at once */
 button.tapped { animation: tapped .25s ease-out; }
 @keyframes tapped { 0% { transform: scale(.88); } 100% { transform: scale(1); } }
+/* a button whose action is running: a ring spins around it */
+button.busy { position: relative; }
+button.busy::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--accent); animation: spin .8s linear infinite; pointer-events: none; }
