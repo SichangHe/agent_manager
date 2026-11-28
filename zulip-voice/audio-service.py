@@ -93,7 +93,7 @@ class Speech:
 
     def speak(self, text: str) -> bytes | str:
         """Return a mono WAV or an error, without retaining conversation text."""
-        chunks = []
+        chunks, last_speech = [], False
         for chinese, run in split_chinese(strip_quotes(spoken_numbers.spell(text))):
             pipeline, voice = (self.tts_zh, ZH_VOICE) if chinese else (self.tts, "af_heart")
             # "fix": one Kokoro call per clause so 。！？；：，、 each get their own pause (Kokoro itself cuts only at ASCII .!?)
@@ -101,12 +101,17 @@ class Speech:
             for part, pause_ms in parts:
                 for result in pipeline(part, voice=voice):
                     if result.audio is not None:
+                        if last_speech:  # 🧑 "no gap between chunks of audio ... squashed": Kokoro yields one result per sentence; trimmed, they need a sentence pause back
+                            chunks.append(np.zeros(SENTENCE_PAUSE_SAMPLES, dtype=np.float32))
                         chunks.append(trim_silence(result.audio.cpu().numpy()))
+                        last_speech = True
                 # Kokoro pads each run with ~0.4 s lead and ~0.5-1 s tail silence; trimmed, a small pause remains.
                 chunks.append(np.zeros(RUN_PAUSE_SAMPLES + SAMPLE_RATE_HZ * pause_ms // 1000, dtype=np.float32))
+                last_speech = False
         if chunks:
             chunks.pop()
-        if not chunks:
+            chunks.append(np.zeros(CHUNK_TAIL_SAMPLES, dtype=np.float32))  # the relay joins chunks back to back: this is the gap between them
+        if not any(c.size for c in chunks):
             return "No speech produced for this text."
         output = io.BytesIO()
         sf.write(
@@ -245,6 +250,8 @@ ZH_VOICE = os.environ.get("VOICE_ZH_VOICE", "zf_xiaoxiao")
 ZH_G2P = os.environ.get("VOICE_ZH_G2P", "fix")
 RUN_PAUSE_SAMPLES = SAMPLE_RATE_HZ * 3 // 100  # 30 ms (+10 ms lead, +60 ms tail kept = ~110 ms) between runs
 SILENCE_LEVEL = 0.01
+SENTENCE_PAUSE_SAMPLES = SAMPLE_RATE_HZ * 35 // 100  # 350 ms between sentences
+CHUNK_TAIL_SAMPLES = SAMPLE_RATE_HZ * 45 // 100  # 450 ms after each chunk
 EDGE_KEEP_SAMPLES = SAMPLE_RATE_HZ // 100  # 10 ms kept at each trimmed edge
 # 🧑 "Quotation marks screwing up the TTS and making a noise and a large gap"
 QUOTES = "\"“”„‟‘’‚‛'`´«»‹›「」『』﹁﹂＂＇〝〞〟"
