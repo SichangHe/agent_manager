@@ -483,6 +483,9 @@ fn take_in_mail(
     Ok(())
 }
 
+/// How the main machine marks the human's words it forwards to another machine; the thread's tag follows.
+const HUMAN_MARK: &str = "Human (verbatim), in their Zulip thread ";
+
 fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
     let poll_started_at = chrono::Local::now().to_rfc3339();
     let mut cursor = store
@@ -518,7 +521,7 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
         // The human's message in the thread of a task on another machine goes there through the agents' channel.
         let tag = crate::mail::tag_of(&subject).map(crate::zulip::task_topic).unwrap_or_default();
         if !report && !tag.is_empty() && crate::remote::thread_elsewhere(settings, store, tag)? {
-            let text = format!("Human (verbatim), in their Zulip thread {tag}:\n{body}");
+            let text = format!("{HUMAN_MARK}{tag}:\n{body}");
             let posted = crate::remote::post(settings, tag, &text)?;
             log(&format!("Zulip {id} -> {tag} on another machine (agents' channel {posted})"));
             cursor = id;
@@ -1810,7 +1813,29 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
         // This machine's own posts are for agents elsewhere.
         if cursor.is_some() && post["sender_email"].as_str() != Some(&own) {
             let topic = post["subject"].as_str().unwrap_or_default();
-            match agent_post_target(settings, store, topic)? {
+            let text = post["content"].as_str().unwrap_or_default();
+            // The human's words forwarded by the main machine are routed here as the main machine routes them:
+            // "for manager" reaches the task's manager, a closed task's thread resumes its agent.
+            // (via uiclient_steer.md) the human's replies in the thread of a closed sapphire2 task never reached anyone.
+            let human = text.strip_prefix(HUMAN_MARK).and_then(|rest| rest.split_once(":\n")).map(|(_, words)| words);
+            let target = match human {
+                Some(words) => {
+                    let tasks = store.all()?;
+                    let subject = format!("[{topic}] Zulip message");
+                    match decide::route(&tasks, settings::get(settings, "main_manager"), &subject, words) {
+                        // The shared main_manager setting names the main machine's manager: never a target here.
+                        Ok(task)
+                            if task.address().starts_with(omnigent::PREFIX)
+                                && task.address() != settings::get(settings, "main_manager") =>
+                        {
+                            Some(task.address().to_owned())
+                        }
+                        _ => agent_post_target(settings, store, topic)?,
+                    }
+                }
+                None => agent_post_target(settings, store, topic)?,
+            };
+            match target {
                 Some(to) => {
                     let text = post["content"].as_str().unwrap_or_default();
                     // amh's own posts already say who sent them; anything else is wrapped as from its Zulip sender.
