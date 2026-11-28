@@ -674,8 +674,7 @@ pub fn cycle(
         now,
     );
     events.extend(stepped);
-    let mut acts = core::proxy_actions(&buckets, &readings, &denied, &ours);
-    // The keys rank above every subscription only late in the month; a failed read leaves them as they are.
+    // A failed read of the keys leaves them as they were.
     let api_keys = match proxy
         .api_keys()
         .and_then(|listed| apikey::read(settings, &listed, now))
@@ -686,13 +685,10 @@ pub fn cycle(
             prev.api_keys.clone()
         }
     };
-    let top = core::priorities(&buckets)
-        .values()
-        .copied()
-        .max()
-        .unwrap_or(0);
+    let key_ranks = apikey::rankable(&api_keys);
+    let mut acts = core::proxy_actions(&buckets, &key_ranks, &readings, &denied, &ours);
     acts.extend(
-        apikey::changes(&api_keys, top, now, apikey::late_days(settings))
+        apikey::changes(&api_keys, &core::priorities(&buckets, &key_ranks))
             .into_iter()
             .map(|(name, index, rank)| Act::KeyPriority(name, index, rank)),
     );
