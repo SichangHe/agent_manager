@@ -207,3 +207,9 @@ html.picker-open, html.picker-open body { position: fixed; inset: 0; width: 100%
 .langbar { display: flex; gap: 0; align-self: stretch; border: 2px solid var(--accent); border-radius: 12px; overflow: hidden; }
 .langbtn { flex: 1; font: inherit; font-size: 18px; font-weight: 600; padding: 12px; border: 0; background: transparent; color: inherit; cursor: pointer; }
 .langbtn[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
+
+/* offline: controls that need the server look unavailable */
+body.offline [data-needs-server] { opacity: .35; filter: grayscale(1); }
+/* every tap is acknowledged at once */
+button.tapped { animation: tapped .25s ease-out; }
+@keyframes tapped { 0% { transform: scale(.88); } 100% { transform: scale(1); } }

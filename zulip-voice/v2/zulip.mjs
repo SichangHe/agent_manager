@@ -12,17 +12,23 @@ export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(.
   const gate = createGate();
   const rate = createRateCap({cap: PAGE_CALLS_PER_MIN});   // every call waits for a slot: the page alone never starts more than PAGE_CALLS_PER_MIN per minute   // 🧑 "exhausting. The rate limit": the one place that knows about a 429; calls made while it is closed never leave the page
   let totalCalls = 0, remaining = null, remainingAtMs = 0;   // X-RateLimit-Remaining of the last answer (when the browser lets the page read it)
+  let down = false, downCtl = new AbortController();   // 🧑 "it kind of freezes when it says reconnecting ... anything that needs a server is not actually performed": while the event loop is down, calls fail at once and in-flight ones are cut
   const callTimes = [];   // start times of API calls in the last minute, for the budget display and tests
   async function call(method, path, fields = {}, {timeoutMs = 15000, signal} = {}) {
     const started = performance.now();
     const label = `${method} ${path.split('?')[0]}`;
+    const loop = path === 'events' || path === 'register';
+    const offline = () => ({ok: false, kind: 'offline', status: 0, code: 'OFFLINE', error: `${label}: ${t('conn.offline')}`, uncertain: false});
+    if (down && !loop) return offline();
     if (gate.leftMs()) return {ok: false, kind: 'http', status: 429, code: 'RATE_LIMIT', error: `${label}: ${t('err.rateLimited')}`, uncertain: false};
     await rate.take();
+    if (down && !loop) return offline();
     if (gate.leftMs()) return {ok: false, kind: 'http', status: 429, code: 'RATE_LIMIT', error: `${label}: ${t('err.rateLimited')}`, uncertain: false};
     if (path !== 'events') { totalCalls++; callTimes.push(Date.now()); while (callTimes[0] < Date.now() - 60000) callTimes.shift(); }
     const body = fields instanceof FormData ? fields : new URLSearchParams(Object.entries(fields).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
     const timeout = AbortSignal.timeout(timeoutMs);
-    const merged = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    const cut = loop ? null : downCtl.signal;
+    const merged = AbortSignal.any([timeout, ...(signal ? [signal] : []), ...(cut ? [cut] : [])]);
     let response;
     try {
       // 🧑 "the app is stuck after Wi-Fi is out and is switched to 5G ... until I refreshed": iOS Safari left a fetch on the dead Wi-Fi socket pending for 330 s
@@ -30,6 +36,7 @@ export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(.
       const aborted = new Promise((_, reject) => { if (merged.aborted) reject(merged.reason); else merged.addEventListener('abort', () => reject(merged.reason), {once: true}); });
       response = await Promise.race([fetchFn(`${site}/api/v1/${path}${method === 'GET' && [...body].length ? '?' + body : ''}`, {method, headers: {Authorization: authorization}, body: method === 'GET' ? undefined : body, signal: merged, redirect: 'error'}), aborted]);
     } catch (error) {
+      if (cut?.aborted) { log('http', `${label} cut: connection lost`); return {...offline(), uncertain: method !== 'GET'}; }
       const kind = timeout.aborted ? 'timeout' : signal?.aborted ? 'aborted' : 'network';
       const result = {ok: false, kind, status: 0, code: kind, error: `${label}: ${kind}`, uncertain: method !== 'GET'};
       if (kind !== 'aborted') log('http', `${result.error} after ${Math.round(performance.now() - started)}ms (${error.name})`);
@@ -52,7 +59,9 @@ export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(.
     if (path !== 'events') log('http', `${label} ok ${ms}ms`);
     return {ok: true, data, ms};
   }
-  return {site, call, callsLastMinute: () => { while (callTimes[0] < Date.now() - 60000) callTimes.shift(); return callTimes.length; }, totalCalls: () => totalCalls, rateLimitedForMs: gate.leftMs, gateClear: () => gate.clear(), callLog: callTimes,
+  /** The event loop's view of the connection: `false` fails new calls at once; `cut` (offline, not a one-poll blip) also ends those in flight. */
+  function setOnline(on, cut = false) { down = !on; if (!on && cut) { downCtl.abort(); downCtl = new AbortController(); } }
+  return {site, call, setOnline, isOnline: () => !down, callsLastMinute: () => { while (callTimes[0] < Date.now() - 60000) callTimes.shift(); return callTimes.length; }, totalCalls: () => totalCalls, rateLimitedForMs: gate.leftMs, gateClear: () => gate.clear(), callLog: callTimes,
     /** Few calls left this minute (by the server's own count when readable, else by ours): optional calls such as live previews should wait. */
     lowBudget: () => (remaining !== null && Date.now() - remainingAtMs < 15000 && remaining < 40) || (() => { while (callTimes[0] < Date.now() - 60000) callTimes.shift(); return callTimes.length > 70; })()};
 }
