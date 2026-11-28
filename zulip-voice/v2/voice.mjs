@@ -1,7 +1,7 @@
 /** Client of the voice service (`service/protocol.md`): STT, TTS, ping through the relay channel. Results arrive via `onMessage`. */
 
 import {t} from './i18n.mjs';
-const LOG_PART_CHARS = 9000;
+const LOG_PART_CHARS = 9000, LOG_MAX_CHARS = 18000;   // the newest two parts: a whole log was 6 posts, and the voice command "send log" can be said several times
 const URL_TTL_MS = 50000;
 const PREPARED_TTL_MS = 6 * 3600000;
 const newId = prefix => prefix + '_' + Array.from(crypto.getRandomValues(new Uint8Array(9)), b => b.toString(16).padStart(2, '0')).join('');
@@ -13,7 +13,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
   /** Feed every event message; consumes this service's results. */
   /** `arrivedMs` is the result's server time, so backfilled clips' expired signed URLs get re-minted. */
   function onMessage(message) {
-    if (message.stream_id !== cfg.relayStreamId || message.sender_id !== cfg.botId) return;
+    if (message.stream_id !== cfg.relayStreamId || message.sender_id === cfg.humanId) return;   // results come from whichever bot runs the relay (voice-relay-bot since 28 Nov, a-bot before)
     let body;
     try { body = JSON.parse(message.content); } catch { return; }
     if (body?.voice !== 1 || body.op !== 'result') return;
@@ -42,25 +42,20 @@ export function createVoice({zulip, cfg, log, onDelay}) {
   async function patiently(fn, maxMs = 150000) {
     const started = Date.now();
     for (;;) {
+      if (zulip.rateLimitedForMs()) { log('relay', `rate limited: waiting ${Math.round(zulip.rateLimitedForMs() / 1000)}s at the shared gate`); onDelay?.(zulip.rateLimitedForMs()); await zulip.gateClear(); }
       const r = await fn();
       if (r.ok || r.status !== 429 || Date.now() - started > maxMs) return r;
-      const wait = Math.max(1000, zulip.rateLimitedForMs() + 300);
-      log('relay', `rate limited: waiting ${Math.round(wait / 1000)}s, then retrying`);
-      onDelay?.(wait);
-      await new Promise(resolve => setTimeout(resolve, wait));
     }
   }
 
-  /** Posts a request and waits for its result: `{ok: true, result}` or `{ok: false, error}`. `patient`: wait out a rate limit instead of failing. */
+  /** Posts a request and waits for its result: `{ok: true, result}` or `{ok: false, error}`. `patient`: wait out a rate limit at the shared gate instead of failing. The timeout counts from the post. */
   async function request(op, fields, timeoutMs, id = newId(op), patient = false) {
     const sentMs = performance.now();
-    const waiting = new Promise(resolve => {
-      pending.set(id, resolve);
-      setTimeout(() => { if (pending.delete(id)) resolve(null); }, timeoutMs);
-    });
+    let giveUp; const waiting = new Promise(resolve => { giveUp = resolve; pending.set(id, resolve); });
     const post = () => zulip.call('POST', 'messages', {type: 'stream', to: cfg.relayStreamId, topic: op, content: JSON.stringify({voice: 1, id, op, ...fields})});
     const posted = await (patient ? patiently(post) : post());
     if (!posted.ok) { pending.delete(id); return {ok: false, error: posted.error}; }
+    setTimeout(() => { if (pending.delete(id)) giveUp(null); }, timeoutMs);
     const postedMs = performance.now() - sentMs;
     const result = await waiting;
     const totalMs = Math.round(performance.now() - sentMs);
@@ -84,7 +79,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
   /** On-demand speech for several chunks in ONE request: `{ok: true, clip}` with `clip.texts`/`offsetsMs`; used when the service has no bundle. */
   async function ttsBatch(texts) {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await request('tts', {texts}, 25000);
+      const r = await request('tts', {texts}, 25000, undefined, true);   // patient: a rate limit is waited out at the shared gate, never retried clip by clip
       if (r.ok) return {ok: true, clip: {...r.result, arrivedMs: Date.now()}};
       if (attempt) return r;
     }
@@ -142,14 +137,20 @@ export function createVoice({zulip, cfg, log, onDelay}) {
   }
 
   /** Sends debug text (tail-truncated) to the service's bounded `client.log`, then removes the request message from Zulip. */
+  let logInFlight = null;
   async function sendLog(label, text) {
-    const parts = [];
-    for (let at = 0; at < text.length; at += LOG_PART_CHARS) parts.push(text.slice(at, at + LOG_PART_CHARS));
-    for (const [i, part] of parts.entries()) {   // numbered parts, appended by the service in order
-      const r = await request('log', {label: parts.length > 1 ? `${label} part ${i + 1}/${parts.length}` : label, text: part}, 15000);
-      if (!r.ok) return r;
-    }
-    return {ok: true};
+    if (zulip.rateLimitedForMs()) return {ok: false, error: t('err.rateLimited')};   // a log is the biggest request there is: never while limited
+    if (logInFlight) return logInFlight;
+    const tail = text.slice(-LOG_MAX_CHARS), parts = [];
+    for (let at = 0; at < tail.length; at += LOG_PART_CHARS) parts.push(tail.slice(at, at + LOG_PART_CHARS));
+    logInFlight = (async () => {
+      for (const [i, part] of parts.entries()) {   // numbered parts, appended by the service in order
+        const r = await request('log', {label: parts.length > 1 ? `${label} part ${i + 1}/${parts.length}` : label, text: part}, 15000);
+        if (!r.ok) return r;
+      }
+      return {ok: true};
+    })().finally(() => { logInFlight = null; });
+    return logInFlight;
   }
 
   async function ping() {
@@ -157,5 +158,5 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     return r.ok ? {ok: true, ...r.result, totalMs: r.totalMs} : r;
   }
 
-  return {sttStats, sttMsPerAudioS, onMessage, backfill, sendVoice, bundleFor, chunkIndex, ttsBatch, preparedEntries: () => [...bundles.values()].flat(), sendLog, stt, clipUrl, ping, preparedCount: () => bundles.size, pendingCount: () => pending.size};
+  return {sttStats, sttMsPerAudioS, onMessage, backfill, sendVoice, bundleFor, chunkIndex, ttsBatch, preparedEntries: () => [...bundles.values()].flat(), sendLog, stt, clipUrl, ping, gateClear: () => zulip.gateClear(), limitedMs: () => zulip.rateLimitedForMs(), callsLastMinute: () => zulip.callsLastMinute(), preparedCount: () => bundles.size, pendingCount: () => pending.size};
 }

@@ -8,6 +8,7 @@ import {spawn, execFile} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {unlink} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
+import {createRateCap} from '../v2/ratecap.mjs';
 import {speechPieces, assembleReply, removeControlWords, stripTrailingControl, leadingControlCount, DOMAIN_PROMPT} from './text.mjs';
 
 const MAX_TEXT_CHARS = 10000;
@@ -142,13 +143,15 @@ export async function encodeAac(wav, bitrate = '32k', filter = LOUDNESS_FILTER) 
 }
 
 /** Zulip calls that wait out HTTP 429 instead of failing the request. */
-export function createAPI({site, email, key, fetchImpl = fetch}) {
+export function createAPI({site, email, key, fetchImpl = fetch, cap = 120, lowCap = Math.floor(cap / 2)}) {
+  const rate = createRateCap({cap, lowCap});   // hard per-key cap below Zulip's 200/min; DELETEs (cleanup) only get half of it
   site = new URL(site).origin;
   if (!site.startsWith('https://')) throw Error('Zulip must use HTTPS');
   const authorization = 'Basic ' + Buffer.from(email + ':' + key).toString('base64');
   const calls = {};
   let remainingCalls = Infinity;   // from the X-RateLimit-Remaining header of the latest response
   async function call(method, path, fields = {}, attempt = 0) {
+    await rate.take(method === 'DELETE');
     calls[method] = (calls[method] ?? 0) + 1;
     const form = fields instanceof FormData ? fields : new URLSearchParams(Object.entries(fields).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
     const response = await fetchImpl(site + '/api/v1/' + path + (method === 'GET' ? '?' + form : ''), {method, headers: {Authorization: authorization}, body: method === 'GET' ? undefined : form, signal: AbortSignal.timeout(path === 'events' ? 90000 : 20000), redirect: 'error'});
@@ -157,7 +160,7 @@ export function createAPI({site, email, key, fetchImpl = fetch}) {
     if (response.status === 429 && attempt < 3) {
       const waitS = Number(data['retry-after'] ?? response.headers.get('retry-after')) || 5;
       console.log(`zulip 429 on ${method} ${path}; waiting ${waitS}s`);
-      await new Promise(r => setTimeout(r, waitS * 1000));
+      rate.pause(waitS * 1000);
       return call(method, path, fields, attempt + 1);
     }
     if (!response.ok || data.result !== 'success') {
@@ -170,6 +173,7 @@ export function createAPI({site, email, key, fetchImpl = fetch}) {
     let url = attachmentURL(uri, site);
     const signal = AbortSignal.timeout(20000);
     for (let redirects = 0; redirects <= 4; redirects++) {
+      if (url.origin === site) await rate.take();
       const response = await fetchImpl(url, {headers: url.origin === site ? {Authorization: authorization} : {}, redirect: 'manual', signal});
       if (![301, 302, 303, 307, 308].includes(response.status)) return limitedBytes(response);
       const location = response.headers.get('location');
@@ -182,7 +186,7 @@ export function createAPI({site, email, key, fetchImpl = fetch}) {
   }
   /** API calls made since the last read, by method. */
   const takeCalls = () => { const c = {...calls}; for (const k of Object.keys(calls)) delete calls[k]; return c; };
-  return {site, call, download, takeCalls, remaining: () => remainingCalls};
+  return {site, call, download, takeCalls, remaining: () => remainingCalls, rate};
 }
 
 /** Runs async jobs with at most `limit` at once, lowest `priority` first. */
@@ -201,7 +205,7 @@ function createPool(limit) {
   return {add(priority, fn) { waiting.push({priority, fn, seq: seq++}); pump(); }, stats: () => ({running, waiting: waiting.length})};
 }
 
-export async function createRelay({api, humanId, botId, streamId, taskStreamId = 0, extraStreamIds = [], stateDir, workers = {stt: 'http://127.0.0.1:8771', tts: 'http://127.0.0.1:8770'}, fetchImpl = fetch, now = Date.now, ttlMs = 30 * 86400000, maxActive = 200, maxUploadBytes = 100 * 1024 * 1024, humanApi = null, orphanTtlMs = 120000}) {
+export async function createRelay({api, humanId, botId, agentBotId = botId, streamId, taskStreamId = 0, extraStreamIds = [], stateDir, workers = {stt: 'http://127.0.0.1:8771', tts: 'http://127.0.0.1:8770'}, fetchImpl = fetch, now = Date.now, ttlMs = 30 * 86400000, maxActive = 200, maxUploadBytes = 100 * 1024 * 1024, humanApi = null, orphanTtlMs = 120000}) {
   if (!Number.isSafeInteger(streamId) || streamId <= 0) throw Error('Relay channel required');
   await mkdir(stateDir, {recursive: true, mode: 0o700});
   const statePath = resolve(stateDir, 'requests.json');
@@ -456,7 +460,7 @@ export async function createRelay({api, humanId, botId, streamId, taskStreamId =
      * costs 2 bundles instead of 2N (3 Zulip calls per bundle: upload, temporary URL, result post).
      */
     async prepare(message, taskStreamId) {
-      if (message.type !== 'stream' || ![taskStreamId, ...extraStreamIds].includes(message.stream_id) || message.sender_id !== botId) return;
+      if (message.type !== 'stream' || ![taskStreamId, ...extraStreamIds].includes(message.stream_id) || message.sender_id !== agentBotId) return;
       const pieces = speechPieces(message.content);
       if (!pieces.length) return;
       const ver = message.last_edit_timestamp ? 'e' + message.last_edit_timestamp : '';   // an edited message gets fresh ids, so clients accept the new audio
@@ -577,16 +581,17 @@ async function readHumanApi(env) {
   const path = env.VOICE_HUMAN_ZULIPRC || (process.env.HOME + '/.config/zulip-voice/zuliprc');
   try {
     const ini = Object.fromEntries((await readFile(path, 'utf8')).split('\n').map(l => l.match(/^\s*(email|key|site)\s*=\s*(.+?)\s*$/)).filter(Boolean).map(m => [m[1], m[2]]));
-    return createAPI({site: ini.site, email: ini.email, key: ini.key});
+    return createAPI({site: ini.site, email: ini.email, key: ini.key, cap: 20, lowCap: 5});   // the human's key is the phone's: the relay keeps to 20 calls/min of its 200
   } catch { return null; }
 }
 
 export async function run(env = process.env) {
   const humanId = Number(env.VOICE_HUMAN_ID);
   if (!Number.isSafeInteger(humanId) || humanId <= 0 || !env.VOICE_RELAY_STATE) throw Error('Set VOICE_HUMAN_ID and VOICE_RELAY_STATE');
-  const api = createAPI({site: env.ZULIP_SITE, email: env.ZULIP_BOT_EMAIL, key: env.ZULIP_BOT_API_KEY});
+  const api = createAPI({site: env.ZULIP_SITE, email: env.ZULIP_BOT_EMAIL, key: env.ZULIP_BOT_API_KEY, cap: Number(env.VOICE_BOT_CAP || 150)});   // a bot only the relay uses (voice-relay-bot), so this cap is the whole load on it
   const me = await api.call('GET', 'users/me');
   if (!me.is_bot || me.user_id === humanId) throw Error('Expected separate bot identity');
+  const agentBotId = Number(env.VOICE_AGENT_BOT_ID) || me.user_id;   // the agents' bot, whose messages get pre-rendered speech
   const streamId = Number(env.VOICE_RELAY_STREAM_ID);
   const taskStreamId = Number(env.VOICE_TASK_STREAM_ID);
   const extraStreamIds = (env.VOICE_EXTRA_STREAM_IDS || '').split(',').map(Number).filter(Boolean);   // more channels whose agent messages are pre-rendered: the human's subscribed, non-muted channels (refreshed below)
@@ -599,7 +604,7 @@ export async function run(env = process.env) {
   }
   const humanApi = await readHumanApi(env);
   console.log(humanApi ? 'human key loaded: orphan sweep covers client requests and recordings' : 'NO human key: client-owned messages and uploads are not swept');
-  const relay = await createRelay({api, humanId, botId: me.user_id, streamId, taskStreamId, extraStreamIds, stateDir: env.VOICE_RELAY_STATE, humanApi, ttlMs: 1000 * Number(env.VOICE_PROACTIVE_TTL_S || 6 * 3600), orphanTtlMs: 1000 * Number(env.VOICE_ORPHAN_TTL_S || 120), maxUploadBytes: 1048576 * Number(env.VOICE_MAX_UPLOAD_MB || 150)});
+  const relay = await createRelay({api, humanId, botId: me.user_id, agentBotId, streamId, taskStreamId, extraStreamIds, stateDir: env.VOICE_RELAY_STATE, humanApi, ttlMs: 1000 * Number(env.VOICE_PROACTIVE_TTL_S || 6 * 3600), orphanTtlMs: 1000 * Number(env.VOICE_ORPHAN_TTL_S || 120), maxUploadBytes: 1048576 * Number(env.VOICE_MAX_UPLOAD_MB || 150)});
   await refreshChannels().catch(error => console.log('channel list failed: ' + error.message));
   const stats = {events: 0, errors: 0};
   let queue = null, backoffMs = 1000;
@@ -611,7 +616,7 @@ export async function run(env = process.env) {
     const mine = [];
     for (const [i, id] of [taskStreamId, ...extraStreamIds].entries()) {   // one listing per channel; the extra channels are news-like, so only their newest 20 unread are rendered ahead
       const r = await humanApi.call('GET', 'messages', {narrow: [{operator: 'stream', operand: id}, {operator: 'is', operand: 'unread'}], anchor: 'newest', num_before: i === 0 ? 100 : 20, num_after: 0, apply_markdown: false});
-      mine.push(...(r.messages ?? []).filter(m => m.sender_id === me.user_id));
+      mine.push(...(r.messages ?? []).filter(m => m.sender_id === agentBotId));
     }
     relay.syncUnread(new Set(mine.map(m => m.id)));
     for (const m of mine) await relay.prepare(m, taskStreamId);
