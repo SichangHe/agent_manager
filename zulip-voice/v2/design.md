@@ -80,8 +80,7 @@ debug (`conn` dot)
 deploy
 - `node build.mjs DIR` writes `index.html` plus hashed modules (`DIST=DIR node test/e2e.mjs` tests the bundle)
 - publish (needs the human's approval): clone the Pages repo, `git rm` its old files, copy DIR in, commit, push
-- build from a clean `git worktree` of HEAD, not the working tree: uncommitted edits (also in `service/text.mjs`, which `v2/text.mjs` links to) otherwise go missing or leak
-- after the push, once `version.txt` serves the new hash, run `node test/live-check.mjs`: it loads the live page in Chromium and WebKit and prints page errors (a missing export left the page blank on 2026-11-28)
+- publish only with `./deploy.sh "what changed"`: it refuses uncommitted or untracked sources, builds a clean worktree of HEAD, runs unit tests, loads the bundle locally in Chromium and WebKit (stops on any page error), publishes, checks the live page and rolls back on failure (`DEPLOY_DRY=1` stops before publishing)
 
 self-test and log shipping
 - `test.html` + `selftest.mjs`: tap-to-run phone checks (ping, audio unlock, TTS, two-clip stall, mic+STT, airplane reconnect, lock resume)
