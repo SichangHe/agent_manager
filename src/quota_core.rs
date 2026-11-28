@@ -455,7 +455,9 @@ pub fn pools(buckets: &[Bucket], now: i64) -> BTreeMap<String, Pool> {
 // 🧑 "Let the proxy agent make the proxy automatically prioritize accounts that would reset first"
 // 🧑 "The proxy should use the account that expires the first unless it starts to rate limit"
 /// Among buckets not known to be exhausted, the soonest weekly reset ranks first, because that is the quota that expires first. A bucket whose last reading is stale (unknown) is ranked by that reading too: leaving its old priority in place let it tie with, or outrank, an account that resets days later. A rate-limited account needs no demotion here: the proxy sets it aside after its 429.
-pub fn priorities(buckets: &[Bucket]) -> BTreeMap<String, i64> {
+// 🧑 "Queue them up for use based on when they reset just like the other things" (the Claude API keys)
+/// `keys`: usable Claude API keys `(name, reset time)`, ranked among the Claude subscriptions by the same rule.
+pub fn priorities(buckets: &[Bucket], keys: &[(String, i64)]) -> BTreeMap<String, i64> {
     // Readings come only with traffic, so a never-read account ranked last would never be read (after the Nov 27 reboot 3 of 4 Claude accounts stayed "never read" for 11 h while one took all traffic). It ranks first instead: one request reads it, then it takes its real place; if it is out, the proxy moves on after its 429.
     let key = |b: &Bucket| {
         let d7 = b
@@ -475,12 +477,15 @@ pub fn priorities(buckets: &[Bucket]) -> BTreeMap<String, i64> {
             .iter()
             .filter(|b| b.pool == pool && b.status != Status::Exhausted)
             .collect();
-        let ranks: BTreeSet<_> = mine.iter().map(|b| key(b)).collect();
+        let extra: &[(String, i64)] = if pool == "claude" { keys } else { &[] };
+        let mut ranks: BTreeSet<_> = mine.iter().map(|b| key(b)).collect();
+        ranks.extend(extra.iter().map(|(_, at)| *at));
         let n = ranks.len() as i64;
+        let rank_of = |k: i64| n - ranks.iter().position(|r| *r == k).unwrap_or_default() as i64;
         for b in mine {
-            let rank = ranks.iter().position(|k| *k == key(b)).unwrap_or_default() as i64;
-            result.extend(b.creds.iter().map(|c| (c.clone(), n - rank)));
+            result.extend(b.creds.iter().map(|c| (c.clone(), rank_of(key(b)))));
         }
+        result.extend(extra.iter().map(|(name, at)| (name.clone(), rank_of(*at))));
     }
     result
 }
@@ -501,11 +506,12 @@ pub enum Act {
 /// Exhausted credentials are never disabled, only ranked lowest (priority 0): disabling every credential of a pool left Codex with no provider ("unknown provider for model"), and a disabled credential gets no traffic, so its quota never refreshes. The proxy itself skips an exhausted credential after its 429.
 pub fn proxy_actions(
     buckets: &[Bucket],
+    keys: &[(String, i64)],
     readings: &[Reading],
     denied: &BTreeSet<String>,
     ours: &BTreeSet<String>,
 ) -> Vec<Act> {
-    let ranks = priorities(buckets);
+    let ranks = priorities(buckets, keys);
     let mut acts = Vec::new();
     for r in readings {
         let bucket = buckets.iter().find(|b| b.principal == r.principal);
@@ -1322,16 +1328,19 @@ mod tests {
 
     #[test]
     fn priority_prefers_soonest_weekly_reset_and_enumerated_counterexamples() {
-        let p = priorities(&[
-            bucket("late", "claude", Status::Available, 10.0, Some(NOW + 9000)),
-            bucket("soon", "claude", Status::Available, 10.0, Some(NOW + 1000)),
-            bucket("tie", "claude", Status::Available, 10.0, Some(NOW + 1000)),
-            bucket("hot", "claude", Status::Available, 95.0, Some(NOW + 10)),
-            bucket("stale", "claude", Status::Unknown, 10.0, Some(NOW + 5000)),
-            bucket("no7d", "claude", Status::Available, 10.0, None),
-            bucket("gone", "claude", Status::Exhausted, 10.0, Some(NOW + 1)),
-            bucket("other", "codex", Status::Available, 10.0, Some(NOW + 5000)),
-        ]);
+        let p = priorities(
+            &[
+                bucket("late", "claude", Status::Available, 10.0, Some(NOW + 9000)),
+                bucket("soon", "claude", Status::Available, 10.0, Some(NOW + 1000)),
+                bucket("tie", "claude", Status::Available, 10.0, Some(NOW + 1000)),
+                bucket("hot", "claude", Status::Available, 95.0, Some(NOW + 10)),
+                bucket("stale", "claude", Status::Unknown, 10.0, Some(NOW + 5000)),
+                bucket("no7d", "claude", Status::Available, 10.0, None),
+                bucket("gone", "claude", Status::Exhausted, 10.0, Some(NOW + 1)),
+                bucket("other", "codex", Status::Available, 10.0, Some(NOW + 5000)),
+            ],
+            &[],
+        );
         assert_eq!(p["soon"], p["tie"]);
         assert!(
             p["hot"] > p["soon"]
@@ -1345,14 +1354,34 @@ mod tests {
         let mut unread = bucket("unread", "claude", Status::Unknown, 0.0, None);
         unread.windows.clear();
         unread.observed_at = None;
-        let q = priorities(&[
-            unread,
-            bucket("soon", "claude", Status::Available, 10.0, Some(NOW + 1000)),
-        ]);
+        let q = priorities(
+            &[
+                unread,
+                bucket("soon", "claude", Status::Available, 10.0, Some(NOW + 1000)),
+            ],
+            &[],
+        );
         assert!(
             q["unread"] > q["soon"],
             "a never-read account ranks first so it gets read"
         );
+        let k = priorities(
+            &[
+                bucket("mon", "claude", Status::Available, 10.0, Some(NOW + 100)),
+                bucket("wed", "claude", Status::Available, 10.0, Some(NOW + 300)),
+                bucket("cx", "codex", Status::Available, 10.0, Some(NOW + 1)),
+            ],
+            &[
+                ("apikey:k1".into(), NOW + 200),
+                ("apikey:k2".into(), NOW + 200),
+            ],
+        );
+        assert!(
+            k["mon"] > k["apikey:k1"] && k["apikey:k1"] > k["wed"],
+            "keys queue by reset time"
+        );
+        assert_eq!(k["apikey:k1"], k["apikey:k2"]);
+        assert_eq!(k["cx"], 1, "keys rank only among Claude");
         assert_eq!(p["no7d"], 1);
     }
 
@@ -1384,14 +1413,14 @@ mod tests {
         )];
         let mut r = [reading("out", "codex:out", true, Some(5))];
         let ours = BTreeSet::from(["out".to_owned()]);
-        let acts = proxy_actions(&b, &r, &BTreeSet::new(), &ours);
+        let acts = proxy_actions(&b, &[], &r, &BTreeSet::new(), &ours);
         assert_eq!(
             acts,
             vec![Act::Enable("out".into()), Act::Priority("out".into(), 0)]
         );
         r[0].disabled = false;
         r[0].priority = Some(0);
-        assert!(proxy_actions(&b, &r, &BTreeSet::new(), &BTreeSet::new()).is_empty());
+        assert!(proxy_actions(&b, &[], &r, &BTreeSet::new(), &BTreeSet::new()).is_empty());
     }
 
     #[test]
@@ -1413,7 +1442,7 @@ mod tests {
         ];
         let denied = BTreeSet::from(["new".to_owned()]);
         let ours = BTreeSet::from(["back".to_owned()]);
-        let acts = proxy_actions(&buckets, &readings, &denied, &ours);
+        let acts = proxy_actions(&buckets, &[], &readings, &denied, &ours);
         assert!(
             !acts
                 .iter()
@@ -1455,9 +1484,11 @@ mod tests {
             10.0,
             Some(NOW + 1),
         )];
-        let ranks = priorities(&buckets);
+        let ranks = priorities(&buckets, &[]);
         let readings = [reading("a", "claude:a", false, Some(ranks["a"]))];
-        assert!(proxy_actions(&buckets, &readings, &BTreeSet::new(), &BTreeSet::new()).is_empty());
+        assert!(
+            proxy_actions(&buckets, &[], &readings, &BTreeSet::new(), &BTreeSet::new()).is_empty()
+        );
     }
 
     fn entry(ep: &str, step: &str) -> Value {

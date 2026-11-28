@@ -1,5 +1,6 @@
 //! Monthly quota of the Claude API keys in the proxy config: use read from the proxy usage store, reset at the end of the UTC month, and a priority that holds the keys back until late in the month. See `docs/quota-manager.md`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use chrono::{Datelike, TimeZone, Utc};
@@ -12,8 +13,6 @@ type Settings = std::collections::BTreeMap<String, String>;
 
 /// Priority that keeps a key below every subscription account; set by the proxy agent.
 pub const HELD_PRIORITY: i64 = -1;
-/// Days before the month end from which the keys outrank the subscriptions, unless `quota.apikey_late_days` says otherwise.
-const LATE_DAYS: f64 = 3.0;
 /// Burn is measured over this long.
 const BURN_H: i64 = 6;
 
@@ -137,14 +136,14 @@ impl KeyUse {
         self.left().map(|left| left / self.hours_left(now).max(1.0))
     }
 
-    /// Held at `HELD_PRIORITY` until the last `late_days` of the month, then one above the best subscription rank (`top`) while quota is left, so it is used first and nothing expires unused.
-    pub fn want_priority(&self, now: i64, top: i64, late_days: f64) -> i64 {
-        let late = self.hours_left(now) <= late_days * 24.0;
-        if late && self.failing_since.is_none() && self.left().is_none_or(|left| left > 0.0) {
-            top + 1
-        } else {
-            HELD_PRIORITY
-        }
+    /// The name a key is ranked under among the Claude subscriptions.
+    pub fn rank_name(&self) -> String {
+        format!("apikey:{}", self.name)
+    }
+
+    /// Whether the key may take traffic: its last request was not refused and quota is left.
+    pub fn usable(&self) -> bool {
+        self.failing_since.is_none() && self.left().is_none_or(|left| left > 0.0)
     }
 
     pub fn to_json(&self) -> Value {
@@ -174,14 +173,6 @@ impl KeyUse {
             failing_since: v["failing_since"].as_i64(),
         })
     }
-}
-
-pub fn late_days(settings: &Settings) -> f64 {
-    settings::get(settings, "quota.apikey_late_days")
-        .parse()
-        .ok()
-        .filter(|d: &f64| d.is_finite() && *d >= 0.0)
-        .unwrap_or(LATE_DAYS)
 }
 
 fn usage_db_path(settings: &Settings) -> PathBuf {
@@ -254,7 +245,13 @@ fn failing_since(db: &Connection, auth_index: &str, now: i64) -> Result<Option<i
              WHERE ts >= date(?1, 'unixepoch', '-1 day') AND json_extract(raw, '$.auth_index') = ?2
              ORDER BY CAST(strftime('%s', ts) AS INTEGER) DESC LIMIT 1",
             params![now - FAIL_HOLD_H * 3600, auth_index],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, Option<i64>>(2)?)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            },
         )
         .map(Some)
         .or_else(|e| match e {
@@ -324,10 +321,25 @@ pub fn read(
         .collect()
 }
 
-/// `(key name, index, priority)` changes that bring each key's priority to `want_priority`; `top` is the highest subscription rank.
-pub fn changes(keys: &[KeyUse], top: i64, now: i64, late_days: f64) -> Vec<(String, usize, i64)> {
+/// Usable keys `(rank name, reset time)`, to be ranked with the subscriptions by reset time.
+pub fn rankable(keys: &[KeyUse]) -> Vec<(String, i64)> {
     keys.iter()
-        .map(|k| (k, k.want_priority(now, top, late_days)))
+        .filter(|k| k.usable())
+        .map(|k| (k.rank_name(), k.resets_at))
+        .collect()
+}
+
+/// `(key name, index, priority)` changes: a usable key takes its rank from `ranks`, any other is held at `HELD_PRIORITY`.
+pub fn changes(keys: &[KeyUse], ranks: &BTreeMap<String, i64>) -> Vec<(String, usize, i64)> {
+    keys.iter()
+        .map(|k| {
+            let want = ranks
+                .get(&k.rank_name())
+                .copied()
+                .filter(|_| k.usable())
+                .unwrap_or(HELD_PRIORITY);
+            (k, want)
+        })
         .filter(|(k, want)| k.priority != *want)
         .map(|(k, want)| (k.name.clone(), k.index, want))
         .collect()
@@ -416,27 +428,32 @@ mod tests {
     }
 
     #[test]
-    fn held_until_late_then_raised_until_used_up() {
-        let at = |day| {
-            Utc.with_ymd_and_hms(2026, 11, day, 6, 0, 0)
-                .unwrap()
-                .timestamp()
-        };
+    fn usable_keys_take_their_rank_others_are_held() {
         let k = key(0.0, Some(100.0), -1);
-        assert_eq!(k.want_priority(at(21), 2, 3.0), HELD_PRIORITY);
-        assert_eq!(k.want_priority(at(28), 2, 3.0), 3);
+        let ranks = BTreeMap::from([(k.rank_name(), 3)]);
+        assert_eq!(rankable(&[k.clone()]), vec![(k.rank_name(), k.resets_at)]);
         assert_eq!(
-            key(100.0, Some(100.0), 3).want_priority(at(28), 2, 3.0),
-            HELD_PRIORITY
-        );
-        assert_eq!(key(0.0, None, -1).want_priority(at(28), 0, 3.0), 1);
-        // A key whose requests are refused (e.g. no credit) is never put first.
-        let refused = KeyUse { failing_since: Some(at(28)), ..key(0.0, None, -1) };
-        assert_eq!(refused.want_priority(at(28), 0, 3.0), HELD_PRIORITY);
-        assert!(changes(&[k.clone()], 2, at(21), 3.0).is_empty());
-        assert_eq!(
-            changes(&[k], 2, at(29), 3.0),
+            changes(&[k.clone()], &ranks),
             vec![("claude-1".to_owned(), 0, 3)]
+        );
+        let spent = key(100.0, Some(100.0), 3);
+        assert!(
+            rankable(&[spent.clone()]).is_empty(),
+            "a used-up key is not queued"
+        );
+        assert_eq!(
+            changes(&[spent], &ranks),
+            vec![("claude-1".to_owned(), 0, HELD_PRIORITY)]
+        );
+        // A key whose requests are refused is held back.
+        let refused = KeyUse {
+            failing_since: Some(1),
+            ..key(0.0, None, 2)
+        };
+        assert!(rankable(&[refused.clone()]).is_empty());
+        assert_eq!(
+            changes(&[refused], &ranks),
+            vec![("claude-1".to_owned(), 0, HELD_PRIORITY)]
         );
     }
 

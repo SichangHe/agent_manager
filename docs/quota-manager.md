@@ -40,12 +40,12 @@ settings (dotted keys, `env.toml` or `config.toml`)
     - a model missing from `PRICES` counts as 0 but is printed as `UNPRICED`; add it to the table
     - the store has no batch, web-search or long-context-tier flags for other models, so those are not priced
 - `quota.apikey.<name>.monthly_tokens`: monthly limit in `total` tokens of the proxy usage store; no source exposes it, so unset means unknown
-- `quota.apikey_late_days` (default 3), `quota.usage_db` (default `~/.local/state/proxy-usage/usage.sqlite`)
+- `quota.usage_db` (default `~/.local/state/proxy-usage/usage.sqlite`)
 
 api keys (`quota_apikey`)
 - usage: sum of `total` (or USD, see `monthly_usd`) per `auth_index` (in each row's `raw`) of the usage store since the UTC month start; burn over the last 6 h
 - reset: next UTC month start; need = quota left / hours left
-- priority: held at -1 (below subscriptions) until `quota.apikey_late_days` before the month end, then one above the top subscription rank while quota is left, via `PATCH claude-api-key` by index
+- priority: 🧑 "Queue them up for use based on when they reset just like the other things": a usable key (quota left, last request not refused) is ranked among the Claude subscriptions by its reset time (the UTC month end); any other key is held at -1; set via `PATCH claude-api-key` by index
 - `proxy_actions` never touches them; only this step writes their priority
 
 tests: `cargo test quota`
