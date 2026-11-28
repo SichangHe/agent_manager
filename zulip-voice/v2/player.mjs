@@ -8,10 +8,10 @@
  */
 import {speechLang} from './i18n.mjs';
 const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
-const AHEAD = 3;
+const AHEAD = 2;
 const URL_FRESH_MS = 25000;
 const PRERENDER_WAIT_MS = 2500;
-const BATCH_CHUNKS = 6;
+const BATCH_CHUNKS = 12, BATCH_CHUNKS_TIGHT = 20;   // 🧑 "you should dynamically adjust. And. Produce larger pieces as suitable": chunks per on-demand request; the most the service accepts when the request budget is tight
 const STALL_MS = 7000;
 const RETRY_CAP_MS = 8000;
 const N_SLOTS = 6;      // audio elements, each holding one downloaded bundle: the client's audio cache (bytes themselves cannot be read cross-origin)
@@ -19,7 +19,11 @@ const WARM_AHEAD = 3;
 const HEARD_FRACTION = 0.8;
 const RESUME_BACKUP_MS = 2000;
 
-export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStatus, onInterrupt}) {
+/**
+ * `mayPlay()`: false while the human is in an input session, dictating or speaking: playback never starts, resumes or retries then (it waits as `paused` and `resume()` continues).
+ * `budgetTight()`: true when Zulip calls are scarce (rate limited, or many this minute): on-demand speech is requested in the largest batches.
+ */
+export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStatus, onInterrupt, mayPlay = () => true, budgetTight = () => false}) {
   const variantId = part => part.id;
   const slots = Array.from({length: N_SLOTS}, () => ({used: 0, el: Object.assign(new Audio(), {preload: 'auto', playsInline: true}), index: -1, ready: false, bundleId: null, chunk: null}));
   for (const slot of slots) { slot.el.setAttribute('playsinline', ''); slot.el.hidden = true; document.body.append(slot.el); }
@@ -52,13 +56,21 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     if (!first) return null;
     for (let waited = 0; !bundleOf(first) && waited < PRERENDER_WAIT_MS; waited += 250) await new Promise(r => setTimeout(r, 250));
     if (bundleOf(first) || list !== items) return null;
-    const group = [];
-    for (let j = i; j < list.length && group.length < BATCH_CHUNKS && list[j].msgId === first.msgId && list[j].idx === first.idx + group.length && !bundleOf(list[j]); j++) group.push(list[j]);
-    const r = await voice.ttsBatch(group.map(g => g.text));
-    if (!r.ok) return r;
-    localParts.set(`${first.msgId}:${first.idx}`, {...r.clip, id: r.clip.id, messageId: first.msgId, firstIdx: first.idx});
-    return null;
+    const flying = batches.find(b => b.msgId === first.msgId && first.idx >= b.from && first.idx <= b.to);   // prefetching the next chunks must not post a request of its own: the batch in flight covers them
+    if (flying) return flying.done;
+    const group = [], max = budgetTight() ? BATCH_CHUNKS_TIGHT : BATCH_CHUNKS;
+    for (let j = i; j < list.length && group.length < max && list[j].msgId === first.msgId && list[j].idx === first.idx + group.length && !bundleOf(list[j]); j++) group.push(list[j]);
+    const batch = {msgId: first.msgId, from: first.idx, to: first.idx + group.length - 1};
+    batch.done = (async () => {
+      const r = await voice.ttsBatch(group.map(g => g.text));
+      if (!r.ok) return r;
+      localParts.set(`${first.msgId}:${first.idx}`, {...r.clip, id: r.clip.id, messageId: first.msgId, firstIdx: first.idx});
+      return null;
+    })().finally(() => batches.splice(batches.indexOf(batch), 1));
+    batches.push(batch);
+    return batch.done;
   }
+  const batches = [];   // on-demand speech requests in flight
 
   /** Starts (or reuses) the preparation of `i`'s audio: `entry.url` resolves to `{ok, url, bundle}` or `{ok: false, error}`. */
   function clipFor(i) {
@@ -161,10 +173,13 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     if (r.stale) return;
     if (r.error) {
       error = r.error;
+      if (!mayPlay()) { log('audio', `load failed during an input session (${error}): holding, no retry`); setStatus('paused'); return; }
       onInterrupt?.('load-error');
       setStatus('error');
       await new Promise(res => setTimeout(res, Math.min(1000 * 2 ** attempt, RETRY_CAP_MS)));
-      if (myGen === gen) playIndex(i, attempt + 1);
+      if (myGen !== gen) return;
+      if (!mayPlay()) { log('audio', 'retry held: input session open'); setStatus('paused'); return; }
+      playIndex(i, attempt + 1);
       return;
     }
     if (status === 'paused') { active = r.slot; r.slot.el.currentTime = r.seekMs / 1000; r.slot.chunk = {endMs: r.bundle.endMs}; return; }
@@ -172,6 +187,9 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
   }
 
   function start(slot, myGen, seekMs, bundle, auto = false) {
+    if (!mayPlay()) {   // 🧑 "playing your reply in the middle of my input": the one place that starts an element refuses while the human is in a session
+      log('audio', 'start held: input session open'); active = slot; if (seekMs !== undefined) slot.el.currentTime = seekMs / 1000; slot.chunk = bundle ? {endMs: bundle.endMs} : null; slot.el.pause(); setStatus('paused'); return;
+    }
     if (bundle === undefined && items[index]) {   // resume/unlock of the loaded slot: keep the chunk boundary, else the highlight freezes while the bundle plays on
       const b = bundleOf(items[index]);
       if (b && slot.bundleId === variantId(b.part)) bundle = b;
@@ -332,15 +350,15 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     append(more) { const wasIdle = status === 'idle' && index >= items.length - 1; items = items.concat(more); if (wasIdle && more.length) playIndex(items.length - more.length); else if (status === 'playing') prefetch(index + 1); },
     /** Remembers where in the chunk it stopped; a chunk that was mostly heard counts as heard on resume. */
     pause() {
-      if (status !== 'playing' && status !== 'loading' && status !== 'blocked') return;
+      if (status !== 'playing' && status !== 'loading' && status !== 'blocked' && status !== 'error') return;
       const b = status === 'playing' && items[index] ? bundleOf(items[index]) : null;
       pausedMs = b && active ? active.el.currentTime * 1000 : null;
       pausedDone = !!b && pausedMs >= b.startMs + HEARD_FRACTION * (b.endMs - b.startMs) && pausedMs < b.endMs - 25;   // past the chunk's end: resume plays on from the audio clock and the boundary timer catches up
       if (active) { active.appPause = true; active.el.pause(); }
       setStatus('paused');
     },
-    resume() { if (status === 'paused') { if (pausedDone) { pausedDone = false; pausedMs = null; if (active) active.chunk = null; setStatus('loading'); itemEnded(); return; } if (active?.ready) { setStatus('loading'); const myGen = ++gen; start(active, myGen); } else playIndex(index); } else if (status === 'error') playIndex(index); },
-    retry() { if (status === 'error' || status === 'blocked') playIndex(index); },
+    resume() { if (!mayPlay()) return; if (status === 'paused') { if (pausedDone) { pausedDone = false; pausedMs = null; if (active) active.chunk = null; setStatus('loading'); itemEnded(); return; } if (active?.ready) { setStatus('loading'); const myGen = ++gen; start(active, myGen); } else playIndex(index); } else if (status === 'error') playIndex(index); },
+    retry() { if (mayPlay() && (status === 'error' || status === 'blocked')) playIndex(index); },
     stop() { gen++; for (const s of slots) { s.appPause = true; s.el.pause(); s.index = -1; s.ready = false; s.bundleId = null; s.chunk = null; } clips.clear(); items = []; index = -1; active = null; setStatus('idle'); },
     /** Quiets playback while the user may be speaking (no effect where the platform ignores element volume, e.g. iOS). */
     setRate(value) { rate = value; for (const s of slots) { s.el.playbackRate = value; s.el.defaultPlaybackRate = value; } },

@@ -77,7 +77,7 @@ if (cache) {   // an older build cached channel-topic messages twice (also witho
   for (const list of Object.values(cache.msgs ?? {})) for (const m of list) if (m.t0 !== undefined) keyInfo.set(m.subject, {streamId: m.stream_id, topic: m.t0}); model.restore(cache); current ??= cache.current; }
 
 const player = createPlayer({
-  log, voice,
+  log, voice, mayPlay: () => !vctl.userSpeaking() && !dictation.active(), budgetTight: () => !!zulip.rateLimitedForMs() || zulip.lowBudget() || zulip.callsLastMinute() > 30,
   onItemStart(item) { userHold = false; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); if (burst?.pending) return; store.set('voice2-pos', {topic: current, msgId: item.msgId, idx: item.idx}); store.set('voice2-last', {topic: current, msgId: item.msgId, idx: item.idx}); if (after(item, watermark())) store.set(wmKey(current), {msgId: item.msgId, idx: item.idx}); pausedItem = {topic: current, msgId: item.msgId, idx: item.idx}; const before = model.unreadAgentMessages(current).filter(m => m.id < item.msgId).map(m => m.id); if (before.length) markRead(before); nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
   onItemEnd(item) {
     if (!item.last) { if (burst) log('read', `chunk ${item.key} ended mid-skip (not last)`); return; }
@@ -572,7 +572,7 @@ function renderTransport({status, error}) {
   $('play').dataset.state = status;
   try { navigator.mediaSession.playbackState = status === 'playing' || status === 'loading' ? 'playing' : status === 'paused' ? 'paused' : 'none'; } catch { /* unsupported */ }
   $('play').setAttribute('aria-label', status === 'playing' ? t('pause') : t('play'));
-  if (status === 'error') showBanner(t('banner.waitAudio', {error}), 'warn', () => player.retry());
+  if (status === 'error') showBanner(zulip.rateLimitedForMs() ? t('net.limited', {s: Math.ceil(zulip.rateLimitedForMs() / 1000)}) : t('banner.waitAudio', {error}), 'warn', () => player.retry());
   else if (status === 'blocked') showBanner(t('banner.resume'), 'tap', () => player.unlock());
   else if (bannerKind() === 'err') hideBanner();
   $('dock').classList.toggle('min', status === 'idle' && scrolledAway);
@@ -957,7 +957,7 @@ for (const dialog of document.querySelectorAll('dialog')) {
 // ---- connection and debug ----
 let lastState = 'connecting', lastAutoLogMs = 0, wasLimited = false;
 /** Every problem has its own sound (600-1600 Hz, played on the app's audio element): empty = nothing was sent, error = gave up, limited = Zulip rate limit. */
-function cue(kind) { player.earcon(EARCON_NOTES[kind], EARCON_NOTE_S); }
+function cue(kind) { if (vctl.userSpeaking() || dictation.active()) { log('audio', `cue ${kind} not played: the human is in an input session (shown on screen instead)`); return; } player.earcon(EARCON_NOTES[kind], EARCON_NOTE_S); }
 function renderConn(info) {
   // After an outage the timeline is the evidence; send it once (at most every 2 min).
   if (info.state === 'live' && lastState !== 'live' && lastState !== 'connecting' && Date.now() - lastAutoLogMs > 120000 && cfg.relayStreamId) { lastAutoLogMs = Date.now(); sendLog('reconnected after ' + lastState); }

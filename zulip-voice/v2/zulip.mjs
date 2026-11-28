@@ -1,19 +1,25 @@
 /** Zulip REST client and a self-healing event-queue loop. All failures are returned, never thrown. */
 
 import {t} from './i18n.mjs';
+import {createGate} from './gate.mjs';
+import {createRateCap} from './ratecap.mjs';
+export const PAGE_CALLS_PER_MIN = 100;   // 🧑 "never hit rate limit whatsoever": the page's hard share of the human key's 200/min (relay 20, Neovim and others the rest)
 const sleepMs = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /** `call` resolves to `{ok: true, data}` or `{ok: false, kind: 'network'|'timeout'|'aborted'|'http', status, code, error, uncertain}`. */
 export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(...a)) {
   const authorization = 'Basic ' + btoa(String.fromCharCode(...new TextEncoder().encode(email + ':' + key)));
-  let rateLimitedUntilMs = 0, consecutive429 = 0, last429Ms = 0;
+  const gate = createGate();
+  const rate = createRateCap({cap: PAGE_CALLS_PER_MIN});   // every call waits for a slot: the page alone never starts more than PAGE_CALLS_PER_MIN per minute   // 🧑 "exhausting. The rate limit": the one place that knows about a 429; calls made while it is closed never leave the page
   let totalCalls = 0, remaining = null, remainingAtMs = 0;   // X-RateLimit-Remaining of the last answer (when the browser lets the page read it)
   const callTimes = [];   // start times of API calls in the last minute, for the budget display and tests
   async function call(method, path, fields = {}, {timeoutMs = 15000, signal} = {}) {
     const started = performance.now();
-    if (path !== 'events') { totalCalls++; callTimes.push(Date.now()); while (callTimes[0] < Date.now() - 60000) callTimes.shift(); }
     const label = `${method} ${path.split('?')[0]}`;
-    if (Date.now() < rateLimitedUntilMs) return {ok: false, kind: 'http', status: 429, code: 'RATE_LIMIT', error: `${label}: ${t('err.rateLimited')}`, uncertain: false};
+    if (gate.leftMs()) return {ok: false, kind: 'http', status: 429, code: 'RATE_LIMIT', error: `${label}: ${t('err.rateLimited')}`, uncertain: false};
+    await rate.take();
+    if (gate.leftMs()) return {ok: false, kind: 'http', status: 429, code: 'RATE_LIMIT', error: `${label}: ${t('err.rateLimited')}`, uncertain: false};
+    if (path !== 'events') { totalCalls++; callTimes.push(Date.now()); while (callTimes[0] < Date.now() - 60000) callTimes.shift(); }
     const body = fields instanceof FormData ? fields : new URLSearchParams(Object.entries(fields).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
     const timeout = AbortSignal.timeout(timeoutMs);
     const merged = signal ? AbortSignal.any([timeout, signal]) : timeout;
@@ -34,11 +40,9 @@ export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(.
     const ms = Math.round(performance.now() - started);
     { const h = response.headers.get('x-ratelimit-remaining'), n = h === null ? NaN : Number(h); if (Number.isFinite(n)) { remaining = n; remainingAtMs = Date.now(); } }
     if (response.status === 429) {
-      consecutive429 = Date.now() - last429Ms < 120000 ? consecutive429 + 1 : 1; last429Ms = Date.now();
       const reset = Number(response.headers.get('x-ratelimit-reset')) || 0, resetS = reset > 1e9 ? reset - Date.now() / 1000 : reset;   // seconds until the limit resets (or a Unix time)
-      const asked = Number(data['retry-after'] ?? response.headers.get('retry-after')) || Math.max(0, Math.ceil(resetS)) || 0;   // never less than 3 s, doubling while it keeps happening (a 0 s answer used to cause 3 calls in 3 s)
-      rateLimitedUntilMs = Date.now() + Math.min(60, Math.max(3, asked) * 2 ** (consecutive429 - 1)) * 1000 + Math.random() * 500;
-      log('http', `${label} 429 rate limited until +${Math.round((rateLimitedUntilMs - Date.now()) / 1000)}s`);
+      gate.hit(Number(data['retry-after'] ?? response.headers.get('retry-after')) || Math.max(0, Math.ceil(resetS)) || 0);
+      log('http', `${label} 429 rate limited until +${Math.round(gate.leftMs() / 1000)}s`);
     }
     if (!response.ok || data.result !== 'success') {
       const result = {ok: false, kind: 'http', status: response.status, code: data.code ?? 'ERROR', error: `${label}: HTTP ${response.status} ${data.msg ?? response.statusText}`, uncertain: response.status >= 500};
@@ -48,7 +52,7 @@ export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(.
     if (path !== 'events') log('http', `${label} ok ${ms}ms`);
     return {ok: true, data, ms};
   }
-  return {site, call, callsLastMinute: () => { while (callTimes[0] < Date.now() - 60000) callTimes.shift(); return callTimes.length; }, totalCalls: () => totalCalls, rateLimitedForMs: () => Math.max(0, rateLimitedUntilMs - Date.now()), callLog: callTimes,
+  return {site, call, callsLastMinute: () => { while (callTimes[0] < Date.now() - 60000) callTimes.shift(); return callTimes.length; }, totalCalls: () => totalCalls, rateLimitedForMs: gate.leftMs, gateClear: () => gate.clear(), callLog: callTimes,
     /** Few calls left this minute (by the server's own count when readable, else by ours): optional calls such as live previews should wait. */
     lowBudget: () => (remaining !== null && Date.now() - remainingAtMs < 15000 && remaining < 40) || (() => { while (callTimes[0] < Date.now() - 60000) callTimes.shift(); return callTimes.length > 70; })()};
 }
@@ -100,6 +104,7 @@ export function createEvents({zulip, log, eventTypes, onInit, onEvent, onState})
         onState(info());
       } else if (r.kind === 'aborted') { quick = true; }
       else if (r.code === 'BAD_EVENT_QUEUE_ID') { log('conn', 'queue expired; re-registering'); queue = null; resync = true; }
+      else if (r.status === 429) { quick = true; await zulip.gateClear(); }   // rate limited: wait out the shared gate; not a connection failure
       else {
         failures++; quick = true; setState(failures >= 3 ? 'offline' : 'retrying');
         if (r.kind === 'timeout' || r.kind === 'network') { /* socket likely dead; the next poll opens a new one */ }

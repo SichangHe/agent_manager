@@ -109,7 +109,6 @@ assert.ok(ms > 1000 && ms < 8000, 'wav duration ' + ms);
   assert.deepEqual(m.topics().map(t => t.name).sort(), ['done_open', 'done_unread', 'live']);
   assert.equal(m.allTopics().length, 4);
 }
-console.log('unit ok');
 {
   const {parseBlocks, messageChunks} = await import('../text.mjs');
   const b = parseBlocks('Intro\n\n| a | b |\n|---|:-:|\n| 1 | **x** |\n| 2 |\n\n| not | table |\nafter');
@@ -177,3 +176,78 @@ assert.equal(afterStartWord('你好', 'attention'), null);
   assert.deepEqual(bl, ['p', 'att', 'p'], 'image between the sentences: ' + bl);
   assert.ok(!mc(att.body).chunks.some(c => //.test(c.speech) || c.block === 1));
 }
+
+{ // shared rate-limit gate: one 429 closes every path until the reset; waiters leave one stagger apart; repeated 429s back off
+  const {createGate} = await import('../gate.mjs');
+  const FAST = 1000, slept = [], now = () => Date.now() * FAST;   // time runs 1000x faster than real time
+  const gate = createGate({now, sleep: ms => { slept.push(ms); return new Promise(r => setTimeout(r, ms / FAST)); }, staggerMs: 100000, random: () => 0});   // a stagger of 100 s = 100 ms real
+  assert.equal(gate.leftMs(), 0);
+  await gate.clear(); assert.deepEqual(slept, [], 'open gate: no wait');
+  assert.ok(Math.abs(gate.hit(10) - 10000) < 50, 'waits the time Zulip asked');
+  const times = []; await Promise.all([1, 2, 3].map(async () => { await gate.clear(); times.push(Date.now()); }));
+  times.sort((x, y) => x - y);
+  assert.ok(times[1] - times[0] >= 80 && times[2] - times[1] >= 80, 'released one stagger apart: ' + times);
+  assert.equal(gate.leftMs(), 0);
+  const g2 = createGate({now: () => 5, random: () => 0});
+  assert.equal(g2.hit(0), 3000, 'never less than 3 s'); assert.equal(g2.hit(0), 6000, 'doubles while 429s keep coming'); assert.equal(g2.hit(0), 12000);
+  assert.equal(createGate({now: () => 5, random: () => 0}).hit(100), 60000, 'at most 60 s');
+}
+
+{ // zulip.mjs: after a 429 no call leaves the page until the gate opens (no per-call retry storm)
+  const {createZulip} = await import('../zulip.mjs');
+  let fetches = 0;
+  const fake = async () => { fetches++; return {status: 429, ok: false, headers: new Headers({'retry-after': '5'}), json: async () => ({result: 'error', code: 'RATE_LIMIT_HIT', 'retry-after': 5, msg: 'rate limited'})}; };
+  const z = createZulip({site: 'http://x', email: 'a', key: 'b'}, () => {}, fake);
+  const first = await z.call('POST', 'messages', {});
+  assert.equal(first.status, 429); assert.ok(z.rateLimitedForMs() >= 4000);
+  for (let i = 0; i < 20; i++) assert.equal((await z.call('POST', 'messages', {})).status, 429);
+  assert.equal(fetches, 1, '20 more calls during the limit made no request');
+  assert.equal(z.callsLastMinute(), 1, 'refused calls do not count against the budget');
+}
+
+{ // the player never starts, resumes or retries speech while mayPlay() is false (input session open)
+  const started = [];
+  class El { constructor() { this.listeners = {}; this.paused = true; this.currentTime = 0; this.readyState = 4; this.buffered = {length: 0}; } setAttribute() {} addEventListener() {} removeEventListener() {} load() {} pause() { this.paused = true; } play() { started.push(this.src); this.paused = false; return Promise.resolve(); } }
+  globalThis.Audio = El; globalThis.document = {body: {append() {}}}; globalThis.navigator ??= {}; 
+  const {createPlayer} = await import('../player.mjs');
+  const logs = []; let allowed = false, calls = 0;
+  const part = {id: 'b1', messageId: 7, firstIdx: 0, texts: ['One.'], offsetsMs: [0], durationMs: 1000, audioURL: 'u1', arrivedMs: Date.now(), spans: undefined};
+  const voice = {bundleFor: () => part, chunkIndex: () => 0, clipUrl: async c => ({ok: true, url: c.audioURL}), ttsBatch: async () => { calls++; return {ok: false, error: 'rate limited'}; }};
+  const item = {msgId: 7, idx: 0, text: 'One.', key: '7:0'};
+  const p = createPlayer({log: (...a) => logs.push(a.join(' ')), voice, mayPlay: () => allowed});
+  p.play([item], 0);
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(started.length, 0, 'play() during a session starts nothing');
+  assert.equal(p.position().status, 'paused');
+  p.resume(); assert.equal(started.length, 0, 'resume() during a session starts nothing'); p.retry(); assert.equal(started.length, 0);
+  allowed = true; p.resume();
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(started.length, 1, 'plays once the session is closed');
+  // a failing load never retries into a session
+  const p2 = createPlayer({log: () => {}, voice: {...voice, bundleFor: () => null, chunkIndex: () => -1}, mayPlay: () => false});
+  p2.play([item], 0);
+  await new Promise(r => setTimeout(r, 3500));
+  assert.equal(p2.position().status, 'paused', 'a load error during a session holds instead of looping');
+  assert.ok(calls <= 2, 'no request storm: ' + calls);
+}
+
+// ratecap: never more than `cap` starts in any window; low priority limited to lowCap and served after high
+{
+  const {createRateCap} = await import('../ratecap.mjs');
+  const rc = createRateCap({cap: 3, lowCap: 1, windowMs: 150});
+  const order = [];
+  for (let i = 0; i < 4; i++) rc.take().then(() => order.push('h' + i));
+  rc.take(true).then(() => order.push('low1')); rc.take(true).then(() => order.push('low2'));
+  await new Promise(r => setTimeout(r, 30));
+  if (rc.used() !== 3) throw Error('ratecap: expected 3 used, got ' + rc.used());
+  if (order.join() !== 'h0,h1,h2') throw Error('ratecap: order ' + order.join());
+  await new Promise(r => setTimeout(r, 200));
+  if (order.join() !== 'h0,h1,h2,h3') throw Error('ratecap: low must wait while lowCap slots are used: ' + order.join());
+  await new Promise(r => setTimeout(r, 200));
+  if (order.join() !== 'h0,h1,h2,h3,low1') throw Error('ratecap: low after window ' + order.join());
+  console.log('ok ratecap');
+}
+
+console.log('unit ok');
+process.exit(0);   // the player under test keeps timers
+
