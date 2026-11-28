@@ -1,12 +1,45 @@
 /**
- * Keyword spotting in the browser (sherpa-onnx streaming zipformer, WebAssembly) for the start word "attention" and the end word "tomato".
- * Loaded lazily when voice control turns on; assets live in the hashed `kws-<hash>/` directory written by `build.mjs`.
+ * Keyword spotting in the browser (sherpa-onnx streaming zipformer, WebAssembly) for the four default control words of the interface language (English: attention, potato, tomato, tornado; Chinese: see `MODELS`).
+ * Loaded lazily when voice control turns on; assets live in the hashed `kws-<hash>/` directory written by `build.mjs` (`en/` and `zh/` model folders).
+ * Downloaded model files are kept in IndexedDB under stable per-model names, so a new build never downloads them again.
  * The detector hears the microphone directly, so a start word pauses playback with no upload and no server round trip.
  */
 import {parseBpe, encodeBpe} from './bpe.mjs';
 const KWS_BASE = './kws/';   // build.mjs rewrites this to the hashed asset directory
-const KEYWORDS = '▁AT T ENT ION @ATTENTION\n▁TO MA T O @TOMATO\n▁PO T AT O #0.15 :2.0 @POTATO\n▁TO R N AD O @TORNADO';   // POTATO: the command word, TORNADO: the cancel word (🧑 picked 2026-11-23)
-const THRESHOLD = 0.25;   // tuned in research-kws: 41/42 clips, no false hit in 35 minutes of agent speech
+/**
+ * Per interface language: the model (`id` names its stored files; `files` are in the build's `<lang>/` folder), the default words as keyword lines, and the detection threshold.
+ * English: POTATO is the command word, TORNADO the cancel word (🧑 picked 2026-11-23); threshold tuned in research-kws: 41/42 clips, no false hit in 35 minutes of agent speech.
+ * Chinese (research-kws/zh/candidates.md, set A): pinyin tokens of 启动口令 发布指令 发射完毕 全部作废, threshold 0.15 boost 2.0 as measured; the tags stay ATTENTION POTATO TOMATO TORNADO (the roles).
+ */
+const MODELS = {
+  en: {id: 'gigaspeech-3.3M-2024-01-01', files: ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt', 'bpe.model'], threshold: 0.25,
+    keywords: '▁AT T ENT ION @ATTENTION\n▁TO MA T O @TOMATO\n▁PO T AT O #0.15 :2.0 @POTATO\n▁TO R N AD O @TORNADO'},
+  zh: {id: 'wenetspeech-3.3M-2024-01-01', files: ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt'], threshold: 0.15,
+    keywords: 'q ǐ d òng k ǒu l ìng :2.0 @ATTENTION\nf ā b ù zh ǐ l ìng :2.0 @POTATO\nf ā sh è w án b ì :2.0 @TOMATO\nq uán b ù z uò f èi :2.0 @TORNADO'},
+};
+const modelKey = (lang, name) => `${MODELS[lang].id}/${name}`;
+/** Runs `use(objectStore)` in one transaction of the IndexedDB `kws-models` (the Cache API is not kept across reloads by every WebKit) and returns its request's result. */
+async function inStore(mode, use) {
+  const db = await new Promise((resolve, reject) => { const o = indexedDB.open('kws-models', 1); o.onupgradeneeded = () => o.result.createObjectStore('files'); o.onsuccess = () => resolve(o.result); o.onerror = () => reject(o.error); });
+  try { return await new Promise((resolve, reject) => { const tx = db.transaction('files', mode), req = use(tx.objectStore('files')); tx.oncomplete = () => resolve(req.result); tx.onerror = tx.onabort = () => reject(tx.error); }); } finally { db.close(); }
+}
+
+/** Bytes of each language's model kept on this device: `{en, zh}`. */
+export async function modelSizes() {
+  const sizes = {en: 0, zh: 0};
+  try { for (const lang of Object.keys(MODELS)) for (const name of MODELS[lang].files) sizes[lang] += (await inStore('readonly', s => s.get(modelKey(lang, name))))?.byteLength ?? 0; } catch { /* no IndexedDB */ }
+  return sizes;
+}
+/** Removes every downloaded model from this device. */
+export async function deleteModels() { try { await inStore('readwrite', s => s.clear()); } catch { /* no IndexedDB */ } }
+
+/** A model file's bytes: from the device when downloaded before, else fetched from the build and kept. */
+async function modelBytes(base, lang, name) {
+  try { const kept = await inStore('readonly', s => s.get(modelKey(lang, name))); if (kept) return kept; } catch { /* no IndexedDB */ }
+  const bytes = new Uint8Array(await (await fetch(`${base}${lang}/${name}`)).arrayBuffer());
+  try { await inStore('readwrite', s => s.put(bytes, modelKey(lang, name))); } catch { /* quota: loads again next time */ }
+  return bytes;
+}
 
 // 🧑 "I did not get any indicators": loading the spotter again after unload re-ran these scripts, which threw "Can't create duplicate variable: 'Stream'" and left the on-device words off. Each script now loads once per page.
 const loadedScripts = new Map();
@@ -14,7 +47,7 @@ const loadScript = src => { if (!loadedScripts.has(src)) loadedScripts.set(src, 
 const loadScriptOnce = src => new Promise((resolve, reject) => { const el = document.createElement('script'); el.src = src; el.onload = resolve; el.onerror = () => reject(Error('failed to load ' + src)); document.head.append(el); });
 
 /** A spotter over the loaded model with `keywords` (one `PIECES [:boost] [#threshold] @TAG` per line). */
-function makeKws(keywords, threshold, module) {
+function makeKws(keywords, threshold, module) {   // keywords are pre-tokenised, so both models use the `bpe` unit with no vocabulary
   return new (Function('return Kws')())({   // a top-level class of a classic script is a global binding, not a window property
     featConfig: {samplingRate: 16000, featureDim: 80},
     modelConfig: {transducer: {encoder: './encoder.onnx', decoder: './decoder.onnx', joiner: './joiner.onnx'}, tokens: './tokens.txt', provider: 'cpu', modelType: '', numThreads: 1, debug: 0, modelingUnit: 'bpe', bpeVocab: ''},
@@ -43,25 +76,25 @@ function pump(k, stream, samples) {
 export function createKeywordSpotter({log}) {
   const agcState = {peak: 0};
   let lastX = null;   // the gain-adjusted samples of the latest `feed`, which the command spotter shares
-  let kws = null, stream = null, loading = null, status = 'off', detail = '', wasm = null, bpe = null, cmd = null, cmdStream = null, cmdKey = '', ring = new Float32Array(0), peak = 0, alt = null, altUntil = 0, cmdAlt = null, cmdAltUntil = 0;   // status: off | loading | ready | failed
-  async function load() {
+  let kws = null, stream = null, loading = null, loadedLang = null, status = 'off', detail = '', wasm = null, bpe = null, cmd = null, cmdStream = null, cmdKey = '', ring = new Float32Array(0), peak = 0, alt = null, altUntil = 0, cmdAlt = null, cmdAltUntil = 0;   // status: off | loading | ready | failed
+  async function load(lang) {
     const t0 = performance.now(), base = new URL(KWS_BASE, import.meta.url).href;
     const stage = name => log('kws', `${name} +${Math.round(performance.now() - t0)}ms`);
     await loadScript(base + 'shim.js');
     await loadScript(base + 'sherpa-onnx-wasm-web.js');
     await loadScript(base + 'sherpa-onnx-kws.js');
     stage('scripts loaded');
-    const bytes = async name => new Uint8Array(await (await fetch(base + name)).arrayBuffer());
-    const wasmBinary = await bytes('sherpa-onnx-wasm.wasm');
+    const wasmBinary = new Uint8Array(await (await fetch(base + 'sherpa-onnx-wasm.wasm')).arrayBuffer());
     stage('wasm fetched');
     const module = await window.Module({wasmBinary, locateFile: p => base + p, instantiateWasm: (imports, done) => { WebAssembly.instantiate(wasmBinary, imports).then(r => done(r.instance, r.module), error => log('kws', `wasm instantiate failed: ${error.message}`)); return {}; }});   // asynchronous compile: Chrome refuses a synchronous one for a module over 8 MB on the main thread (the loader is patched in build.mjs to await it)
     stage('wasm compiled');
-    for (const name of ['encoder', 'decoder', 'joiner']) module.FS.writeFile(`${name}.onnx`, await bytes(`${name}.int8.onnx`));
-    module.FS.writeFile('tokens.txt', await bytes('tokens.txt'));
-    bpe = parseBpe(await bytes('bpe.model'));
+    const model = MODELS[lang];
+    for (const name of ['encoder', 'decoder', 'joiner']) module.FS.writeFile(`${name}.onnx`, await modelBytes(base, lang, `${name}.int8.onnx`));
+    module.FS.writeFile('tokens.txt', await modelBytes(base, lang, 'tokens.txt'));
+    bpe = model.files.includes('bpe.model') ? parseBpe(await modelBytes(base, lang, 'bpe.model')) : null;   // only the English model has phrases to tokenise at run time (command mode)
     stage('model files written');
-    wasm = module;
-    kws = makeKws(KEYWORDS, THRESHOLD, module);
+    wasm = module; loadedLang = lang;
+    kws = makeKws(model.keywords, model.threshold, module);
     stream = kws.createStream();
     status = 'ready'; detail = `${Math.round(performance.now() - t0)}ms`;
     log('kws', `ready in ${detail}`);
@@ -70,10 +103,11 @@ export function createKeywordSpotter({log}) {
     ready: () => !!kws,
     /** `{status, detail}` for the debug sheet. */
     state: () => ({status, detail}),
-    /** Starts loading; resolves `{ok: true}` or `{ok: false, error}` (never throws). */
-    async load() {
-      if (!loading) { status = 'loading'; log('kws', 'loading the on-device model'); }
-      loading ??= Promise.race([load(), new Promise((_, reject) => setTimeout(() => reject(Error('timed out after 40 s')), 40000))]).then(() => ({ok: true}), error => { loading = null; status = 'failed'; detail = error.message; log('kws', `unavailable: ${error.message}`); return {ok: false, error: error.message}; });
+    /** Starts loading the model of `lang` (a loaded or loading model of another language is dropped first); resolves `{ok: true}` or `{ok: false, error}` (never throws). */
+    async load(lang) {
+      if (loadedLang !== null && loadedLang !== lang) { await loading; this.unload(); }
+      if (!loading) { status = 'loading'; loadedLang = lang; log('kws', `loading the on-device model (${lang})`); }
+      loading ??= Promise.race([load(lang), new Promise((_, reject) => setTimeout(() => reject(Error('timed out after 40 s')), 40000))]).then(() => ({ok: true}), error => { loading = null; loadedLang = null; status = 'failed'; detail = error.message; log('kws', `unavailable: ${error.message}`); return {ok: false, error: error.message}; });
       return loading;
     },
     /**
@@ -130,6 +164,6 @@ export function createKeywordSpotter({log}) {
       return tail.length ? pump(cmd, cmdAlt, tail) : [];
     },
     /** Frees the model (voice control off). */
-    unload() { try { cmdAlt?.free(); alt?.free(); cmdStream?.free(); cmd?.free(); stream?.free(); kws?.free(); } catch { /* already freed */ } kws = stream = loading = cmd = cmdStream = wasm = bpe = alt = cmdAlt = null; cmdKey = ''; status = 'off'; detail = ''; },
+    unload() { try { cmdAlt?.free(); alt?.free(); cmdStream?.free(); cmd?.free(); stream?.free(); kws?.free(); } catch { /* already freed */ } kws = stream = loading = cmd = cmdStream = wasm = bpe = alt = cmdAlt = loadedLang = null; cmdKey = ''; status = 'off'; detail = ''; },
   };
 }

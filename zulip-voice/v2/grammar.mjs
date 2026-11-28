@@ -1,14 +1,21 @@
 /** Pure voice-command grammar: word matching, agent-name ranking, navigation phrases, start/end/cancel words. No DOM, no state. */
-import {soundsLikeWord, stripTrailingControl, leadingControlCount} from './text.mjs';
+import {soundsLikeWord, stripTrailingControl, leadingControlCount, hasCjk, zhLead, zhTrail, zhBefore} from './text.mjs';
 
 export const RESUME_DEFAULT = 'tomato';   // the human's pick from the end-word study: 99% on-device detection, 0 false accepts in 4.9 h of speech
 export const START_DEFAULT = 'attention';   // chosen from the trigger-word study: long, no clipped final consonant, 98-100% detection, 0 false accepts
 export const CMD_DEFAULT = 'potato';   // 🧑 "use potato as command word, and tornado as cancellation" (no K sound: K fails in noise; research-kws/no-k-words.md)
 export const CANCEL_WORD_DEFAULT = 'tornado';   // was 'macaroni';   // the human picked it (round-2 study: 96% hit, 0 false accepts in 4.9 h; "bamboo" 88%, replaced); "cancel" and friends keep working as server-path aliases
+/** 🧑 "When the user switches to Chinese, we need to automatically switch to the default Chinese keywords": the words used when a role's setting is blank, per interface language (Chinese set: research-kws/zh/candidates.md, set A). */
+export const DEFAULT_WORDS = {
+  en: {start: START_DEFAULT, cmd: CMD_DEFAULT, end: RESUME_DEFAULT, cancel: CANCEL_WORD_DEFAULT},
+  zh: {start: '启动口令', cmd: '发布指令', end: '发射完毕', cancel: '全部作废'},
+};
+/** Saved values that were once a default of that role in English: they migrate to blank. */
+export const OLD_ENGLISH_DEFAULTS = {start: ['attention', 'pause'], cmd: ['potato', 'katana'], end: ['tomato', 'over', 'kangaroo', 'rule'], cancel: ['tornado', 'bamboo', 'macaroni']};
 export const LONG_SILENCE_DEFAULT_S = 20;   // the end word is the main end signal; a short silence cut replies off while the user was still thinking
 export const SWITCH_MIN_SCORE = 0.8;
 
-export const normalize = t => t.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+export const normalize = t => t.toLowerCase().replace(/[^a-z0-9\u3400-\u9fff ]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 export function editDistance(a, b) {
   const d = Array.from({length: a.length + 1}, (_, i) => [i, ...Array(b.length).fill(0)]);
@@ -61,6 +68,7 @@ export function commandPhrases(topics) {
 const START_ALIASES = {attention: ['attention', 'attension', 'attentions', 'attenshun', 'a tension', 'attending'], pause: ['pause', 'paws', 'pose', 'pours', 'paused', 'pawz', 'pulse', 'pulls', 'polls']};
 /** `text` after a leading start word `word` (normalized; fuzzy, repeats collapsed), or null when it does not start with one. */
 export function afterStartWord(text, word) {
+  if (hasCjk(word)) return zhLead(text, word);
   const accepted = new Set([word, ...(START_ALIASES[word] ?? [])]);
   const words = text.trim().split(/\s+/).filter(Boolean);
   { const m = /^([A-Za-z'.,!?;:\-\u3000-\u303f\uff00-\uffef]*)([\u3400-\u9fff].*)$/su.exec(words[0] ?? ''); if (m && m[1]) words.splice(0, 1, m[1], m[2]); }   // "Attention，这是…": a Chinese sentence follows the start word without a space
@@ -75,6 +83,7 @@ export function afterStartWord(text, word) {
 /** `text` without a trailing end phrase (`phrase` setting: "tomato" by sound, "over" also "over over"/"over and out", anything else fuzzily), or null when it does not end with one. */
 export function stripResumePhrase(text, phraseSetting) {
   const words = text.trim().split(/\s+/).filter(Boolean), norm = words.map(normalize);
+  if (hasCjk(phraseSetting)) return zhTrail(text, phraseSetting)?.trim() ?? null;
   const phrase = normalize(phraseSetting);
   if (phrase === 'tomato' || phrase === 'over') {
     let n = norm.length;
@@ -89,13 +98,13 @@ export function stripResumePhrase(text, phraseSetting) {
   return null;
 }
 
-export const isCommandWord = (w, commandWord) => { const n = normalize(w); return !!n && (n === commandWord || soundsLikeWord(commandWord, [n])); };
+export const isCommandWord = (w, commandWord) => { if (hasCjk(commandWord)) return zhLead(w, commandWord) !== null; const n = normalize(w); return !!n && (n === commandWord || soundsLikeWord(commandWord, [n])); };
 /** Normalized `t` is a cancel phrase: "cancel", "never mind" ..., or only the rare cancel word. */
-export const isCancel = (t, cancelWord) => /^(?:cancel|cancel that|never mind|scratch that|forget it)$/.test(t) || t.split(' ').every(x => x === cancelWord || soundsLikeWord(cancelWord, [x]));
+export const isCancel = (t, cancelWord) => /^(?:cancel|cancel that|never mind|scratch that|forget it)$/.test(t) || (hasCjk(cancelWord) ? zhLead(t, cancelWord, 0)?.trim() === '' : t.split(' ').every(x => x === cancelWord || soundsLikeWord(cancelWord, [x])));
 /** The rare cancel word counts anywhere in an utterance. */
-export const hasCancelWord = (text, cancelWord) => normalize(text).split(' ').some(t => t === cancelWord || soundsLikeWord(cancelWord, [t]));
+export const hasCancelWord = (text, cancelWord) => hasCjk(cancelWord) ? zhBefore(text, cancelWord) !== null : normalize(text).split(' ').some(t => t === cancelWord || soundsLikeWord(cancelWord, [t]));
 /** True when the last sentence of `text` is only a cancel phrase ("Some reply. Cancel."). */
-export const endsWithCancel = (text, cancelWord) => isCancel(text.split(/[.!?]+/).map(x => normalize(x)).filter(Boolean).at(-1) ?? '', cancelWord);
+export const endsWithCancel = (text, cancelWord) => isCancel(text.split(/[.!?。！？]+/).map(x => normalize(x)).filter(Boolean).at(-1) ?? '', cancelWord);
 export const NEXT_AGENT_RE = /^(next (agent|thread|unread|unread agent|unread thread|one)|(switch|go)( to)?( the)? next( agent| thread| unread| one)?)$/;   // "switch next", "switch to next", "go next", "next agent"...
 export const SEND_LOG_RE = /^(send|upload) (the )?(log|logs|debug log)$/;
 export const SWITCH_BACK_RE = /^(switch back|go back|previous agent|(go|switch) back to (the )?previous agent|switch to (the )?previous agent)$/;

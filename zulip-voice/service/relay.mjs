@@ -8,7 +8,7 @@ import {spawn, execFile} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {unlink} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
-import {speechPieces, assembleReply, removeControlWords, stripTrailingControl, leadingControlCount, DOMAIN_PROMPT} from './text.mjs';
+import {speechPieces, assembleReply, removeControlWords, stripTrailingControl, leadingControlCount, hasCjk, zhLead, DOMAIN_PROMPT} from './text.mjs';
 
 const MAX_TEXT_CHARS = 10000;
 const MAX_BATCH = 20;
@@ -42,7 +42,7 @@ export function parseRequest(message, humanId, streamId) {
   } else if (request.op === 'tts' && (typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_TEXT_CHARS)) return null;
   if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean'))) return null;
   if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return null;
-  if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return null;
+  if (request.op === 'send' && ['cancelWord', 'commandWord', 'startWord', 'endWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^([a-z]+|[\u3400-\u9fff]+)$/.test(request[k])))) return null;
   if (request.op === 'log' && (typeof request.text !== 'string' || request.text.length > MAX_LOG_REQUEST_CHARS)) return null;
   if (request.op === 'ack' && !(request.ids ?? [request.id]).every(id => typeof id === 'string')) return null;
   return request;
@@ -282,7 +282,7 @@ export async function createRelay({api, humanId, botId, streamId, taskStreamId =
   function stripEndWord(text) { return removeControlWords(stripTrailingControl(text.trim().split(/\s+/).filter(Boolean), 'tomato', ['over'])).join(' '); }
 
   /** Leading start word(s) ("attention", matched by sound) removed: a clip recorded around the on-device detection still contains it. */
-  function stripStartWord(text) { const w = text.trim().split(/\s+/).filter(Boolean); { const m = /^([A-Za-z'.,!?;:\-\u3000-\u303f\uff00-\uffef]*)([\u3400-\u9fff].*)$/su.exec(w[0] ?? ''); if (m && m[1]) w.splice(0, 1, m[1], m[2]); }   // "Attention，这是…" (as v2/grammar.mjs afterStartWord)
+  function stripStartWord(text, startWord = 'attention') { if (hasCjk(startWord)) return zhLead(text, startWord) ?? text; const w = text.trim().split(/\s+/).filter(Boolean); { const m = /^([A-Za-z'.,!?;:\-\u3000-\u303f\uff00-\uffef]*)([\u3400-\u9fff].*)$/su.exec(w[0] ?? ''); if (m && m[1]) w.splice(0, 1, m[1], m[2]); }   // "Attention，这是…" (as v2/grammar.mjs afterStartWord)
     return w.slice(leadingControlCount('attention', w)).join(' '); }
 
   /** `send`: joins the client's typed/transcribed text with the transcripts of its not-yet-transcribed clips, in order, and posts it to the topic as the human. */
@@ -294,7 +294,7 @@ export async function createRelay({api, humanId, botId, streamId, taskStreamId =
     const settled = Promise.allSettled(jobs);
     const timedOut = await Promise.race([settled.then(() => false), new Promise(r => setTimeout(() => r(true), SEND_DEADLINE_MS))]);
     let discarded = null;
-    const compose = () => { const r = assembleReply(texts.map(t => stripStartWord(t ?? '')), {cancelWord: request.cancelWord, commandWord: request.commandWord}); if (r.discard) discarded = r.why; return r.text; };
+    const compose = () => { const r = assembleReply(texts.map(t => stripStartWord(t ?? '', request.startWord)), {cancelWord: request.cancelWord, commandWord: request.commandWord, endWord: request.endWord}); if (r.discard) discarded = r.why; return r.text; };
     const text = compose();
     if (discarded) { result.empty = true; result.discarded = discarded; return `discarded (${discarded}), nothing posted`; }
     if (!text && !timedOut) { result.empty = true; return 'empty message, nothing posted'; }

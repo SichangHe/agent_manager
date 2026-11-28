@@ -177,3 +177,33 @@ assert.equal(afterStartWord('你好', 'attention'), null);
   assert.deepEqual(bl, ['p', 'att', 'p'], 'image between the sentences: ' + bl);
   assert.ok(!mc(att.body).chunks.some(c => //.test(c.speech) || c.block === 1));
 }
+
+{ // Chinese control words: exact or near-exact characters, punctuation ignored; English words unchanged
+  const G = await import('../grammar.mjs'), T = await import('../text.mjs');
+  const W = G.DEFAULT_WORDS.zh;
+  assert.equal(G.afterStartWord('启动口令，今天天气很好', W.start), '今天天气很好');
+  assert.equal(G.afterStartWord('启动口令 启动口令。你好', W.start), '你好');
+  assert.equal(G.afterStartWord('起动口令，你好', W.start), '你好', 'one wrong character in a 4-character word');
+  assert.equal(G.afterStartWord('今天启动口令', W.start), null);
+  assert.equal(G.afterStartWord('启动指令，你好', W.start), '你好', 'one wrong character');
+  assert.equal(G.afterStartWord('开始口令，你好', W.start), null, 'two wrong characters');
+  assert.equal(G.stripResumePhrase('好的，发布到测试环境。发射完毕。', W.end), '好的，发布到测试环境');
+  assert.equal(G.stripResumePhrase('发布到测试环境', W.end), null);
+  assert.equal(G.stripResumePhrase('Deploy it, tomato', 'tomato'), 'Deploy it,');
+  assert.ok(G.isCommandWord('发布指令', W.cmd) && !G.isCommandWord('你好', W.cmd));
+  assert.ok(G.hasCancelWord('算了，全部作废。', W.cancel) && !G.hasCancelWord('全部完成', W.cancel));
+  assert.ok(G.isCancel(G.normalize('全部作废。'), W.cancel) && !G.isCancel(G.normalize('这个全部作废'), W.cancel));
+  assert.ok(G.endsWithCancel('先写一句。全部作废。', W.cancel));
+  assert.equal(G.normalize('启动口令，Hello 你好!'), '启动口令 hello 你好');
+  assert.deepEqual(T.assembleReply(['你好，请部署。发射完毕。'], {endWord: W.end, cancelWord: W.cancel, commandWord: W.cmd}), {text: '你好，请部署', discard: false});
+  assert.equal(T.assembleReply(['你好，全部作废'], {cancelWord: W.cancel, endWord: W.end}).discard, true);
+  assert.equal(T.assembleReply(['先部署发布指令下一条'], {commandWord: W.cmd}).text, '先部署');
+  assert.equal(T.zhIsolate('好的发布指令下一条', W.cmd), '好的 发布指令 下一条');
+  assert.equal(T.assembleReply(['Hello there tomato'], {endWord: W.end}).text, 'Hello there', 'English end word still stripped');
+  // blank settings use the language's defaults; the old English defaults are the ones that migrate
+  assert.deepEqual(Object.keys(G.DEFAULT_WORDS.en), Object.keys(W));
+  for (const role of Object.keys(W)) assert.ok(G.OLD_ENGLISH_DEFAULTS[role].includes(G.DEFAULT_WORDS.en[role]));
+  // the relay accepts Chinese words in `send`
+  assert.ok(parseRequest(req({topic: 't', items: [{text: 'x'}], cancelWord: '全部作废', startWord: '启动口令', endWord: '发射完毕', commandWord: '发布指令'}, 'send'), 1, 5));
+  assert.equal(parseRequest(req({topic: 't', items: [{text: 'x'}], endWord: 'a b'}, 'send'), 1, 5), null);
+}

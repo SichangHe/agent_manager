@@ -220,6 +220,36 @@ export function leadingControlCount(name, words) {
   }
 }
 
+/* ---- Chinese control words: exact characters (a start or end word allows one wrong character, ignoring punctuation and spaces), no sound-alike matching ---- */
+export const hasCjk = s => /[\u3400-\u9fff]/.test(s);
+const keptChars = text => { const k = []; let i = 0; for (const ch of text) { if (/[\p{L}\p{N}]/u.test(ch)) k.push({ch, i}); i += ch.length; } return k; };
+const matchAt = (k, at, c, tol) => at + c.length <= k.length && c.filter((ch, j) => k[at + j].ch !== ch).length <= tol;
+/** `text` after its leading run of `word` (punctuation after it dropped), or null when it does not start with `word`. */
+export function zhLead(text, word, tol = 1) {
+  const k = keptChars(text), c = [...word]; let at = 0;
+  while (matchAt(k, at, c, c.length >= 4 ? tol : 0)) at += c.length;
+  return at ? text.slice(k[at]?.i ?? text.length) : null;
+}
+/** `text` without its trailing run of `word`, or null when it does not end with `word`. */
+export function zhTrail(text, word, tol = 1) {
+  const k = keptChars(text), c = [...word]; let end = k.length;
+  while (end >= c.length && matchAt(k, end - c.length, c, c.length >= 4 ? tol : 0)) end -= c.length;
+  return end === k.length ? null : end ? text.slice(0, k[end - 1].i + k[end - 1].ch.length) : '';
+}
+/** The part of `text` before the first exact `word`, or null when it has none. */
+export function zhBefore(text, word) {
+  const k = keptChars(text), c = [...word];
+  for (let a = 0; a + c.length <= k.length; a++) if (matchAt(k, a, c, 0)) return text.slice(0, k[a].i);
+  return null;
+}
+
+/** `text` with the first exact `word` set off by spaces (Chinese has none), so word-based code can see it. */
+export function zhIsolate(text, word) {
+  const k = keptChars(text), c = [...word];
+  for (let a = 0; a + c.length <= k.length; a++) if (matchAt(k, a, c, 0)) { const e = k[a + c.length - 1]; return `${text.slice(0, k[a].i)} ${word} ${text.slice(e.i + e.ch.length)}`; }
+  return text;
+}
+
 /** Domain words for reply dictation (the speech model's context prompt): the assistant, model and tool names this household says a lot. */
 export const DOMAIN_PROMPT = 'Claude, Codex, Haiku, Sonnet, Opus, quota, Zulip, nvim, Neovim, agent, topic, GPU, GitHub, Anthropic, OpenAI';
 /** The same hint for the Chinese interface language: the product names stay in Latin letters, the common nouns are Chinese. At most 200 characters (the relay's limit). */
@@ -245,11 +275,15 @@ const COMMAND_VOCAB = new Set('attention potato tornado katana tomato macaroni b
  * `texts` (one transcript per clip, in order) -> `{text, discard}`. Rules: a transcript containing the cancel word ("bamboo", phonetic: "Rambo") discards everything; "cancel"/"never mind"
  * as the last utterance discards everything; in each clip the command word and all that follows it is dropped; stray end words go; a reply made only of control words is empty.
  */
-export function assembleReply(texts, {cancelWord = 'tornado', commandWord = 'potato'} = {}) {
+export function assembleReply(texts, {cancelWord = 'tornado', commandWord = 'potato', endWord = 'tomato'} = {}) {
   const tokens = t => t.split(/\s+/).filter(Boolean), flat = w => w.toLowerCase().replace(/[^a-z]/g, '');
   const parts = [];
-  for (const raw of texts) {
-    const words = tokens(raw ?? '');
+  for (let raw of texts) {
+    raw ??= '';
+    if (hasCjk(cancelWord) && zhBefore(raw, cancelWord) !== null) return {text: '', discard: true, why: 'cancel word'};
+    if (hasCjk(commandWord)) raw = zhBefore(raw, commandWord) ?? raw;
+    if (hasCjk(endWord)) raw = zhTrail(raw, endWord) ?? raw;
+    const words = tokens(raw);
     if (words.some(w => flat(w) === cancelWord || soundsLikeWord(cancelWord, [flat(w)]))) return {text: '', discard: true, why: 'cancel word'};
     if (words.some(w => soundsLikeWord('kangaroo', [flat(w)]))) return {text: '', discard: true, why: 'retired end word (command speech)'};   // "kangaroo" no longer ends a reply: hearing it (Cangaroo, Canguro) means control speech, so nothing is sent
     const at = words.findIndex(w => flat(w) === commandWord || soundsLikeWord(commandWord, [flat(w)]));

@@ -12,9 +12,9 @@ const sources = Object.fromEntries(await Promise.all(files.map(async name => [na
 const version = createHash('sha1').update(files.map(n => sources[n]).join('\0')).digest('hex').slice(0, 10);
 // Keyword spotter assets (sherpa-onnx WebAssembly, pinned in package.json; `npm install` first; model from research-kws/) in a content-hashed directory.
 // The npm wasm build targets Node: the two patches below let it run in a browser with the in-memory file system.
-const kwsModel = new URL('../research-kws/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/', import.meta.url);
-const kwsFiles = [['kws-shim.js', 'shim.js', here('kws-shim.js')], ['sherpa-onnx-wasm-nodejs.wasm', 'sherpa-onnx-wasm.wasm', nm('sherpa-onnx/sherpa-onnx-wasm-nodejs.wasm')], ['sherpa-onnx-kws.js', 'sherpa-onnx-kws.js', nm('sherpa-onnx/sherpa-onnx-kws.js')],
-  ...['encoder', 'decoder', 'joiner'].map(n => [n, n + '.int8.onnx', new URL(`${n}-epoch-12-avg-2-chunk-16-left-64.int8.onnx`, kwsModel)]), ['tokens', 'tokens.txt', new URL('tokens.txt', kwsModel)], ['bpe', 'bpe.model', new URL('bpe.model', kwsModel)]];
+const kwsModels = {en: new URL('../research-kws/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/', import.meta.url), zh: new URL('../research-kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/', import.meta.url)};   // one folder per interface language: `<lang>/` in the output, loaded and cached by kws.mjs
+const modelFiles = lang => [...['encoder', 'decoder', 'joiner'].map(n => [n, `${lang}/${n}.int8.onnx`, new URL(`${n}-epoch-12-avg-2-chunk-16-left-64.int8.onnx`, kwsModels[lang])]), ['tokens', `${lang}/tokens.txt`, new URL('tokens.txt', kwsModels[lang])], ...(lang === 'en' ? [['bpe', 'en/bpe.model', new URL('bpe.model', kwsModels.en)]] : [])];
+const kwsFiles = [['kws-shim.js', 'shim.js', here('kws-shim.js')], ['sherpa-onnx-wasm-nodejs.wasm', 'sherpa-onnx-wasm.wasm', nm('sherpa-onnx/sherpa-onnx-wasm-nodejs.wasm')], ['sherpa-onnx-kws.js', 'sherpa-onnx-kws.js', nm('sherpa-onnx/sherpa-onnx-kws.js')], ...modelFiles('en'), ...modelFiles('zh')];
 let wasmJs = await readFile(nm('sherpa-onnx/sherpa-onnx-wasm-nodejs.js'), 'utf8');
 const rawFsGuard = 'if(!ENVIRONMENT_IS_NODE){throw new Error("NODERAWFS is currently only supported on Node.js environment.")}', rawFsLoop = 'for(var _key in NODERAWFS){FS[_key]=_wrapNodeError(NODERAWFS[_key])}';
 if (!wasmJs.includes(rawFsGuard) || !wasmJs.includes(rawFsLoop)) throw Error('sherpa-onnx wasm loader changed; the browser patch no longer applies');
@@ -25,7 +25,7 @@ wasmJs = wasmJs.replace(syncInit, 'wasmExports=await createWasm();run();');   //
 const kwsBlobs = await Promise.all(kwsFiles.map(async ([, , url]) => readFile(url)));
 const kwsHash = createHash('sha1').update(wasmJs); for (const b of kwsBlobs) kwsHash.update(b);
 const kwsDir = 'kws-' + kwsHash.digest('hex').slice(0, 10);
-await mkdir(resolve(output, kwsDir), {recursive: true});
+for (const lang of Object.keys(kwsModels)) await mkdir(resolve(output, kwsDir, lang), {recursive: true});
 await writeFile(resolve(output, kwsDir, 'sherpa-onnx-wasm-web.js'), wasmJs);
 for (const [i, [, to]] of kwsFiles.entries()) await writeFile(resolve(output, kwsDir, to), kwsBlobs[i]);
 await mkdir(output, {recursive: true});

@@ -2312,6 +2312,43 @@ scenarios.language = async ({srv}) => {
   } finally { await o.close(); }
 };
 
+scenarios.kwsChinese = async () => {
+  // In Chinese the Chinese model hears the default words (启动口令 ... 发射完毕); the model is kept in IndexedDB (no second download after a reload); the delete button removes it; blank settings follow the language.
+  await L.wipeTasks();
+  const gap = ms => Buffer.alloc(Math.round(48000 * ms / 1000) & ~1), pcm = w => w.subarray(w.indexOf('data') + 8);
+  const ws = await Promise.all(['启动口令。', '请把它部署到测试环境。', '发射完毕。'].map(t => L.speechWav(t))), at = ws[0].indexOf('data'), head = Buffer.from(ws[0].subarray(0, at + 8));
+  const data = Buffer.concat([gap(10000), pcm(ws[0]), gap(3500), pcm(ws[1]), gap(3500), pcm(ws[2]), gap(30000)]); head.writeUInt32LE(data.length, at + 4); head.writeUInt32LE(head.length - 8 + data.length, 4);
+  const srv2 = await L.serve(undefined, {'/__zh.wav': Buffer.concat([head, data])});
+  await L.agentSays('alpha', '[alpha] A\n\n' + Array.from({length: 12}, (_, i) => `第 ${i} 段让消息继续播放一会儿。`).join('\n\n'));
+  const c = await L.openClient({url: srv2.url, mic: '/__zh.wav', prefs: {'voice2-topic': 'alpha', 'voice2-autoplay': false, 'voice2-vc': false, 'voice2-kws': true, 'voice2-lang': 'zh', 'voice2-start-word': 'attention', 'voice2-cmd-word': 'potato'}});
+  const p = c.page, models = [];
+  p.on('request', r => { if (/\.onnx$/.test(r.url())) models.push(r.url()); });
+  try {
+    assert.deepEqual(await p.evaluate(() => ['voice2-start-word', 'voice2-cmd-word'].map(k => JSON.parse(localStorage.getItem(k)))), ['', ''], 'saved English defaults migrate to blank');
+    await L.waitFor(p, 'message', () => document.querySelector('.msg.agent'));
+    await p.locator('.msg.agent .s').first().tap();
+    await p.locator('#listen').tap();
+    await L.waitFor(p, 'kws ready', () => /kws +ready/.test(window.__voice.log.text()), 30000).catch(async e => { console.log('KWSLOG', (await p.evaluate(() => window.__voice.log.text())).split('\n').filter(l => / kws /.test(l)).join(' | ')); throw e; });
+    assert.match(await p.evaluate(() => window.__voice.log.text()), /loading the on-device model \(zh\)/);
+    assert.equal(await p.evaluate(() => document.querySelector('#set-start').placeholder), '启动口令', 'the placeholder shows the Chinese default');
+    await L.waitFor(p, 'local start word', () => /on-device keyword: ATTENTION/.test(window.__voice.log.text()), 60000);
+    await L.waitFor(p, 'local end word', () => /on-device keyword: TOMATO/.test(window.__voice.log.text()), 60000);
+    assert.ok(models.length >= 3, 'the model was downloaded: ' + models);
+    assert.ok(await p.evaluate(() => new Promise(r => { const o = indexedDB.open('kws-models', 1); o.onsuccess = () => { const q = o.result.transaction('files').objectStore('files').count(); q.onsuccess = () => r(q.result >= 4); }; })), 'kept in IndexedDB');
+    models.length = 0;
+    await p.reload();
+    await L.waitFor(p, 'kws ready after reload (the log survives reloads: the second one)', () => (window.__voice.log.text().match(/kws +ready/g) || []).length >= 2, 40000).catch(async e => { console.log('KWSLOG', (await p.evaluate(() => window.__voice.log.text())).split('\n').filter(l => / kws /.test(l)).join(' | ')); throw e; });
+    assert.equal(models.length, 0, 'no second download: ' + models);
+    await tap(p, '#settings');
+    await L.waitFor(p, 'sizes shown', () => /5\.\d MB/.test(document.querySelector('#set-models-size').textContent), 5000).catch(async e => { console.log("SIZES<" + await p.evaluate(async () => (await (await caches.open("kws-models")).keys()).map(r => r.url).join(",") + "|" + document.querySelector("#set-models-size").textContent + "|" + document.querySelector("#set-cache-size").textContent) + ">"); throw e; });
+    await p.selectOption('#set-lang', 'en');
+    assert.equal(await p.evaluate(() => document.querySelector('#set-start').placeholder), 'attention', 'blank follows the language');
+    await L.waitFor(p, 'English model loaded', () => /loading the on-device model \(en\)/.test(window.__voice.log.text()), 10000);
+    await p.click('#set-models-del');
+    await L.waitFor(p, 'models deleted', () => /downloaded models deleted/.test(window.__voice.log.text()) && /0\.0 MB \(English/.test(document.querySelector('#set-models-size').textContent), 5000);
+  } finally { await c.close(); await srv2.close(); }
+};
+
 const wanted = Object.keys(scenarios).filter(n => !only || n === only);
 const srv = await L.serve();
 for (const name of wanted) {
