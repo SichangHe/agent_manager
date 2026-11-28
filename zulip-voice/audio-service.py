@@ -30,6 +30,7 @@ from faster_whisper import WhisperModel
 from kokoro import KPipeline
 
 import zh_g2p
+import spoken_numbers
 
 KWS_THRESHOLD = 0.25   # measured in research-kws: 12/12 "pause" clips hit, 0/3 noise
 KWS_MODEL = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
@@ -93,7 +94,7 @@ class Speech:
     def speak(self, text: str) -> bytes | str:
         """Return a mono WAV or an error, without retaining conversation text."""
         chunks = []
-        for chinese, run in split_chinese(strip_quotes(text)):
+        for chinese, run in split_chinese(strip_quotes(spoken_numbers.spell(text))):
             pipeline, voice = (self.tts_zh, ZH_VOICE) if chinese else (self.tts, "af_heart")
             # "fix": one Kokoro call per clause so 。！？；：，、 each get their own pause (Kokoro itself cuts only at ASCII .!?)
             parts = zh_g2p.clauses(run) if chinese and ZH_G2P == "fix" else [(run, 0)]
