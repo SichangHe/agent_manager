@@ -144,7 +144,7 @@ pub fn request(
 }
 
 // 🧑 "How do we let agents know that if they want to send something to the human ... immediately. They should use the AMH command to send it. But also. Whatever they say at the end, of a turn after. Human. Message would be automatically sent."
-pub const TURN_REPLY: &str = "When the human messages you, or started you with this prompt, the text you end that turn with is sent to them, unless you ran `amh tell human` in that turn: then your final text is not sent, so anything more for the human needs another `amh tell human`. Answer other agents only with `amh tell`; your final text never goes to them.";
+pub const TURN_REPLY: &str = "When the human messages you, or started you with this prompt, the text you end that turn with is sent to them, unless you ran `amh tell human` in that turn: then amh does not forward your final text, but it still shows in your session view, which the human may watch, so end that turn with at most one short line such as `Sent.`, never a restatement or translation of what you sent; anything more for the human needs another `amh tell human`. Answer other agents only with `amh tell`; your final text never goes to them.";
 
 /// A first prompt: the task's name, the output of each `getagentsmd` command in `shown`, then the request.
 // 🧑 "put task file, without the ‘.md’ in all starter prompts and use that as tags"

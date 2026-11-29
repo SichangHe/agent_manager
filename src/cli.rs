@@ -21,7 +21,7 @@ const OVERVIEW: &str = "What managers need to know:
 - The watcher archives events and resolved requests older than 30 days, and commits and pushes work-log Markdown hourly; you need not commit task files.
 
 What every agent needs to know:
-- When the human messages you, or started you with this prompt, the text you end that turn with is sent to them, unless you ran `amh tell human` in that turn: then your final text is not sent, so anything more for the human needs another `amh tell human`. Answer other agents only with `amh tell`; your final text never goes to them.
+- When the human messages you, or started you with this prompt, the text you end that turn with is sent to them, unless you ran `amh tell human` in that turn: then amh does not forward your final text, but it still shows in your session view, which the human may watch, so end that turn with at most one short line such as `Sent.`, never a restatement or translation of what you sent; anything more for the human needs another `amh tell human`. Answer other agents only with `amh tell`; your final text never goes to them.
 - Any task from the human that you do not finish in your reply is an open item: add it at once with `amh tell human --add 'ITEM'`.
 - the urgent Zulip channel (the only one that pushes to the human's phone) is for what the human must do now: `amh todo ask-human` posts each new human item there by itself, so ask for what you are blocked on that way; `amh tell human --urgent` is for a real emergency (something breaks or is lost unless the human acts now), never for news or results.
 - Work logs change only through amh; never edit them directly.";
