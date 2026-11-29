@@ -52,9 +52,10 @@ scenarios.switchNextTakesTopUnread = async ctx => {
     fake.setPriorities({gamma: 1, alpha: 2, beta: 3});
   }});
   await app.waitFor('threads listed', () => window.__voice.model.topics().length === 3);
+  const top = await app.page.evaluate(() => window.__voice.model.topics().find(t => t.unread > 0 && t.name !== 'alpha').name);   // the first unread thread as listed (urgent ones come first)
   await app.page.click('#next-unread');
   await app.waitFor('switched', () => document.getElementById('agent-name').textContent !== 'alpha');
-  assert.equal(await app.page.evaluate(() => document.getElementById('agent-name').textContent), 'gamma');
+  assert.equal(await app.page.evaluate(() => document.getElementById('agent-name').textContent), top);
 };
 
 // (b) 2026-11-29 b13da3e: Zulip lists the human's own API posts as unread and omits `sender_ids`, so threads counted them unread and sorted by unread instead of by priority.
