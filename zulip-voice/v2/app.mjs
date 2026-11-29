@@ -232,6 +232,20 @@ async function loadRecent() {
     if (x.ok) for (const m of x.data.messages) model.add(ing(m));
   }
   model.markRead(reads.pending());
+  markReadBeforeOwnReplies();
+}
+
+/** 🧑 "threads that I've read ... have my message as the last message ... screws up the ordering": in every thread with a loaded message of the human's,
+ * everything before the human's latest message counts as read (sent to Zulip too, so other clients agree). */
+function markReadBeforeOwnReplies() {
+  const ids = [];
+  for (const t of model.allTopics()) {
+    const mine = model.messages(t.name).filter(m => model.isMine(m) && !m.local).at(-1);
+    if (mine) ids.push(...model.unreadBefore(t.name, mine.id));
+  }
+  if (!ids.length) return;
+  log('read', `${ids.length} message(s) before your own replies marked read`);
+  markRead(ids);
 }
 
 async function loadChannels() {
@@ -259,7 +273,7 @@ async function onInit(state, isResync) {
   await loadChannels();
   // the human's own messages are never unread: Zulip lists them as unread when posted through the API without read_by_sender; ids carry no sender, so ask for them when a topic's sender_ids includes the human
   let own = new Set();
-  if ((state.unread_msgs?.streams ?? []).some(s => s.sender_ids?.includes(cfg.humanId))) {
+  if ((state.unread_msgs?.streams ?? []).length) {   // was: only when a topic's sender_ids named the human; Zulip omits sender_ids, so own unread messages counted as unread and sorted their threads up (🧑 2026-11-29)
     const r = await zulip.call('GET', 'messages', {anchor: 'newest', num_before: 1000, num_after: 0, narrow: [{operator: 'sender', operand: cfg.humanId}, {operator: 'is', operand: 'unread'}], apply_markdown: false});
     if (r.ok) { own = new Set(r.data.messages.map(m => m.id)); if (own.size) { log('read', `${own.size} of the human's own messages were unread: marking read`); zulip.call('POST', 'messages/flags', {messages: [...own], op: 'add', flag: 'read'}); } }
   }
