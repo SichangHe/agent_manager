@@ -76,8 +76,11 @@ export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(.
 
 /** Loads the Rust core (`../core`, built to WASM by build.mjs); one instance per connection. */
 export async function loadCore(url = new URL('./voice_core.wasm', import.meta.url)) {
-  const r = await fetch(url);
-  return (await WebAssembly.instantiateStreaming(r)).instance.exports;
+  if (url.protocol === 'file:') {   // Node (unit tests): the cargo output that build.mjs makes
+    const {readFile} = await import('node:fs/promises');
+    return (await WebAssembly.instantiate(await readFile(new URL('../core/target/wasm32-unknown-unknown/release/voice_core.wasm', import.meta.url)))).instance.exports;
+  }
+  return (await WebAssembly.instantiateStreaming(fetch(url))).instance.exports;
 }
 
 /**

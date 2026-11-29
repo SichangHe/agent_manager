@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The only way to publish the web app (🧑 "Make sure this mechanically can never happen again", after a blank page on 2026-11-28).
 # 1. refuses if any tracked file the bundle reads has uncommitted changes (v2/ and service/text.mjs, which v2/text.mjs links to)
-# 2. builds from a clean worktree of HEAD, runs the unit tests there
+# 2. builds from a clean worktree of HEAD, runs the unit tests there (after the build: they load the Rust core it compiles)
 # 3. loads the bundle locally in Chromium and WebKit: any page error or a missing sign-in screen stops here
 # 4. publishes to the Pages repo, waits until version.txt serves the new hash, checks the live page the same way
 # DEPLOY_DRY=1 stops after step 3
@@ -18,8 +18,8 @@ git worktree add -q "$W/wt" "${DEPLOY_REF:-HEAD}"   # DEPLOY_REF: build another 
 ln -s "$R/v2/node_modules" "$W/wt/zulip-voice/v2/node_modules"
 for m in "$R"/research-kws/sherpa-onnx-kws-*; do [ -e "$W/wt/zulip-voice/research-kws/$(basename "$m")" ] || ln -s "$m" "$W/wt/zulip-voice/research-kws/"; done
 cd "$W/wt/zulip-voice/v2"
+node build.mjs "$W/build" >/dev/null   # first: it builds the Rust core that the unit tests load
 node test/unit.mjs
-node build.mjs "$W/build" >/dev/null
 V=$(cat "$W/build/version.txt")
 PORT=$((20000 + RANDOM % 20000))
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$W/build" >/dev/null 2>&1 & SRV=$!
