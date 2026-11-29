@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os';
 import {unlink} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {createRateCap} from '../v2/ratecap.mjs';
-import {canonZh, speechPieces, assembleReply, removeControlWords, stripTrailingControl, leadingControlCount, DOMAIN_PROMPT} from './text.mjs';
+import {canonZh, speechPieces, assembleReply, removeControlWords, stripTrailingControl, leadingControlCount, DOMAIN_PROMPT, DOMAIN_PROMPT_ZH} from './text.mjs';
 
 const MAX_TEXT_CHARS = 10000;
 const MAX_BATCH = 20;
@@ -295,7 +295,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     if (!humanApi) throw Error('no human key on the server');
     // Every clip starts transcribing at once. Whatever is done by the deadline is posted; a slower clip's text is added to the message by an edit.
     const texts = request.items.map(item => typeof item.text === 'string' ? item.text : null);
-    const jobs = request.items.map(async (item, i) => { if (texts[i] === null) { const piece = {}; await transcribe({uri: item.uri, prompt: DOMAIN_PROMPT}, piece); texts[i] = piece.text ?? ''; } });
+    const jobs = request.items.map(async (item, i) => { if (texts[i] === null) { const piece = {}; await transcribe({uri: item.uri, prompt: request.lang === 'zh' ? DOMAIN_PROMPT_ZH : DOMAIN_PROMPT}, piece); texts[i] = piece.text ?? ''; } });
     const settled = Promise.allSettled(jobs);
     const timedOut = await Promise.race([settled.then(() => false), new Promise(r => setTimeout(() => r(true), SEND_DEADLINE_MS))]);
     let discarded = null;
