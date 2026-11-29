@@ -389,7 +389,12 @@ export function createVoiceControl(ctx) {
       if (/^(play|resume|continue)$/.test(t)) { tokens.shift(); tick('play', tr('say.playing')); navigated = true; ctx.holdPlayback?.(false); ctx.resumeAfterPause(); continue; }
       log('vc', `command mode ignored "${t}"`); tokens.shift(); ignored.push(t);
     }
-    const kept = raw && vc ? withoutStrayEndWords((afterStartWord(raw) ?? raw).trim()) : '';
+    const kept0 = raw && vc ? withoutStrayEndWords((afterStartWord(raw) ?? raw).trim()) : '';
+    // 🧑 "it injects random garbage when I start command mode": the clip holding the command word itself came back as "葡萄"/"火腿汤" and was kept as reply text.
+    // Only a real sentence is kept: at least 3 words, or 6 Chinese characters; anything shorter is noise or the command word misheard, and is dropped quietly.
+    const sentence = t => t.split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).length >= 3 || (t.match(/[\u3400-\u9fff]/g) ?? []).length >= 6;
+    const kept = sentence(kept0) ? kept0 : '';
+    if (!done.length && ignored.length && vc && !kept && kept0 && !sentence(ignored.join(' '))) { log('vc', `command mode: "${kept0}" too short to be a reply or a command; ignored`); if (vc && !left) armCommandTimer(); return done; }
     if (!done.length && ignored.length && vc && kept) {   // 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away": it joins the reply text; "tomato" or silence returns to input mode with it
       log('vc', `not a command: kept as reply text "${kept}"`); appendText(kept); showSessionText();
       recorder.beep('empty'); toast(tr('vc.notCommandToast', {kept: kept.slice(0, 80), resume: shownWord('end')})); sayAndMute(tr('say.notCommand'));
