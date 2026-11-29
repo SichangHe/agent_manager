@@ -658,6 +658,7 @@ async function loadTopicUntilLoaded(topic) {
     if (r.ok) {
       for (const m of r.data.messages) model.add(ing(m));   // channel topics are keyed "channel · topic": adding the raw message made a second, unkeyed row
       model.markLoaded(topic);
+      { const mine = model.messages(topic).filter(x => model.isMine(x) && !x.local).at(-1); const before = mine ? model.unreadBefore(topic, mine.id) : []; if (before.length) { log('read', `${topic}: ${before.length} message(s) before your last reply marked read`); markRead(before); } }   // threads replied to before the reply rule existed
       if (current !== topic) return;
       hasEarlier = !r.data.found_oldest && r.data.messages.length >= 40;
       const shown = els.size; loading = null; renderUnread();
