@@ -2,6 +2,7 @@
 import {createHash} from 'node:crypto';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
+import {execFileSync} from 'node:child_process';
 
 const output = process.argv[2];
 if (!output) throw Error('Usage: node build.mjs OUTPUT_DIRECTORY');
@@ -9,7 +10,11 @@ const files = ['index.html', 'using.html', 'latency.mjs', 'kws.mjs', 'test.html'
 const here = name => new URL('./' + name, import.meta.url);
 const nm = name => new URL('./node_modules/' + name, import.meta.url);
 const sources = Object.fromEntries(await Promise.all(files.map(async name => [name, await readFile(here(name), 'utf8')])));
-const version = createHash('sha1').update(files.map(n => sources[n]).join('\0')).digest('hex').slice(0, 10);
+// The Rust core (../core) as WASM: built here from source, never committed.
+const coreDir = new URL('../core/', import.meta.url);
+execFileSync('cargo', ['build', '--release', '--quiet', '--target', 'wasm32-unknown-unknown'], {cwd: coreDir, stdio: 'inherit'});
+const coreWasm = await readFile(new URL('target/wasm32-unknown-unknown/release/voice_core.wasm', coreDir));
+const version = createHash('sha1').update(files.map(n => sources[n]).join('\0')).update(coreWasm).digest('hex').slice(0, 10);
 // Keyword spotter assets (sherpa-onnx WebAssembly, pinned in package.json; `npm install` first; model from research-kws/) in a content-hashed directory.
 // The npm wasm build targets Node: the two patches below let it run in a browser with the in-memory file system.
 const kwsModel = new URL('../research-kws/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/', import.meta.url);
@@ -36,9 +41,11 @@ for (const name of files) {
   if (name.endsWith('.mjs')) text = text.replace(/(from '\.\/[\w-]+\.mjs)'/g, `$1?v=${version}'`).replace(/(import\('\.\/[\w-]+\.mjs)'\)/g, `$1?v=${version}')`);
   if (name === 'test.html') text = text.replace('src="selftest.mjs"', `src="selftest.mjs?v=${version}"`);
   if (name === 'index.html') text = text.replace('href="app.css"', `href="app.css?v=${version}"`).replace('src="app.mjs"', `src="app.mjs?v=${version}"`);
+  if (name === 'zulip.mjs') text = text.replace("'./voice_core.wasm'", `'./voice_core.wasm?v=${version}'`);
   if (name === 'kws.mjs') text = text.replace("const KWS_BASE = './kws/';", `const KWS_BASE = './${kwsDir}/';`);
   if (name === 'app.mjs') text = text.replace("const BUILD = 'v2.0'", `const BUILD = 'v2.0-${version}'`);
   await writeFile(resolve(output, name), text);
 }
+await writeFile(resolve(output, 'voice_core.wasm'), coreWasm);
 await writeFile(resolve(output, 'version.txt'), version + '\n');   // the page polls this to tell the user a newer build exists
 console.log(`Built ${files.length} files, version ${version}, into ${output}; nothing published.`);

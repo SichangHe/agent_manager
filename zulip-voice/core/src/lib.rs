@@ -3,3 +3,5 @@
 pub mod conn;
 pub mod outbox;
 pub mod ratecap;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;

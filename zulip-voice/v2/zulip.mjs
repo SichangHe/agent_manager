@@ -66,60 +66,71 @@ export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(.
     lowBudget: () => (remaining !== null && Date.now() - remainingAtMs < 15000 && remaining < 40) || (() => { while (callTimes[0] < Date.now() - 60000) callTimes.shift(); return callTimes.length > 70; })()};
 }
 
+/** Loads the Rust core (`../core`, built to WASM by build.mjs); one instance per connection. */
+export async function loadCore(url = new URL('./voice_core.wasm', import.meta.url)) {
+  const r = await fetch(url);
+  return (await WebAssembly.instantiateStreaming(r)).instance.exports;
+}
+
 /**
- * Long-polls one event queue; re-registers when it is lost.
+ * Long-polls one event queue; re-registers when it is lost. The decisions live in the Rust core (`conn.rs`, Verus-checked); this is the I/O around it.
  * `kick(reason)` restarts the poll right away (page resumed, network back); a timer also kicks after a frozen page.
  * `onInit(state, isResync)` runs after each registration; `onEvent(event)` per event; `onState(info)` on connection changes.
  */
-export function createEvents({zulip, log, eventTypes, onInit, onEvent, onState}) {
-  let queue = null, abort = null, wake = null, state = 'connecting', failures = 0, lastOkMs = 0, resync = false, running = false, pollStartMs = 0;
-  const setState = next => { if (next !== state) { log('conn', `${state} -> ${next}`); state = next; onState(info()); } };
-  const info = () => ({state, failures, queueId: queue?.queue_id ?? null, lastOkAgoMs: lastOkMs ? Date.now() - lastOkMs : null, pollAgeMs: pollStartMs ? Date.now() - pollStartMs : null});
-
+export function createEvents({core, zulip, log, eventTypes, onInit, onEvent, onState}) {
+  const STATES = ['connecting', 'live', 'retrying', 'offline'];
+  let queueId = null, registered = null, abort = null, timer = null, initing = false, state = 'connecting', lastOkMs = 0, running = false, pollStartMs = 0;
+  const info = () => ({state, failures: core.conn_failures(), queueId: core.conn_has_queue() ? queueId : null, lastOkAgoMs: lastOkMs ? Date.now() - lastOkMs : null, pollAgeMs: pollStartMs ? Date.now() - pollStartMs : null});
+  /** Feeds one event to the core and performs the action it returns. */
+  function feed(tag, a = NaN) {
+    if (!running) return;
+    const action = core.conn_step(tag, a, Date.now());
+    const next = STATES[core.conn_status()];
+    if (next !== state) { log('conn', `${state} -> ${next}`); state = next; onState(info()); }
+    if (action === 1) register();
+    else if (action === 2) poll(core.out_a(), core.out_b() === 1);
+    else if (action === 3) abort?.abort();
+    else if (action === 4) init(core.out_b() === 1);
+    clearTimeout(timer);
+    const w = core.conn_wait_until();
+    if (!initing && !Number.isNaN(w)) timer = setTimeout(() => feed(0), Math.max(0, w - Date.now()));
+  }
+  async function register() {
+    const r = await zulip.call('POST', 'register', {event_types: eventTypes, apply_markdown: false}, {timeoutMs: 20000});
+    if (!r.ok) { feed(2); return; }
+    queueId = r.data.queue_id; registered = r.data;
+    log('conn', `registered queue ${queueId} after ${r.ms}ms`);
+    feed(2, r.data.last_event_id);
+  }
+  async function init(resync) {
+    initing = true;
+    try { await onInit(registered, resync); } finally { initing = false; registered = null; }
+    feed(0);
+  }
+  async function poll(lastEventId, quick) {
+    abort = new AbortController();
+    pollStartMs = Date.now();
+    const r = await zulip.call('GET', 'events', {queue_id: queueId, last_event_id: lastEventId, dont_block: quick}, {timeoutMs: 65000, signal: abort.signal});
+    pollStartMs = 0; abort = null;
+    if (r.ok) {
+      lastOkMs = Date.now();
+      let maxId = NaN;
+      for (const event of r.data.events) {
+        if (event.id <= lastEventId) continue;
+        maxId = Number.isNaN(maxId) ? event.id : Math.max(maxId, event.id);
+        if (event.type !== 'heartbeat') onEvent(event);
+      }
+      if (r.data.events.length) log('event', `${r.data.events.length} events (${r.data.events.map(e => e.type).join(',')}) poll ${r.ms}ms`);
+      feed(3, maxId);
+      onState(info());
+    } else if (r.kind === 'aborted') feed(4);
+    else if (r.code === 'BAD_EVENT_QUEUE_ID') { log('conn', 'queue expired; re-registering'); feed(5); }
+    else if (r.status === 429) { await zulip.gateClear(); feed(6, Date.now()); }   // rate limited: wait out the shared gate; not a connection failure
+    else feed(7);
+  }
   function kick(reason) {
     log('conn', `kick: ${reason}`);
-    abort?.abort();
-    wake?.();
-  }
-  const backoff = () => new Promise(resolve => {
-    const ms = Math.min(500 * 2 ** (failures - 1), 8000);
-    const timer = setTimeout(resolve, ms);
-    wake = () => { clearTimeout(timer); resolve(); };
-  });
-
-  async function run() {
-    let quick = true;
-    for (;;) {
-      if (!queue) {
-        setState(failures ? 'retrying' : 'connecting');
-        const r = await zulip.call('POST', 'register', {event_types: eventTypes, apply_markdown: false}, {timeoutMs: 20000});
-        if (!r.ok) { failures++; setState(failures >= 3 ? 'offline' : 'retrying'); await backoff(); continue; }
-        queue = {queue_id: r.data.queue_id, last_event_id: r.data.last_event_id};
-        log('conn', `registered queue ${queue.queue_id} after ${r.ms}ms`);
-        await onInit(r.data, resync);
-        resync = false; quick = true;
-      }
-      abort = new AbortController();
-      pollStartMs = Date.now();
-      const r = await zulip.call('GET', 'events', {queue_id: queue.queue_id, last_event_id: queue.last_event_id, dont_block: quick}, {timeoutMs: 65000, signal: abort.signal});
-      pollStartMs = 0;
-      if (r.ok) {
-        failures = 0; lastOkMs = Date.now(); quick = false; setState('live');
-        for (const event of r.data.events) {
-          queue.last_event_id = Math.max(queue.last_event_id, event.id);
-          if (event.type !== 'heartbeat') onEvent(event);
-        }
-        if (r.data.events.length) log('event', `${r.data.events.length} events (${r.data.events.map(e => e.type).join(',')}) poll ${r.ms}ms`);
-        onState(info());
-      } else if (r.kind === 'aborted') { quick = true; }
-      else if (r.code === 'BAD_EVENT_QUEUE_ID') { log('conn', 'queue expired; re-registering'); queue = null; resync = true; }
-      else if (r.status === 429) { quick = true; await zulip.gateClear(); }   // rate limited: wait out the shared gate; not a connection failure
-      else {
-        failures++; quick = true; setState(failures >= 3 ? 'offline' : 'retrying');
-        if (r.kind === 'timeout' || r.kind === 'network') { /* socket likely dead; the next poll opens a new one */ }
-        await backoff();
-      }
-    }
+    feed(1);
   }
 
   let lastTickMs = Date.now();
@@ -127,7 +138,7 @@ export function createEvents({zulip, log, eventTypes, onInit, onEvent, onState})
     const now = Date.now();
     if (now - lastTickMs > 10000) kick(`page frozen ${Math.round((now - lastTickMs) / 1000)}s`);
     lastTickMs = now;
-    if (state === 'live' && pollStartMs && now - pollStartMs > 70000) kick('poll stalled');
+    if (!initing) feed(0);   // the core aborts a stalled poll
     onState(info());
   }, 3000);
   globalThis.addEventListener?.('online', () => kick('online'));
@@ -136,10 +147,10 @@ export function createEvents({zulip, log, eventTypes, onInit, onEvent, onState})
   globalThis.document?.addEventListener('visibilitychange', () => { log('app', `visibility ${document.visibilityState}`); if (document.visibilityState === 'visible') kick('visible'); });
 
   return {
-    start() { if (!running) { running = true; run(); } },
+    start() { if (!running) { running = true; feed(0); } },
     kick,
     info,
-    queueId: () => queue?.queue_id ?? null,
+    queueId: () => core.conn_has_queue() ? queueId : null,
     sleepMs,
   };
 }
