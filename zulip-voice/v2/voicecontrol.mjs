@@ -269,6 +269,12 @@ export function createVoiceControl(ctx) {
     if (meta.piece && !meta.final && meta.piece.seq <= 1 && (meta.speechMs ?? 0) < 1000 && r.text.trim().length <= 4) { log('vc', `dropped a short first preview "${r.text.trim()}" (${Math.round(meta.speechMs ?? 0)}ms speech)`); return; }   // noise before the words ("二千神。"): a later refresh carries the real text
     if (meta.piece && (!vc || !vc.parts?.includes(meta.part))) return;   // the session it belonged to has ended (sent or cancelled)
     let heard = canonZh(r.text, zhWords()).trim();   // Chinese control words -> their roles' internal tokens
+    // 🧑 "it seems to detect some Chinese characters instead of not detecting anything, because it's probably noise": the auto-detecting model writes noise
+    // as 嗯/啊/呃; since Chinese counts as speech (29 Nov), that read as words. English interface: Han characters are noise; 中文: a lone filler is noise.
+    { const han = (heard.match(/[\u3400-\u9fff]/g) ?? []).length, before = heard;
+      if (getLang() !== 'zh' && han && !(vc && vc.mode !== 'command')) heard = heard.replace(/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]+/g, ' ').replace(/\s+/g, ' ').trim();
+      else if (han && han <= 2 && /^[\s嗯啊呃哦唔噢诶欸哎嘿哈呀吧了的好。，！？、.,!?]*$/.test(heard)) heard = '';
+      if (heard !== before) log('vc', `noise dropped from the transcript: "${before}" -> "${heard}"`); }
     if (hasHan(heard) && (vc?.mode === 'command' || choiceOpen() || normalize(heard).split(' ')[0] === commandWord())) heard = zhCommandsToEn(heard);   // Chinese commands -> the English command grammar (never in reply text)
     { const w = heard.split(/\s+/).filter(Boolean); if (w.length >= 2 && removeControlWords(removeControlWords(w, 'tomato'), 'attention').length === 0 && w.some(x => soundsLike('tomato', [x])) && w.some(x => soundsLike('attention', [x]))) { log('vc', `dropped "${heard}": only control words, an echo of noise`); heard = ''; } }
     if (meta.part) { if (meta.part.sentAway) return; if (meta.piece) { if (meta.piece.seq < meta.part.applied) return; meta.part.applied = meta.piece.seq; if (meta.piece.seq === meta.part.seq) meta.part.text = heard; } else meta.part.text = heard; }   // an older refresh never overwrites a newer one   // already sent from the audio: nothing more to do with this transcript
