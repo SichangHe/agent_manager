@@ -290,11 +290,10 @@ export function replaceZhWord(text, word, token) {
   const chars = [...text], out = [];
   for (let i = 0; i < chars.length;) {
     // match want[] against the next Han characters, skipping spaces and punctuation between them
-    let j = i, n = 0, misses = 0;
-    const maxMisses = want.length >= 4 ? 1 : 0;   // 🧑 said 发射完毕, heard 发车完毕: one syllable off in a four-syllable word still counts (first syllable must match)
+    let j = i, n = 0;   // every syllable must match (🧑 on allowing one misheard syllable: "Don't.")
     if (hasHan(chars[i])) {
       while (j < chars.length && n < want.length) {
-        if (hasHan(chars[j])) { if (!(ZH_ALL.get(chars[j]) ?? new Set([chars[j]])).has(want[n])) { if (n === 0 || ++misses > maxMisses) break; } n++; j++; }
+        if (hasHan(chars[j])) { if (!(ZH_ALL.get(chars[j]) ?? new Set([chars[j]])).has(want[n])) break; n++; j++; }
         else if (/[\s，,、。.！!？?]/.test(chars[j]) && n > 0) j++;
         else break;
       }
