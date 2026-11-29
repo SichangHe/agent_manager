@@ -886,7 +886,7 @@ async function deliver(l) {
   if (l.inflight) return;
   l.inflight = true; l.state = 'sending'; refreshLocal(l); saveOutbox();
   try {
-    const v = await voice.sendVoice({sendId: l.sendId, topic: topicOf(l.topic), streamId: streamOf(l.topic), items: l.items, cancelWord: vctl.cancelWord(), commandWord: vctl.commandWord(), zhWords: vctl.zhWords()});
+    const v = await voice.sendVoice({sendId: l.sendId, topic: topicOf(l.topic), streamId: streamOf(l.topic), items: l.items, cancelWord: vctl.cancelWord(), commandWord: vctl.commandWord(), zhWords: vctl.zhWords(), lang: getLang()});
     if (v.ok) { lat.finish('send:' + l.localId, 'server-posted'); l.state = 'sent'; removeLocal(l); saveOutbox(); if (v.empty) { cue('empty'); toast(v.discarded ? t('toast.cancelled') : t('toast.nothingRecognised')); } return; }
     l.attempts = (l.attempts ?? 0) + 1;
     if (l.attempts <= 12) { l.state = 'queued'; refreshLocal(l); setTimeout(() => { if (l.state === 'queued') deliver(l); }, Math.min(1500 * 2 ** l.attempts, 15000)); }

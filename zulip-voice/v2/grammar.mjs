@@ -151,6 +151,9 @@ export function similarText(a, b) {
 // 🧑 (via zh_input_check) translate the remaining voice-command phrases: Chinese commands are rewritten to the English phrases the command grammar already knows.
 const ZH_NUM = {一: 'one', 二: 'two', 两: 'two', 三: 'three', 四: 'four', 五: 'five', 六: 'six', 七: 'seven', 八: 'eight', 九: 'nine', 十: 'ten'};
 const ZH_CMD = [
+  // 🧑 "我上次说，下四个，他就把那个四翻译成了for": 下/上/后退/快进 + a count in any form (四, 4, "for", "four") + measure word
+  [/下\s*([一二两三四五六七八九十]|[0-9]+|[A-Za-z]+)\s*[个条句段]/g, ' next $1 '],
+  [/上\s*([一二两三四五六七八九十]|[0-9]+|[A-Za-z]+)\s*[个条句段]/g, ' back $1 '],
   [/(发送|上传|发)日志/g, ' send log '],
   [/下一个(智能体|代理|未读|线程|对话)/g, ' next agent '],
   [/(切回去|切换回去|返回上一个(智能体|代理|对话)|回到上一个(智能体|代理|对话))/g, ' switch back '],
@@ -178,6 +181,10 @@ export function zhCommandsToEn(text) {
   if (!/[\u3400-\u9fff]/.test(text ?? '')) return text;
   let t = text.replace(/[，。！？、,.!?]/g, ' ');
   for (const [re, en] of ZH_CMD) t = t.replace(re, en);
+  t = t.toLowerCase();
   t = t.replace(/([一二两三四五六七八九十])\s*[条个句次段]?/g, (_, d) => ' ' + ZH_NUM[d] + ' ').replace(/([0-9]+)\s*[条个句次段]/g, ' $1 ');
   return t.replace(/\s+/g, ' ').trim();
 }
+
+/** STT prompt for command-mode clips in Chinese: names the commands so the model writes Chinese (and digits), not English ("下四个", not "下for个"). */
+export const ZH_COMMAND_PROMPT = '下一个，上一个，下四个，上两条，后退三条，快进两条，暂停，继续，从头开始，第一条未读，切换到，取消';
