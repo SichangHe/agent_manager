@@ -13,7 +13,9 @@ what
         - or it is the newest item and the session is `ready`, or `running` with it newest for 180 s
     - a message interrupting a turn arrives after a tool result, so the text before it is no end
     - distinct answers go out oldest first, joined; system- or agent-started turns after the answer are not sent
-- `amh tell human` does not cancel it; every `amh tell` that sends prints `Never repeat this in your final text.`
+- a turn that ran `amh tell human` owes no echo (`told_human`); `amh tell human` prints `NO_REPEAT`
+    - 🧑 "我们要杜绝这种问题" (zh_input_check.md restated its Chinese message in English as final text): the final text is not forwarded but still shows in the session view, so `NO_REPEAT` and `TURN_REPLY` say to end with at most one short line, never a restatement
+    - other `amh tell` sends print `Never repeat this in your final text.`
 - nothing is ever sent back to agents or the system; agents answer agents with `amh tell`
 - not allowed to write to the human (`human.writers`) → its manager gets it, clipped, labeled `TASK (end of turn):`
 
