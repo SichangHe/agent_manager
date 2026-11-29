@@ -5,8 +5,8 @@
  */
 import {createRecorder, EARCON_NOTES, EARCON_NOTE_S} from './recorder.mjs';
 import {createKeywordSpotter} from './kws.mjs';
-import {assembleReply, looksLikeClippedEndWord, soundsLike, removeControlWords, DOMAIN_PROMPT, DOMAIN_PROMPT_ZH} from './text.mjs';
-import {t as tr, getLang} from './i18n.mjs';
+import {assembleReply, looksLikeClippedEndWord, soundsLike, removeControlWords, DOMAIN_PROMPT, DOMAIN_PROMPT_ZH, canonZh, hasHan, ROLE_TOKEN, ZH_DEFAULTS} from './text.mjs';
+import {t as tr, getLang, onLangChange} from './i18n.mjs';
 import {itemsOf} from './model.mjs';
 import {$, toast} from './chrome.mjs';
 import {normalize, rankTopics, clearWinner, commandPhrases, afterStartWord as afterStart, stripResumePhrase as stripResume, isCommandWord as isCmd, isCancel, hasCancelWord as hasCancel, endsWithCancel as endsCancel,
@@ -40,13 +40,22 @@ export function createVoiceControl(ctx) {
   const kwsSpotter = createKeywordSpotter({log});
 
   // ---- settings ----
-  if (['over', 'kangaroo', 'rule'].includes(store.get('voice2-resume-phrase', null))) store.set('voice2-resume-phrase', RESUME_DEFAULT);   // the old default migrates; a customised phrase stays
-  if (store.get('voice2-start-word', null) === 'pause') store.set('voice2-start-word', START_DEFAULT);   // so does the old start word
   const kwsEnabled = () => store.get('voice2-kws', null) ?? true;   // on-device recognition is the default; the toggle in Settings turns it off
-  const startWord = () => normalize(store.get('voice2-start-word', START_DEFAULT));
-  const resumePhrase = () => store.get('voice2-resume-phrase', RESUME_DEFAULT);
-  const commandWord = () => { const w = normalize(store.get('voice2-cmd-word', CMD_DEFAULT)); return !w || w === 'katana' ? CMD_DEFAULT : w; };   // a saved "katana" is the old default: migrate it
-  const cancelWord = () => { const w = normalize(store.get('voice2-cancel-word', CANCEL_WORD_DEFAULT)); return !w || w === 'bamboo' || w === 'macaroni' ? CANCEL_WORD_DEFAULT : w; };   // a saved "bamboo" or "macaroni" is an old default: migrate it
+  // 🧑 "One keyword setting per role, not separate English/Chinese configs: blank uses the current language's defaults, so switching to 中文 uses the Chinese defaults"
+  // A saved value equal to any language's default (or an old default) counts as blank. A Chinese word acts through its role's internal token (see canonZh).
+  const ROLE_KEY = {start: 'voice2-start-word', command: 'voice2-cmd-word', end: 'voice2-resume-phrase', cancel: 'voice2-cancel-word'};
+  const OLD_DEFAULTS = {start: ['pause'], command: ['katana'], end: ['over', 'kangaroo', 'rule'], cancel: ['bamboo', 'macaroni']};
+  const roleDefault = role => getLang() === 'zh' ? ZH_DEFAULTS[role] : ROLE_TOKEN[role];
+  const savedWord = role => { const v = String(store.get(ROLE_KEY[role], '') ?? '').trim(), low = v.toLowerCase(); return !v || low === ROLE_TOKEN[role] || v === ZH_DEFAULTS[role] || OLD_DEFAULTS[role].includes(low) ? '' : v; };
+  /** The word the user says for `role`, as shown in the interface. */
+  const shownWord = role => savedWord(role) || roleDefault(role);
+  const internalWord = role => { const w = shownWord(role); return hasHan(w) ? ROLE_TOKEN[role] : w; };
+  /** Role -> Chinese word, for the roles whose word is Chinese (sent to the relay too). */
+  const zhWords = () => Object.fromEntries(Object.keys(ROLE_KEY).map(r => [r, shownWord(r)]).filter(([, w]) => hasHan(w)));
+  const startWord = () => normalize(internalWord('start'));
+  const resumePhrase = () => internalWord('end');
+  const commandWord = () => normalize(internalWord('command')) || ROLE_TOKEN.command;
+  const cancelWord = () => normalize(internalWord('cancel')) || ROLE_TOKEN.cancel;
   const afterStartWord = text => afterStart(text, startWord());
   const stripResumePhrase = text => stripResume(text, resumePhrase());
   const isCommandWord = w => isCmd(w, commandWord());
@@ -91,8 +100,8 @@ export function createVoiceControl(ctx) {
     el.dataset.mode = mode;
     $('mode-name').textContent = mode === 'command' ? tr('mode.commandTitle') : tr('mode.inputTitle');
     $('mode-hint').textContent = mode === 'command'
-      ? tr('mode.commandHint', {resume: resumePhrase(), cancel: cancelWord()})
-      : tr('mode.inputHint', {resume: resumePhrase(), cancel: cancelWord()});
+      ? tr('mode.commandHint', {resume: shownWord('end'), cancel: shownWord('cancel')})
+      : tr('mode.inputHint', {resume: shownWord('end'), cancel: shownWord('cancel')});
   }
   let vcShown = ['off', 'off'];
   const setVcState = (state, key) => { vcShown = [state, key]; showModeBanner(); const label = tr('vc.' + key); $('listen').dataset.state = state; $('listen-label').textContent = label; $('listen').title = tr('vc.aria', {label}); $('listen').setAttribute('aria-label', tr('vc.aria', {label})); };
@@ -258,7 +267,7 @@ export function createVoiceControl(ctx) {
     }
     if (meta.piece && !meta.final && meta.piece.seq <= 1 && (meta.speechMs ?? 0) < 1000 && r.text.trim().length <= 4) { log('vc', `dropped a short first preview "${r.text.trim()}" (${Math.round(meta.speechMs ?? 0)}ms speech)`); return; }   // noise before the words ("二千神。"): a later refresh carries the real text
     if (meta.piece && (!vc || !vc.parts?.includes(meta.part))) return;   // the session it belonged to has ended (sent or cancelled)
-    let heard = r.text.trim();
+    let heard = canonZh(r.text, zhWords()).trim();   // Chinese control words -> their roles' internal tokens
     { const w = heard.split(/\s+/).filter(Boolean); if (w.length >= 2 && removeControlWords(removeControlWords(w, 'tomato'), 'attention').length === 0 && w.some(x => soundsLike('tomato', [x])) && w.some(x => soundsLike('attention', [x]))) { log('vc', `dropped "${heard}": only control words, an echo of noise`); heard = ''; } }
     if (meta.part) { if (meta.part.sentAway) return; if (meta.piece) { if (meta.piece.seq < meta.part.applied) return; meta.part.applied = meta.piece.seq; if (meta.piece.seq === meta.part.seq) meta.part.text = heard; } else meta.part.text = heard; }   // an older refresh never overwrites a newer one   // already sent from the audio: nothing more to do with this transcript
     lat.stage('sw', 'stt-roundtrip', `relay q${r.timings?.queueMs ?? '?'} w${r.timings?.workMs ?? '?'} lag${r.timings?.eventLagMs ?? '?'}`);
@@ -375,7 +384,7 @@ export function createVoiceControl(ctx) {
     const kept = raw && vc ? withoutStrayEndWords((afterStartWord(raw) ?? raw).trim()) : '';
     if (!done.length && ignored.length && vc && kept) {   // 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away": it joins the reply text; "tomato" or silence returns to input mode with it
       log('vc', `not a command: kept as reply text "${kept}"`); appendText(kept); showSessionText();
-      recorder.beep('empty'); toast(tr('vc.notCommandToast', {kept: kept.slice(0, 80), resume: resumePhrase()})); sayAndMute(tr('say.notCommand'));
+      recorder.beep('empty'); toast(tr('vc.notCommandToast', {kept: kept.slice(0, 80), resume: shownWord('end')})); sayAndMute(tr('say.notCommand'));
     } else if (!done.length && ignored.length && vc) {   // heard something, understood nothing: say so and show the commands (silence would look like a hang)
       log('vc', `command not recognized: "${ignored.join(' ')}"`); recorder.beep('empty'); toast(tr('vc.unrecognizedToast', {heard: ignored.join(' ')})); sayAndMute(tr('say.unrecognized'));
     }
@@ -552,8 +561,12 @@ export function createVoiceControl(ctx) {
   }
 
   // ---- on/off ----
+  /** What the on-device spotter listens for: the model of the interface language and each role's word (role tags as in English). */
+  const kwsConfig = () => ({lang: getLang() === 'zh' ? 'zh' : 'en', words: Object.fromEntries(Object.keys(ROLE_KEY).map(r => [r, shownWord(r)]))});
+  /** A language or keyword change: a loaded spotter reloads with the new model and words. */
+  function reloadKwsForWords() { if (kwsSpotter.ready() || kwsSpotter.state().status === 'loading') { kwsSpotter.unload(); if (voiceControl && kwsEnabled()) loadKws(); } }
   async function loadKws(retry = true) {
-    const r = await kwsSpotter.load();
+    const r = await kwsSpotter.load(kwsConfig());
     if (r.ok) prebuildCommands();
     if (!r.ok && retry && voiceControl && kwsEnabled()) { setTimeout(() => { if (voiceControl && kwsEnabled() && !kwsSpotter.ready()) loadKws(false); }, 8000); }
     if (!r.ok && voiceControl) { toast(tr('vc.kwsFailed')); setTimeout(() => $('set-kws').checked = kwsEnabled(), 0); }
@@ -572,11 +585,12 @@ export function createVoiceControl(ctx) {
 
   // ---- settings sheet ----
   
-  const textSetting = (id, key, fallback, clean) => { $(id).value = store.get(key, fallback); $(id).onchange = e => store.set(key, clean(e.target.value.trim()) || fallback); };
-  textSetting('set-phrase', 'voice2-resume-phrase', RESUME_DEFAULT, v => v);
-  textSetting('set-start', 'voice2-start-word', START_DEFAULT, v => v.toLowerCase());
-  textSetting('set-cancel', 'voice2-cancel-word', CANCEL_WORD_DEFAULT, v => v.toLowerCase());
-  textSetting('set-cmd', 'voice2-cmd-word', CMD_DEFAULT, v => v.toLowerCase());
+  // each field shows the saved word, or is blank with the current language's default as its placeholder
+  const ROLE_FIELD = {start: 'set-start', command: 'set-cmd', end: 'set-phrase', cancel: 'set-cancel'};
+  const renderWordFields = () => { for (const [role, id] of Object.entries(ROLE_FIELD)) { $(id).value = savedWord(role); $(id).placeholder = roleDefault(role); } };
+  for (const [role, id] of Object.entries(ROLE_FIELD)) $(id).onchange = e => { const v = e.target.value.trim(); store.set(ROLE_KEY[role], hasHan(v) ? v : v.toLowerCase()); renderWordFields(); reloadKwsForWords(); };
+  renderWordFields();
+  onLangChange(() => { renderWordFields(); reloadKwsForWords(); });
   $('set-silence').value = store.get('voice2-long-silence-s', LONG_SILENCE_DEFAULT_S);
   $('set-silence').onchange = e => store.set('voice2-long-silence-s', Math.max(0, Number(e.target.value) || 0));
   $('set-kws').checked = kwsEnabled();
@@ -586,7 +600,7 @@ export function createVoiceControl(ctx) {
   $('listen').onclick = e => { e.stopPropagation(); setVoiceControl(!voiceControl); toast(voiceControl ? tr('vc.on') : tr('vc.offToast')); };
 
   return {
-    recorder, userSpeaking, announceSwitch, prebuildCommands, cancelWord, commandWord,
+    recorder, userSpeaking, announceSwitch, prebuildCommands, cancelWord, commandWord, zhWords, shownWord,
     enabled: () => voiceControl,
     sessionOpen: () => !!vc,
     micQuietMs: () => recorder.quietMs(),

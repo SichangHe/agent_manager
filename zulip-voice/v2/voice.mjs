@@ -89,7 +89,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
    * Sends a voice reply without waiting for transcripts: uploads clips not yet transcribed (in parallel) and asks the service to join the pieces and post them.
    * `sendId` makes retries idempotent. `items`: `{text}` for finished transcripts, `{blob}` for the rest.
    */
-  async function sendVoice({sendId, topic, streamId, items, cancelWord, commandWord}) {
+  async function sendVoice({sendId, topic, streamId, items, cancelWord, commandWord, zhWords}) {
     await Promise.all(items.filter(i => i.blob && !i.uri).map(async i => {
       const form = new FormData(); form.append('file', i.blob, `dictation-${Date.now()}.wav`);
       const up = await patiently(() => zulip.call('POST', 'user_uploads', form, {timeoutMs: 30000}));
@@ -97,7 +97,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     }));
     if (items.some(i => i.blob && !i.uri)) return {ok: false, error: t('err.upload')};
     const wire = items.map(i => i.blob ? {uri: i.uri} : {text: i.text});
-    const r = await request('send', {topic, ...(streamId ? {streamId} : {}), ...(cancelWord ? {cancelWord} : {}), ...(commandWord ? {commandWord} : {}), items: wire, attachment: wire.filter(i => i.uri).map(i => `[audio](${i.uri})`).join(' ')}, 90000, sendId, true);
+    const r = await request('send', {topic, ...(streamId ? {streamId} : {}), ...(cancelWord ? {cancelWord} : {}), ...(commandWord ? {commandWord} : {}), ...(zhWords && Object.keys(zhWords).length ? {zhWords} : {}), items: wire, attachment: wire.filter(i => i.uri).map(i => `[audio](${i.uri})`).join(' ')}, 90000, sendId, true);
     return r.ok ? {ok: true, messageId: r.result.messageId, empty: !!r.result.empty, discarded: r.result.discarded} : r;
   }
 
