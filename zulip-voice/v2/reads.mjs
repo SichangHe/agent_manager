@@ -7,6 +7,8 @@ export function createReads({zulip, model, store, onChange}) {
   const save = () => store.set(KEY, [...queue]);
 
   /** Read state only moves forward: reading message N also reads every earlier unread agent message of that topic. */
+  const recent = new Map();   // id -> when this page marked it read: Zulip echoes the flag back, which must not look like a read on another device
+  const note = ids => { const now = Date.now(); for (const id of ids) recent.set(id, now); for (const [k, t] of recent) if (now - t > 300000) recent.delete(k); };
   function markRead(ids) {
     if (!ids.length) return;
     const all = new Set(ids);
@@ -15,14 +17,14 @@ export function createReads({zulip, model, store, onChange}) {
       if (m) for (const earlier of model.unreadAgentMessages(m.subject)) if (earlier.id < id) all.add(earlier.id);
     }
     ids = [...all];
-    model.markRead(ids);
+    model.markRead(ids); note(ids);
     for (const id of ids) queue.add(id);
     save();
     onChange();
     flush();
   }
   /** Marks only `id` (no forward fill). */
-  function markOne(id) { model.markRead([id]); queue.add(id); save(); flush(); onChange(); }
+  function markOne(id) { model.markRead([id]); note([id]); queue.add(id); save(); flush(); onChange(); }
   async function flush() {
     if (flushing || !queue.size) return;
     flushing = true;
@@ -36,5 +38,5 @@ export function createReads({zulip, model, store, onChange}) {
   function forget(ids) { for (const id of ids) queue.delete(id); save(); }
   setInterval(flush, 15000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flush(); });
-  return {markRead, markOne, flush, forget, has: id => queue.has(id), pending: () => [...queue], size: () => queue.size};
+  return {markRead, markOne, flush, mine: id => recent.has(id), forget, has: id => queue.has(id), pending: () => [...queue], size: () => queue.size};
 }
