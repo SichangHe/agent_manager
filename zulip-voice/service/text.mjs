@@ -260,7 +260,9 @@ export function assembleReply(texts, {cancelWord = 'tornado', commandWord = 'pot
   const last = (parts.at(-1) ?? '').toLowerCase().replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (/^(cancel|cancel that|never mind|scratch that|forget it)$/.test(last) || /(^| )(cancel that|never mind)$/.test(last)) return {text: '', discard: true, why: 'cancel as the last utterance'};
   const text = parts.join(' ').trim();
-  if (!text || tokens(text).every(w => COMMAND_VOCAB.has(flat(w)))) return {text: '', discard: false, why: 'only control words'};
+  // 🧑 got a voice message that was only "。": punctuation left after the Chinese control words were removed is not a reply
+  const content = tokens(text).filter(w => /[\p{L}\p{N}]/u.test(w));
+  if (!content.length || content.every(w => COMMAND_VOCAB.has(flat(w)))) return {text: '', discard: false, why: 'only control words'};
   return {text, discard: false};
 }
 
