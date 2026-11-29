@@ -649,6 +649,12 @@ pub fn send(
             ("to", report_stream.to_owned()),
             ("topic", mail::bare(subject).trim().to_owned()),
         ]);
+    } else if let Some(channel) = task_stream(settings, tag) {
+        fields.extend([
+            ("type", "stream".to_owned()),
+            ("to", channel.to_owned()),
+            ("topic", tag.to_owned()),
+        ]);
     } else if stream.is_empty() {
         fields.extend([
             ("type", "direct".to_owned()),
@@ -1010,7 +1016,21 @@ pub const URGENT_NOW: &str = "zulip.urgent_now";
 pub fn side_streams(settings: &Settings) -> Vec<String> {
     let mut names: Vec<String> = report_streams(settings).into_iter().map(|(_, name)| name).collect();
     names.extend(urgent_stream(settings).map(str::to_owned));
+    names.extend(
+        settings
+            .iter()
+            .filter(|(key, value)| key.starts_with("zulip.task_streams.") && !value.is_empty())
+            .map(|(_, name)| name.clone()),
+    );
+    names.sort();
+    names.dedup();
     names
+}
+
+/// The channel `[zulip.task_streams]` gives task `tag`: its messages to the human go there under topic `tag`, and the human's replies in that topic come back to it.
+// verus_learning.md, for the human's request to push Verus quiz questions "in a dedicated channel"
+pub fn task_stream<'a>(settings: &'a Settings, tag: &str) -> Option<&'a str> {
+    Some(settings::get(settings, &format!("zulip.task_streams.{tag}"))).filter(|name| !name.is_empty())
 }
 
 pub fn report_streams(settings: &Settings) -> Vec<(String, String)> {
