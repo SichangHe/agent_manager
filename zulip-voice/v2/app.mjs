@@ -344,7 +344,11 @@ function showUrgent(m) {
   $('urgent-text').textContent = t('urgent.banner', {topic, text});
   $('urgent').hidden = false;
   log('app', `urgent message in ${m.subject}: pop-up shown`);
-  if (!vctl.sessionOpen() && !dictation.active()) player.earcon(EARCON_NOTES.limited, EARCON_NOTE_S);   // three high beeps
+  if (!vctl.sessionOpen() && !dictation.active()) {
+    player.earcon(EARCON_NOTES.limited, EARCON_NOTE_S);   // three high beeps
+    // 🧑 "in voice control mode, there's no way to know there is a notification, and who that notification is from": say it (the reading pauses for it)
+    if (vctl.enabled()) setTimeout(() => { if (!vctl.sessionOpen() && !dictation.active()) { const was = player.position().status === 'playing'; if (was) player.pause(); player.say(t('urgent.say', {topic: topic.replace(/_/g, ' ')})).then(() => { if (was && !userHold) player.resume(); }); } }, 700);
+  }
   try { if (document.visibilityState === 'hidden' && globalThis.Notification?.permission === 'granted') new Notification(t('urgent.notify', {topic}), {body: text, tag: 'urgent-' + m.subject}); } catch { /* not supported */ }
 }
 const hideUrgent = () => { $('urgent').hidden = true; urgentTopic = null; };
