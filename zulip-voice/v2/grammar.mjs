@@ -8,7 +8,8 @@ export const CANCEL_WORD_DEFAULT = 'tornado';   // was 'macaroni';   // the huma
 export const LONG_SILENCE_DEFAULT_S = 20;   // the end word is the main end signal; a short silence cut replies off while the user was still thinking
 export const SWITCH_MIN_SCORE = 0.8;
 
-export const normalize = t => t.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+// keeps Chinese characters: dropping them made an all-Chinese piece look empty, and it was wiped from the reply (🧑 log 2026-11-29 02:04)
+export const normalize = t => t.toLowerCase().replace(/[^a-z0-9\u3400-\u9fff ]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 export function editDistance(a, b) {
   const d = Array.from({length: a.length + 1}, (_, i) => [i, ...Array(b.length).fill(0)]);
