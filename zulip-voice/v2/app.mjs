@@ -335,9 +335,28 @@ function onEvent(event) {
   }
 }
 
+// ---- urgent messages ----
+// 🧑 "Just like the Neovim version, the web app should also produce some sort of notification while it is open when there is an urgent message ... a way to switch to that urgent message easily ... the same kind of pop up [as] the new version available pop up"
+let urgentTopic = null;
+function showUrgent(m) {
+  urgentTopic = m.subject;
+  const topic = m.subject.replace(/^urgent · /, ''), text = (parsed(m).body || parsed(m).title || m.content).replace(/\s+/g, ' ').slice(0, 120);
+  $('urgent-text').textContent = t('urgent.banner', {topic, text});
+  $('urgent').hidden = false;
+  log('app', `urgent message in ${m.subject}: pop-up shown`);
+  if (!vctl.sessionOpen() && !dictation.active()) player.earcon(EARCON_NOTES.limited, EARCON_NOTE_S);   // three high beeps
+  try { if (document.visibilityState === 'hidden' && globalThis.Notification?.permission === 'granted') new Notification(t('urgent.notify', {topic}), {body: text, tag: 'urgent-' + m.subject}); } catch { /* not supported */ }
+}
+const hideUrgent = () => { $('urgent').hidden = true; urgentTopic = null; };
+$('urgent').onclick = e => { if (e.target.closest('#urgent-close')) { hideUrgent(); return; } const to = urgentTopic; hideUrgent(); if (to) switchTopic(to, true); };
+// ask once, on the first tap, for system notifications (used only for urgent messages while the page is in the background)
+document.addEventListener('pointerdown', () => { try { if (globalThis.Notification?.permission === 'default') Notification.requestPermission(); } catch { /* not supported */ } }, {once: true});
+
 function onTaskMessage(m) {
   if (model.isMine(m) && !m.flags?.includes('read')) { m = {...m, flags: [...(m.flags ?? []), 'read']}; zulip.call('POST', 'messages/flags', {messages: [m.id], op: 'add', flag: 'read'}); }   // own messages are never unread
   if (!model.add(m)) return;
+  if (model.isAgent(m) && /^urgent · /.test(m.subject) && m.subject !== current) showUrgent(m);
+  else if (m.subject === urgentTopic && model.isMine(m)) hideUrgent();
   // 🧑 "the threads that I replied to still show unread messages": a reply (from here, Neovim or Zulip) means everything before it in that thread was read
   if (model.isMine(m)) { const before = model.unreadBefore(m.subject, m.id).filter(id => !queuedForPlay(id)); if (before.length) { log('read', `reply in ${m.subject}: ${before.length} earlier message(s) marked read`); markRead(before); renderUnread(); } }
   const stick = atBottom();
@@ -646,6 +665,7 @@ function switchBack() {
 
 let lastSwitchMs = 0;
 function switchTopic(topic, confirmed = false) {
+  if (topic === urgentTopic) hideUrgent();
   lastSwitchMs = Date.now();
   setFollow(true);
   lat.begin('switchfeed', 'switch-render');
