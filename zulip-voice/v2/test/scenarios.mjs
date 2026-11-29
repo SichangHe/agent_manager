@@ -42,6 +42,21 @@ scenarios.replyMidPlaybackKeepsReading = async ctx => {
   assert.equal(fake.isRead(id), true, 'read once heard');
 };
 
+// 2026-11-30: 🧑 "The switch next command on the web app is also broken. It doesn't switch to the next urgent unread message": it took the first unread thread
+// after the current one in list order, not the most important unread thread.
+scenarios.switchNextTakesTopUnread = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: fake => {
+    fake.post({topic: 'alpha', content: report('Here'), unread: false});
+    fake.post({topic: 'gamma', content: report('Top')});
+    fake.post({topic: 'beta', content: report('Later')});
+    fake.setPriorities({gamma: 1, alpha: 2, beta: 3});
+  }});
+  await app.waitFor('threads listed', () => window.__voice.model.topics().length === 3);
+  await app.page.click('#next-unread');
+  await app.waitFor('switched', () => document.getElementById('agent-name').textContent !== 'alpha');
+  assert.equal(await app.page.evaluate(() => document.getElementById('agent-name').textContent), 'gamma');
+};
+
 // (b) 2026-11-29 b13da3e: Zulip lists the human's own API posts as unread and omits `sender_ids`, so threads counted them unread and sorted by unread instead of by priority.
 scenarios.ownUnreadAtRegistrationIsNotUnread = async ctx => {
   const {fake, app} = await world(ctx, {seed: fake => {
