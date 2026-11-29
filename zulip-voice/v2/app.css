@@ -216,3 +216,8 @@ button.tapped { animation: tapped .25s ease-out; }
 /* a button whose action is running: a ring spins around it */
 button.busy { position: relative; }
 button.busy::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--accent); animation: spin .8s linear infinite; pointer-events: none; }
+
+/* urgent message pop-up: like the tap banner, in the danger colour; tap switches, ✕ dismisses */
+#urgent { margin: 0 12px 6px; padding: 9px 14px; border-radius: 14px; background: var(--danger); color: #fff; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+#urgent[hidden] { display: none; }
+#urgent-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
