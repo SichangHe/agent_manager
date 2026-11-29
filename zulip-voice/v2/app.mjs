@@ -1,7 +1,7 @@
 /** Wires the model, Zulip events, voice service, player, voice control and DOM: feed, playback order, read state, switching, sending. Behavior is described in `design.md`. */
 import {createLog} from './log.mjs';
 import {createLatency} from './latency.mjs';
-import {createZulip, createEvents} from './zulip.mjs';
+import {createZulip, createEvents, loadCore} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
 import {createPlayer} from './player.mjs';
 import {EARCON_NOTES, EARCON_NOTE_S} from './recorder.mjs';
@@ -1040,7 +1040,7 @@ async function checkVoice() {
 
 function persist() { vctl.prebuildCommands(); clearTimeout(persist.t); persist.t = setTimeout(() => store.set('voice2-cache', model.snapshot(current)), 800); }
 
-const events = createEvents({zulip, log, eventTypes: ['message', 'update_message_flags', 'update_message', 'delete_message'], onInit, onEvent, onState: renderConn});
+const events = createEvents({core: await loadCore(), zulip, log, eventTypes: ['message', 'update_message_flags', 'update_message', 'delete_message'], onInit, onEvent, onState: renderConn});
 
 // Blank-feed watchdog and uncaught errors ship the debug log to the server.
 let lastErrLogMs = 0;
