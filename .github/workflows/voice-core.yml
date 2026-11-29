@@ -1,0 +1,58 @@
+# Build the voice core (zulip-voice/core) as a native library for Mac and Linux and publish it as the release `voice-core-abi<N>`, for nvim_zulip.
+# 🧑 "Keep the core in agent manager. And. Produce public. Binarys releases through GitHub actions. And then. The Zulip plugin would just. Download that binary."
+# <N> is `ABI` in zulip-voice/core/src/ffi.rs: a plugin downloads the release of the ABI it was written for, so a breaking change never reaches an older plugin.
+name: voice-core
+on:
+  push:
+    branches: [main]
+    paths: [zulip-voice/core/**, .github/workflows/voice-core.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: voice-core
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin, lib: libvoice_core.dylib }
+          - { os: macos-latest, target: x86_64-apple-darwin, lib: libvoice_core.dylib }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, lib: libvoice_core.so }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: zulip-voice/core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zulip-voice/core
+          key: ${{ matrix.target }}
+      - run: cargo test --release
+        if: matrix.target != 'x86_64-apple-darwin'
+      - run: cargo build --release --target ${{ matrix.target }}
+      - run: cp target/${{ matrix.target }}/release/${{ matrix.lib }} ${{ matrix.target }}-${{ matrix.lib }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: zulip-voice/core/${{ matrix.target }}-${{ matrix.lib }}
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          abi=$(sed -n 's/^pub const ABI: u32 = \([0-9]*\);/\1/p' zulip-voice/core/src/ffi.rs)
+          tag=voice-core-abi$abi
+          gh release view $tag >/dev/null 2>&1 || gh release create $tag --title "voice core, ABI $abi" --notes "Native library of zulip-voice/core for nvim_zulip." --prerelease
+          gh release upload $tag dist/* --clobber
+          gh release edit $tag --notes "Native library of zulip-voice/core for nvim_zulip, built from ${GITHUB_SHA} by .github/workflows/voice-core.yml."
