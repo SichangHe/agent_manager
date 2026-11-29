@@ -331,6 +331,8 @@ export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, 
     play(newItems, startIndex = 0) { items = newItems; clips.clear(); pausedMs = null; feed(PLAY, items.length, startIndex); },
     /** Adds items; if the queue had drained, plays the first new one. */
     /** Drops the queued (not yet playing) items of a message that no longer exists. */
+    /** Message ids still ahead in the queue (including the one playing). */
+    queuedMsgIds: () => items.slice(Math.max(0, index)).map(it => it.msgId),
     removeFuture(msgId) { items = items.filter((it, i) => i <= index || it.msgId !== msgId); for (const k of [...clips.keys()]) if (k > index) clips.delete(k); feed(TRUNCATE, items.length); },
     append(more) { items = items.concat(more); feed(APPEND, more.length); if (status === 'playing') prefetch(index + 1); },
     /** Remembers where in the chunk it stopped; a chunk that was mostly heard counts as heard on resume. */
