@@ -78,7 +78,7 @@ if (cache) {   // an older build cached channel-topic messages twice (also witho
   for (const list of Object.values(cache.msgs ?? {})) for (const m of list) if (m.t0 !== undefined) keyInfo.set(m.subject, {streamId: m.stream_id, topic: m.t0}); model.restore(cache); current ??= cache.current; }
 
 const player = createPlayer({core,
-  log, voice, mayPlay: () => !vctl.userSpeaking() && !dictation.active(), budgetTight: () => !!zulip.rateLimitedForMs() || zulip.lowBudget() || zulip.callsLastMinute() > 30,
+  log, voice, mayPlay: () => !vctl.sessionOpen() && !dictation.active() && (tapForce || !vctl.userSpeaking()),   // a play tap overrides 'you are talking' (background speech kept the player held: 🧑 2026-11-29 log), never an open input session budgetTight: () => !!zulip.rateLimitedForMs() || zulip.lowBudget() || zulip.callsLastMinute() > 30,
   onItemStart(item) { userHold = false; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); if (burst?.pending) return; store.set('voice2-pos', {topic: current, msgId: item.msgId, idx: item.idx}); store.set('voice2-last', {topic: current, msgId: item.msgId, idx: item.idx}); if (after(item, watermark())) store.set(wmKey(current), {msgId: item.msgId, idx: item.idx}); pausedItem = {topic: current, msgId: item.msgId, idx: item.idx}; const before = model.unreadAgentMessages(current).filter(m => m.id < item.msgId).map(m => m.id); if (before.length) markRead(before); nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
   onItemEnd(item) {
     if (!item.last) { if (burst) log('read', `chunk ${item.key} ended mid-skip (not last)`); return; }
@@ -449,8 +449,8 @@ const pastWatermark = it => after(it, watermark());
 /** What was paused (by a voice session or otherwise) and is not finished: resumes it mid-chunk, else falls back to autoplay. */
 let pausedItem = null;
 // 🧑 "I need a way to pause the. Play, so I can think": a spoken pause holds until "resume"/"play" or until something plays again; ending a voice session no longer undoes it.
-let userHold = false;
-function holdPlayback(on) { userHold = on; log('app', on ? 'playback held by pause' : 'playback hold released'); }
+let userHold = false, tapForce = false;   // tapForce: the user tapped play; cleared by a pause tap or when an input session opens
+function holdPlayback(on) { userHold = on; if (on) tapForce = false; log('app', on ? 'playback held by pause' : 'playback hold released'); }
 const PLAY_QUIET_MS = 800;
 function resumeAfterPause() {
   if (userHold) { log('app', 'held by pause: not resuming'); return; }
@@ -559,7 +559,9 @@ function interrupted(reason) {
 let ambientStops = 0, lastWaitTickMs = 0, lastStatus = 'idle';
 /** Every second: is the user waiting for audio (loading or retrying, queue not empty)? After 5 s, a soft ambient pad fades in; it fades out when audio plays or the wait ends. */
 setInterval(() => {
-  const {status} = player.position(), waiting = (status === 'loading' || status === 'error' || status === 'blocked') && !vctl.userSpeaking() && !vctl.sessionOpen() && !dictation.active();
+  const {status} = player.position(), wanted = status === 'loading' || status === 'error' || status === 'blocked' || (status === 'paused' && !userHold && !zulip.isOnline());
+  const waiting = wanted && !vctl.sessionOpen() && !dictation.active();
+  if (vctl.sessionOpen()) tapForce = false;   // the override lasts until the next input session   // not silenced by background speech: only an open input session or dictation mutes it
   if (!waiting) { waitingSinceMs = 0; ambientStops = 0; if (player.ambientOn()) { log('audio', 'waiting sound off'); player.ambient(false); } return; }
   waitingSinceMs ||= Date.now();
   if (player.ambientKeep()) { ambientStops++; log('audio', 'waiting sound had stopped by itself: restarted'); }
@@ -571,9 +573,12 @@ setInterval(() => {
 function togglePlay() {
   const {status} = player.position();
   player.unlock();
+  if (vctl.sessionOpen() || dictation.active()) { flash('✕'); toast(t('toast.heldInput')); log('app', 'play tap during an input session: held'); return; }
+  if (status !== 'playing') { tapForce = true; userHold = false; flash('▶'); if (!zulip.isOnline()) toast(t('toast.waitConn')); }
+  else { tapForce = false; }
   if (status === 'loading') {   // idempotent: a quick second tap never restarts or queues; a later tap cancels
     if (Date.now() - lastPlayTapMs < 1500) { toast(navigator.onLine ? t('toast.loadingAudio') : t('toast.waitConn')); lastPlayTapMs = Date.now(); return; }
-    player.pause(); return;
+    tapForce = false; player.pause(); flash('❚❚'); return;
   }
   lastPlayTapMs = Date.now();
   if (status === 'playing') player.pause();
@@ -1018,7 +1023,7 @@ for (const dialog of document.querySelectorAll('dialog')) {
 
 
 // ---- connection and debug ----
-let lastState = 'connecting', lastAutoLogMs = 0, wasLimited = false;
+let lastState = 'connecting', lastAutoLogMs = 0, wasLimited = false, wasDown = false;
 /** Every problem has its own sound (600-1600 Hz, played on the app's audio element): empty = nothing was sent, error = gave up, limited = Zulip rate limit. */
 function cue(kind) { if (vctl.userSpeaking() || dictation.active()) { log('audio', `cue ${kind} not played: the human is in an input session (shown on screen instead)`); return; } player.earcon(EARCON_NOTES[kind], EARCON_NOTE_S); }
 function renderConn(info) {
@@ -1029,7 +1034,9 @@ function renderConn(info) {
   const down = info.state === 'retrying' || info.state === 'offline';
   zulip.setOnline(!down, info.state === 'offline');
   document.body.classList.toggle('offline', down);
-  if (down && player.position().status === 'loading') { log('audio', 'connection lost while loading: stopped (tap play to retry)'); player.pause(); flash('✕'); }
+  // 🧑 "when we lose connection while playing ... play the loading sound, and as soon as we get a connection back, resume, unless that's cancelled"
+  if (info.state === 'live' && wasDown && !userHold) { const st = player.position().status; log('audio', `connection back: resuming (player ${st})`); if (st === 'error' || st === 'blocked') player.retry(); else if (st === 'paused' || st === 'idle') resumeAfterPause(); }
+  wasDown = down;
   $('net').hidden = !down && !zulip.rateLimitedForMs();
   $('net').textContent = zulip.rateLimitedForMs() ? t('net.limited', {s: Math.ceil(zulip.rateLimitedForMs() / 1000)}) : t('net.off');
   if (info.state === 'live') for (const list of locals.values()) for (const l of list) if (l.state === 'queued' || l.state === 'failed') { l.attempts = 0; if (l.items) deliver(l); else deliverText(l, l.state === 'failed' ? 8 : 10); }
