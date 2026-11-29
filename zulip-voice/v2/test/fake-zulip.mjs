@@ -1,0 +1,140 @@
+/**
+ * A fake Zulip + voice relay for the scenario tests: in-process, no network. It answers exactly the endpoints the page calls
+ * (`handle(method, path, params)` returns `{status, body}`, `{abort: true}` or a promise for a long poll),
+ * and has a script API to push events and inject faults. Unread state follows real Zulip: a message not flagged `read` is unread,
+ * and `register` lists unread messages per topic WITHOUT `sender_ids` (the human's own messages included).
+ */
+export const IDS = {HUMAN: 1, BOT: 2, RELAY_BOT: 3, AMH: 10, RELAY: 11};
+const {HUMAN, BOT, RELAY_BOT, AMH, RELAY} = IDS;
+const RAW = new Set(['content', 'topic', 'to', 'type', 'anchor', 'op', 'flag', 'queue_id']);   // everything else is JSON when it parses (`narrow`, `messages`, numbers)
+export const parseValue = (k, v) => { if (RAW.has(k)) return v; try { return JSON.parse(v); } catch { return v; } };
+
+export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms}.wav`} = {}) {
+  const messages = [], events = [], calls = [];   // calls: every API call except events: {at, method, path}
+  const pollers = new Set();
+  const routing = {priorities: {}, closed: []};
+  const held = [];   // relay answers kept back while `holdRelay(true)`
+  let holding = false, nextMsgId = 100, nextEventId = 1, queueSeq = 0, queueId = null, fault = null, faultTimer = null;
+
+  const push = event => {
+    const e = {id: nextEventId++, ...event};
+    events.push(e);
+    for (const p of [...pollers]) if (e.id > p.lastEventId) { pollers.delete(p); p.resolve(); }
+  };
+  const byId = id => messages.find(m => m.id === id);
+  /** Posts a message and delivers its `message` event. `unread`: leave it unread (real Zulip does for API posts without `read_by_sender`). */
+  function post({sender = BOT, stream = AMH, topic, content, unread = sender !== HUMAN}) {
+    const m = {id: nextMsgId++, type: 'stream', stream_id: stream, subject: topic, sender_id: sender, content, timestamp: Math.floor(Date.now() / 1000), flags: unread ? [] : ['read']};
+    messages.push(m);
+    push({type: 'message', message: m, flags: m.flags});
+    return m.id;
+  }
+  /** Sets or clears the read flag as another client would; the event reaches the page. */
+  function setRead(ids, read = true) {
+    const changed = ids.filter(id => { const m = byId(id); if (!m || read === m.flags.includes('read')) return false; m.flags = read ? [...m.flags, 'read'] : m.flags.filter(f => f !== 'read'); return true; });
+    if (changed.length) push({type: 'update_message_flags', op: read ? 'add' : 'remove', flag: 'read', messages: changed, all: false, ...(read ? {} : {message_details: Object.fromEntries(changed.map(id => [id, {type: 'stream', stream_id: byId(id).stream_id, topic: byId(id).subject}]))})});
+  }
+  const edit = (id, content) => { byId(id).content = content; push({type: 'update_message', message_id: id, content}); };
+  const remove = id => { messages.splice(messages.indexOf(byId(id)), 1); push({type: 'delete_message', message_id: id}); };
+
+  function select(narrow = [], {anchor = 'newest', num_before = 0, num_after = 0, include_anchor = true} = {}) {
+    const list = messages.filter(m => narrow.every(({operator, operand}) =>
+      operator === 'stream' ? m.stream_id === Number(operand) : operator === 'topic' ? m.subject === operand : operator === 'sender' ? m.sender_id === Number(operand) : operator === 'is' && operand === 'unread' ? !m.flags.includes('read') : true));
+    if (anchor === 'newest') return list.slice(-num_before);
+    const a = Number(anchor);
+    return [...list.filter(m => m.id < a).slice(-num_before), ...list.filter(m => m.id === a && include_anchor), ...list.filter(m => m.id > a).slice(0, num_after)];
+  }
+
+  /** The relay's answer to a request message (`service/protocol.md`), posted as a message in the relay channel like the real service does. */
+  function relayAnswer(req) {
+    const reply = fields => post({sender: RELAY_BOT, stream: RELAY, topic: 'result', content: JSON.stringify({voice: 1, op: 'result', id: req.id, timings: {queueMs: 1, workMs: 1}, ...fields}), unread: false});
+    if (req.op === 'tts') {
+      const durationMs = req.texts.length * ttsMsPerChunk;
+      reply({texts: req.texts, offsetsMs: req.texts.map((_, i) => i * ttsMsPerChunk), durationMs, audioURL: audioUrl(durationMs), uri: '/user_uploads/fake/tts.wav'});
+    } else if (req.op === 'ping') reply({workers: {stt: 'up', tts: 'up'}, active: 0, uptimeS: 1, priorities: routing.priorities, closed: routing.closed});
+    else if (req.op === 'send') reply({messageId: post({sender: HUMAN, topic: req.topic, content: req.items.map(i => i.text ?? '').join(' ').trim() || '(voice)', unread: false})});
+    else if (req.op === 'stt') reply({text: 'hello'});
+    else reply({});
+  }
+
+  const ok = body => ({status: 200, body: {result: 'success', msg: '', ...body}});
+  const err = (status, code, msg, extra = {}) => ({status, body: {result: 'error', code, msg, ...extra}});
+  function unreadMsgs() {
+    const by = new Map();
+    for (const x of messages) if (!x.flags.includes('read')) { const k = x.stream_id + '\0' + x.subject; if (!by.has(k)) by.set(k, {stream_id: x.stream_id, topic: x.subject, unread_message_ids: []}); by.get(k).unread_message_ids.push(x.id); }
+    return {streams: [...by.values()], count: 0};   // no sender_ids, as in real Zulip
+  }
+  function longPoll(p) {
+    if (p.queue_id !== queueId) return err(400, 'BAD_EVENT_QUEUE_ID', 'Bad event queue id: ' + p.queue_id);
+    const ready = () => events.filter(e => e.id > p.last_event_id);
+    if (ready().length || p.dont_block === true) return ok({events: ready()});
+    return new Promise(resolve => {
+      const timer = setTimeout(() => { pollers.delete(entry); resolve(ok({events: [{id: p.last_event_id, type: 'heartbeat'}]})); }, 4000);   // real Zulip sends a heartbeat after ~50 s
+      const entry = {lastEventId: p.last_event_id, resolve: () => { clearTimeout(timer); resolve(ok({events: ready()})); }, abort: () => { clearTimeout(timer); resolve({abort: true}); }};
+      pollers.add(entry);
+    });
+  }
+
+  /** One API call from the page. `p` holds the decoded fields. */
+  function handle(method, path, p) {
+    if (path !== 'events') calls.push({at: Date.now(), method, path});
+    if (fault?.kind === 'down') return {abort: true};
+    if (fault?.kind === 'limit') return err(429, 'RATE_LIMIT_HIT', 'API usage exceeded rate limit', {'retry-after': Math.max(1, Math.ceil((fault.until - Date.now()) / 1000))});
+    const one = /^messages\/(\d+)$/.exec(path), topicsOf = /^users\/me\/(\d+)\/topics$/.exec(path);
+    if (method === 'POST' && path === 'register') { queueId = 'q' + ++queueSeq; return ok({queue_id: queueId, last_event_id: nextEventId - 1, unread_msgs: unreadMsgs()}); }
+    if (method === 'GET' && path === 'events') return longPoll(p);
+    if (method === 'GET' && path === 'messages') {
+      const list = select(p.narrow, p), all = select(p.narrow, {num_before: 1e9});
+      return ok({messages: list, found_oldest: !list.length || list[0].id === all[0].id, found_anchor: true, found_newest: true});
+    }
+    if (method === 'GET' && one) return byId(Number(one[1])) ? ok({message: byId(Number(one[1]))}) : err(404, 'BAD_REQUEST', 'No such message');
+    if (method === 'POST' && path === 'messages') {
+      const toRelay = Number(p.to) === RELAY;
+      const id = post({sender: HUMAN, stream: Number(p.to), topic: p.topic, content: p.content, unread: !toRelay && p.read_by_sender !== 'true'});
+      if (toRelay) { const req = JSON.parse(p.content); if (holding) held.push(req); else setTimeout(() => relayAnswer(req), 10); }
+      return ok({id});
+    }
+    if (method === 'POST' && path === 'messages/flags') { setRead(p.messages, p.op === 'add'); return ok({messages: p.messages}); }
+    if (method === 'POST' && path === 'messages/flags/narrow') { const ids = select(p.narrow, p).map(x => x.id); setRead(ids, p.op === 'add'); return ok({processed_count: ids.length, updated_count: ids.length, first_processed_id: ids[0] ?? null, last_processed_id: ids.at(-1) ?? null, found_oldest: true, found_newest: true}); }
+    if (method === 'GET' && path === 'users/me') return ok({user_id: HUMAN, is_bot: false, email: 'human@test'});
+    if (method === 'GET' && path === 'users/me/subscriptions') {
+      const off = {push_notifications: false, desktop_notifications: false, audible_notifications: false, email_notifications: false, wildcard_mentions_notify: false};
+      return ok({subscriptions: [{stream_id: AMH, name: 'AMH', is_muted: false}, {stream_id: RELAY, name: 'voice-relay', is_muted: true, ...off}]});
+    }
+    if (method === 'GET' && topicsOf) { const newest = new Map(); for (const x of messages) if (x.stream_id === Number(topicsOf[1])) newest.set(x.subject, x.id); return ok({topics: [...newest].map(([name, max_id]) => ({name, max_id}))}); }
+    if (method === 'POST' && (path === 'user_topics' || path === 'users/me/subscriptions/properties')) return ok({});
+    if (method === 'POST' && path === 'user_uploads') return ok({uri: '/user_uploads/fake/upload.bin'});
+    return err(404, 'BAD_REQUEST', `fake zulip: unhandled ${method} ${path}`);
+  }
+
+  /** Injects a fault until `clearFault()` (or `ms`): `down` (requests fail at once, polls in flight are cut) or `limit` (429 with Retry-After). */
+  function setFault(kind, ms) {
+    clearTimeout(faultTimer);
+    fault = {kind, until: Date.now() + (ms ?? 0)};
+    if (kind === 'down') for (const p of [...pollers]) { pollers.delete(p); p.abort(); }
+    if (ms !== undefined) faultTimer = setTimeout(() => { fault = null; }, ms);
+  }
+  const clearFault = () => { clearTimeout(faultTimer); fault = null; };
+
+  /** Runs a recorded sequence `[{at: ms, do: 'post'|'read'|'fault'|'clear'|'edit'|'delete', ...args}]`, e.g. written from a debug-log session. Resolves after the last step. */
+  async function replay(steps) {
+    const start = Date.now();
+    for (const s of [...steps].sort((a, b) => a.at - b.at)) {
+      await new Promise(r => setTimeout(r, Math.max(0, s.at - (Date.now() - start))));
+      if (s.do === 'post') post(s); else if (s.do === 'read') setRead(s.ids, s.read ?? true); else if (s.do === 'fault') setFault(s.kind, s.ms);
+      else if (s.do === 'clear') clearFault(); else if (s.do === 'edit') edit(s.id, s.content); else if (s.do === 'delete') remove(s.id);
+      else throw Error('replay: unknown step ' + JSON.stringify(s));
+    }
+  }
+
+  return {
+    handle, post, setRead, edit, remove, setFault, clearFault, replay, messages, calls,
+    /** While held, the relay answers no request (a slow or dead relay); `holdRelay(false)` delivers the kept answers. */
+    holdRelay: on => { holding = on; if (!on) for (const req of held.splice(0)) relayAnswer(req); },
+    expireQueue: () => { queueId = null; },
+    setPriorities: (priorities, closed = []) => { routing.priorities = priorities; routing.closed = closed; },
+    isRead: id => byId(id).flags.includes('read'),
+    /** Greatest number of non-event calls started within any 60 s window. */
+    maxCallsPerMinute: () => calls.reduce((best, c, i) => Math.max(best, calls.slice(i).filter(x => x.at - c.at < 60000).length), 0),
+  };
+}
