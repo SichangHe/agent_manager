@@ -37,6 +37,8 @@ pub enum Event {
     Echo { server_id: u64 },
     Retry,
     Cancel,
+    /// The connection came back: a queued message goes out at once instead of after its backoff.
+    Wake,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,6 +79,7 @@ pub fn step(s: State, e: Event, now: u64) -> (r: (State, Request))
         (State::Delivered { .. }, _) | (State::Cancelled, _) => (s, Request::None),
         (_, Event::Echo { server_id }) => (State::Delivered { server_id }, Request::None),
         (_, Event::Cancel) => (State::Cancelled, Request::None),
+        (State::Queued { attempt, unsure, .. }, Event::Wake) => (State::Queued { attempt, not_before: 0, unsure }, Request::None),
         (State::Failed, Event::Retry) => (State::Queued { attempt: 0, not_before: 0, unsure: true }, Request::None),
         (State::Queued { attempt, not_before, unsure }, Event::Tick { now: t, online }) =>
             if !online || t < not_before { (s, Request::None) }

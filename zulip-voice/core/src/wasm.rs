@@ -1,6 +1,7 @@
 //! WASM exports for the web app's glue (`../v2/zulip.mjs`): one `Conn` and one `RateCap` per module instance.
 //! Numbers cross as `f64` (JS numbers); event ids and ms fit in 2^53. `NaN` means "none".
 use crate::conn::{self, Action, Conn, Event, Phase, PollOutcome, Status};
+use crate::outbox::{self, CheckOutcome, PostOutcome as Posted, Request, State};
 use crate::ratecap::{RateCap, Refusal};
 use std::cell::{Cell, RefCell};
 
@@ -8,6 +9,7 @@ thread_local! {
     static CONN: Cell<Conn> = Cell::new(Conn::new());
     static RATE: RefCell<RateCap> = RefCell::new(RateCap::new(100, 50, 60_000));
     static OUT: Cell<(f64, u32)> = const { Cell::new((f64::NAN, 0)) };
+    static OB: Cell<[f64; 4]> = const { Cell::new([0.0; 4]) };
 }
 
 fn opt(x: f64) -> Option<i64> { if x.is_nan() { None } else { Some(x as i64) } }
@@ -76,3 +78,46 @@ pub extern "C" fn rate_take(now: f64, low: u32) -> f64 {
 /// Another user of the key caused a 429: nothing starts before `until` (ms).
 #[no_mangle]
 pub extern "C" fn rate_pause(until: f64) { RATE.with_borrow_mut(|r| r.pause(until as u64)) }
+
+/// One outgoing message's step (`outbox.rs`). The state crosses as `(tag, attempt, not_before, x)`:
+/// tags 0 queued (`x`: unsure), 1 posting, 2 checking, 3 delivered (`x`: server id), 4 failed, 5 cancelled.
+/// Event tags: 0 tick (`a`: online), 1 posted ok (`a`: id), 2 refused, 3 post unknown, 4 found (`a`: id), 5 absent, 6 check unknown, 7 echo (`a`: id), 8 retry, 9 cancel, 10 wake.
+/// Returns the request: 0 none, 1 post, 2 check; the new state is read with `ob_out(0..4)`.
+#[no_mangle]
+pub extern "C" fn outbox_step(tag: u32, attempt: f64, not_before: f64, x: f64, ev: u32, a: f64, now: f64) -> u32 {
+    let attempt = attempt as u64;
+    let s = match tag {
+        0 => State::Queued { attempt, not_before: not_before as u64, unsure: x == 1.0 },
+        1 => State::Posting { attempt },
+        2 => State::Checking { attempt },
+        3 => State::Delivered { server_id: x as u64 },
+        4 => State::Failed,
+        _ => State::Cancelled,
+    };
+    let id = a as u64;
+    let e = match ev {
+        0 => outbox::Event::Tick { now: now as u64, online: a == 1.0 },
+        1 => outbox::Event::Posted(Posted::Ok { server_id: id }),
+        2 => outbox::Event::Posted(Posted::Refused),
+        3 => outbox::Event::Posted(Posted::Unknown),
+        4 => outbox::Event::Checked(CheckOutcome::Found { server_id: id }),
+        5 => outbox::Event::Checked(CheckOutcome::Absent),
+        6 => outbox::Event::Checked(CheckOutcome::Unknown),
+        7 => outbox::Event::Echo { server_id: id },
+        8 => outbox::Event::Retry,
+        9 => outbox::Event::Cancel,
+        _ => outbox::Event::Wake,
+    };
+    let (next, req) = outbox::step(s, e, now as u64);
+    OB.set(match next {
+        State::Queued { attempt, not_before, unsure } => [0.0, attempt as f64, not_before as f64, unsure as u32 as f64],
+        State::Posting { attempt } => [1.0, attempt as f64, 0.0, 0.0],
+        State::Checking { attempt } => [2.0, attempt as f64, 0.0, 0.0],
+        State::Delivered { server_id } => [3.0, 0.0, 0.0, server_id as f64],
+        State::Failed => [4.0, 0.0, 0.0, 0.0],
+        State::Cancelled => [5.0, 0.0, 0.0, 0.0],
+    });
+    match req { Request::None => 0, Request::Post => 1, Request::Check => 2 }
+}
+#[no_mangle]
+pub extern "C" fn ob_out(i: u32) -> f64 { OB.get()[(i as usize).min(3)] }
