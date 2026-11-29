@@ -2,15 +2,23 @@
 
 import {t} from './i18n.mjs';
 import {createGate} from './gate.mjs';
-import {createRateCap} from './ratecap.mjs';
 export const PAGE_CALLS_PER_MIN = 100;   // 🧑 "never hit rate limit whatsoever": the page's hard share of the human key's 200/min (relay 20, Neovim and others the rest)
 const sleepMs = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** Waits until the Rust core's call cap (`ratecap.rs`, Verus-checked) grants a start. */
+async function take(core) {
+  for (;;) {
+    const retryAt = core.rate_take(Date.now(), 0);
+    if (Number.isNaN(retryAt)) return;
+    await sleepMs(Math.max(10, retryAt - Date.now()));
+  }
+}
 
 /** `call` resolves to `{ok: true, data}` or `{ok: false, kind: 'network'|'timeout'|'aborted'|'http', status, code, error, uncertain}`. */
 export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(...a)) {
   const authorization = 'Basic ' + btoa(String.fromCharCode(...new TextEncoder().encode(email + ':' + key)));
   const gate = createGate();
-  const rate = createRateCap({cap: PAGE_CALLS_PER_MIN});   // every call waits for a slot: the page alone never starts more than PAGE_CALLS_PER_MIN per minute   // 🧑 "exhausting. The rate limit": the one place that knows about a 429; calls made while it is closed never leave the page
+  const rate = loadCore().then(core => { core.rate_init(PAGE_CALLS_PER_MIN, PAGE_CALLS_PER_MIN / 2, 60000); return core; });   // every call waits for a slot: the page alone never starts more than PAGE_CALLS_PER_MIN per minute   // 🧑 "exhausting. The rate limit": the one place that knows about a 429; calls made while it is closed never leave the page
   let totalCalls = 0, remaining = null, remainingAtMs = 0;   // X-RateLimit-Remaining of the last answer (when the browser lets the page read it)
   let down = false, downCtl = new AbortController();   // 🧑 "it kind of freezes when it says reconnecting ... anything that needs a server is not actually performed": while the event loop is down, calls fail at once and in-flight ones are cut
   const callTimes = [];   // start times of API calls in the last minute, for the budget display and tests
@@ -21,7 +29,7 @@ export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(.
     const offline = () => ({ok: false, kind: 'offline', status: 0, code: 'OFFLINE', error: `${label}: ${t('conn.offline')}`, uncertain: false});
     if (down && !loop) return offline();
     if (gate.leftMs()) return {ok: false, kind: 'http', status: 429, code: 'RATE_LIMIT', error: `${label}: ${t('err.rateLimited')}`, uncertain: false};
-    await rate.take();
+    await take(await rate);
     if (down && !loop) return offline();
     if (gate.leftMs()) return {ok: false, kind: 'http', status: 429, code: 'RATE_LIMIT', error: `${label}: ${t('err.rateLimited')}`, uncertain: false};
     if (path !== 'events') { totalCalls++; callTimes.push(Date.now()); while (callTimes[0] < Date.now() - 60000) callTimes.shift(); }

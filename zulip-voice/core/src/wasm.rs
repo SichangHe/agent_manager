@@ -1,10 +1,12 @@
-//! WASM exports for the web app's glue (`../v2/core.mjs`): one `Conn` per module instance.
+//! WASM exports for the web app's glue (`../v2/zulip.mjs`): one `Conn` and one `RateCap` per module instance.
 //! Numbers cross as `f64` (JS numbers); event ids and ms fit in 2^53. `NaN` means "none".
 use crate::conn::{self, Action, Conn, Event, Phase, PollOutcome, Status};
-use std::cell::Cell;
+use crate::ratecap::{RateCap, Refusal};
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     static CONN: Cell<Conn> = Cell::new(Conn::new());
+    static RATE: RefCell<RateCap> = RefCell::new(RateCap::new(100, 50, 60_000));
     static OUT: Cell<(f64, u32)> = const { Cell::new((f64::NAN, 0)) };
 }
 
@@ -56,3 +58,21 @@ pub extern "C" fn conn_has_queue() -> u32 { CONN.get().queue.is_some() as u32 }
 pub extern "C" fn conn_wait_until() -> f64 {
     match CONN.get().phase { Phase::Wait { not_before } => not_before as f64, _ => f64::NAN }
 }
+
+/// Replaces the call cap: at most `cap` call starts per `window_ms`, `low_cap` for optional calls.
+#[no_mangle]
+pub extern "C" fn rate_init(cap: u32, low_cap: u32, window_ms: f64) {
+    let cap = cap.clamp(1, 1000) as u64;
+    RATE.set(RateCap::new(cap, (low_cap as u64).min(cap), (window_ms as u64).max(1)));
+}
+/// Asks to start one call at `now`; NaN: granted, else when to ask again (ms).
+#[no_mangle]
+pub extern "C" fn rate_take(now: f64, low: u32) -> f64 {
+    match RATE.with_borrow_mut(|r| r.try_take(now as u64, low == 1)) {
+        Ok(()) => f64::NAN,
+        Err(Refusal::Full { retry_at } | Refusal::Paused { retry_at }) => retry_at as f64,
+    }
+}
+/// Another user of the key caused a 429: nothing starts before `until` (ms).
+#[no_mangle]
+pub extern "C" fn rate_pause(until: f64) { RATE.with_borrow_mut(|r| r.pause(until as u64)) }
