@@ -1,4 +1,5 @@
 /** Pure text logic shared by the browser client and `relay-worker.mjs` (so both chunk a message identically). */
+import {P as ZH_PINYIN, A as ZH_ALT} from './zhpinyin.mjs';
 
 const MAX_CHUNK_CHARS = 240;
 const MAX_TTS_CHARS = 1800;
@@ -261,4 +262,48 @@ export function assembleReply(texts, {cancelWord = 'tornado', commandWord = 'pot
   const text = parts.join(' ').trim();
   if (!text || tokens(text).every(w => COMMAND_VOCAB.has(flat(w)))) return {text: '', discard: false, why: 'only control words'};
   return {text, discard: false};
+}
+
+
+// ---- Chinese control words ----
+// 🧑 "switching to 中文 uses the Chinese defaults (启动口令/发布指令/发射完毕/全部作废)". In Chinese, a control word is matched by sound (toneless pinyin, any reading of a
+// polyphone), then replaced by its role's internal token, so the rest of the voice logic (written for "attention"/"potato"/"tomato"/"tornado") works unchanged.
+export const ROLE_TOKEN = {start: 'attention', command: 'potato', end: 'tomato', cancel: 'tornado'};
+export const ZH_DEFAULTS = {start: '启动口令', command: '发布指令', end: '发射完毕', cancel: '全部作废'};
+export const hasHan = t => /[\u3400-\u9fff]/.test(t ?? '');
+const ZH_MAIN = new Map(), ZH_ALL = new Map();
+for (const [k, chars] of Object.entries(ZH_PINYIN)) for (const c of chars) { if (!ZH_MAIN.has(c)) ZH_MAIN.set(c, k); }
+for (const table of [ZH_PINYIN, ZH_ALT]) for (const [k, chars] of Object.entries(table)) for (const c of chars) { const set = ZH_ALL.get(c) ?? new Set(); set.add(k.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ /g, '').replace(/ü/g, 'v')); ZH_ALL.set(c, set); }
+const toneless = k => k.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ /g, '').replace(/ü/g, 'v');
+/** The keyword model's tokens for Chinese `word` (initial, toned final per character), e.g. 发射 -> ['f', 'ā', 'sh', 'è']; null if a character is unknown. */
+export function zhKwsTokens(word) {
+  const out = [];
+  for (const c of word) { if (!hasHan(c)) continue; const k = ZH_MAIN.get(c); if (!k) return null; out.push(...k.split(' ')); }
+  return out.length ? out : null;
+}
+/** `text` with every spoken occurrence of Chinese `word` (same syllables, tones ignored) replaced by ` token `. */
+export function replaceZhWord(text, word, token) {
+  const want = [...word].filter(hasHan).map(c => toneless(ZH_MAIN.get(c) ?? c));
+  if (!want.length) return text;
+  const chars = [...text], out = [];
+  for (let i = 0; i < chars.length;) {
+    // match want[] against the next Han characters, skipping spaces and punctuation between them
+    let j = i, n = 0;
+    if (hasHan(chars[i])) {
+      while (j < chars.length && n < want.length) {
+        if (hasHan(chars[j])) { if (!(ZH_ALL.get(chars[j]) ?? new Set([chars[j]])).has(want[n])) break; n++; j++; }
+        else if (/[\s，,、。.！!？?]/.test(chars[j]) && n > 0) j++;
+        else break;
+      }
+    }
+    if (n === want.length) { out.push(' ' + token + ' '); i = j; } else { out.push(chars[i]); i++; }
+  }
+  return out.join('').replace(/ +/g, ' ').trim();
+}
+/** `text` with the Chinese control words in `words` (role -> word, from the settings) replaced by their roles' internal tokens. */
+export function canonZh(text, words) {
+  if (!words || !hasHan(text)) return text;
+  let t = text;
+  for (const [role, w] of Object.entries(words)) if (ROLE_TOKEN[role] && hasHan(w)) t = replaceZhWord(t, w, ROLE_TOKEN[role]);
+  return t;
 }

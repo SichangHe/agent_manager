@@ -4,8 +4,8 @@
  * The detector hears the microphone directly, so a start word pauses playback with no upload and no server round trip.
  */
 import {parseBpe, encodeBpe} from './bpe.mjs';
+import {zhKwsTokens, hasHan, ROLE_TOKEN} from './text.mjs';
 const KWS_BASE = './kws/';   // build.mjs rewrites this to the hashed asset directory
-const KEYWORDS = '▁AT T ENT ION @ATTENTION\n▁TO MA T O @TOMATO\n▁PO T AT O #0.15 :2.0 @POTATO\n▁TO R N AD O @TORNADO';   // POTATO: the command word, TORNADO: the cancel word (🧑 picked 2026-11-23)
 const THRESHOLD = 0.25;   // tuned in research-kws: 41/42 clips, no false hit in 35 minutes of agent speech
 
 // 🧑 "I did not get any indicators": loading the spotter again after unload re-ran these scripts, which threw "Can't create duplicate variable: 'Stream'" and left the on-device words off. Each script now loads once per page.
@@ -14,6 +14,21 @@ const loadScript = src => { if (!loadedScripts.has(src)) loadedScripts.set(src, 
 const loadScriptOnce = src => new Promise((resolve, reject) => { const el = document.createElement('script'); el.src = src; el.onload = resolve; el.onerror = () => reject(Error('failed to load ' + src)); document.head.append(el); });
 
 /** A spotter over the loaded model with `keywords` (one `PIECES [:boost] [#threshold] @TAG` per line). */
+const ROLE_TAG = {start: 'ATTENTION', end: 'TOMATO', command: 'POTATO', cancel: 'TORNADO'};
+/** Keyword lines for `words` (role -> word): English uses the tuned built-in lines for the default words; Chinese words become pinyin tokens
+ * (research-kws/zh/candidates.md: threshold 0.15, boost 2.0, zero false hits in 5.3 h). Words the model cannot spell go the server path. */
+function keywordLines(lang, words, bpe) {
+  if (lang === 'en') {
+    const builtIn = {start: '▁AT T ENT ION', end: '▁TO MA T O', command: '▁PO T AT O #0.15 :2.0', cancel: '▁TO R N AD O'};
+    return Object.entries(ROLE_TAG).map(([role, tag]) => {
+      const w = (words?.[role] ?? ROLE_TOKEN[role]).toLowerCase();
+      if (w === ROLE_TOKEN[role]) return `${builtIn[role]} @${tag}`;
+      if (hasHan(w) || !bpe) return null;
+      const t = encodeBpe(bpe, w); return t.length ? `${t.join(' ')} @${tag}` : null;
+    }).filter(Boolean).join('\n');
+  }
+  return Object.entries(ROLE_TAG).map(([role, tag]) => { const t = hasHan(words?.[role]) ? zhKwsTokens(words[role]) : null; return t ? `${t.join(' ')} #0.15 :2.0 @${tag}` : null; }).filter(Boolean).join('\n');
+}
 function makeKws(keywords, threshold, module) {
   return new (Function('return Kws')())({   // a top-level class of a classic script is a global binding, not a window property
     featConfig: {samplingRate: 16000, featureDim: 80},
@@ -44,8 +59,9 @@ export function createKeywordSpotter({log}) {
   const agcState = {peak: 0};
   let lastX = null;   // the gain-adjusted samples of the latest `feed`, which the command spotter shares
   let kws = null, stream = null, loading = null, status = 'off', detail = '', wasm = null, bpe = null, cmd = null, cmdStream = null, cmdKey = '', ring = new Float32Array(0), peak = 0, alt = null, altUntil = 0, cmdAlt = null, cmdAltUntil = 0;   // status: off | loading | ready | failed
+  let config = {lang: 'en', words: null};
   async function load() {
-    const t0 = performance.now(), base = new URL(KWS_BASE, import.meta.url).href;
+    const t0 = performance.now(), base = new URL(KWS_BASE, import.meta.url).href, pre = config.lang === 'zh' ? 'zh-' : '';
     const stage = name => log('kws', `${name} +${Math.round(performance.now() - t0)}ms`);
     await loadScript(base + 'shim.js');
     await loadScript(base + 'sherpa-onnx-wasm-web.js');
@@ -56,12 +72,15 @@ export function createKeywordSpotter({log}) {
     stage('wasm fetched');
     const module = await window.Module({wasmBinary, locateFile: p => base + p, instantiateWasm: (imports, done) => { WebAssembly.instantiate(wasmBinary, imports).then(r => done(r.instance, r.module), error => log('kws', `wasm instantiate failed: ${error.message}`)); return {}; }});   // asynchronous compile: Chrome refuses a synchronous one for a module over 8 MB on the main thread (the loader is patched in build.mjs to await it)
     stage('wasm compiled');
-    for (const name of ['encoder', 'decoder', 'joiner']) module.FS.writeFile(`${name}.onnx`, await bytes(`${name}.int8.onnx`));
-    module.FS.writeFile('tokens.txt', await bytes('tokens.txt'));
-    bpe = parseBpe(await bytes('bpe.model'));
-    stage('model files written');
+    for (const name of ['encoder', 'decoder', 'joiner']) module.FS.writeFile(`${name}.onnx`, await bytes(`${pre}${name}.int8.onnx`));
+    module.FS.writeFile('tokens.txt', await bytes(`${pre}tokens.txt`));
+    bpe = config.lang === 'zh' ? null : parseBpe(await bytes('bpe.model'));   // the Chinese model spells with pinyin, not BPE: the command window spotter stays off (server path)
+    stage(`model files written (${config.lang})`);
     wasm = module;
-    kws = makeKws(KEYWORDS, THRESHOLD, module);
+    const lines = keywordLines(config.lang, config.words, bpe);
+    log('kws', `keywords (${config.lang}): ${lines.replace(/\n/g, ' | ')}`);
+    if (!lines) throw Error('no keyword the model can spell');
+    kws = makeKws(lines, config.lang === 'zh' ? 0.15 : THRESHOLD, module);
     stream = kws.createStream();
     status = 'ready'; detail = `${Math.round(performance.now() - t0)}ms`;
     log('kws', `ready in ${detail}`);
@@ -71,7 +90,8 @@ export function createKeywordSpotter({log}) {
     /** `{status, detail}` for the debug sheet. */
     state: () => ({status, detail}),
     /** Starts loading; resolves `{ok: true}` or `{ok: false, error}` (never throws). */
-    async load() {
+    async load(cfg) {
+      if (cfg) config = cfg;
       if (!loading) { status = 'loading'; log('kws', 'loading the on-device model'); }
       loading ??= Promise.race([load(), new Promise((_, reject) => setTimeout(() => reject(Error('timed out after 40 s')), 40000))]).then(() => ({ok: true}), error => { loading = null; status = 'failed'; detail = error.message; log('kws', `unavailable: ${error.message}`); return {ok: false, error: error.message}; });
       return loading;
