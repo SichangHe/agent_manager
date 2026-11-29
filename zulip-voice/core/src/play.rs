@@ -2,7 +2,7 @@
 //! The glue owns the audio elements, bundles and seek positions; it performs the returned `Out` and feeds back results.
 //!
 //! Guarantees (Verus-checked on `step`):
-//! - 🧑 "playing your reply in the middle of my input": nothing starts or keeps playing while `may_play` is false
+//! - 🧑 "playing your reply in the middle of my input": nothing starts while `may_play` is false (the app pauses what plays when a session opens)
 //! - a result tagged with an older generation is ignored, so a skip or new queue is never overridden by a slow load
 //! - every request bumps the generation: at most one load or start is awaited
 //! - at a chunk boundary whose next chunk is not the audio that follows, the audio is paused before the next item
@@ -60,6 +60,8 @@ pub enum Event {
     Boundary { contiguous: bool },
     /// The active element finished its audio.
     Ended,
+    /// The active element failed while playing: reload now instead of waiting for the stall check.
+    Broken,
     /// `progressed`: the audio clock moved since the last tick.
     Tick { progressed: bool },
 }
@@ -80,7 +82,7 @@ pub struct Out {
 
 pub open spec fn none() -> Out { Out { pause_audio: false, interrupt: false, ended: None, started: None, req: Req::None } }
 
-pub open spec fn audible(p: Player) -> bool { p.status is Playing || p.awaiting is Start }
+pub open spec fn starting(p: Player) -> bool { p.awaiting is Start }
 
 /// Backoff before retry number `attempt + 1`: 1 s doubling, at most 8 s.
 pub fn backoff_ms(attempt: u64) -> (r: u64) ensures r <= RETRY_CAP_MS {
@@ -105,8 +107,8 @@ fn next_gen(g: u64) -> (r: u64) ensures r != g { if g < u64::MAX { g + 1 } else 
 /// Load item `index` (status `Loading` unless paused); `attempt` counts retries after errors.
 fn load(p: Player, index: u64, attempt: u64, may_play: bool, now: u64) -> (r: (Player, Out))
     requires index <= p.n,
-    ensures r.1.req is Load, r.0.awaiting is Load, r.0.gen != p.gen, !audible(r.0) || may_play, r.1.ended is None, r.1.started is None,
-        r.0.index == index, r.0.n == p.n, !r.1.pause_audio, !r.1.interrupt,
+    ensures r.1.req is Load, r.0.awaiting is Load, r.0.gen != p.gen, !starting(r.0) || may_play, r.1.ended is None, r.1.started is None,
+        r.0.index == index, r.0.n == p.n, !r.1.pause_audio, !r.1.interrupt, !(r.0.status is Playing),
 {
     if index >= p.n {
         // nothing to play: still bump `gen` so older results go stale; the load request finds no item and reports failure
@@ -119,9 +121,9 @@ fn load(p: Player, index: u64, attempt: u64, may_play: bool, now: u64) -> (r: (P
 /// The current item was heard: report it and load the next one, or go idle.
 fn advance(p: Player, pause_audio: bool, may_play: bool, now: u64) -> (r: (Player, Out))
     requires p.index < p.n,
-    ensures r.1.ended == Some(p.index), r.0.index == p.index + 1, !audible(r.0) || may_play, r.1.started is None,
+    ensures r.1.ended == Some(p.index), r.0.index == p.index + 1, !starting(r.0) || may_play, r.1.started is None,
         r.1.req is None || r.1.req is Load, r.0.index <= r.0.n, r.1.pause_audio == pause_audio,
-        r.1.req is Load ==> r.0.awaiting is Load && r.0.gen != p.gen,
+        r.1.req is Load ==> r.0.awaiting is Load && r.0.gen != p.gen, !(r.0.status is Playing),
 {
     let i = p.index + 1;
     if i >= p.n {
@@ -134,8 +136,8 @@ fn advance(p: Player, pause_audio: bool, may_play: bool, now: u64) -> (r: (Playe
     }
 }
 
-/// Holds playback as paused: an input session opened.
-fn hold(p: Player) -> (r: (Player, Out)) ensures !audible(r.0), r.1.pause_audio, r.1.req is None, r.1.ended is None, r.1.started is None, r.0.gen == p.gen, r.0.index == p.index, r.0.n == p.n {
+/// Holds playback as paused: an input session opened while a start was settling.
+fn hold(p: Player) -> (r: (Player, Out)) ensures !starting(r.0), r.0.status is Paused, r.1.pause_audio, r.1.req is None, r.1.ended is None, r.1.started is None, r.0.gen == p.gen, r.0.index == p.index, r.0.n == p.n {
     let awaiting = if matches!(p.awaiting, Await::Start) { Await::Nothing } else { p.awaiting };
     (Player { status: Status::Paused, awaiting, ..p }, Out { pause_audio: true, ..quiet() })
 }
@@ -147,10 +149,10 @@ pub fn step(p: Player, e: Event, may_play: bool, now: u64) -> (r: (Player, Out))
     ensures
         r.0.index <= r.0.n,
         // nothing plays during an input session
-        !may_play ==> !audible(r.0) && !(r.1.req is Start) && r.1.started is None,
+        !may_play ==> !starting(r.0) && !(r.1.req is Start) && r.1.started is None && (r.0.status is Playing ==> p.status is Playing),
         // stale results change nothing (beyond the hold an input session forces)
-        (e is Loaded && e->Loaded_gen != p.gen && (may_play || !audible(p))) ==> r.0 == p && r.1 == none(),
-        (e is Started && e->Started_gen != p.gen && (may_play || !audible(p))) ==> r.0 == p && r.1 == none(),
+        (e is Loaded && e->Loaded_gen != p.gen && (may_play || !starting(p))) ==> r.0 == p && r.1 == none(),
+        (e is Started && e->Started_gen != p.gen && (may_play || !starting(p))) ==> r.0 == p && r.1 == none(),
         // every request starts a new generation and is the one awaited
         !(r.1.req is None) ==> r.0.gen != p.gen,
         r.1.req is Load ==> r.0.awaiting is Load,
@@ -162,7 +164,7 @@ pub fn step(p: Player, e: Event, may_play: bool, now: u64) -> (r: (Player, Out))
         // errors wait out their backoff
         (p.status is Error && e is Tick && now < p.retry_at) ==> r.1.req is None,
 {
-    if !may_play && (matches!(p.status, Status::Playing) || matches!(p.awaiting, Await::Start)) && !(matches!(e, Event::Stop)) && !(e matches Event::Play { .. }) {
+    if !may_play && matches!(p.awaiting, Await::Start) && !(matches!(e, Event::Stop)) && !(e matches Event::Play { .. }) {
         return hold(p);
     }
     match e {
@@ -227,6 +229,11 @@ pub fn step(p: Player, e: Event, may_play: bool, now: u64) -> (r: (Player, Out))
             else { advance(Player { loaded: false, ..p }, true, may_play, now) },
         Event::Ended =>
             if (matches!(p.status, Status::Playing) || matches!(p.awaiting, Await::Start)) && p.index < p.n { advance(Player { loaded: false, ..p }, false, may_play, now) } else { (p, quiet()) },
+        Event::Broken =>
+            if (matches!(p.status, Status::Playing) || matches!(p.awaiting, Await::Start)) && p.index < p.n {
+                let (r, o) = load(Player { status: Status::Loading, ..p }, p.index, 0, may_play, now);
+                (r, Out { interrupt: true, pause_audio: true, ..o })
+            } else { (p, quiet()) },
         Event::Tick { progressed } =>
             if matches!(p.status, Status::Error) {
                 if now < p.retry_at { (p, quiet()) }

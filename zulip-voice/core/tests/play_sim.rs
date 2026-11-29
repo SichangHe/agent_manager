@@ -1,7 +1,7 @@
 //! Deterministic simulation of playback under faults: slow and failing loads, rejected and blocked starts, stalls,
 //! chunks whose audio does not follow, input sessions, and the user's skips, pauses, resumes and new messages.
 //! Every run replays from its seed. Checked after every step:
-//! - audio plays only outside input sessions
+//! - audio starts only outside input sessions (the app pauses what plays when one opens)
 //! - audio that plays is the current item's (never an old bundle under the next highlight)
 //! - items end once each, in order, from where the user last started
 //! - once things are calm, every queued item gets heard and playback goes idle
@@ -42,6 +42,7 @@ impl World {
         if std::env::var("SIM_TRACE").is_ok() && t > 0 { eprintln!("t={t} {e:?} may={may_play} -> {:?} i={} n={} aw={:?} req={:?} pa={} ne={}", next.status, next.index, next.n, next.awaiting, out.req, out.pause_audio, self.next_expected); }
         self.p = next;
         if out.pause_audio { self.playing = false; }
+        if out.started.is_some() && !may_play { return Err(format!("seed {seed}: playback started during an input session at t={t}")); }
         if let Some(i) = out.ended {
             if i != self.next_expected { return Err(format!("seed {seed}: item {i} ended, expected {} at t={t}", self.next_expected)); }
             self.next_expected = i + 1;
@@ -54,13 +55,13 @@ impl World {
                 self.load = Some((t + 50 + rng.below(if faulty { 4000 } else { 300 }), self.p.gen, ok));
             }
             Req::Start => {
+                if !may_play { return Err(format!("seed {seed}: start during an input session at t={t}")); }
                 // `play()` makes the element audible at once; the promise settles later
                 self.playing = true; self.content = Some(self.p.index); self.pos_ms = 0; self.stalled = false;
                 let r = if faulty && rng.chance(50) { 1 } else if faulty && rng.chance(50) { 2 } else { 0 };
                 self.start = Some((t + 20 + rng.below(300), self.p.gen, r));
             }
         }
-        if self.playing && !may_play { return Err(format!("seed {seed}: audio during an input session at t={t}")); }
         if self.playing && self.content != Some(self.p.index) && self.p.status != Status::Idle {
             return Err(format!("seed {seed}: audio of {:?} plays under item {} at t={t}", self.content, self.p.index));
         }
@@ -77,9 +78,9 @@ fn run(seed: u64) -> Result<(), String> {
     let mut t = 0u64;
     while t < end {
         let faulty = t < calm_from;
-        if faulty && rng.chance(2) { session_until = t + rng.below(20_000); }
-        let may_play = t >= session_until;
         let mut events: Vec<Event> = Vec::new();
+        if faulty && rng.chance(2) { session_until = t + rng.below(20_000); events.push(Event::Pause { done: false }); }
+        let may_play = t >= session_until;
         // the user
         if faulty && rng.chance(3) {
             let n = 1 + rng.below(12);

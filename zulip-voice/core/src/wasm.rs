@@ -1,6 +1,7 @@
-//! WASM exports for the web app's glue (`../v2/zulip.mjs`): one `Conn` and one `RateCap` per module instance.
+//! WASM exports for the web app's glue (`../v2/zulip.mjs`, `../v2/player.mjs`): one `Conn`, `RateCap` and `Player` per module instance.
 //! Numbers cross as `f64` (JS numbers); event ids and ms fit in 2^53. `NaN` means "none".
 use crate::conn::{self, Action, Conn, Event, Phase, PollOutcome, Status};
+use crate::play::{self as pl, Player, Req as PlReq, Status as PlStatus};
 use crate::outbox::{self, CheckOutcome, PostOutcome as Posted, Request, State};
 use crate::ratecap::{RateCap, Refusal};
 use std::cell::{Cell, RefCell};
@@ -9,6 +10,8 @@ thread_local! {
     static CONN: Cell<Conn> = Cell::new(Conn::new());
     static RATE: RefCell<RateCap> = RefCell::new(RateCap::new(100, 50, 60_000));
     static OUT: Cell<(f64, u32)> = const { Cell::new((f64::NAN, 0)) };
+    static PLAYER: Cell<Player> = Cell::new(Player::new());
+    static PL_OUT: Cell<pl::Out> = const { Cell::new(pl::Out { pause_audio: false, interrupt: false, ended: None, started: None, req: PlReq::None }) };
     static OB: Cell<[f64; 4]> = const { Cell::new([0.0; 4]) };
 }
 
@@ -121,3 +124,52 @@ pub extern "C" fn outbox_step(tag: u32, attempt: f64, not_before: f64, x: f64, e
 }
 #[no_mangle]
 pub extern "C" fn ob_out(i: u32) -> f64 { OB.get()[(i as usize).min(3)] }
+
+/// One playback step (`play.rs`). Event tags: 0 play (`a` n, `b` start), 1 append (`a` more), 2 truncate (`a` n), 3 pause (`a` done),
+/// 4 resume, 5 retry, 6 stop, 7 loaded (`a` gen, `b` ok), 8 started (`a` gen, `b`: 0 ok, 1 blocked, 2 failed), 9 boundary (`a` contiguous),
+/// 10 ended, 11 tick (`a` progressed), 12 broken. Returns the request: 0 none, 1 load, 2 start; the rest is read with `pl_*`.
+#[no_mangle]
+pub extern "C" fn play_step(tag: u32, a: f64, b: f64, may_play: u32, now: f64) -> u32 {
+    let e = match tag {
+        0 => pl::Event::Play { n: a as u64, start: b as u64 },
+        1 => pl::Event::Append { more: a as u64 },
+        2 => pl::Event::Truncate { n: a as u64 },
+        3 => pl::Event::Pause { done: a == 1.0 },
+        4 => pl::Event::Resume,
+        5 => pl::Event::Retry,
+        6 => pl::Event::Stop,
+        7 => pl::Event::Loaded { gen: a as u64, ok: b == 1.0 },
+        8 => pl::Event::Started { gen: a as u64, ok: b == 0.0, blocked: b == 1.0 },
+        9 => pl::Event::Boundary { contiguous: a == 1.0 },
+        10 => pl::Event::Ended,
+        11 => pl::Event::Tick { progressed: a == 1.0 },
+        _ => pl::Event::Broken,
+    };
+    let p = PLAYER.get();
+    if p.index > p.n { return 0; }
+    let (next, out) = pl::step(p, e, may_play == 1, now as u64);
+    PLAYER.set(next);
+    PL_OUT.set(out);
+    match out.req { PlReq::None => 0, PlReq::Load => 1, PlReq::Start => 2 }
+}
+#[no_mangle]
+pub extern "C" fn pl_pause_audio() -> u32 { PL_OUT.get().pause_audio as u32 }
+#[no_mangle]
+pub extern "C" fn pl_interrupt() -> u32 { PL_OUT.get().interrupt as u32 }
+/// The item that ended this step, or NaN.
+#[no_mangle]
+pub extern "C" fn pl_ended() -> f64 { PL_OUT.get().ended.map_or(f64::NAN, |i| i as f64) }
+/// The item that started this step, or NaN.
+#[no_mangle]
+pub extern "C" fn pl_started() -> f64 { PL_OUT.get().started.map_or(f64::NAN, |i| i as f64) }
+/// 0 idle, 1 loading, 2 playing, 3 paused, 4 blocked, 5 error.
+#[no_mangle]
+pub extern "C" fn pl_status() -> u32 {
+    match PLAYER.get().status { PlStatus::Idle => 0, PlStatus::Loading => 1, PlStatus::Playing => 2, PlStatus::Paused => 3, PlStatus::Blocked => 4, PlStatus::Error => 5 }
+}
+#[no_mangle]
+pub extern "C" fn pl_index() -> f64 { PLAYER.get().index as f64 }
+#[no_mangle]
+pub extern "C" fn pl_gen() -> f64 { PLAYER.get().gen as f64 }
+#[no_mangle]
+pub extern "C" fn pl_paused_done() -> u32 { PLAYER.get().paused_done as u32 }
