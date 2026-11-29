@@ -10,6 +10,8 @@ The logic of the voice web app (`../v2`, as WASM) and nvim_zulip (as a native li
 - `src/wasm.rs`: WASM exports used by `../v2/zulip.mjs` (`loadCore`, `createEvents`); `../v2/build.mjs` builds and bundles it
 - `src/conn.rs`: the event queue connection (mirrors `createEvents` in `../v2/zulip.mjs`). Verus proves one request in flight, polls only with a queue from its latest event id, event id never goes back, no request before backoff ends, a lost queue triggers re-register + resync
 - `tests/conn_sim.rs`: seeded simulation of the connection with lost answers, outages, expired queues, kicks, stalls, 429s; checks in-order gapless events per queue and catching up + Live once calm
+- `src/play.rs`: playback decisions of `../v2/player.mjs`. Verus proves: nothing plays during an input session, stale load/start results are ignored, one awaited request, a boundary into audio that does not follow pauses first, errors wait out their backoff, items end once each in order
+- `tests/play_sim.rs`: seeded simulation of playback with failing loads, rejected/blocked starts, stalls, non-following chunks, input sessions and user skips/pauses; checks audio only outside sessions, audio always matches the current item, items end in order, everything heard once calm
 - `tests/sim.rs`: seeded simulation of page + relay + Neovim on one key, with dropped requests, lost answers and outages; checks no 429, exactly-once delivery, and delivery once the network is calm
 
 Commands:
