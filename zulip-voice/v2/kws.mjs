@@ -14,6 +14,35 @@ const loadScript = src => { if (!loadedScripts.has(src)) loadedScripts.set(src, 
 const loadScriptOnce = src => new Promise((resolve, reject) => { const el = document.createElement('script'); el.src = src; el.onload = resolve; el.onerror = () => reject(Error('failed to load ' + src)); document.head.append(el); });
 
 /** A spotter over the loaded model with `keywords` (one `PIECES [:boost] [#threshold] @TAG` per line). */
+// 🧑 "stored models, clear-cache/delete-model buttons": model files are kept in Cache Storage (one entry per hashed URL), so they download once per version
+export const MODEL_CACHE = 'voice-models';
+async function cachedBytes(url) {
+  let cache = null;
+  try { cache = await caches.open(MODEL_CACHE); const hit = await cache.match(url); if (hit) return new Uint8Array(await hit.arrayBuffer()); } catch { cache = null; }   // no Cache Storage (private mode): plain fetch
+  const r = await fetch(url);
+  if (!r.ok) throw Error(`${url.split('/').pop()}: HTTP ${r.status}`);
+  const buf = await r.arrayBuffer();
+  try { await cache?.put(url, new Response(buf.slice(0))); } catch { /* full: next time downloads again */ }
+  return new Uint8Array(buf);
+}
+/** `{en, zh}`: megabytes of each language's model stored (shared runtime files count under `shared`). */
+export async function storedModels() {
+  const out = {en: 0, zh: 0, shared: 0};
+  try {
+    const cache = await caches.open(MODEL_CACHE);
+    for (const req of await cache.keys()) { const r = await cache.match(req), n = (await r.arrayBuffer()).byteLength, name = req.url.split('/').pop(); out[name.startsWith('zh-') ? 'zh' : /onnx|tokens|bpe/.test(name) ? 'en' : 'shared'] += n / 1048576; }
+  } catch { /* no Cache Storage */ }
+  return out;
+}
+/** Deletes the stored models of `lang` ('en' | 'zh'), or all with `lang` null. */
+export async function deleteModels(lang = null) {
+  try {
+    if (!lang) return await caches.delete(MODEL_CACHE);
+    const cache = await caches.open(MODEL_CACHE);
+    for (const req of await cache.keys()) { const name = req.url.split('/').pop(), isZh = name.startsWith('zh-'), isModel = /onnx|tokens|bpe/.test(name); if (isModel && (lang === 'zh') === isZh) await cache.delete(req); }
+    return true;
+  } catch { return false; }
+}
 const ROLE_TAG = {start: 'ATTENTION', end: 'TOMATO', command: 'POTATO', cancel: 'TORNADO'};
 /** Keyword lines for `words` (role -> word): English uses the tuned built-in lines for the default words; Chinese words become pinyin tokens
  * (research-kws/zh/candidates.md: threshold 0.15, boost 2.0, zero false hits in 5.3 h). Words the model cannot spell go the server path. */
@@ -67,7 +96,7 @@ export function createKeywordSpotter({log}) {
     await loadScript(base + 'sherpa-onnx-wasm-web.js');
     await loadScript(base + 'sherpa-onnx-kws.js');
     stage('scripts loaded');
-    const bytes = async name => new Uint8Array(await (await fetch(base + name)).arrayBuffer());
+    const bytes = name => cachedBytes(base + name);
     const wasmBinary = await bytes('sherpa-onnx-wasm.wasm');
     stage('wasm fetched');
     const module = await window.Module({wasmBinary, locateFile: p => base + p, instantiateWasm: (imports, done) => { WebAssembly.instantiate(wasmBinary, imports).then(r => done(r.instance, r.module), error => log('kws', `wasm instantiate failed: ${error.message}`)); return {}; }});   // asynchronous compile: Chrome refuses a synchronous one for a module over 8 MB on the main thread (the loader is patched in build.mjs to await it)
