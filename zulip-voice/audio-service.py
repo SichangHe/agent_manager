@@ -30,7 +30,7 @@ from faster_whisper import WhisperModel
 from kokoro import KPipeline
 
 import zh_g2p
-import spoken_numbers
+import speech_clean
 
 KWS_THRESHOLD = 0.25   # measured in research-kws: 12/12 "pause" clips hit, 0/3 noise
 KWS_MODEL = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
@@ -94,7 +94,7 @@ class Speech:
     def speak(self, text: str) -> bytes | str:
         """Return a mono WAV or an error, without retaining conversation text."""
         chunks, last_speech = [], False
-        for chinese, run in split_chinese(strip_quotes(spoken_numbers.spell(text))):
+        for chinese, run in split_chinese(speech_clean.clean(text)):
             pipeline, voice = (self.tts_zh, ZH_VOICE) if chinese else (self.tts, "af_heart")
             # "fix": one Kokoro call per clause so 。！？；：，、 each get their own pause (Kokoro itself cuts only at ASCII .!?)
             parts = zh_g2p.clauses(run) if chinese and ZH_G2P == "fix" else [(run, 0)]
@@ -253,15 +253,6 @@ SILENCE_LEVEL = 0.01
 SENTENCE_PAUSE_SAMPLES = SAMPLE_RATE_HZ * 35 // 100  # 350 ms between sentences
 CHUNK_TAIL_SAMPLES = SAMPLE_RATE_HZ * 45 // 100  # 450 ms after each chunk
 EDGE_KEEP_SAMPLES = SAMPLE_RATE_HZ // 100  # 10 ms kept at each trimmed edge
-# 🧑 "Quotation marks screwing up the TTS and making a noise and a large gap"
-QUOTES = "\"“”„‟‘’‚‛'`´«»‹›「」『』﹁﹂＂＇〝〞〟"
-
-
-def strip_quotes(text: str) -> str:
-    """Drop quotation marks (they become noise or a long pause in Kokoro), keeping apostrophes inside words such as don't."""
-    text = re.sub(r"(?<=[A-Za-z])['’](?=[A-Za-z])", "\x00", text)
-    text = re.sub(f"[{re.escape(QUOTES)}]", "", text)
-    return re.sub(r"\s+", " ", text.replace("\x00", "'")).strip()
 
 
 def trim_silence(audio: np.ndarray) -> np.ndarray:
