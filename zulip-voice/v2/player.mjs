@@ -27,6 +27,7 @@ export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, 
   const slots = Array.from({length: N_SLOTS}, () => ({used: 0, el: Object.assign(new Audio(), {preload: 'auto', playsInline: true}), index: -1, ready: false, bundleId: null, chunk: null}));
   for (const slot of slots) { slot.el.setAttribute('playsinline', ''); slot.el.hidden = true; document.body.append(slot.el); }
   let items = [], index = -1, active = null, status = 'idle', unlocked = false, error = '';
+  const h = core.play_new();   // this player's state in the core
   const sayEl = Object.assign(new Audio(), {preload: 'auto', playsInline: true});
   const earEl = Object.assign(new Audio(), {preload: 'auto', playsInline: true});
   const ambientEl = Object.assign(new Audio(), {loop: true, playsInline: true, volume: 0});   // the waiting sound (generated locally on first use)
@@ -120,7 +121,7 @@ export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, 
 
   /** Resolves `{slot, seekMs, bundle}` for item `i`, reusing a slot that already holds its bundle, or `{error}`. */
   async function attach(i, myGen) {
-    const gen = () => core.pl_gen();
+    const gen = () => core.pl_gen(h);
     const known = bundleOf(items[i]);
     const held = known && slots.find(s => s.bundleId === variantId(known.part) && s.ready);
     if (held) { held.used = Date.now(); return {slot: held, seekMs: known.startMs, bundle: known}; }
@@ -169,9 +170,9 @@ export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, 
   const pauseAll = () => { for (const s of slots) pauseEl(s); };
   /** Feeds one event to the core and performs what it returns, in its order: pause, ended, started, request. */
   function feed(tag, a = 0, b = 0) {
-    const req = core.play_step(tag, a, b, mayPlay() ? 1 : 0, Date.now());
-    const before = status, beforeIndex = index, gen = core.pl_gen(), ended = core.pl_ended(), started = core.pl_started();
-    status = STATUSES[core.pl_status()]; index = items.length ? core.pl_index() : -1;
+    const req = core.play_step(h, tag, a, b, mayPlay() ? 1 : 0, Date.now());
+    const before = status, beforeIndex = index, gen = core.pl_gen(h), ended = core.pl_ended(), started = core.pl_started();
+    status = STATUSES[core.pl_status(h)]; index = items.length ? core.pl_index(h) : -1;
     if (status !== before) log('audio', `${before} -> ${status}${index >= 0 ? ' item ' + index : ''}${status === 'error' ? ' ' + error : ''}`);
     if (status !== before || index !== beforeIndex || tag !== TICK) onStatus?.({status, index, error});
     if (core.pl_pause_audio()) pauseAll();
@@ -183,7 +184,7 @@ export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, 
       }
     }
     if (!Number.isNaN(ended)) { log('audio', `ended ${items[ended]?.key}`); clips.delete(ended); onItemEnd?.(items[ended], ended); }
-    if (core.pl_gen() !== gen) return;   // `onItemEnd` replaced the queue
+    if (core.pl_gen(h) !== gen) return;   // `onItemEnd` replaced the queue
     if (!Number.isNaN(started)) {
       const bundle = bundleOf(items[started]);
       if (active) active.chunk = bundle && active.bundleId === variantId(bundle.part) ? {endMs: bundle.endMs} : null;
@@ -221,7 +222,7 @@ export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, 
     lastTimeMs = 0;
     slot.appPause = false;   // a mark left by a `pause` event that never came (a `load()` drops queued media events)
     slot.el.play().then(() => feed(STARTED, gen, 0), err => {
-      if (core.pl_gen() !== gen) return;
+      if (core.pl_gen(h) !== gen) return;
       log('audio', `play() rejected: ${err.name}`);
       if (err.name !== 'NotAllowedError') error = err.name;
       feed(STARTED, gen, err.name === 'NotAllowedError' ? 1 : 2);
@@ -340,7 +341,7 @@ export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, 
       const done = !!b && pausedMs >= b.startMs + HEARD_FRACTION * (b.endMs - b.startMs) && pausedMs < b.endMs - 25;   // past the chunk's end: resume plays on from the audio clock and the boundary timer catches up
       feed(PAUSE, done ? 1 : 0);
     },
-    resume() { if (core.pl_paused_done()) { pausedMs = null; if (active) active.chunk = null; } feed(RESUME); },
+    resume() { if (core.pl_paused_done(h)) { pausedMs = null; if (active) active.chunk = null; } feed(RESUME); },
     retry() { feed(RETRY); },
     stop() { for (const s of slots) { pauseEl(s); s.index = -1; s.ready = false; s.bundleId = null; s.chunk = null; } clips.clear(); items = []; active = null; feed(STOP); index = -1; },
     /** Quiets playback while the user may be speaking (no effect where the platform ignores element volume, e.g. iOS). */

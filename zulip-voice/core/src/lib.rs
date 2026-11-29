@@ -4,5 +4,6 @@ pub mod conn;
 pub mod outbox;
 pub mod play;
 pub mod ratecap;
-#[cfg(target_arch = "wasm32")]
-pub mod wasm;
+/// Not verified: plain glue that converts numbers and keeps handles; Verus skips it.
+#[cfg(not(verus_keep_ghost))]
+pub mod ffi;

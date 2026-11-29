@@ -11,3 +11,6 @@ crate-type = ["rlib", "cdylib"]
 vstd = "=0.0.0-2026-11-22-0344"
 
 [workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }

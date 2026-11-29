@@ -6,9 +6,9 @@ export const PAGE_CALLS_PER_MIN = 100;   // 🧑 "never hit rate limit whatsoeve
 const sleepMs = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /** Waits until the Rust core's call cap (`ratecap.rs`, Verus-checked) grants a start. */
-async function take(core) {
+async function take(core, h) {
   for (;;) {
-    const retryAt = core.rate_take(Date.now(), 0);
+    const retryAt = core.rate_take(h, Date.now(), 0);
     if (Number.isNaN(retryAt)) return;
     await sleepMs(Math.max(10, retryAt - Date.now()));
   }
@@ -18,7 +18,7 @@ async function take(core) {
 export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(...a)) {
   const authorization = 'Basic ' + btoa(String.fromCharCode(...new TextEncoder().encode(email + ':' + key)));
   const gate = createGate();
-  const rate = loadCore().then(core => { core.rate_init(PAGE_CALLS_PER_MIN, PAGE_CALLS_PER_MIN / 2, 60000); return core; });   // every call waits for a slot: the page alone never starts more than PAGE_CALLS_PER_MIN per minute   // 🧑 "exhausting. The rate limit": the one place that knows about a 429; calls made while it is closed never leave the page
+  const rate = loadCore().then(core => ({core, h: core.rate_new(PAGE_CALLS_PER_MIN, PAGE_CALLS_PER_MIN / 2, 60000)}));   // every call waits for a slot: the page alone never starts more than PAGE_CALLS_PER_MIN per minute   // 🧑 "exhausting. The rate limit": the one place that knows about a 429; calls made while it is closed never leave the page
   let totalCalls = 0, remaining = null, remainingAtMs = 0;   // X-RateLimit-Remaining of the last answer (when the browser lets the page read it)
   let down = false, downCtl = new AbortController();   // 🧑 "it kind of freezes when it says reconnecting ... anything that needs a server is not actually performed": while the event loop is down, calls fail at once and in-flight ones are cut
   const callTimes = [];   // start times of API calls in the last minute, for the budget display and tests
@@ -29,7 +29,7 @@ export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(.
     const offline = () => ({ok: false, kind: 'offline', status: 0, code: 'OFFLINE', error: `${label}: ${t('conn.offline')}`, uncertain: false});
     if (down && !loop) return offline();
     if (gate.leftMs()) return {ok: false, kind: 'http', status: 429, code: 'RATE_LIMIT', error: `${label}: ${t('err.rateLimited')}`, uncertain: false};
-    await take(await rate);
+    { const r = await rate; await take(r.core, r.h); }
     if (down && !loop) return offline();
     if (gate.leftMs()) return {ok: false, kind: 'http', status: 429, code: 'RATE_LIMIT', error: `${label}: ${t('err.rateLimited')}`, uncertain: false};
     if (path !== 'events') { totalCalls++; callTimes.push(Date.now()); while (callTimes[0] < Date.now() - 60000) callTimes.shift(); }
@@ -90,20 +90,21 @@ export async function loadCore(url = new URL('./voice_core.wasm', import.meta.ur
  */
 export function createEvents({core, zulip, log, eventTypes, onInit, onEvent, onState}) {
   const STATES = ['connecting', 'live', 'retrying', 'offline'];
+  const h = core.conn_new();
   let queueId = null, registered = null, abort = null, timer = null, initing = false, state = 'connecting', lastOkMs = 0, running = false, pollStartMs = 0;
-  const info = () => ({state, failures: core.conn_failures(), queueId: core.conn_has_queue() ? queueId : null, lastOkAgoMs: lastOkMs ? Date.now() - lastOkMs : null, pollAgeMs: pollStartMs ? Date.now() - pollStartMs : null});
+  const info = () => ({state, failures: core.conn_failures(h), queueId: core.conn_has_queue(h) ? queueId : null, lastOkAgoMs: lastOkMs ? Date.now() - lastOkMs : null, pollAgeMs: pollStartMs ? Date.now() - pollStartMs : null});
   /** Feeds one event to the core and performs the action it returns. */
   function feed(tag, a = NaN) {
     if (!running) return;
-    const action = core.conn_step(tag, a, Date.now());
-    const next = STATES[core.conn_status()];
+    const action = core.conn_step(h, tag, a, Date.now());
+    const next = STATES[core.conn_status(h)];
     if (next !== state) { log('conn', `${state} -> ${next}`); state = next; onState(info()); }
     if (action === 1) register();
     else if (action === 2) poll(core.out_a(), core.out_b() === 1);
     else if (action === 3) abort?.abort();
     else if (action === 4) init(core.out_b() === 1);
     clearTimeout(timer);
-    const w = core.conn_wait_until();
+    const w = core.conn_wait_until(h);
     if (!initing && !Number.isNaN(w)) timer = setTimeout(() => feed(0), Math.max(0, w - Date.now()));
   }
   async function register() {
@@ -161,7 +162,7 @@ export function createEvents({core, zulip, log, eventTypes, onInit, onEvent, onS
     start() { if (!running) { running = true; feed(0); } },
     kick,
     info,
-    queueId: () => core.conn_has_queue() ? queueId : null,
+    queueId: () => core.conn_has_queue(h) ? queueId : null,
     sleepMs,
   };
 }
