@@ -322,6 +322,8 @@ function onEvent(event) {
 function onTaskMessage(m) {
   if (model.isMine(m) && !m.flags?.includes('read')) { m = {...m, flags: [...(m.flags ?? []), 'read']}; zulip.call('POST', 'messages/flags', {messages: [m.id], op: 'add', flag: 'read'}); }   // own messages are never unread
   if (!model.add(m)) return;
+  // 🧑 "the threads that I replied to still show unread messages": a reply (from here, Neovim or Zulip) means everything before it in that thread was read
+  if (model.isMine(m)) { const before = model.unreadBefore(m.subject, m.id); if (before.length) { log('read', `reply in ${m.subject}: ${before.length} earlier message(s) marked read`); markRead(before); renderUnread(); } }
   const stick = atBottom();
   if (m.subject === current) {
     appendMessage(m);

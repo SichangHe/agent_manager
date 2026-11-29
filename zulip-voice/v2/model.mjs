@@ -54,6 +54,8 @@ export function createModel({botId, humanId}) {
       for (const map of byTopic.values()) for (const id of ids) { const m = map.get(id); if (m?.flags?.includes('read')) m.flags = m.flags.filter(f => f !== 'read'); } },
     /** Marks every cached message of ours that the server no longer lists as unread as read. Returns the ids changed. */
     reconcileUnread(unreadIds, mine) { const out = []; for (const map of byTopic.values()) for (const m of map.values()) if (mine(m) && !m.flags?.includes('read') && !unreadIds.has(m.id) && !m.local) { m.flags = [...(m.flags ?? []), 'read']; out.push(m.id); } return out; },
+    /** Ids of unread agent messages in `topic` older than `id`, from the loaded history and the registration's unread list. */
+    unreadBefore(topic, id) { const out = new Set(this.unreadAgentMessages(topic).filter(m => m.id < id).map(m => m.id)); for (const u of unreadIds.get(topic) ?? []) if (u < id) out.add(u); return [...out]; },
     markRead(ids) {
       for (const set of unreadIds.values()) for (const id of ids) set.delete(id);
       for (const map of byTopic.values()) for (const id of ids) {
