@@ -12,31 +12,29 @@ const AHEAD = 2;
 const URL_FRESH_MS = 25000;
 const PRERENDER_WAIT_MS = 2500;
 const BATCH_CHUNKS = 12, BATCH_CHUNKS_TIGHT = 20;   // 🧑 "you should dynamically adjust. And. Produce larger pieces as suitable": chunks per on-demand request; the most the service accepts when the request budget is tight
-const STALL_MS = 7000;
-const RETRY_CAP_MS = 8000;
 const N_SLOTS = 6;      // audio elements, each holding one downloaded bundle: the client's audio cache (bytes themselves cannot be read cross-origin)
 const WARM_AHEAD = 3;
 const HEARD_FRACTION = 0.8;
 const RESUME_BACKUP_MS = 2000;
 
 /**
+ * `core`: the Rust core (WASM, `../core/src/play.rs`, Verus-checked) that makes every playback decision; this file does the audio I/O.
  * `mayPlay()`: false while the human is in an input session, dictating or speaking: playback never starts, resumes or retries then (it waits as `paused` and `resume()` continues).
  * `budgetTight()`: true when Zulip calls are scarce (rate limited, or many this minute): on-demand speech is requested in the largest batches.
  */
-export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStatus, onInterrupt, mayPlay = () => true, budgetTight = () => false}) {
+export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, onStatus, onInterrupt, mayPlay = () => true, budgetTight = () => false}) {
   const variantId = part => part.id;
   const slots = Array.from({length: N_SLOTS}, () => ({used: 0, el: Object.assign(new Audio(), {preload: 'auto', playsInline: true}), index: -1, ready: false, bundleId: null, chunk: null}));
   for (const slot of slots) { slot.el.setAttribute('playsinline', ''); slot.el.hidden = true; document.body.append(slot.el); }
-  let items = [], index = -1, active = null, status = 'idle', gen = 0, unlocked = false, error = '';
+  let items = [], index = -1, active = null, status = 'idle', unlocked = false, error = '';
   const sayEl = Object.assign(new Audio(), {preload: 'auto', playsInline: true});
   const earEl = Object.assign(new Audio(), {preload: 'auto', playsInline: true});
   const ambientEl = Object.assign(new Audio(), {loop: true, playsInline: true, volume: 0});   // the waiting sound (generated locally on first use)
   let ambientUrl = '', ambientOn = false, ambientFade = 0;
-  let rate = 1, lastTimeMs = 0, lastProgressMs = 0;
+  let rate = 1, lastTimeMs = 0;
   const clips = new Map();
   try { navigator.audioSession.type = 'playback'; } catch { /* unsupported */ }
 
-  const setStatus = next => { if (next !== status) { log('audio', `${status} -> ${next}${index >= 0 ? ' item ' + index : ''}${next === 'error' ? ' ' + error : ''}`); status = next; } onStatus?.({status, index, error}); };
 
   let sayGen = 0;
   const localParts = new Map();   // bundles this client asked for on demand: `${msgId}:${firstIdx}` -> part
@@ -78,7 +76,7 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     let entry = clips.get(i);
     if (!entry) {
       // 🧑 logs 2026-11-22 20:31/22:40 "null is not an object (evaluating 'bundle.part')": when the queue was replaced during ensureBundle's wait, no bundle existed and this threw;
-      // the rejected promise left playback 'loading' forever. The item is held from the start and a missing bundle is an ordinary failure (playIndex retries).
+      // the rejected promise left playback 'loading' forever. The item is held from the start and a missing bundle is an ordinary failure (the core retries).
       const item = items[i];
       entry = {url: (async () => {
         const fail = await ensureBundle(i);
@@ -122,22 +120,23 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
 
   /** Resolves `{slot, seekMs, bundle}` for item `i`, reusing a slot that already holds its bundle, or `{error}`. */
   async function attach(i, myGen) {
+    const gen = () => core.pl_gen();
     const known = bundleOf(items[i]);
     const held = known && slots.find(s => s.bundleId === variantId(known.part) && s.ready);
     if (held) { held.used = Date.now(); return {slot: held, seekMs: known.startMs, bundle: known}; }
     const r = await clipFor(i).url;
-    if (myGen !== gen) return {stale: true};
+    if (myGen !== gen()) return {stale: true};
     if (!r.ok) { clips.delete(i); return {error: r.error}; }
     const slot = victim();
     const loaded = await load(slot, r.url);
-    if (myGen !== gen) return {stale: true};
+    if (myGen !== gen()) return {stale: true};
     if (!loaded) { clips.delete(i); localParts.delete(`${r.bundle.part.messageId ?? items[i]?.msgId}:${r.bundle.part.firstIdx}`); voice.dropPart?.(r.bundle.part); return {error: 'audio failed to load'}; }
     slot.ready = true; slot.bundleId = variantId(r.bundle.part); slot.used = Date.now();
     return {slot, seekMs: r.bundle.startMs, bundle: r.bundle};
   }
 
   /** Once the playing bundle is fully buffered, loads the next bundle into the idle slot so the hand-over is instant and survives a dead network. */
-  let warming = false, pausedMs = null, pausedDone = false;
+  let warming = false, pausedMs = null;
   async function warmNext() {
     if (warming || !active || status !== 'playing') return;
     const el = active.el;
@@ -162,94 +161,86 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     warming = false;
   }
 
-  async function playIndex(i, attempt = 0, auto = false) {
-    const myGen = ++gen;
-    index = i;
-    const item = items[i];
-    if (!item) { active = null; setStatus('idle'); onIdle?.(); return; }
-    if (status !== 'paused') setStatus('loading');
-    prefetch(i);
-    const r = await attach(i, myGen);
-    if (r.stale) return;
-    if (r.error) {
-      error = r.error;
-      if (!mayPlay()) { log('audio', `load failed during an input session (${error}): holding, no retry`); setStatus('paused'); return; }
-      onInterrupt?.('load-error');
-      setStatus('error');
-      await new Promise(res => setTimeout(res, Math.min(1000 * 2 ** attempt, RETRY_CAP_MS)));
-      if (myGen !== gen) return;
-      if (!mayPlay()) { log('audio', 'retry held: input session open'); setStatus('paused'); return; }
-      playIndex(i, attempt + 1);
-      return;
-    }
-    if (status === 'paused') { active = r.slot; r.slot.el.currentTime = r.seekMs / 1000; r.slot.chunk = {endMs: r.bundle.endMs}; return; }
-    start(r.slot, myGen, r.seekMs, r.bundle, auto);
-  }
-
-  function start(slot, myGen, seekMs, bundle, auto = false) {
-    if (!mayPlay()) {   // 🧑 "playing your reply in the middle of my input": the one place that starts an element refuses while the human is in a session
-      log('audio', 'start held: input session open'); active = slot; if (seekMs !== undefined) slot.el.currentTime = seekMs / 1000; slot.chunk = bundle ? {endMs: bundle.endMs} : null; slot.el.pause(); setStatus('paused'); return;
-    }
-    if (bundle === undefined && items[index]) {   // resume/unlock of the loaded slot: keep the chunk boundary, else the highlight freezes while the bundle plays on
-      const b = bundleOf(items[index]);
-      if (b && slot.bundleId === variantId(b.part)) bundle = b;
-    }
-    if (auto && bundle && !slot.el.paused && pausedMs === null) {   // chunk-to-chunk inside one playing bundle: the audio clock decides, never the timer (a starved timer must not replay or desync)
-      const cur = slot.el.currentTime * 1000;
-      if (cur >= bundle.endMs - 25 && items[index + 1]) {   // the timer was late and the audio already passed this whole chunk: it was heard, move on
-        const done = index, before = gen; log('audio', `late: chunk ${items[done]?.key} already passed (${Math.round(cur - bundle.endMs)}ms ago)`);
-        clips.delete(done); onItemStart?.(items[done], done); onItemEnd?.(items[done], done);
-        if (gen === before) playIndex(done + 1, 0, true);
-        return;
+  const STATUSES = ['idle', 'loading', 'playing', 'paused', 'blocked', 'error'];
+  const PLAY = 0, APPEND = 1, TRUNCATE = 2, PAUSE = 3, RESUME = 4, RETRY = 5, STOP = 6, LOADED = 7, STARTED = 8, BOUNDARY = 9, ENDED = 10, TICK = 11, BROKEN = 12;
+  let seekNext;   // where the next start seeks (set by a load; undefined: keep the element's position)
+  /** Pauses `s` if it plays. The `appPause` mark tells the `pause` listener it was the app; it is set only when a `pause` event will follow and clear it. */
+  const pauseEl = s => { if (!s.el.paused) { s.appPause = true; s.el.pause(); } };
+  const pauseAll = () => { for (const s of slots) pauseEl(s); };
+  /** Feeds one event to the core and performs what it returns, in its order: pause, ended, started, request. */
+  function feed(tag, a = 0, b = 0) {
+    const req = core.play_step(tag, a, b, mayPlay() ? 1 : 0, Date.now());
+    const before = status, beforeIndex = index, gen = core.pl_gen(), ended = core.pl_ended(), started = core.pl_started();
+    status = STATUSES[core.pl_status()]; index = items.length ? core.pl_index() : -1;
+    if (status !== before) log('audio', `${before} -> ${status}${index >= 0 ? ' item ' + index : ''}${status === 'error' ? ' ' + error : ''}`);
+    if (status !== before || index !== beforeIndex || tag !== TICK) onStatus?.({status, index, error});
+    if (core.pl_pause_audio()) pauseAll();
+    if (core.pl_interrupt()) {
+      onInterrupt?.(tag === TICK ? 'stall' : tag === LOADED ? 'load-error' : tag === BROKEN ? 'stall' : 'play-rejected');
+      if (req === 1 && active) {   // stall or broken element: reload near where it stopped
+        if (active.el.currentTime > 0) pausedMs = active.el.currentTime * 1000;
+        clips.delete(index); active.index = -1; active.ready = false; active.bundleId = null;
       }
-      if (cur >= seekMs - 120 && cur < bundle.endMs - 25) seekMs = cur;   // already inside this chunk: keep playing, do not jump back
     }
-    if (pausedMs !== null && seekMs !== undefined && (!bundle || pausedMs - RESUME_BACKUP_MS < bundle.endMs)) { seekMs = Math.max(seekMs, pausedMs - RESUME_BACKUP_MS); }
+    if (!Number.isNaN(ended)) { log('audio', `ended ${items[ended]?.key}`); clips.delete(ended); onItemEnd?.(items[ended], ended); }
+    if (core.pl_gen() !== gen) return;   // `onItemEnd` replaced the queue
+    if (!Number.isNaN(started)) {
+      const bundle = bundleOf(items[started]);
+      if (active) active.chunk = bundle && active.bundleId === variantId(bundle.part) ? {endMs: bundle.endMs} : null;
+      onItemStart?.(items[started], started);
+      prefetch(started + 1);
+    }
+    if (status === 'idle' && before !== 'idle' && tag !== STOP) { active = null; onIdle?.(); }
+    if (req === 1) doLoad(gen, index);
+    else if (req === 2) doStart(gen);
+  }
+  async function doLoad(gen, i) {
+    if (!items[i]) { feed(LOADED, gen, 0); return; }
+    prefetch(i);
+    const r = await attach(i, gen);
+    if (r.stale) return;
+    if (r.error) { error = r.error; clips.delete(i); feed(LOADED, gen, 0); return; }
+    if (active && active !== r.slot) pauseEl(active);
+    active = r.slot; seekNext = r.seekMs; r.slot.chunk = {endMs: r.bundle.endMs};
+    feed(LOADED, gen, 1);
+  }
+  function doStart(gen) {
+    const slot = active, item = items[index];
+    if (!slot || !item) { feed(STARTED, gen, 2); return; }
+    const bundle = bundleOf(item);
+    let seekMs = seekNext; seekNext = undefined;
+    if (bundle && slot.bundleId === variantId(bundle.part)) {
+      if (seekMs !== undefined && !slot.el.paused) { const cur = slot.el.currentTime * 1000; if (cur >= seekMs - 120 && cur < bundle.endMs - 25) seekMs = cur; }   // already inside this chunk: keep playing, do not jump back
+      if (pausedMs !== null && seekMs !== undefined && pausedMs - RESUME_BACKUP_MS < bundle.endMs) seekMs = Math.max(seekMs, pausedMs - RESUME_BACKUP_MS);
+      slot.chunk = {endMs: bundle.endMs};
+    }
     pausedMs = null;
-    for (const s of slots) if (s !== slot) { s.appPause = true; s.el.pause(); }
-    active = slot;
-    slot.chunk = bundle ? {endMs: bundle.endMs} : null;
+    for (const s of slots) if (s !== slot) pauseEl(s);
     if (seekMs !== undefined && Math.abs(slot.el.currentTime * 1000 - seekMs) > 120) slot.el.currentTime = seekMs / 1000;
     slot.el.playbackRate = rate;
-    const promise = slot.el.play();
-    lastProgressMs = performance.now(); lastTimeMs = 0; starting = myGen;
-    promise.then(() => {
-      if (starting === myGen) starting = 0;
-      if (myGen !== gen) return;
-      setStatus('playing');
-      onItemStart?.(items[index], index);
-      prefetch(index + 1);
-    }, err => {
-      if (myGen !== gen) return;
+    lastTimeMs = 0;
+    slot.appPause = false;   // a mark left by a `pause` event that never came (a `load()` drops queued media events)
+    slot.el.play().then(() => feed(STARTED, gen, 0), err => {
+      if (core.pl_gen() !== gen) return;
       log('audio', `play() rejected: ${err.name}`);
-      if (err.name === 'NotAllowedError') setStatus('blocked'); else { error = err.name; onInterrupt?.('play-rejected'); setStatus('error'); }
+      if (err.name !== 'NotAllowedError') error = err.name;
+      feed(STARTED, gen, err.name === 'NotAllowedError' ? 1 : 2);
     });
-  }
-
-  /** The current item finished (its audio ended, or playback crossed its chunk boundary inside a bundle). */
-  function itemEnded() {
-    const done = index;
-    log('audio', `ended ${items[done]?.key}`);
-    clips.delete(done);
-    const before = gen;
-    onItemEnd?.(items[done], done);
-    if (gen !== before) return; // `onItemEnd` replaced the queue
-    playIndex(done + 1, 0, true);
   }
 
   for (const slot of slots) {
     slot.el.addEventListener('ended', () => {
       if (slot !== active) return;
       slot.chunk = null; slot.ready = false; slot.bundleId = null;
-      itemEnded();
+      feed(ENDED);
     });
     slot.el.addEventListener('pause', () => {
       const app = slot.appPause; slot.appPause = false;
-      if (app || slot !== active || status !== 'playing' || slot.el.ended) return;
+      if (app || slot !== active || status !== 'playing' || slot.el.ended || !mayPlay()) return;
       log('audio', `external pause at t=${slot.el.currentTime.toFixed(2)}: resuming in place`);   // e.g. iOS interrupting for the microphone or a notification
       slot.el.play().catch(err => log('audio', `external pause resume failed: ${err.name}`));
     });
-    slot.el.addEventListener('error', () => { if (slot === active && status === 'playing') lastProgressMs = -1e9; });   // the element itself failed: reload at the next 1 s tick, do not wait out the 7 s stall timer
+    slot.el.addEventListener('error', () => { if (slot === active && status === 'playing') feed(BROKEN); });   // the element itself failed: reload now, do not wait out the 7 s stall check
     for (const name of ['waiting', 'stalled', 'error', 'suspend', 'emptied']) slot.el.addEventListener(name, () => { if (slot === active) log('audio', `el ${name} t=${slot.el.currentTime.toFixed(2)} rs=${slot.el.readyState}`); });
   }
 
@@ -257,24 +248,17 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
     if (status !== 'playing' || !active?.chunk || active.el.paused) return;
     if (active.el.currentTime * 1000 >= active.chunk.endMs - 25) {
       const next = items[index + 1], nb = next && bundleOf(next);
-      if (!nb || active.bundleId !== variantId(nb.part) || Math.abs(nb.startMs - active.chunk.endMs) > 60) { active.appPause = true; active.el.pause(); }   // the next chunk is not the audio that follows: never let the old bundle play on under the next highlight
-      active.chunk = null; itemEnded();
+      const contiguous = !!nb && active.bundleId === variantId(nb.part) && Math.abs(nb.startMs - active.chunk.endMs) <= 60;   // otherwise the core pauses: the old bundle never plays on under the next highlight
+      active.chunk = null; feed(BOUNDARY, contiguous ? 1 : 0);
     } else warmNext();
   }, 40);
 
-  // 🧑 "trying to skip to the previous message" (test replay): after a skip, play() on an element still waiting for data can hang; status stayed 'loading' and the stall check
-  // below only ran while 'playing', so nothing ever retried. A start that has not begun playing after STALL_MS is reloaded the same way.
-  let starting = 0;
+  // stalls (the audio clock stopped, or a start never began), error retries, and holding while an input session is open
   setInterval(() => {
-    if (status === 'loading' && active && starting === gen && performance.now() - lastProgressMs > STALL_MS) {
-      log('audio', `start hung ${STALL_MS}ms at item ${index} (rs=${active.el.readyState}); reloading`); starting = 0; onInterrupt?.('stall');
-      active.appPause = true; active.el.pause(); clips.delete(index); active.index = -1; active.ready = false; active.bundleId = null; playIndex(index); return;
-    }
-    if (status !== 'playing' || !active) return;
-    const t = active.el.currentTime;
-    if (t !== lastTimeMs) { lastTimeMs = t; lastProgressMs = performance.now(); }
-    else if (performance.now() - lastProgressMs > STALL_MS) { log('audio', `stalled ${STALL_MS}ms at item ${index}; reloading`); onInterrupt?.('stall'); pausedMs = t * 1000;   // reload continues near where it stopped, not from the chunk start
- clips.delete(index); active.index = -1; active.ready = false; active.bundleId = null; playIndex(index); }
+    if (status === 'idle') return;   // nothing to watch (and the app's `mayPlay` may not be ready yet)
+    const t = active?.el.currentTime ?? 0, progressed = status === 'playing' && t !== lastTimeMs;
+    lastTimeMs = t;
+    feed(TICK, progressed ? 1 : 0);
   }, 1000);
 
   return {
@@ -286,7 +270,7 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
         for (const slot of slots) if (slot !== active && !slot.ready) { slot.el.src = SILENCE; slot.el.play().then(() => { if (slot.el.src === SILENCE) slot.el.pause(); }, err => { if (err.name === 'NotAllowedError') unlocked = false; }); }
         log('audio', 'unlocked by gesture');
       }
-      if (status === 'blocked') start(active, gen);
+      if (status === 'blocked') feed(RETRY);
     },
     isUnlocked: () => unlocked,
     /** Faint relaxing music (soft bell-like pentatonic notes), made locally; `ambient(true)` fades it in over 2 s where volume works, `ambient(false)` stops it at once. */
@@ -343,23 +327,22 @@ export function createPlayer({log, voice, onItemStart, onItemEnd, onIdle, onStat
       return r.clip.durationMs ?? 2000;
     },
     /** Replaces the queue and plays `startIndex`. */
-    play(newItems, startIndex = 0) { items = newItems; clips.clear(); if (status === 'paused') status = 'idle'; playIndex(startIndex); },
+    play(newItems, startIndex = 0) { items = newItems; clips.clear(); pausedMs = null; feed(PLAY, items.length, startIndex); },
     /** Adds items; if the queue had drained, plays the first new one. */
     /** Drops the queued (not yet playing) items of a message that no longer exists. */
-    removeFuture(msgId) { items = items.filter((it, i) => i <= index || it.msgId !== msgId); for (const k of [...clips.keys()]) if (k > index) clips.delete(k); },
-    append(more) { const wasIdle = status === 'idle' && index >= items.length - 1; items = items.concat(more); if (wasIdle && more.length) playIndex(items.length - more.length); else if (status === 'playing') prefetch(index + 1); },
+    removeFuture(msgId) { items = items.filter((it, i) => i <= index || it.msgId !== msgId); for (const k of [...clips.keys()]) if (k > index) clips.delete(k); feed(TRUNCATE, items.length); },
+    append(more) { items = items.concat(more); feed(APPEND, more.length); if (status === 'playing') prefetch(index + 1); },
     /** Remembers where in the chunk it stopped; a chunk that was mostly heard counts as heard on resume. */
     pause() {
       if (status !== 'playing' && status !== 'loading' && status !== 'blocked' && status !== 'error') return;
       const b = status === 'playing' && items[index] ? bundleOf(items[index]) : null;
       pausedMs = b && active ? active.el.currentTime * 1000 : null;
-      pausedDone = !!b && pausedMs >= b.startMs + HEARD_FRACTION * (b.endMs - b.startMs) && pausedMs < b.endMs - 25;   // past the chunk's end: resume plays on from the audio clock and the boundary timer catches up
-      if (active) { active.appPause = true; active.el.pause(); }
-      setStatus('paused');
+      const done = !!b && pausedMs >= b.startMs + HEARD_FRACTION * (b.endMs - b.startMs) && pausedMs < b.endMs - 25;   // past the chunk's end: resume plays on from the audio clock and the boundary timer catches up
+      feed(PAUSE, done ? 1 : 0);
     },
-    resume() { if (!mayPlay()) return; if (status === 'paused') { if (pausedDone) { pausedDone = false; pausedMs = null; if (active) active.chunk = null; setStatus('loading'); itemEnded(); return; } if (active?.ready) { setStatus('loading'); const myGen = ++gen; start(active, myGen); } else playIndex(index); } else if (status === 'error') playIndex(index); },
-    retry() { if (mayPlay() && (status === 'error' || status === 'blocked')) playIndex(index); },
-    stop() { gen++; for (const s of slots) { s.appPause = true; s.el.pause(); s.index = -1; s.ready = false; s.bundleId = null; s.chunk = null; } clips.clear(); items = []; index = -1; active = null; setStatus('idle'); },
+    resume() { if (core.pl_paused_done()) { pausedMs = null; if (active) active.chunk = null; } feed(RESUME); },
+    retry() { feed(RETRY); },
+    stop() { for (const s of slots) { pauseEl(s); s.index = -1; s.ready = false; s.bundleId = null; s.chunk = null; } clips.clear(); items = []; active = null; feed(STOP); index = -1; },
     /** Quiets playback while the user may be speaking (no effect where the platform ignores element volume, e.g. iOS). */
     setRate(value) { rate = value; for (const s of slots) { s.el.playbackRate = value; s.el.defaultPlaybackRate = value; } },
     currentTime: () => (status === 'playing' || status === 'paused') && active ? active.el.currentTime : 0,
