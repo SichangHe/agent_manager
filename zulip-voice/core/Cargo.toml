@@ -1,0 +1,13 @@
+[package]
+name = "voice-core"
+version = "0.1.0"
+edition = "2021"
+description = "Logic shared by the amh web app (WASM) and nvim_zulip (native): pure state machines, Verus-checked"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+vstd = "=0.0.0-2026-11-22-0344"
+
+[workspace]
