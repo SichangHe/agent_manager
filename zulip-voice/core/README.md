@@ -7,7 +7,7 @@ The logic of the voice web app (`../v2`, as WASM) and nvim_zulip (as a native li
 
 - `src/ratecap.rs`: per-key Zulip call cap. Verus proves at most `cap` starts in any window
 - `src/outbox.rs`: one outgoing message. Verus proves one request in flight at a time, check before re-posting after an unknown outcome, final states stay, nothing goes out offline
-- `src/wasm.rs`: WASM exports used by `../v2/zulip.mjs` (`loadCore`, `createEvents`, call cap), `../v2/app.mjs` (outbox) and `../v2/player.mjs` (playback); `../v2/build.mjs` builds and bundles it
+- `src/ffi.rs`: the one C ABI (handles, numbers as `f64`) for the web app (WASM: `../v2/zulip.mjs`, `../v2/app.mjs`, `../v2/player.mjs`) and nvim_zulip (native, LuaJIT FFI: its `lua/zulip/core.lua`); not verified, Verus skips it. Bump `ABI` on any signature change
 - `src/conn.rs`: the event queue connection (mirrors `createEvents` in `../v2/zulip.mjs`). Verus proves one request in flight, polls only with a queue from its latest event id, event id never goes back, no request before backoff ends, a lost queue triggers re-register + resync
 - `tests/conn_sim.rs`: seeded simulation of the connection with lost answers, outages, expired queues, kicks, stalls, 429s; checks in-order gapless events per queue and catching up + Live once calm
 - `src/play.rs`: playback decisions of `../v2/player.mjs`. Verus proves: nothing plays during an input session, stale load/start results are ignored, one awaited request, a boundary into audio that does not follow pauses first, errors wait out their backoff, items end once each in order
@@ -17,6 +17,7 @@ The logic of the voice web app (`../v2`, as WASM) and nvim_zulip (as a native li
 Commands:
 - verify: `verus-0.2026.03.17 --crate-type=lib src/lib.rs`
 - simulate: `cargo test --release` (`SIM_RUNS=N`, `SIM_SEED=S` to replay one seed)
-- WASM: `cargo build --release --target wasm32-unknown-unknown`
+- WASM: `cargo build --release --target wasm32-unknown-unknown` (`../v2/build.mjs` runs it)
+- native release: `.github/workflows/voice-core.yml` publishes Mac arm64/x86_64 and Linux x86_64 libraries as release `voice-core-abi<ABI>` on each push touching this directory; nvim_zulip downloads them
 
 `vstd` comes from crates.io, so plain cargo builds the same `verus!` source with the proofs erased.
