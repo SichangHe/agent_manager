@@ -210,11 +210,13 @@ assert.equal(afterStartWord('你好', 'attention'), null);
   class El { constructor() { this.listeners = {}; this.paused = true; this.currentTime = 0; this.readyState = 4; this.buffered = {length: 0}; } setAttribute() {} addEventListener() {} removeEventListener() {} load() {} pause() { this.paused = true; } play() { started.push(this.src); this.paused = false; return Promise.resolve(); } }
   globalThis.Audio = El; globalThis.document = {body: {append() {}}}; globalThis.navigator ??= {}; 
   const {createPlayer} = await import('../player.mjs');
+  const {loadCore} = await import('../zulip.mjs');
+  const core = await loadCore();
   const logs = []; let allowed = false, calls = 0;
   const part = {id: 'b1', messageId: 7, firstIdx: 0, texts: ['One.'], offsetsMs: [0], durationMs: 1000, audioURL: 'u1', arrivedMs: Date.now(), spans: undefined};
   const voice = {bundleFor: () => part, chunkIndex: () => 0, clipUrl: async c => ({ok: true, url: c.audioURL}), ttsBatch: async () => { calls++; return {ok: false, error: 'rate limited'}; }};
   const item = {msgId: 7, idx: 0, text: 'One.', key: '7:0'};
-  const p = createPlayer({log: (...a) => logs.push(a.join(' ')), voice, mayPlay: () => allowed});
+  const p = createPlayer({core, log: (...a) => logs.push(a.join(' ')), voice, mayPlay: () => allowed});
   p.play([item], 0);
   await new Promise(r => setTimeout(r, 300));
   assert.equal(started.length, 0, 'play() during a session starts nothing');
@@ -224,7 +226,7 @@ assert.equal(afterStartWord('你好', 'attention'), null);
   await new Promise(r => setTimeout(r, 300));
   assert.equal(started.length, 1, 'plays once the session is closed');
   // a failing load never retries into a session
-  const p2 = createPlayer({log: () => {}, voice: {...voice, bundleFor: () => null, chunkIndex: () => -1}, mayPlay: () => false});
+  const p2 = createPlayer({core: await loadCore(), log: () => {}, voice: {...voice, bundleFor: () => null, chunkIndex: () => -1}, mayPlay: () => false});
   p2.play([item], 0);
   await new Promise(r => setTimeout(r, 3500));
   assert.equal(p2.position().status, 'paused', 'a load error during a session holds instead of looping');
