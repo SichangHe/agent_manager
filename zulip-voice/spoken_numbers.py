@@ -5,7 +5,7 @@ import re
 HAN = "㐀-䶿一-鿿豈-﫿"
 CJK = f"{HAN}　-〿＀-￯"
 # not part of a version, IP, time or identifier: no letter, digit or "." glued before, and no ".digit" / ":digit" / letter after
-NUMBER = re.compile(r"(?<![A-Za-z0-9_.:/])([-−]?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(%?)(?![A-Za-z0-9_%]|[.:]\d)")
+NUMBER = re.compile(r"(?<![A-Za-z0-9_.:/])([-−]?)([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]+))?(%?)(?![A-Za-z0-9_%]|[.:][0-9])")
 DIGITS = "零一二三四五六七八九"
 EN = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
 
@@ -48,7 +48,9 @@ def spell(text: str) -> str:
         after = text[m.end():].lstrip()[:1]
         chinese = bool(re.match(f"[{CJK}]", before) or re.match(f"[{CJK}]", after))
         if chinese:
-            if after == "年" and not frac and len(whole) == 4:
+            if len(whole.replace(",", "")) > 16:
+                body = "".join(DIGITS[int(c)] for c in whole if c != ",")   # beyond 万亿: digit by digit
+            elif after == "年" and not frac and len(whole) == 4:
                 body = "".join(DIGITS[int(c)] for c in whole)   # 2026年 -> 二零二六年
             else:
                 body = zh_int(int(whole.replace(",", ""))) + ("点" + "".join(DIGITS[int(c)] for c in frac) if frac else "")

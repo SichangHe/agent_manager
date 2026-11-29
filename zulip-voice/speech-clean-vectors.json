@@ -1,0 +1,173 @@
+{
+ "_note": "Source of truth: mac_tts repo tests/clean-vectors.json; agent_managers zulip-voice/speech-clean-vectors.json is a copy (cp it over when this changes). Rules: zulip-voice/speech_clean.py and mac_tts Sources/mac-tts/Clean.swift. Run by speech-clean-test.py and CI.",
+ "cases": [
+  {
+   "in": "Hello world.",
+   "out": "Hello world."
+  },
+  {
+   "in": "It’s “fine”, don’t panic.",
+   "out": "It's fine, don't panic."
+  },
+  {
+   "in": "wait — what? yes – no",
+   "out": "wait, what? yes, no"
+  },
+  {
+   "in": "pages 1–5 and 10‒12",
+   "out": "pages 1 to 5 and 10-12"
+  },
+  {
+   "in": "Well… maybe.",
+   "out": "Well... maybe."
+  },
+  {
+   "in": "等等……好吧",
+   "out": "等等。好吧"
+  },
+  {
+   "in": "你好——世界",
+   "out": "你好，世界"
+  },
+  {
+   "in": "你好 — 世界",
+   "out": "你好，世界"
+  },
+  {
+   "in": "a → b ← c ↔ d",
+   "out": "a to b from c and d"
+  },
+  {
+   "in": "a -> b => c",
+   "out": "a to b to c"
+  },
+  {
+   "in": "• first\n• second",
+   "out": "first second"
+  },
+  {
+   "in": "★ star ✓ done",
+   "out": "star done"
+  },
+  {
+   "in": "Ｒ２Ｄ２ ６．０％",
+   "out": "R2D2 6 point zero percent"
+  },
+  {
+   "in": "降到 6.0% 了",
+   "out": "降到 百分之六点零 了"
+  },
+  {
+   "in": "6.0% and 3.14 and 1,234",
+   "out": "6 point zero percent and 3 point one four and 1,234"
+  },
+  {
+   "in": "see src/main.rs.",
+   "out": "see src slash main dot rs."
+  },
+  {
+   "in": "edit ./a/../b.txt now",
+   "out": "edit dot slash a slash dot dot slash b dot txt now"
+  },
+  {
+   "in": "/usr/local/bin/tool",
+   "out": "slash usr slash local slash bin slash tool"
+  },
+  {
+   "in": "~/.config/nvim/init.lua",
+   "out": "~ slash dot config slash nvim slash init dot lua"
+  },
+  {
+   "in": "https://example.com/a/b?x=1",
+   "out": "example dot com slash a slash b?x=1"
+  },
+  {
+   "in": "C:\\Users\\me\\file.txt",
+   "out": "C: backslash Users backslash me backslash file dot txt"
+  },
+  {
+   "in": "and/or read/write",
+   "out": "and slash or read slash write"
+  },
+  {
+   "in": "km/h",
+   "out": "km slash h"
+  },
+  {
+   "in": "1/2 and 3/4/2026",
+   "out": "1 slash 2 and 3 slash 4 slash 2026"
+  },
+  {
+   "in": "yes / no",
+   "out": "yes, no"
+  },
+  {
+   "in": "中/英文",
+   "out": "中、英文"
+  },
+  {
+   "in": "1.5/2",
+   "out": "1 point five slash 2"
+  },
+  {
+   "in": "《红楼梦》很好",
+   "out": "红楼梦 很好"
+  },
+  {
+   "in": "【注意】内容，测试。",
+   "out": "注意 内容，测试。"
+  },
+  {
+   "in": "a b​c　d",
+   "out": "a bc d"
+  },
+  {
+   "in": "1,000.5 seconds",
+   "out": "1,000 point five seconds"
+  },
+  {
+   "in": "v1.2.3 at 10:30",
+   "out": "v1.2.3 at 10:30"
+  },
+  {
+   "in": "fine…",
+   "out": "fine..."
+  },
+  {
+   "in": "“quoted”",
+   "out": "quoted"
+  },
+  {
+   "in": "pause，then、go；done：ok！好？",
+   "out": "pause，then、go；done：ok！好？"
+  },
+  {
+   "in": "2026年3月",
+   "out": "二零二六年三月"
+  },
+  {
+   "in": "价格是 12.5 元",
+   "out": "价格是 十二点五 元"
+  },
+  {
+   "in": "x1.5/y",
+   "out": "x1.5 slash y"
+  },
+  {
+   "in": "Dr. Smith said 50% of 7 items.",
+   "out": "Dr. Smith said 50 percent of 7 items."
+  },
+  {
+   "in": "-3.5 degrees",
+   "out": "minus 3 point five degrees"
+  },
+  {
+   "in": "−2.5 度",
+   "out": "负二点五 度"
+  },
+  {
+   "in": "数字 12345678901234567890 和 2026年",
+   "out": "数字 一二三四五六七八九零一二三四五六七八九零 和 二零二六年"
+  }
+ ]
+}
