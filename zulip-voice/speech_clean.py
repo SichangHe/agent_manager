@@ -55,7 +55,9 @@ def clean(text: str) -> str:
     text = re.sub(f"(?<=[{HAN}])\\s*[—–―]+\\s*|\\s*[—–―]+\\s*(?=[{HAN}])", "，", text)
     text = re.sub(r"\s*[—–―]+\s*", ", ", text)
     text = re.sub(f"(?<=[{HAN}])\\s*[…⋯]+", "。", text)
-    text = re.sub(r"[…⋯]+", "...", text)
+    # 🧑 "It still doesn't handle ellipses well": an ellipsis (… or 2+ dots, not inside a word or number) becomes a comma pause, or a full stop at the end
+    text = re.sub(r"(?:[…⋯]|(?<![\w./\\])\.{2,}(?![\w./\\])|(?<=[A-Za-z])\.{3,})+\s*$", ".", text)
+    text = re.sub(r"\s*(?:[…⋯]|(?<![\w./\\])\.{2,}(?![\w./\\])|(?<=[A-Za-z])\.{3,})+\s*", ", ", text)
     text = re.sub(r"\s*(?:[→⇒➜➔➡⟶⟹]|->|=>)\s*", " to ", text)
     text = re.sub(r"\s*[←⇐⟵]\s*", " from ", text)
     text = re.sub(r"\s*[↔⇔]\s*", " and ", text)
