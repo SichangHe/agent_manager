@@ -146,3 +146,38 @@ export function similarText(a, b) {
   let n = 0; for (const w of x) if (y.has(w)) n++;
   return n / (x.size + y.size - n) >= 0.8;
 }
+
+// ---- Chinese voice commands ----
+// 🧑 (via zh_input_check) translate the remaining voice-command phrases: Chinese commands are rewritten to the English phrases the command grammar already knows.
+const ZH_NUM = {一: 'one', 二: 'two', 两: 'two', 三: 'three', 四: 'four', 五: 'five', 六: 'six', 七: 'seven', 八: 'eight', 九: 'nine', 十: 'ten'};
+const ZH_CMD = [
+  [/(发送|上传|发)日志/g, ' send log '],
+  [/下一个(智能体|代理|未读|线程|对话)/g, ' next agent '],
+  [/(切回去|切换回去|返回上一个(智能体|代理|对话)|回到上一个(智能体|代理|对话))/g, ' switch back '],
+  [/(切换到|切换至|切到|转到)/g, ' switch to '],
+  [/(第一条未读|第一个未读|跳到未读|未读消息)/g, ' first unread '],
+  [/(从头开始|从头读|从头|重新开始)/g, ' restart '],
+  [/下一条(消息|信息)/g, ' next message '],
+  [/上一条(消息|信息)/g, ' previous message '],
+  [/(快进|前进|往前跳|向前跳)/g, ' skip forward '],
+  [/(后退|倒退|往后退|回退)/g, ' skip backward '],
+  [/(下一句|下一个|下一条|下一段)/g, ' next '],
+  [/(上一句|上一个|上一条|上一段)/g, ' back '],
+  [/(再说一遍|再读一遍|再来一遍|重复)/g, ' again '],
+  [/跳过/g, ' skip '],
+  [/(暂停|停一下|停止|等一下|等等)/g, ' pause '],
+  [/(继续播放|继续|接着读|播放)/g, ' play '],
+  [/取消/g, ' cancel '],
+  [/(是的|对的|没错|好的|确认|正确)/g, ' yes '],
+  [/(不是|不要|不对|算了)/g, ' no '],
+  [/^\s*[是对好]\s*$/g, ' yes '],
+  [/^\s*不\s*$/g, ' no '],
+];
+/** Chinese command phrases in `text` rewritten to the English command words ("后退三条" -> "skip backward three"); other text is kept. */
+export function zhCommandsToEn(text) {
+  if (!/[\u3400-\u9fff]/.test(text ?? '')) return text;
+  let t = text.replace(/[，。！？、,.!?]/g, ' ');
+  for (const [re, en] of ZH_CMD) t = t.replace(re, en);
+  t = t.replace(/([一二两三四五六七八九十])\s*[条个句次段]?/g, (_, d) => ' ' + ZH_NUM[d] + ' ').replace(/([0-9]+)\s*[条个句次段]/g, ' $1 ');
+  return t.replace(/\s+/g, ' ').trim();
+}

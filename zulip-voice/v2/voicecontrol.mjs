@@ -10,7 +10,7 @@ import {t as tr, getLang, onLangChange} from './i18n.mjs';
 import {itemsOf} from './model.mjs';
 import {$, toast} from './chrome.mjs';
 import {normalize, rankTopics, clearWinner, commandPhrases, afterStartWord as afterStart, stripResumePhrase as stripResume, isCommandWord as isCmd, isCancel, hasCancelWord as hasCancel, endsWithCancel as endsCancel,
-  navCommand, choiceAnswer, NEGATIVE_RE, SWITCH_BACK_RE, NEXT_AGENT_RE, SEND_LOG_RE, RESUME_DEFAULT, START_DEFAULT, CMD_DEFAULT, CANCEL_WORD_DEFAULT, LONG_SILENCE_DEFAULT_S} from './grammar.mjs';
+  navCommand, choiceAnswer, zhCommandsToEn, NEGATIVE_RE, SWITCH_BACK_RE, NEXT_AGENT_RE, SEND_LOG_RE, RESUME_DEFAULT, START_DEFAULT, CMD_DEFAULT, CANCEL_WORD_DEFAULT, LONG_SILENCE_DEFAULT_S} from './grammar.mjs';
 
 const RESUME_SILENCE_MS = 1000;   // plus the recorder's 0.7 s end-of-utterance silence: about 1.7 s of quiet after the phrase
 const END_WORD_CHECK_MS = 450, END_WORD_QUIET_MS = 300;   // a local end word sends only if the mic was quiet for the last 300 ms of a 450 ms look-ahead
@@ -268,6 +268,7 @@ export function createVoiceControl(ctx) {
     if (meta.piece && !meta.final && meta.piece.seq <= 1 && (meta.speechMs ?? 0) < 1000 && r.text.trim().length <= 4) { log('vc', `dropped a short first preview "${r.text.trim()}" (${Math.round(meta.speechMs ?? 0)}ms speech)`); return; }   // noise before the words ("二千神。"): a later refresh carries the real text
     if (meta.piece && (!vc || !vc.parts?.includes(meta.part))) return;   // the session it belonged to has ended (sent or cancelled)
     let heard = canonZh(r.text, zhWords()).trim();   // Chinese control words -> their roles' internal tokens
+    if (hasHan(heard) && (vc?.mode === 'command' || choiceOpen() || normalize(heard).split(' ')[0] === commandWord())) heard = zhCommandsToEn(heard);   // Chinese commands -> the English command grammar (never in reply text)
     { const w = heard.split(/\s+/).filter(Boolean); if (w.length >= 2 && removeControlWords(removeControlWords(w, 'tomato'), 'attention').length === 0 && w.some(x => soundsLike('tomato', [x])) && w.some(x => soundsLike('attention', [x]))) { log('vc', `dropped "${heard}": only control words, an echo of noise`); heard = ''; } }
     if (meta.part) { if (meta.part.sentAway) return; if (meta.piece) { if (meta.piece.seq < meta.part.applied) return; meta.part.applied = meta.piece.seq; if (meta.piece.seq === meta.part.seq) meta.part.text = heard; } else meta.part.text = heard; }   // an older refresh never overwrites a newer one   // already sent from the audio: nothing more to do with this transcript
     lat.stage('sw', 'stt-roundtrip', `relay q${r.timings?.queueMs ?? '?'} w${r.timings?.workMs ?? '?'} lag${r.timings?.eventLagMs ?? '?'}`);
