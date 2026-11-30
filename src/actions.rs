@@ -1238,7 +1238,8 @@ pub fn run(values: &Value) -> Result<u8, String> {
             say(&receipt);
             say(&reminder);
             let _lock = store.lock()?;
-            if crate::urgent::is_urgent(flag("urgent"), given, text("report_label"))
+            // 🧑 stock news watch "is not really urgent": PB urgent reports no longer lift their task to the top.
+            if crate::urgent::for_channel(flag("urgent"), given) && text("report_label").is_none()
                 && let Some(id) = receipt
                     .lines()
                     .find_map(|line| line.strip_prefix("Message-ID: "))
