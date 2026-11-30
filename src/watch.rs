@@ -2060,6 +2060,12 @@ pub fn run() -> u8 {
         if let Ok(Some(database)) = store.database() {
             let _ = database.checkpoint();
         }
+        // Messages a rate limit queued go out on the next pass, not up to 10 minutes later.
+        if crate::zulip::enabled(&settings) {
+            for line in crate::zulip::drain_pending(&settings, &store.state_dir) {
+                log(&line);
+            }
+        }
         // Urgent messages the human has read stop lifting their task to the top.
         if let Err(error) = crate::urgent::expire(&settings, &store) {
             log(&format!("urgent marks: {error}"));

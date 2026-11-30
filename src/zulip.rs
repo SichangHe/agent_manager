@@ -725,14 +725,20 @@ pub fn send(
         .map(|(_, value)| value.clone())
         .unwrap_or_default();
     let narrow = narrow_for(&fields);
+    // 🧑 "fix the. Queuing, the queuing doesn't work. That's a spec.": older queued messages go first, so a new one never overtakes them.
+    for line in drain_pending(settings, state) {
+        eprintln!("amh: {line}");
+    }
     let mut sent = api(settings, "POST", "messages", &fields);
-    for wait_s in [5, 20] {
+    // A rate limit passes within a minute: wait it out here rather than queue the message and deliver it minutes later, after newer ones.
+    for wait_s in [5, 20, 40] {
         let Err(error) = &sent else { break };
         std::thread::sleep(std::time::Duration::from_secs(wait_s));
         sent = match delivered(settings, &narrow, &content) {
             Some(id) => Ok(json!({"id": id})),
             None if error.contains("invalid Zulip response")
-                || error.contains("error sending request") =>
+                || error.contains("error sending request")
+                || is_rate_limited(error) =>
             {
                 api(settings, "POST", "messages", &fields)
             }
@@ -884,6 +890,16 @@ pub fn drain_pending(settings: &Settings, state: &Path) -> Vec<String> {
                     ));
                 }
                 log.push(format!("Zulip pending {name}: resent as {}", result["id"]));
+                // The agent was told its send failed and was queued; tell it the message has now arrived, so it neither resends nor tells the human it is lost.
+                if sender.starts_with(crate::omnigent::PREFIX) {
+                    let note = format!(
+                        "amh: your queued message to the human (topic {tag}) was delivered late as zulip:{}. Do not resend it.",
+                        result["id"]
+                    );
+                    if let Err(error) = crate::omnigent::send(settings, sender, &note) {
+                        log.push(format!("Zulip pending {name}: telling {sender} failed: {error}"));
+                    }
+                }
             }
             Err(error) if is_rate_limited(&error) => {
                 log.push(format!("Zulip pending: rate limited, backing off: {error}"));
