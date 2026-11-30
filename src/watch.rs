@@ -1889,6 +1889,8 @@ fn agent_post_target(settings: &Settings, store: &Store, topic: &str) -> Result<
 /// Take in the human's Zulip messages.
 fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     let phase = Instant::now();
+    let mut lap = Instant::now();
+    let mut parts_ms = Vec::new();
     // Only the main machine takes in the human's messages, so none is handled twice; its manager passes on what belongs elsewhere.
     if crate::zulip::enabled(settings)
         && crate::remote::is_main(settings)
@@ -1896,18 +1898,23 @@ fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     {
         log(&format!("Zulip intake failed: {error}"));
     }
+    parts_ms.push(lap.elapsed().as_millis());
+    lap = Instant::now();
     if crate::zulip::enabled(settings)
         && crate::remote::is_main(settings)
         && let Err(error) = take_in_guest_zulip(settings, store)
     {
         log(&format!("guest Zulip intake failed: {error}"));
     }
+    parts_ms.push(lap.elapsed().as_millis());
+    lap = Instant::now();
     if crate::zulip::enabled(settings)
         && let Err(error) = take_in_agent_posts(settings, store)
     {
         log(&format!("Zulip agent channel intake failed: {error}"));
     }
-    log_elapsed("Zulip intake", phase);
+    parts_ms.push(lap.elapsed().as_millis());
+    log_elapsed(&format!("Zulip intake (human, guest, agent posts ms: {parts_ms:?})"), phase);
     MAIL_POLL
 }
 
