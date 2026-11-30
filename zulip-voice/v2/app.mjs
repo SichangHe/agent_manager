@@ -587,7 +587,9 @@ let ambientStops = 0, lastWaitTickMs = 0, lastStatus = 'idle';
 setInterval(() => {
   const {status} = player.position(), wanted = status === 'loading' || status === 'error' || status === 'blocked' || (status === 'paused' && !userHold && !zulip.isOnline());
   const waiting = wanted && !vctl.sessionOpen() && !dictation.active();
-  if (vctl.sessionOpen()) tapForce = false;   // the override lasts until the next input session   // not silenced by background speech: only an open input session or dictation mutes it
+  if (vctl.sessionOpen()) tapForce = false;   // the override lasts until the next input session
+  // 🧑 "it randomly stopped again": a new message held at its start because of background speech stayed paused for a minute; it starts once that speech is over
+  if (status === 'paused' && !userHold && autoplay && !vctl.sessionOpen() && !dictation.active() && !vctl.userSpeaking() && vctl.micQuietMs() >= PLAY_QUIET_MS) { log('audio', 'hold for speech over: continuing'); player.resume(); }   // not silenced by background speech: only an open input session or dictation mutes it
   if (!waiting) { waitingSinceMs = 0; ambientStops = 0; if (player.ambientOn()) { log('audio', 'waiting sound off'); player.ambient(false); } return; }
   waitingSinceMs ||= Date.now();
   if (player.ambientKeep()) { ambientStops++; log('audio', 'waiting sound had stopped by itself: restarted'); }
@@ -604,10 +606,10 @@ function togglePlay() {
   else { tapForce = false; }
   if (status === 'loading') {   // idempotent: a quick second tap never restarts or queues; a later tap cancels
     if (Date.now() - lastPlayTapMs < 1500) { toast(navigator.onLine ? t('toast.loadingAudio') : t('toast.waitConn')); lastPlayTapMs = Date.now(); return; }
-    tapForce = false; player.pause(); flash('❚❚'); return;
+    tapForce = false; userHold = true; player.pause(); flash('❚❚'); return;
   }
   lastPlayTapMs = Date.now();
-  if (status === 'playing') player.pause();
+  if (status === 'playing') { userHold = true; player.pause(); }
   else if (status === 'paused') player.resume();
   else if (status === 'error' || status === 'blocked') { if (Date.now() - lastErrorTapMs < 1500) { toast(navigator.onLine ? t('toast.stillLoading') : t('toast.waitConn')); return; } lastErrorTapMs = Date.now(); player.retry(); }
   else {
@@ -636,7 +638,7 @@ function setMediaSession(item) {
   if (!('mediaSession' in navigator)) return;
   const m = item ? model.find(item.msgId) : null, title = m ? (parsed(m).title.replace(/^\[[^\]]*\]\s*/, '') || current) : current;
   navigator.mediaSession.metadata = new MediaMetadata({title: title ?? t('media.title'), artist: current ?? t('media.artist'), album: t('media.album')});
-  const handlers = {play: () => { player.unlock(); if (player.position().status === 'paused') resumeAfterPause(); else togglePlay(); }, pause: () => player.pause(), nexttrack: () => jump(1, false, true), previoustrack: () => jump(-1, false, true), seekforward: () => jump(1), seekbackward: () => jump(-1)};
+  const handlers = {play: () => { player.unlock(); if (player.position().status === 'paused') { userHold = false; resumeAfterPause(); } else togglePlay(); }, pause: () => { userHold = true; player.pause(); }, nexttrack: () => jump(1, false, true), previoustrack: () => jump(-1, false, true), seekforward: () => jump(1), seekbackward: () => jump(-1)};
   for (const [name, fn] of Object.entries(handlers)) { try { navigator.mediaSession.setActionHandler(name, fn); } catch { /* unsupported action */ } }
 }
 
@@ -980,9 +982,9 @@ feed.addEventListener('click', event => {
   const node = event.target.closest('.msg.agent');
   const span = event.target.closest('.s');
   const other = span && node && !span.classList.contains('now');   // a different sentence still seeks
-  if ((status === 'playing' || status === 'loading') && !other) { player.unlock(); player.pause(); flash('❚❚'); return; }
+  if ((status === 'playing' || status === 'loading') && !other) { player.unlock(); userHold = true; player.pause(); flash('❚❚'); return; }
   if (span && node) { const m = model.messages(current).find(x => x.id === +node.dataset.id); clearTimeout(burst?.timer); burst = null; playFrom(m, +span.dataset.from); return; }
-  if (status === 'paused') { player.unlock(); resumeAfterPause(); flash('▶'); return; }
+  if (status === 'paused') { player.unlock(); userHold = false; resumeAfterPause(); flash('▶'); return; }
   if (node) { const m = model.messages(current).find(x => x.id === +node.dataset.id); playFrom(m, 0); }
 });
 // iOS only treats touchend/click as audio-unlocking gestures (not pointerdown); autoplay starts after the tap's own handlers ran.
