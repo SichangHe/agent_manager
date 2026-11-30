@@ -351,7 +351,7 @@ function showUrgent(m) {
   $('urgent-text').textContent = t('urgent.banner', {topic, text});
   $('urgent').hidden = false;
   log('app', `urgent message in ${m.subject}: pop-up shown`);
-  if (!vctl.sessionOpen() && !dictation.active()) {
+  if (!vctl.sessionOpen() && !dictation.active() && !vctl.suspended()) {
     player.earcon(EARCON_NOTES.limited, EARCON_NOTE_S);   // three high beeps
     // 🧑 "in voice control mode, there's no way to know there is a notification, and who that notification is from": say it (the reading pauses for it)
     if (vctl.enabled()) setTimeout(() => { if (!vctl.sessionOpen() && !dictation.active()) { const was = player.position().status === 'playing'; if (was) player.pause(); player.say(t('urgent.say', {topic: topic.replace(/_/g, ' ')})).then(() => { if (was && !userHold) player.resume(); }); } }, 700);
@@ -1092,7 +1092,7 @@ function renderConn(info) {
   lastState = info.state;
   const limited = !!zulip.rateLimitedForMs(); if (limited && !wasLimited) cue('limited'); wasLimited = limited;
   const down = info.state === 'retrying' || info.state === 'offline';
-  if (info.state === 'offline' && !saidOffline && !vctl.sessionOpen() && !dictation.active()) player.earcon(EARCON_NOTES.disconnected, 0.7);
+  if (info.state === 'offline' && !saidOffline && !vctl.suspended() && !vctl.sessionOpen() && !dictation.active()) player.earcon(EARCON_NOTES.disconnected, 0.7);
   saidOffline = info.state === 'offline' || (saidOffline && info.state !== 'live');   // 🧑 classic disconnection sound: a continuous glide down
   zulip.setOnline(!down, info.state === 'offline');
   document.body.classList.toggle('offline', down);

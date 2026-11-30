@@ -267,6 +267,38 @@ scenarios.liveSwapFailureKeepsOldVersion = async ctx => {
   assert.equal(fake.messages.filter(m => m.content === 'typing still works').length, 1);
 };
 
+// 2026-11-30 🧑 "Pause does not work ... Pause means we stop doing whatever ... everything should be paused after ... Another command, starting with the command start word. And resume before we consider it."
+// Only the player was paused: new messages, sounds, the start word and other commands all kept working.
+scenarios.pauseSuspendsEverythingUntilCommandResume = async ctx => {
+  const {fake, app} = await world(ctx, {prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  const v = (fn, arg) => app.page.evaluate(fn, arg);
+  const id = fake.post({topic: 'alpha', content: report('First')});
+  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing');
+  await v(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('POTATO'); });
+  await app.waitFor('command session', () => window.__voice.vctl.sessionOpen());
+  await v(() => { window.__voice.vctl.hear.commands('pause'); });
+  await app.waitFor('suspended', () => window.__voice.vctl.suspended());
+  assert.equal(await v(() => window.__voice.player.snapshot().status), 'paused');
+  await v(() => { const p = window.__voice.player; window.__sounds = 0; for (const k of ['earcon', 'say']) { const o = p[k]; p[k] = (...a) => { window.__sounds++; return o.apply(p, a); }; } });
+  fake.post({topic: 'alpha', content: report('Second')});
+  fake.post({topic: 'urgent · beta', content: 'urgent thing', unread: true});
+  await sleep(1500);
+  await v(() => { const c = window.__voice.vctl; c.hear.keyword('ATTENTION'); });
+  assert.equal(await v(() => window.__voice.vctl.sessionOpen()), false, 'the start word opened a session while suspended');
+  assert.notEqual(await v(() => window.__voice.player.snapshot().status), 'playing', 'playback started while suspended');
+  assert.equal(await v(() => window.__sounds), 0, 'a sound was played while suspended');
+  assert.equal(await v(() => document.getElementById('listen').dataset.state), 'paused');
+  // the command word opens a session, but only resume works in it
+  await v(() => { window.__voice.vctl.hear.keyword('POTATO'); });
+  await app.waitFor('quiet command session', () => window.__voice.vctl.sessionOpen());
+  await v(() => { window.__voice.vctl.hear.commands('next three'); });
+  assert.equal(await v(() => window.__voice.vctl.suspended()), true, 'a command other than resume ended the suspension');
+  await v(() => { window.__voice.vctl.hear.commands('resume'); });
+  assert.equal(await v(() => window.__voice.vctl.suspended()), false);
+  await app.waitFor('playing again', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
+};
+
 /** Runs the scenarios named in `names` (default all); returns `[{name, error}]` for the failures. */
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
