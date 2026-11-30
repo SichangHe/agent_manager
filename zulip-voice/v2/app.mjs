@@ -1108,7 +1108,8 @@ $('dbg-copy').onclick = async () => {
   try { await navigator.clipboard.writeText(text); toast(t('toast.copied')); }
   catch { const range = document.createRange(); range.selectNodeContents($('debug-log')); getSelection().removeAllRanges(); getSelection().addRange(range); toast(t('toast.selectAll')); }
 };
-async function sendLog(label) { const r = await voice.sendLog(label, log.text() + '\n--- status ---\n' + debugStatus());   // status last: only the newest part of a long log is sent log('app', `log sent (${label}): ${r.ok ? 'ok' : r.error}`); return r; }
+// the status block goes last: only the newest part of a long log is sent
+async function sendLog(label) { const r = await voice.sendLog(label, log.text() + '\n--- status ---\n' + debugStatus()); log('app', `log sent (${label}): ${r.ok ? 'ok' : r.error}`); return r; }
 $('dbg-send').onclick = async () => toast((await sendLog('manual')).ok ? t('toast.sent') : t('toast.sendFailed'));
 $('dbg-clear').onclick = () => { log.clear(); renderDebug(); };
 $('dbg-kick').onclick = () => events.kick('manual');
