@@ -1917,6 +1917,22 @@ pub fn run(values: &Value) -> Result<u8, String> {
         }
         ("agent", "hold") => {
             let at = agents::address_of(&store, need("who"))?;
+            // 🧑 "I heard that inbox triage was paused, which caused our inbox watch to break. This should never have happened."
+            // Intake and watch agents, and the main manager, are never held, whoever asks (`hold.never`: task files, `prefix*` allowed).
+            let name = store.all()?.into_iter().find(|task| task.address() == at).map(|task| task.name);
+            let main = at == settings::get(&settings, "main_manager");
+            let listed = name.as_deref().is_some_and(|name| {
+                settings::get(&settings, "hold.never").split(',').map(str::trim).any(|rule| match rule.strip_suffix('*') {
+                    Some(prefix) => !prefix.is_empty() && name.starts_with(prefix),
+                    None => !rule.is_empty() && name == rule,
+                })
+            });
+            if main || listed {
+                return Err(format!(
+                    "amh: {} is never held: it watches or takes in work (setting hold.never), or is the main manager",
+                    name.as_deref().unwrap_or(&at)
+                ));
+            }
             omnigent::set_hold(&at, Some(need("reason")))?;
             let said = omnigent::stop(&settings, &at).map_err(failed)?;
             format!("{at} is held: stopped, and messages wait until amh agent release\n{said}")
