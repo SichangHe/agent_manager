@@ -13,6 +13,7 @@ export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms
   const messages = [], events = [], calls = [], polls = [];   // polls: every `events` request {at, queue}   // calls: every API call except events: {at, method, path}
   const pollers = new Set();
   const routing = {priorities: {}, closed: []};
+  let sttText = 'hello';   // what every speech-to-text request answers (`setStt`)
   const held = [];   // relay answers kept back while `holdRelay(true)`
   let holding = false, nextMsgId = 100, nextEventId = 1, queueSeq = 0, queueId = null, fault = null, faultTimer = null;
 
@@ -53,7 +54,7 @@ export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms
       reply({texts: req.texts, offsetsMs: req.texts.map((_, i) => i * ttsMsPerChunk), durationMs, audioURL: audioUrl(durationMs), uri: '/user_uploads/fake/tts.wav'});
     } else if (req.op === 'ping') reply({workers: {stt: 'up', tts: 'up'}, active: 0, uptimeS: 1, priorities: routing.priorities, closed: routing.closed});
     else if (req.op === 'send') reply({messageId: post({sender: HUMAN, topic: req.topic, content: req.items.map(i => i.text ?? '').join(' ').trim() || '(voice)', unread: false})});
-    else if (req.op === 'stt') reply({text: 'hello'});
+    else if (req.op === 'stt') reply({text: sttText});
     else reply({});
   }
 
@@ -130,6 +131,7 @@ export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms
   return {
     handle, post, setRead, edit, remove, setFault, clearFault, replay, messages, calls, polls,
     /** While held, the relay answers no request (a slow or dead relay); `holdRelay(false)` delivers the kept answers. */
+    setStt: text => { sttText = text; },
     holdRelay: on => { holding = on; if (!on) for (const req of held.splice(0)) relayAnswer(req); },
     expireQueue: () => { queueId = null; },
     setPriorities: (priorities, closed = []) => { routing.priorities = priorities; routing.closed = closed; },
