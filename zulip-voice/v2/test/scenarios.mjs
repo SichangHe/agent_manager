@@ -299,6 +299,17 @@ scenarios.pauseSuspendsEverythingUntilCommandResume = async ctx => {
   await app.waitFor('playing again', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
 };
 
+// 2026-11-30 🧑 "Why does the app wait? For silence ... so that cut immediately when the end word is detected. On the client side. ... it should be instant."
+scenarios.endWordOnDeviceSendsAtOnce = async ctx => {
+  const {fake, app} = await world(ctx, {prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION'); });
+  await app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
+  await app.page.evaluate(() => { document.getElementById('draft').value = 'hello there'; window.__voice.vctl.hear.keyword('TOMATO'); });
+  await app.waitFor('session closed at once', () => !window.__voice.vctl.sessionOpen(), undefined, 400);
+  await app.waitLog(/end word on device: sending now/);
+};
+
 /** Runs the scenarios named in `names` (default all); returns `[{name, error}]` for the failures. */
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);

@@ -13,7 +13,6 @@ import {normalize, rankTopics, clearWinner, commandPhrases, afterStartWord as af
   navCommand, choiceAnswer, zhCommandsToEn, ZH_COMMAND_PROMPT, NEGATIVE_RE, SWITCH_BACK_RE, NEXT_AGENT_RE, SEND_LOG_RE, RESUME_DEFAULT, START_DEFAULT, CMD_DEFAULT, CANCEL_WORD_DEFAULT, LONG_SILENCE_DEFAULT_S} from './grammar.mjs';
 
 const RESUME_SILENCE_MS = 1000;   // plus the recorder's 0.7 s end-of-utterance silence: about 1.7 s of quiet after the phrase
-const END_WORD_CHECK_MS = 450, END_WORD_QUIET_MS = 300;   // a local end word sends only if the mic was quiet for the last 300 ms of a 450 ms look-ahead
 const FOLLOW_UP_GRACE_MS = 6000;
 const EMPTY_SESSION_MS = 8000;
 const COMMAND_SILENCE_MS = 8000;
@@ -147,13 +146,9 @@ export function createVoiceControl(ctx) {
     } else if (word === 'TOMATO' && vc?.mode === 'command') {
       leaveCommandMode('end word on device');
     } else if (word === 'TOMATO' && vc && normalize(resumePhrase()) === 'tomato') {
-      // 🧑 "I was talking, and then your response came": the spotter can hit mid-sentence. A real end word is followed by quiet; if speech goes on, the server transcript decides.
-      const session = vc;
-      setTimeout(() => {
-        if (vc !== session || session.ending) return;
-        if (recorder.quietMs() < END_WORD_QUIET_MS) { log('vc', 'end word on device ignored: speech continues, the transcript decides'); return; }
-        sendVoiceReplyNow('end word on device');
-      }, END_WORD_CHECK_MS);
+      // 🧑 "Why does the app wait? For silence ... for the end word to be unique, so that cut immediately when the end word is detected. On the client side. ... it should be instant."
+      // The end word is rare: a hit cuts the recording and sends at once; the last clip's text is filled in by the server.
+      sendVoiceReplyNow('end word on device');
     }
   }
   function onCommandHit(tag) {

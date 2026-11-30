@@ -160,7 +160,7 @@ assert.ok(ms > 1000 && ms < 8000, 'wav duration ' + ms);
   const app = readFileSync(new URL('../app.mjs', import.meta.url), 'utf8'), vc = readFileSync(new URL('../voicecontrol.mjs', import.meta.url), 'utf8');
   assert.match(app, /function resumeAfterPause\(\) \{[^]*?vctl\.sessionOpen\(\)[^]*?micQuietMs\(\) < PLAY_QUIET_MS/);
   assert.match(app, /function maybeAutoplay\(\) \{[^]*?micQuietMs\(\) < PLAY_QUIET_MS/);
-  assert.match(vc, /END_WORD_CHECK_MS[^]*?quietMs\(\) < END_WORD_QUIET_MS[^]*?speech continues/);
+  assert.doesNotMatch(vc, /END_WORD_QUIET_MS/);   // an on-device end word sends at once
 }
 
 // the start word followed by Chinese text with a full-width comma and no space
