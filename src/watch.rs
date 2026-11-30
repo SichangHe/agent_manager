@@ -495,7 +495,8 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
         .trim()
         .parse::<u64>()
         .unwrap_or(0);
-    for message in crate::zulip::incoming(settings, cursor)? {
+    let (messages, seen) = crate::zulip::incoming(settings, cursor)?;
+    for message in messages {
         let id = message["id"].as_u64().ok_or("Zulip message has no ID")?;
         let body = message["content"]
             .as_str()
@@ -582,6 +583,10 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
         }
         cursor = id;
         store.set_record("amh-zulip-cursor.txt", &cursor.to_string())?;
+    }
+    // The human's posts in other channels were skipped; the cursor moves past them too.
+    if seen > cursor {
+        store.set_record("amh-zulip-cursor.txt", &seen.to_string())?;
     }
     Ok(())
 }

@@ -49,7 +49,7 @@ pub fn guest_streams(settings: &Settings) -> Vec<String> {
 
 /// Posts in `stream` after `cursor` by anyone but this bot, oldest first.
 pub fn guest_posts(settings: &Settings, stream: &str, cursor: u64) -> Result<Vec<Value>, String> {
-    let bot = api(settings, "GET", "users/me", &[])?["user_id"].as_u64().ok_or("Zulip profile has no user ID")?;
+    let bot = bot_id(settings)?;
     let narrow = json!([{"operator":"stream","operand":stream}]);
     let result = api(
         settings,
@@ -210,6 +210,16 @@ pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::s
     }
 }
 
+/// This bot's Zulip user ID, asked once per process (each machine's bot is fixed by its `zulip.env`).
+pub(crate) fn bot_id(settings: &Settings) -> Result<u64, String> {
+    static ID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    if let Some(id) = ID.get() {
+        return Ok(*id);
+    }
+    let id = api(settings, "GET", "users/me", &[])?["user_id"].as_u64().ok_or("Zulip profile has no user ID")?;
+    Ok(*ID.get_or_init(|| id))
+}
+
 pub(crate) fn api(
     settings: &Settings,
     method: &str,
@@ -244,9 +254,7 @@ pub fn unread(
     state_dir: &Path,
 ) -> Result<Vec<(u64, String, String, i64)>, String> {
     const CHECKED: usize = 150;
-    let bot = api(settings, "GET", "users/me", &[])?["user_id"]
-        .as_u64()
-        .ok_or("Zulip profile has no user ID")?;
+    let bot = bot_id(settings)?;
     let stream = settings::get(settings, "zulip.stream_id").parse::<u64>();
     let stream = stream.map_err(|_| "counting unread Zulip messages needs zulip.stream_id")?;
     let narrow =
@@ -312,9 +320,7 @@ pub fn consolidation_reminder(
     if mail::REPORT_LABELS.contains(&tag) {
         return Ok(String::new());
     }
-    let bot = api(settings, "GET", "users/me", &[])?["user_id"]
-        .as_u64()
-        .ok_or("Zulip profile has no user ID")?;
+    let bot = bot_id(settings)?;
     let stream = settings::get(settings, "zulip.stream_id");
     let mut narrow = vec![json!({"operator":"sender","operand":bot})];
     if stream.is_empty() {
@@ -396,9 +402,7 @@ pub fn unread_earlier(settings: &Settings, tag: &str, skip: &[String]) -> Result
     if mail::REPORT_LABELS.contains(&tag) || settings::get(settings, "zulip.stream_id").is_empty() {
         return Ok(Vec::new());
     }
-    let bot = api(settings, "GET", "users/me", &[])?["user_id"]
-        .as_u64()
-        .ok_or("Zulip profile has no user ID")?;
+    let bot = bot_id(settings)?;
     let stream: u64 = settings::get(settings, "zulip.stream_id")
         .parse()
         .map_err(|_| "invalid zulip.stream_id")?;
@@ -1147,56 +1151,50 @@ pub fn report_owner<'a>(settings: &'a Settings, topic: &'a str) -> &'a str {
     }
 }
 
-/// The human's messages after `cursor`, in the main conversation and in every report channel, oldest first.
-pub fn incoming(settings: &Settings, cursor: u64) -> Result<Vec<Value>, String> {
+/// The human's messages after `cursor` in the main conversation and in every side channel, oldest first, and the newest message ID the query saw (the cursor may move past it: the human's posts elsewhere are skipped).
+///
+/// One query by sender over all channels, filtered here: a query per channel cost 6+ calls a poll and kept Zulip's rate limit hit.
+// 🧑 "Try to make amh take <2% CPU and <20MB RAM at full idle" / the rate limit kept blocking message deletions (Nov 30: 135 message fetches a minute)
+pub fn incoming(settings: &Settings, cursor: u64) -> Result<(Vec<Value>, u64), String> {
     let human: u64 = settings::get(settings, "zulip.human_id")
         .parse()
         .map_err(|_| "invalid zulip.human_id")?;
-    let stream = settings::get(settings, "zulip.stream_id");
-    let mut conversations = vec![if stream.is_empty() {
-        json!({"operator":"dm","operand":human})
-    } else {
-        json!({"operator":"stream","operand":stream.parse::<u64>().map_err(|_| "invalid zulip.stream_id")?})
-    }];
-    conversations.extend(
-        side_streams(settings)
-            .into_iter()
-            .map(|channel| json!({"operator":"stream","operand":channel})),
-    );
-    let mut all: Vec<Value> = Vec::new();
-    for conversation in conversations {
-        let narrow = json!([conversation,{"operator":"sender","operand":human}]);
-        let result = api(
-            settings,
-            "GET",
-            "messages",
-            &[
-                ("anchor", cursor.to_string()),
-                ("num_before", "0".to_owned()),
-                ("num_after", "100".to_owned()),
-                ("include_anchor", "false".to_owned()),
-                ("apply_markdown", "false".to_owned()),
-                ("narrow", narrow.to_string()),
-            ],
-        )?;
-        all.extend(
-            result["messages"]
-                .as_array()
-                .ok_or("Zulip response has no messages")?
-                .iter()
-                .cloned(),
-        );
-    }
-    all.sort_by_key(|message| message["id"].as_u64().unwrap_or_default());
-    all.dedup_by_key(|message| message["id"].as_u64().unwrap_or_default());
-    Ok(all)
+    let main: Option<u64> = match settings::get(settings, "zulip.stream_id") {
+        "" => None,
+        id => Some(id.parse().map_err(|_| "invalid zulip.stream_id")?),
+    };
+    let sides = side_streams(settings);
+    let result = api(
+        settings,
+        "GET",
+        "messages",
+        &[
+            ("anchor", cursor.to_string()),
+            ("num_before", "0".to_owned()),
+            ("num_after", "100".to_owned()),
+            ("include_anchor", "false".to_owned()),
+            ("apply_markdown", "false".to_owned()),
+            ("narrow", json!([{"operator":"sender","operand":human}]).to_string()),
+        ],
+    )?;
+    let found = result["messages"].as_array().ok_or("Zulip response has no messages")?;
+    let seen = found.iter().filter_map(|m| m["id"].as_u64()).fold(cursor, u64::max);
+    let wanted = |message: &&Value| match message["type"].as_str() {
+        Some("stream") => {
+            message["stream_id"].as_u64().is_some_and(|id| Some(id) == main)
+                || message["display_recipient"].as_str().is_some_and(|name| sides.iter().any(|side| side == name))
+        }
+        // Direct messages count only when amh talks to the human that way (no main channel).
+        _ => main.is_none(),
+    };
+    Ok((found.iter().filter(wanted).cloned().collect(), seen))
 }
 
 /// The bot's latest message before `id` in the same report channel and topic: what the human replies to.
 pub fn replied_to(settings: &Settings, message: &Value) -> Option<String> {
     let id = message["id"].as_u64()?;
     let channel = message["display_recipient"].as_str()?;
-    let bot = api(settings, "GET", "users/me", &[]).ok()?["user_id"].as_u64()?;
+    let bot = bot_id(settings).ok()?;
     let narrow = json!([
         {"operator":"stream","operand":channel},
         {"operator":"topic","operand":message["subject"].as_str().unwrap_or_default()},

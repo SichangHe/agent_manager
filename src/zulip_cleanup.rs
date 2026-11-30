@@ -78,9 +78,7 @@ pub fn run(settings: &Settings, store: &Store) -> Result<String, String> {
     let human: u64 = settings::get(settings, "zulip.human_id")
         .parse()
         .map_err(|_| "invalid Zulip human ID")?;
-    let bot = zulip::api(settings, "GET", "users/me", &[])?["user_id"]
-        .as_u64()
-        .ok_or("Zulip bot has no ID")?;
+    let bot = zulip::bot_id(settings)?;
     let completed: BTreeSet<String> = store
         .all()?
         .into_iter()
