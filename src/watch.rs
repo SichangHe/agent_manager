@@ -1654,7 +1654,13 @@ fn park_forever() -> ! {
     }
 }
 
-fn every(name: &'static str, every: Duration, work: fn(&Settings, &Store) -> Duration) {
+/// With `wake`, a unit on it ends the sleep early.
+fn every(
+    name: &'static str,
+    every: Duration,
+    work: fn(&Settings, &Store) -> Duration,
+    wake: Option<std::sync::mpsc::Receiver<()>>,
+) {
     let spawned = thread::Builder::new().name(name.to_owned()).spawn(move || {
         loop {
             let Some(_busy) = busy() else { park_forever() };
@@ -1671,7 +1677,13 @@ fn every(name: &'static str, every: Duration, work: fn(&Settings, &Store) -> Dur
                 every
             });
             drop(_busy);
-            thread::sleep(wait);
+            match &wake {
+                Some(woken) => {
+                    let _ = woken.recv_timeout(wait);
+                    while woken.try_recv().is_ok() {}
+                }
+                None => thread::sleep(wait),
+            }
         }
     });
     if let Err(error) = spawned {
@@ -1951,9 +1963,11 @@ pub fn run() -> u8 {
     log("watcher started");
     std::thread::spawn(scan_agents);
     std::thread::spawn(poll_mail);
-    every("Zulip intake", MAIL_POLL, zulip_once);
-    every("archive", ARCHIVE_EVERY, archive_once);
-    every("git commit", COMMIT_EVERY, commit_once);
+    let (zulip_wake, zulip_woken) = std::sync::mpsc::channel();
+    std::thread::spawn(move || crate::zulip::push_wakeups(settings::load, zulip_wake));
+    every("Zulip intake", MAIL_POLL, zulip_once, Some(zulip_woken));
+    every("archive", ARCHIVE_EVERY, archive_once, None);
+    every("git commit", COMMIT_EVERY, commit_once, None);
     loop {
         let Some(_busy) = busy() else { return 0 };
         let settings = match settings::load() {

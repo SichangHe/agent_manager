@@ -132,6 +132,51 @@ fn http() -> &'static ureq::Agent {
     })
 }
 
+/// A client whose timeout outlasts Zulip's long poll for events.
+fn long_poll_http() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .into()
+    })
+}
+
+/// Zulip's own push of new messages: `wake` gets a unit for each batch of events with a message, so intake need not wait for its next poll.
+///
+/// Never returns; a lost queue is registered anew, and any other failure waits a few seconds, since the periodic poll still finds every message.
+// 🧑 "Messages arrive time. Onto the server and response. Time."
+pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::sync::mpsc::Sender<()>) -> ! {
+    let mut queue: Option<(String, i64)> = None;
+    loop {
+        let step = settings_now().and_then(|settings| {
+            if !enabled(&settings) {
+                return Err("Zulip is off".to_owned());
+            }
+            let (id, last) = match queue.take() {
+                Some(known) => known,
+                None => {
+                    let made = api(&settings, "POST", "register", &[("event_types", "[\"message\"]".to_owned()), ("apply_markdown", "false".to_owned())])?;
+                    (made["queue_id"].as_str().ok_or("Zulip gave no queue ID")?.to_owned(), made["last_event_id"].as_i64().unwrap_or(-1))
+                }
+            };
+            let got = request(&settings, "GET", "events", &[("queue_id", id.clone()), ("last_event_id", last.to_string())], None)?;
+            let events = got["events"].as_array().ok_or("Zulip gave no events")?;
+            let last = events.iter().filter_map(|event| event["id"].as_i64()).fold(last, i64::max);
+            if events.iter().any(|event| event["type"] == "message") {
+                let _ = wake.send(());
+            }
+            queue = Some((id, last));
+            Ok(())
+        });
+        if step.is_err() {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+}
+
 pub(crate) fn api(
     settings: &Settings,
     method: &str,
@@ -477,7 +522,7 @@ fn request(
         settings::get(&values, "ZULIP_BOT_EMAIL"),
         settings::get(&values, "ZULIP_BOT_API_KEY")
     ));
-    let agent = http();
+    let agent = if path == "events" { long_poll_http() } else { http() };
     let url = format!("{site}/api/v1/{path}");
     let response = match method {
         "UPLOAD" => {
