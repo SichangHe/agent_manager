@@ -653,14 +653,11 @@ function renderPrevButton() {
 }
 /** Next thread with unread messages, in the picker's order (after the current one, wrapping round). */
 function switchNextUnread() {
-  const order = rank('').map(x => x.t), at = order.findIndex(t => t.name === current);
-  // 🧑 "the switch next command ... doesn't switch to the next urgent unread message": the most important unread thread first (urgent, then other unread, in list priority), not the one after the current
-  const next = model.topics().find(t => t.name !== current && t.unread > 0);
-  if (!next) {   // nothing unread anywhere: still move on, to the next agent in the list order, and say so
-    const plain = [...order.slice(at + 1), ...order.slice(0, Math.max(0, at))].find(t => t.name !== current);
-    if (!plain) { toast(t('toast.noOther')); return false; }
-    toast(t('toast.noUnreadElsewhere')); switchTopic(plain.name); return true;
-  }
+  // 🧑 "It should switch to the top of the list ... not the one after the agent on the list ... the next highest priority thing": the first thread of the
+  // list as shown (urgent unread, other unread, then by priority) that is not the current one
+  const next = rank('').map(x => x.t).find(t => t.name !== current);
+  if (!next) { toast(t('toast.noOther')); return false; }
+  if (!(next.unread > 0)) toast(t('toast.noUnreadElsewhere'));
   switchTopic(next.name);
   return true;
 }
