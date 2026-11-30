@@ -605,6 +605,7 @@ function togglePlay() {
   if (status !== 'playing') { tapForce = true; userHold = false; flash('▶'); if (!zulip.isOnline()) toast(t('toast.waitConn')); }
   else { tapForce = false; }
   if (status === 'loading') {   // idempotent: a quick second tap never restarts or queues; a later tap cancels
+    if (!zulip.isOnline()) { flash('⏳'); toast(t('toast.waitConn')); return; }   // waiting for the connection: a tap says so and keeps waiting; playback resumes on reconnect
     if (Date.now() - lastPlayTapMs < 1500) { toast(navigator.onLine ? t('toast.loadingAudio') : t('toast.waitConn')); lastPlayTapMs = Date.now(); return; }
     tapForce = false; userHold = true; player.pause(); flash('❚❚'); return;
   }
