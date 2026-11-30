@@ -17,6 +17,7 @@
     - `fake.setFault('down')` cuts connections (polls in flight too); `fake.setFault('limit', ms)` answers 429; `fake.clearFault()`
     - `fake.holdRelay(true)` makes the voice relay answer nothing until `holdRelay(false)`; `fake.setPriorities({topic: n})`
     - `fake.replay([{at: ms, do: 'post' | 'read' | 'fault' | 'clear' | 'edit' | 'delete', ...}])` replays a sequence copied from a debug log
+    - `world(ctx, {live: true, fakeMic: true})`: its own copy of the build; `swap(edit?)` publishes a newer build (new hash in every module URL) and waits until the page runs it; `window.__gum` counts `getUserMedia` calls; `window.__boot.stats()` counts live timers and listeners
     - a TTS request gets a real silent WAV (`ttsMsPerChunk` long per chunk), so the page's `<audio>` elements play for real
 4. A missing endpoint answers 404 `fake zulip: unhandled ...` in the page log: add it to `handle()` in `fake-zulip.mjs`.
 5. Prove it fails before the fix: `test/scenarios-at.sh <fix commit>^ <bugName>` must print `FAIL <bugName>`; the same on `HEAD` must pass.

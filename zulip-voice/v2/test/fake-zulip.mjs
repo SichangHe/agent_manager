@@ -10,7 +10,7 @@ const RAW = new Set(['content', 'topic', 'to', 'type', 'anchor', 'op', 'flag', '
 export const parseValue = (k, v) => { if (RAW.has(k)) return v; try { return JSON.parse(v); } catch { return v; } };
 
 export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms}.wav`} = {}) {
-  const messages = [], events = [], calls = [];   // calls: every API call except events: {at, method, path}
+  const messages = [], events = [], calls = [], polls = [];   // polls: every `events` request {at, queue}   // calls: every API call except events: {at, method, path}
   const pollers = new Set();
   const routing = {priorities: {}, closed: []};
   const held = [];   // relay answers kept back while `holdRelay(true)`
@@ -77,7 +77,7 @@ export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms
 
   /** One API call from the page. `p` holds the decoded fields. */
   function handle(method, path, p) {
-    if (path !== 'events') calls.push({at: Date.now(), method, path});
+    if (path !== 'events') calls.push({at: Date.now(), method, path}); else polls.push({at: Date.now(), queue: p.queue_id});
     if (fault?.kind === 'down') return {abort: true};
     if (fault?.kind === 'limit') return err(429, 'RATE_LIMIT_HIT', 'API usage exceeded rate limit', {'retry-after': Math.max(1, Math.ceil((fault.until - Date.now()) / 1000))});
     const one = /^messages\/(\d+)$/.exec(path), topicsOf = /^users\/me\/(\d+)\/topics$/.exec(path);
@@ -128,7 +128,7 @@ export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms
   }
 
   return {
-    handle, post, setRead, edit, remove, setFault, clearFault, replay, messages, calls,
+    handle, post, setRead, edit, remove, setFault, clearFault, replay, messages, calls, polls,
     /** While held, the relay answers no request (a slow or dead relay); `holdRelay(false)` delivers the kept answers. */
     holdRelay: on => { holding = on; if (!on) for (const req of held.splice(0)) relayAnswer(req); },
     expireQueue: () => { queueId = null; },

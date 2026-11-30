@@ -26,6 +26,7 @@ export function createLog(storage = globalThis.localStorage, now = Date.now) {
   return Object.assign(log, {
     lines: () => lines,
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+    flush: save,
     clear: () => { lines.length = 0; dirty = true; save(); },
     t0,
     text: () => lines.map(l => `${new Date(l.t).toISOString().slice(11, 23)} ${l.cat.padEnd(6)} ${l.msg}`).join('\n'),

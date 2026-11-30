@@ -5,7 +5,8 @@
  */
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync} from 'node:fs';
+import {cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {createFake, IDS} from './fake-zulip.mjs';
 import {openApp, serve, sleep} from './harness.mjs';
@@ -16,13 +17,33 @@ const report = (title, body = PARAGRAPHS) => `[alpha] ${title}\n\n${body}`;
 export const scenarios = {};
 
 /** Starts a fake, a page on it, and the first gesture; `seed(fake)` runs before the page loads. `topic` is the open thread. */
-async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, prefs} = {}) {
+async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, prefs, live = false, fakeMic = false} = {}) {
   const fake = createFake(fakeOpts);
   seed(fake);
-  const app = await openApp({srv: ctx.srv, fake, prefs: {'voice2-topic': topic, ...prefs}});
+  let srv = ctx.srv, publish;
+  if (live) {   // its own copy of the build, so `publish()` can put a newer build (all module URLs and the version changed) on the same site
+    const dir = mkdtempSync(tmpdir() + '/zv-live-');
+    cpSync(ctx.dist, dir, {recursive: true});
+    srv = await serve(dir); ctx.closers.push(srv.close);
+    publish = (edit = text => text) => {   // `edit` changes the new app.mjs (to break it)
+      const old = readFileSync(dir + '/version.txt', 'utf8').trim(), next = createHash('sha1').update(old + Date.now()).digest('hex').slice(0, 10);
+      for (const name of readdirSync(dir).filter(n => /\.(mjs|html)$/.test(n))) writeFileSync(`${dir}/${name}`, readFileSync(`${dir}/${name}`, 'utf8').replaceAll(old, next));
+      writeFileSync(`${dir}/app.mjs`, edit(readFileSync(`${dir}/app.mjs`, 'utf8')));
+      writeFileSync(dir + '/version.txt', next + '\n');
+    };
+  }
+  const app = await openApp({srv, fake, fakeMic, trackTimers: live, prefs: {'voice2-topic': topic, ...prefs}});
   ctx.closers.push(app.close);
   await app.waitFor('app live', () => window.__voice?.events.info().state === 'live', undefined, 15000);
-  return {fake, app};
+  /** Publishes a newer build and makes the page look for it now; resolves once the page runs it. */
+  const swap = async (edit, expectBuild = true) => {
+    const before = await app.page.evaluate(() => window.__voice.build);
+    publish(edit);
+    await app.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    if (!expectBuild) return;
+    await app.waitFor('the page runs the new build', b => window.__voice.build !== b && window.__voice.events.info().state === 'live', before, 20000);
+  };
+  return {fake, app, swap};
 }
 
 // (a) 2026-11-29 e65dcbb: a reply arriving while a message is read aloud cut the reading off.
@@ -147,13 +168,94 @@ scenarios.offlineButtonsRefuse = async ctx => {
   assert.equal(await app.page.locator('#draft').inputValue(), 'typed while offline', 'the draft was lost');
 };
 
+// 2026-11-30 🧑 "The web app should not refresh itself. It should live reload the script it's running." and "when the browser page reloads. The pad loses its ability to. Get voice ... The user has to click something. And in voice control, the user does not click":
+// a newer build is swapped in without a reload, so the microphone stream, the audio context, the unlocked audio elements and the voice mode are the very same objects.
+scenarios.liveSwapKeepsMicAudioAndVoiceMode = async ctx => {
+  const {app, swap} = await world(ctx, {live: true, fakeMic: true});
+  await app.unlock();
+  await app.page.locator('#listen').click();
+  await app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen());
+  await app.page.evaluate(() => { const k = window.__boot.kept; window.__keep = {nav: performance.timeOrigin, stream: k.mic.stream, ctx: k.mic.ctx, slot: k.audio.slotEls[0], say: k.audio.say}; });
+  await swap();
+  await app.waitFor('microphone taken over', () => window.__voice.vctl.recorder.micOpen());
+  const r = await app.page.evaluate(() => { const k = window.__boot.kept, o = window.__keep; return {
+    sameOrigin: performance.timeOrigin === o.nav, gum: window.__gum, stream: k.mic.stream === o.stream, ctx: k.mic.ctx === o.ctx, live: k.mic.stream.getTracks().every(t => t.readyState === 'live'),
+    slot: k.audio.slotEls[0] === o.slot && o.slot.isConnected, say: k.audio.say === o.say, unlocked: window.__voice.player.isUnlocked(), mode: window.__voice.vctl.enabled(), saved: localStorage.getItem('voice2-vc'),
+    state: document.getElementById('listen').dataset.state}; });
+  assert.equal(r.sameOrigin, true, 'the page reloaded');
+  assert.equal(r.gum, 1, 'the microphone was asked for again');
+  assert.deepEqual([r.stream, r.ctx, r.live, r.slot, r.say], [true, true, true, true, true], 'a live resource was replaced');
+  assert.equal(r.unlocked, true, 'audio is locked again');
+  assert.deepEqual([r.mode, r.saved], [true, 'true'], 'voice mode was lost');
+  assert.notEqual(r.state, 'off', 'the voice button shows off');
+  assert.deepEqual(app.errors, [], 'page errors');
+};
+
+// The old version's timers, listeners and poll loop must be gone: a second poll loop would re-register the queue again and again (each registers over the other).
+scenarios.liveSwapRunsOneOfEverything = async ctx => {
+  const {fake, app, swap} = await world(ctx, {live: true});
+  const stats = () => app.page.evaluate(() => window.__boot.stats());
+  const intervals = () => app.page.evaluate(() => window.__intervals.size);
+  const first = await stats(), firstReal = await intervals(), queue = fake.polls.at(-1).queue;
+  await swap();
+  await swap();
+  const at = Date.now();
+  await sleep(4500);   // longer than a heartbeat: a surviving old loop would poll again by then
+  const after = await stats();
+  assert.equal(await intervals(), firstReal, `${firstReal} intervals running at load, now ${await intervals()}: timers of an old version still run`);
+  assert.equal(after.intervals, first.intervals, `interval count ${first.intervals} -> ${after.intervals}: timers of an old version still run`);
+  assert.ok(after.listeners <= first.listeners + 3, `listeners ${first.listeners} -> ${after.listeners}`);
+  assert.equal(fake.calls.filter(c => c.path === 'register').length, 3, 'one register at load and one per swap, no more');
+  assert.equal(fake.polls.filter(p => p.queue === queue && p.at > at).length, 0, 'the first version still polls its old queue');
+  fake.post({topic: 'alpha', content: 'after the swaps'});
+  await app.waitFor('the message shows once', () => document.querySelectorAll('.msg').length === 1);
+  assert.deepEqual(app.errors, [], 'page errors');
+};
+
+// A paused message resumes at the chunk it was paused in, after a swap.
+scenarios.liveSwapKeepsPlaybackPosition = async ctx => {
+  const {fake, app, swap} = await world(ctx, {live: true});
+  await app.unlock();
+  const id = fake.post({topic: 'alpha', content: report('Position')});
+  await app.waitFor('second chunk playing', () => /audio\s+start \d+:1/.test(window.__voice.log.text()) && window.__voice.player.snapshot().status === 'playing');
+  await app.page.locator('#play').click();
+  await app.waitFor('paused', () => window.__voice.player.snapshot().status === 'paused');
+  const pos = await app.page.evaluate(() => JSON.parse(localStorage.getItem('voice2-pos')));
+  assert.equal(pos.msgId, id);
+  assert.ok(pos.idx >= 1, 'paused in a later chunk');
+  await swap();
+  await sleep(400);
+  assert.equal((await app.player()).status, 'idle', 'the human paused: nothing may start by itself after the swap');
+  await app.page.locator('#play').click();
+  await app.waitFor(`chunk ${pos.idx} plays again`, k => new RegExp(`swapped in[^]*audio\\s+start ${k}`).test(window.__voice.log.text()), `${pos.msgId}:${pos.idx}`);
+  const text = await app.log();
+  assert.ok(!new RegExp(`swapped in[^]*audio\\s+start ${id}:0`).test(text), 'playback restarted from the start of the message');
+  assert.deepEqual(app.errors, [], 'page errors');
+};
+
+// A new build that fails to start must leave the running version working (never a broken page).
+scenarios.liveSwapFailureKeepsOldVersion = async ctx => {
+  const {fake, app, swap} = await world(ctx, {live: true});
+  const before = await app.page.evaluate(() => window.__voice.build);
+  await swap(text => text.replace('export async function start({kept, handoff, host}) {', 'export async function start({kept, handoff, host}) { throw Error(\'boom\');'), false);
+  await app.waitLog(/swap not done, still on/);
+  await app.waitFor('the old version runs again', () => window.__voice.events.info().state === 'live' && !document.getElementById('app').hidden);
+  assert.equal(await app.page.evaluate(() => window.__voice.build), before, 'the build changed');
+  fake.post({topic: 'alpha', content: 'after the failed swap'});
+  await app.waitFor('the old version shows new messages', () => document.querySelectorAll('.msg').length === 1);
+  await app.page.locator('#draft').fill('typing still works');
+  await app.submit();
+  await app.waitFor('the send works', () => document.querySelectorAll('.msg').length === 2);
+  assert.equal(fake.messages.filter(m => m.content === 'typing still works').length, 1);
+};
+
 /** Runs the scenarios named in `names` (default all); returns `[{name, error}]` for the failures. */
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];
   const worker = async () => {
     for (let name; (name = todo.shift()) !== undefined;) {
-      const ctx = {srv, closers: []};
+      const ctx = {srv, dist, closers: []};
       const start = Date.now();
       try { await Promise.race([scenarios[name](ctx), sleep(90000).then(() => { throw Error('scenario timed out after 90 s'); })]); }
       catch (error) { failures.push({name, error}); }
