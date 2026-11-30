@@ -148,7 +148,7 @@ fn long_poll_http() -> &'static ureq::Agent {
 ///
 /// Never returns; a lost queue is registered anew, and any other failure waits a few seconds, since the periodic poll still finds every message.
 // 🧑 "Messages arrive time. Onto the server and response. Time."
-pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::sync::mpsc::Sender<()>) -> ! {
+pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::sync::mpsc::Sender<()>, log: fn(&str)) -> ! {
     let mut queue: Option<(String, i64)> = None;
     // The bot's own posts also arrive as events; waking for those would make intake run after every reply.
     let mut bot: Option<u64> = None;
@@ -171,12 +171,14 @@ pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::s
             let events = got["events"].as_array().ok_or("Zulip gave no events")?;
             let last = events.iter().filter_map(|event| event["id"].as_i64()).fold(last, i64::max);
             if events.iter().any(|event| event["type"] == "message" && event["message"]["sender_id"].as_u64() != bot) {
+                log("Zulip push: message event from another sender; waking intake");
                 let _ = wake.send(());
             }
             queue = Some((id, last));
             Ok(())
         });
-        if step.is_err() {
+        if let Err(error) = step {
+            log(&format!("Zulip push: {error}; retrying in 5 s"));
             std::thread::sleep(Duration::from_secs(5));
         }
     }
