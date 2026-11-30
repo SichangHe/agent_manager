@@ -37,7 +37,12 @@ export function rankTopics(topics, query) {
     const name = normalize(t.name.replace(/[_-]/g, ' ')), flat = name.replace(/ /g, ''), ts = tokenScore(query, t.name);
     const score = ts >= 0.85 ? ts : flat === qFlat ? 1 : flat.includes(qFlat) ? 0.9 : q.split(' ').every(w => name.includes(w)) ? 0.8 : 1 - editDistance(flat.slice(0, qFlat.length + 2), qFlat) / Math.max(qFlat.length, 1);
     return {t, score};
-  }).filter(x => x.score >= 0.4).sort((a, b) => b.score - a.score || b.t.maxId - a.t.maxId);
+  }).filter(x => x.score >= 0.4).sort((a, b) => b.score - a.score || b.t.maxId - a.t.maxId).filter((x, _, all) => {
+    // 🧑 "If I say switch to paper writeup, it shouldn't give me the option of urgent paper writeup, because otherwise I would just say urgent paper":
+    // an urgent-channel thread is a candidate only when "urgent" was said, or when nothing else matches
+    if (!/^urgent · /.test(x.t.name) || /\burgent\b|紧急/.test(query)) return true;
+    return !all.some(y => !/^urgent · /.test(y.t.name));
+  });
 }
 /** Is the top match clearly better than the next? */
 export const clearWinner = ranked => ranked.length > 0 && ranked[0].score >= SWITCH_MIN_SCORE && (ranked.length === 1 || ranked[0].score - ranked[1].score >= 0.15);
