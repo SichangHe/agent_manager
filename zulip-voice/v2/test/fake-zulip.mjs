@@ -4,7 +4,7 @@
  * and has a script API to push events and inject faults. Unread state follows real Zulip: a message not flagged `read` is unread,
  * and `register` lists unread messages per topic WITHOUT `sender_ids` (the human's own messages included).
  */
-export const IDS = {HUMAN: 1, BOT: 2, RELAY_BOT: 3, AMH: 10, RELAY: 11};
+export const IDS = {HUMAN: 1, BOT: 2, RELAY_BOT: 3, AMH: 10, RELAY: 11, URGENT: 12};
 const {HUMAN, BOT, RELAY_BOT, AMH, RELAY} = IDS;
 const RAW = new Set(['content', 'topic', 'to', 'type', 'anchor', 'op', 'flag', 'queue_id']);   // everything else is JSON when it parses (`narrow`, `messages`, numbers)
 export const parseValue = (k, v) => { if (RAW.has(k)) return v; try { return JSON.parse(v); } catch { return v; } };
@@ -99,7 +99,7 @@ export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms
     if (method === 'GET' && path === 'users/me') return ok({user_id: HUMAN, is_bot: false, email: 'human@test'});
     if (method === 'GET' && path === 'users/me/subscriptions') {
       const off = {push_notifications: false, desktop_notifications: false, audible_notifications: false, email_notifications: false, wildcard_mentions_notify: false};
-      return ok({subscriptions: [{stream_id: AMH, name: 'AMH', is_muted: false}, {stream_id: RELAY, name: 'voice-relay', is_muted: true, ...off}]});
+      return ok({subscriptions: [{stream_id: AMH, name: 'AMH', is_muted: false}, {stream_id: RELAY, name: 'voice-relay', is_muted: true, ...off}, {stream_id: IDS.URGENT, name: 'urgent', is_muted: false}]});
     }
     if (method === 'GET' && topicsOf) { const newest = new Map(); for (const x of messages) if (x.stream_id === Number(topicsOf[1])) newest.set(x.subject, x.id); return ok({topics: [...newest].map(([name, max_id]) => ({name, max_id}))}); }
     if (method === 'POST' && (path === 'user_topics' || path === 'users/me/subscriptions/properties')) return ok({});

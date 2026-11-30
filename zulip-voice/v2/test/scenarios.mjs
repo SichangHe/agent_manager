@@ -79,6 +79,23 @@ scenarios.switchNextTakesTopUnread = async ctx => {
   assert.equal(await app.page.evaluate(() => document.getElementById('agent-name').textContent), top);
 };
 
+// 2026-12-01: 🧑 "I'm in the web app, and switch next does not go to the urgent agents"
+scenarios.switchNextGoesToUrgentAgent = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-channels': [IDS.URGENT]}, seed: fake => {
+    fake.post({topic: 'alpha', content: report('Here'), unread: false});
+    fake.post({topic: 'beta', content: report('Beta work'), unread: false});
+    fake.post({stream: IDS.URGENT, topic: 'beta', content: report('Earlier'), unread: false});
+    fake.post({topic: 'gamma', content: report('Gamma news')});
+    fake.setPriorities({gamma: 1, alpha: 2, beta: 3});
+  }});
+  await app.waitFor('threads listed', () => window.__voice.model.topics().length >= 3, undefined, 15000);
+  fake.post({stream: IDS.URGENT, topic: 'beta', content: report('Beta needs you')});   // arrives while the app is open, as in the log
+  await app.waitFor('urgent message arrived', () => !document.getElementById('urgent').hidden, undefined, 10000);
+  await app.page.click('#next-unread');
+  await app.waitFor('switched', () => document.getElementById('agent-name').textContent !== 'alpha');
+  assert.equal(await app.page.evaluate(() => document.getElementById('agent-name').textContent), 'beta', 'switch next did not go to the agent with an urgent message');
+};
+
 // (b) 2026-11-29 b13da3e: Zulip lists the human's own API posts as unread and omits `sender_ids`, so threads counted them unread and sorted by unread instead of by priority.
 scenarios.ownUnreadAtRegistrationIsNotUnread = async ctx => {
   const {fake, app} = await world(ctx, {seed: fake => {
