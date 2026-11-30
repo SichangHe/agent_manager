@@ -132,6 +132,18 @@ fn http() -> &'static ureq::Agent {
     })
 }
 
+/// Zulip calls this process made in the current minute, to tell who burns the rate limit.
+fn count_call() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static MINUTE: AtomicU64 = AtomicU64::new(0);
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let minute = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() / 60);
+    if MINUTE.swap(minute, Relaxed) != minute {
+        CALLS.store(0, Relaxed);
+    }
+    CALLS.fetch_add(1, Relaxed) + 1
+}
+
 /// A client whose timeout outlasts Zulip's long poll for events.
 fn long_poll_http() -> &'static ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
@@ -156,14 +168,18 @@ pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::s
                 return Err("Zulip is off".to_owned());
             }
             let human = settings::get(&settings, "zulip.human_id").parse::<u64>().map_err(|_| "invalid zulip.human_id")?;
-            let (id, last) = match queue.take() {
+            let (id, last) = match queue.clone() {
                 Some(known) => known,
                 None => {
                     let made = api(&settings, "POST", "register", &[("event_types", "[\"message\"]".to_owned()), ("apply_markdown", "false".to_owned())])?;
                     (made["queue_id"].as_str().ok_or("Zulip gave no queue ID")?.to_owned(), made["last_event_id"].as_i64().unwrap_or(-1))
                 }
             };
-            let got = request(&settings, "GET", "events", &[("queue_id", id.clone()), ("last_event_id", last.to_string())], None)?;
+            let polled = request(&settings, "GET", "events", &[("queue_id", id.clone()), ("last_event_id", last.to_string())], None);
+            if polled.as_ref().is_err_and(|error| error.contains("Bad event queue")) {
+                queue = None;
+            }
+            let got = polled?;
             let events = got["events"].as_array().ok_or("Zulip gave no events")?;
             let last = events.iter().filter_map(|event| event["id"].as_i64()).fold(last, i64::max);
             if events.iter().any(|event| event["type"] == "message" && event["message"]["sender_id"].as_u64() == Some(human)) {
@@ -525,6 +541,7 @@ fn request(
         settings::get(&values, "ZULIP_BOT_EMAIL"),
         settings::get(&values, "ZULIP_BOT_API_KEY")
     ));
+    let calls = count_call();
     let agent = if path == "events" { long_poll_http() } else { http() };
     let url = format!("{site}/api/v1/{path}");
     let response = match method {
@@ -560,7 +577,7 @@ fn request(
         .read_json()
         .map_err(|error| format!("invalid Zulip response: {error}"))?;
     if result["result"] != "success" {
-        return Err(format!("Zulip request failed: {}", result["msg"]));
+        return Err(format!("Zulip request failed: {} ({method} {path}; this process made {calls} Zulip calls in the last minute)", result["msg"]));
     }
     Ok(result)
 }
