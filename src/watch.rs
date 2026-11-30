@@ -565,6 +565,11 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
                 task.body = decide::queued(&task.body, &name);
                 store.queue_mail(Some(&key), &task, &name)?;
                 log(&format!("Zulip {id} -> {}", task.name));
+                match resolve_answered(store, &task.name, &crate::zulip::own_text(body)) {
+                    Ok(ids) if !ids.is_empty() => log(&format!("human answered in {}'s thread; resolved {}", task.name, ids.join(", "))),
+                    Ok(_) => {}
+                    Err(error) => log(&format!("resolving {}'s human items failed: {error}", task.name)),
+                }
                 received(store, &task.name, &name);
                 let _ = crate::log::event(
                     &store.state_dir,
@@ -1496,7 +1501,8 @@ fn scan_agents() {
             let scanned = answer_prompts(&settings, &store)
                 .and_then(|()| scanner.nudge(&settings, &store))
                 .and_then(|()| chase_answers(&settings, &store))
-                .and_then(|()| tell_human_items(&settings, &store));
+                .and_then(|()| tell_human_items(&settings, &store))
+                .and_then(|()| check_human_items(&settings, &store));
             omnigent::end_scan();
             scanned
         });
@@ -1506,6 +1512,91 @@ fn scan_agents() {
         drop(_busy);
         thread::sleep(NUDGE_EVERY.saturating_sub(began.elapsed()));
     }
+}
+
+/// Resolve the open human items `asker` gave the human, who just wrote in that task's thread; the caller holds the store lock.
+// 🧑 "You are almost always very outdated. Try to find out how to avoid that." (via human_mgr.md: "resolve an item when the human answers in its thread")
+fn resolve_answered(store: &Store, asker: &str, reply: &str) -> Result<Vec<String>, String> {
+    if !store.contains(crate::tasks::HUMAN_TASK)? {
+        return Ok(Vec::new());
+    }
+    let mut human = store.load(crate::tasks::HUMAN_TASK)?;
+    let ids: Vec<String> = crate::requests::read(&human)?
+        .into_iter()
+        .filter(|r| r.stage != crate::requests::Stage::Resolved && r.creator == asker)
+        .map(|r| r.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    let said: String = reply.trim().chars().take(200).collect();
+    for id in &ids {
+        crate::requests::finish(&mut human, id, &format!("the human answered in {asker}'s thread: {said}"))?;
+    }
+    store.save(&human)?;
+    Ok(ids)
+}
+
+/// When each open human item was last checked with its asker (`check_human_items`): `{ID: EPOCH_S}`.
+const HUMAN_ITEM_CHECKS: &str = "amh-human-item-checks.json";
+
+/// Once a day per human item a day old or more: ask its asker to withdraw it when outdated; withdraw it when its asker is closed.
+// 🧑 "You are almost always very outdated. Try to find out how to avoid that." (via human_mgr.md: "ask the owning agent to reconfirm or withdraw any human item older than a day")
+fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
+    const DAY_S: i64 = 86400;
+    if !store.contains(crate::tasks::HUMAN_TASK)? {
+        return Ok(());
+    }
+    let now_s = epoch_s() as i64;
+    let mut checked: BTreeMap<String, i64> = serde_json::from_str(&store.record(HUMAN_ITEM_CHECKS)?).unwrap_or_default();
+    let open: Vec<crate::requests::Request> = crate::requests::read(&store.load(crate::tasks::HUMAN_TASK)?)?
+        .into_iter()
+        .filter(|r| r.stage != crate::requests::Stage::Resolved)
+        .collect();
+    let before = checked.clone();
+    checked.retain(|id, _| open.iter().any(|r| &r.id == id));
+    let all = store.all()?;
+    let active: BTreeSet<String> = store.active()?.into_iter().map(|t| t.name).collect();
+    let mut by_asker: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut closed = Vec::new();
+    for r in &open {
+        let added_s = r.added_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.timestamp());
+        if added_s.is_none_or(|at| now_s - at < DAY_S) || checked.get(&r.id).is_some_and(|at| now_s - at < DAY_S) {
+            continue;
+        }
+        // An asker with no task file here may run on another machine: left alone.
+        if !all.iter().any(|t| t.name == r.creator) {
+            continue;
+        }
+        checked.insert(r.id.clone(), now_s);
+        match active.contains(&r.creator) {
+            true => by_asker.entry(r.creator.clone()).or_default().push(format!("- {}: {}", r.id, r.text)),
+            false => closed.push((r.id.clone(), r.creator.clone())),
+        }
+    }
+    if !closed.is_empty() {
+        let _lock = store.lock()?;
+        let mut human = store.load(crate::tasks::HUMAN_TASK)?;
+        for (id, asker) in &closed {
+            crate::requests::finish(&mut human, id, &format!("withdrawn by amh: its asker {asker} is closed"))?;
+        }
+        store.save(&human)?;
+        log(&format!("withdrew human items of closed tasks: {}", closed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ")));
+    }
+    for (asker, lines) in by_asker {
+        let text = format!(
+            "These items you gave the human are a day old or more. The human: \"You are almost always very outdated.\" For each: if it is outdated or no longer needed, withdraw it with `amh todo approve ID`; if it still stands but its wording is stale, withdraw it and ask again with `amh todo ask-human 'CURRENT WORDING'`; if it stands as written, do nothing. You are asked again in a day. When the human writes in your thread, amh resolves your open human items by itself.\n{}",
+            lines.join("\n")
+        );
+        let address = store.load(&asker)?.address().to_owned();
+        if let Err(error) = omnigent::send(settings, &address, &text) {
+            log(&format!("asking {asker} about its human items failed: {error}"));
+        }
+    }
+    if checked != before {
+        store.set_record(HUMAN_ITEM_CHECKS, &serde_json::to_string(&checked).map_err(|e| e.to_string())?)?;
+    }
+    Ok(())
 }
 
 /// Record of the human's open item IDs and texts the human-items watcher was last told about, one `ID\tTEXT` per line.
