@@ -22,15 +22,16 @@ const RESUME_BACKUP_MS = 2000;
  * `mayPlay()`: false while the human is in an input session, dictating or speaking: playback never starts, resumes or retries then (it waits as `paused` and `resume()` continues).
  * `budgetTight()`: true when Zulip calls are scarce (rate limited, or many this minute): on-demand speech is requested in the largest batches.
  */
-export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, onStatus, onInterrupt, mayPlay = () => true, budgetTight = () => false}) {
+export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, onIdle, onStatus, onInterrupt, mayPlay = () => true, budgetTight = () => false}) {
   const variantId = part => part.id;
-  const slots = Array.from({length: N_SLOTS}, () => ({used: 0, el: Object.assign(new Audio(), {preload: 'auto', playsInline: true}), index: -1, ready: false, bundleId: null, chunk: null}));
-  for (const slot of slots) { slot.el.setAttribute('playsinline', ''); slot.el.hidden = true; document.body.append(slot.el); }
-  let items = [], index = -1, active = null, status = 'idle', unlocked = false, error = '';
+  /** The `<audio>` elements live in `kept`: iOS unlocks an element by a tap, so an app swap must hand the same unlocked ones to the next player. */
+  const audio = kept.audio ??= {slotEls: [], say: new Audio(), ear: new Audio(), ambient: new Audio(), unlocked: false};
+  while (audio.slotEls.length < N_SLOTS) { const el = new Audio(); el.setAttribute('playsinline', ''); el.hidden = true; document.body.append(el); audio.slotEls.push(el); }
+  for (const el of [...audio.slotEls, audio.say, audio.ear, audio.ambient]) Object.assign(el, {preload: 'auto', playsInline: true});
+  const slots = audio.slotEls.slice(0, N_SLOTS).map(el => ({used: 0, el, index: -1, ready: false, bundleId: null, chunk: null}));
+  let items = [], index = -1, active = null, status = 'idle', unlocked = audio.unlocked, error = '';
   const h = core.play_new();   // this player's state in the core
-  const sayEl = Object.assign(new Audio(), {preload: 'auto', playsInline: true});
-  const earEl = Object.assign(new Audio(), {preload: 'auto', playsInline: true});
-  const ambientEl = Object.assign(new Audio(), {loop: true, playsInline: true, volume: 0});   // the waiting sound (generated locally on first use)
+  const sayEl = audio.say, earEl = audio.ear, ambientEl = Object.assign(audio.ambient, {loop: true, volume: 0});   // the waiting sound (generated locally on first use)
   let ambientUrl = '', ambientOn = false, ambientFade = 0;
   let rate = 1, lastTimeMs = 0;
   const clips = new Map();
@@ -266,7 +267,7 @@ export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, 
     /** Call inside a user gesture. */
     unlock() {
       if (!unlocked) {
-        unlocked = true;
+        unlocked = audio.unlocked = true;
         for (const e of [sayEl, earEl]) { e.src = SILENCE; e.play().then(() => e.pause(), () => {}); }
         for (const slot of slots) if (slot !== active && !slot.ready) { slot.el.src = SILENCE; slot.el.play().then(() => { if (slot.el.src === SILENCE) slot.el.pause(); }, err => { if (err.name === 'NotAllowedError') unlocked = false; }); }
         log('audio', 'unlocked by gesture');
@@ -274,6 +275,8 @@ export function createPlayer({core, log, voice, onItemStart, onItemEnd, onIdle, 
       if (status === 'blocked') feed(RETRY);
     },
     isUnlocked: () => unlocked,
+    /** An app swap: silences this player's elements (they stay in `kept`) without telling the core or the app. */
+    detach() { sayGen++; for (const el of [...slots.map(s => s.el), sayEl, earEl, ambientEl]) el.pause(); ambientOn = false; },
     /** Faint relaxing music (soft bell-like pentatonic notes), made locally; `ambient(true)` fades it in over 2 s where volume works, `ambient(false)` stops it at once. */
     ambient(on) {
       if (on === ambientOn) return;

@@ -17,6 +17,12 @@ import {rankTopics, similarText} from './grammar.mjs';
 import {t, applyStatic, onLangChange, setLang, getLang} from './i18n.mjs';
 
 const BUILD = 'v2.0';
+/**
+ * One app version. `kept` holds the live resources of the page (microphone, audio elements, keyword scripts), `handoff` the previous version's state (null at first load),
+ * `host` the stable shell (`boot.mjs`). Returns `{stop, idle}`: `stop()` tears this version down (the shell removes its timers and listeners) and returns the handoff.
+ * The body is deliberately not indented: it was the module's top level.
+ */
+export async function start({kept, handoff, host}) {
 applyStatic();   // the interface language (saved setting, else the browser's) before anything is shown
 // the sign-in language switch works before anything else is loaded
 const syncLangBtns = () => { for (const b of document.querySelectorAll('.langbtn')) b.setAttribute('aria-pressed', String(b.dataset.setlang === getLang())); };
@@ -77,7 +83,7 @@ if (cache) {   // an older build cached channel-topic messages twice (also witho
   }
   for (const list of Object.values(cache.msgs ?? {})) for (const m of list) if (m.t0 !== undefined) keyInfo.set(m.subject, {streamId: m.stream_id, topic: m.t0}); model.restore(cache); current ??= cache.current; }
 
-const player = createPlayer({core,
+const player = createPlayer({core, kept,
   log, voice, mayPlay: () => !vctl.sessionOpen() && !dictation.active() && (tapForce || midMessage || !vctl.userSpeaking()),   // 🧑 "it randomly stops in the middle of agent playback": background speech never holds the next chunk of a message already being read, only the start of a new one   // a play tap overrides 'you are talking' (background speech kept the player held: 🧑 2026-11-29 log), never an open input session budgetTight: () => !!zulip.rateLimitedForMs() || zulip.lowBudget() || zulip.callsLastMinute() > 30,
   onItemStart(item) { userHold = false; midMessage = !item.last; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); if (burst?.pending) return; store.set('voice2-pos', {topic: current, msgId: item.msgId, idx: item.idx}); store.set('voice2-last', {topic: current, msgId: item.msgId, idx: item.idx}); if (after(item, watermark())) store.set(wmKey(current), {msgId: item.msgId, idx: item.idx}); pausedItem = {topic: current, msgId: item.msgId, idx: item.idx}; const before = model.unreadAgentMessages(current).filter(m => m.id < item.msgId).map(m => m.id); if (before.length) markRead(before); nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
   onItemEnd(item) {
@@ -495,7 +501,13 @@ function resumeAfterPause() {
   maybeAutoplay();
 }
 
+/** After an app swap the new player is idle but the human's pause still stands: nothing autoplays, and a play tap resumes the paused chunk. */
+function pausedAcrossSwap() {
+  const m = userHold && pausedItem && player.position().status === 'idle' && pausedItem.topic === current && model.find(pausedItem.msgId);
+  return !!m && !m.flags?.includes('read');
+}
 function maybeAutoplay() {
+  if (pausedAcrossSwap()) return;
   { const wait = vctl.soundLeftMs?.() ?? 0; if (wait > 0 && wait < 3000) { clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, wait + 60); return; } }   // a chime (e.g. cancel) is still playing: reading starts after it, never over it
   if (replacementWait) return;
   if (autoplay && current && player.position().status === 'idle' && !vctl.userSpeaking() && vctl.micQuietMs() < PLAY_QUIET_MS) { clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, 250); return; }
@@ -605,7 +617,7 @@ setInterval(() => {
 }, 1000);
 
 function togglePlay() {
-  const {status} = player.position();
+  const {status} = player.position(), resumePaused = pausedAcrossSwap();
   player.unlock();
   if (vctl.sessionOpen() || dictation.active()) { flash('✕'); toast(t('toast.heldInput')); log('app', 'play tap during an input session: held'); return; }
   if (status !== 'playing') { tapForce = true; userHold = false; flash('▶'); if (!zulip.isOnline()) toast(t('toast.waitConn')); }
@@ -619,6 +631,7 @@ function togglePlay() {
   if (status === 'playing') { userHold = true; player.pause(); }
   else if (status === 'paused') player.resume();
   else if (status === 'error' || status === 'blocked') { if (Date.now() - lastErrorTapMs < 1500) { toast(navigator.onLine ? t('toast.stillLoading') : t('toast.waitConn')); return; } lastErrorTapMs = Date.now(); player.retry(); }
+  else if (resumePaused) resumeAfterPause();
   else {
     const agents = model.agentMessages(current);
     const start = model.unreadAgentMessages(current).find(m => itemsOf(m).length) ?? agents.findLast(m => itemsOf(m).length);
@@ -829,7 +842,7 @@ function navigate({dir, whole, count, restart, unread}) {
 }
 
 const vctl = createVoiceControl({
-  store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, sendLog, maybeAutoplay, resumeAfterPause, holdPlayback,
+  kept, store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, sendLog, maybeAutoplay, resumeAfterPause, holdPlayback,
   current: () => current, topicOf, dictating: () => dictation.active(), onClip: (...a) => dictation.onClip(...a), onLevel: drawLevel,
 });
 const dictation = createDictation({
@@ -1212,26 +1225,35 @@ document.addEventListener('click', e => {
 // every button acknowledges the tap at once, before its action finishes
 document.addEventListener('pointerdown', e => { const b = e.target.closest?.('button'); if (!b) return; b.classList.remove('tapped'); void b.offsetWidth; b.classList.add('tapped'); }, true);
 
-// ---- update notice: a page never updates itself; tell the user when a newer build is published ----
-let updateShown = false;
+// ---- live update: when a newer build is published, swap to it inside this page once idle (no reload: a reload loses the microphone until a tap) ----
+let updateShown = false, latestBuild = '', failedBuild = '', swapping = false;
+/** Nothing is going on that a swap would cut: no playback, input session, draft, unsent message or open dialog, and the event connection is live. */
+const idle = () => !['playing', 'loading'].includes(player.position().status) && !vctl.sessionOpen() && !vctl.userSpeaking() && !dictation.active() && !draftEl.value.trim()
+  && events.info().state === 'live' && (voice.pendingCount?.() ?? 0) === 0 && ![...locals.values()].flat().some(l => l.state === 'sending' || l.state === 'queued') && !document.querySelector('dialog[open]');
 async function checkForUpdate() {
   const mine = BUILD.replace(/^v2\.0-?/, '');
-  if (!mine || updateShown) return;   // unbuilt page: nothing to compare
+  if (!mine) return;   // unbuilt page: nothing to compare
   try {
     const r = await fetch('version.txt?t=' + Date.now(), {cache: 'no-store'});
     const latest = r.ok ? (await r.text()).trim() : '';
-    if (/^[0-9a-f]{10}$/.test(latest) && latest !== mine) { updateShown = true; log('app', `update available: ${mine} -> ${latest}`); showBanner(t('banner.update'), 'tap', () => location.reload()); }
+    if (/^[0-9a-f]{10}$/.test(latest) && latest !== mine) {
+      latestBuild = latest;
+      if (!updateShown) { updateShown = true; log('app', `update available: ${mine} -> ${latest}`); showBanner(t('banner.update'), 'tap', () => location.reload()); }   // a tap is a gesture: a reload from it is the fallback when a swap is refused
+    }
   } catch { /* offline: try again later */ }
-  if (updateShown) reloadWhenIdle();
+  swapWhenIdle();
 }
-/** 🧑 phone kept running an old build after fixes shipped: reload by itself once nothing is going on (no playback, no input session, empty draft); the outbox is in localStorage, so nothing is lost. */
-function reloadWhenIdle() {
-  // 🧑 "when the browser page reloads, the pad loses its ability to get voice ... the user has to click something. And in voice control, the user does not click":
-  // with voice control on, the page never reloads itself; the update waits for a tap on the banner (that tap re-grants the microphone) or for voice control off
-  if (vctl.enabled()) { log('app', 'update waiting: voice control is on (a reload would need a tap to get the microphone back)'); return; }
-  const st = player.position().status;
-  const idle = !['playing', 'loading'].includes(st) && !vctl.userSpeaking() && !dictation.active() && !draftEl.value.trim();
-  if (idle || document.visibilityState === 'hidden') { log('app', `reloading for the update (player ${st}, page ${document.visibilityState})`); location.reload(); }
+/** 🧑 "The web app should not refresh itself. It should live reload the script it's running." and "when the browser page reloads ... the pad loses its ability to get voice ... in voice control, the user does not click": swaps the app code in place (`boot.mjs`), also while voice control is on. A refused or failed swap keeps this version running. */
+async function swapWhenIdle() {
+  if (!latestBuild || swapping || failedBuild === latestBuild) return;
+  if (!idle()) { clearTimeout(swapWhenIdle.t); swapWhenIdle.t = setTimeout(swapWhenIdle, 5000); return; }
+  swapping = true;
+  log('app', `swapping to ${latestBuild} in place`);
+  const r = await host.swap();
+  if (r.ok) return;   // this version is gone: touch nothing
+  swapping = false;
+  if (r.busy) { swapWhenIdle.t = setTimeout(swapWhenIdle, 5000); return; }
+  failedBuild = latestBuild; log('app', `swap not done, still on ${BUILD}: ${r.error}`);
 }
 setTimeout(checkForUpdate, 8000); setInterval(checkForUpdate, 60000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
@@ -1249,4 +1271,25 @@ if (cfg.relayStreamId) {
   ensureRelayMuted(zulip, cfg.relayStreamId, store, log);
   setTimeout(checkVoice, 1500);
 } else voiceState = {ok: false, text: 'voice-relay channel not found'};
-window.__voice = {model, player, events, voice, zulip, log, cfg: () => ({...cfg, key: '…'}), current: () => current};
+if (handoff) {
+  ({pausedItem, userHold, follow, nowMsgId, nowIdx} = handoff);
+  if (nowMsgId !== null) highlight();
+  feed.scrollTop = handoff.scrollTop;
+  log('app', handoff.restored ? `swap not done, still on ${BUILD}: ${handoff.restored}` : `swapped in from ${handoff.build}${pausedItem ? `; paused at ${pausedItem.msgId}:${pausedItem.idx}` : ''}`);
+}
+window.__voice = {model, player, events, voice, zulip, log, vctl, build: BUILD, cfg: () => ({...cfg, key: '…'}), current: () => current};
+/** Tears this version down for a swap and returns what the next one resumes from. Each step is isolated: a failure is logged and the rest still runs. */
+function stop() {
+  const handoff = {pausedItem, userHold, follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD};
+  const step = (what, fn) => { try { fn(); } catch (error) { log('app', `stop ${what}: ${error.message}`); } };
+  step('events', () => events.stop());   // the next version registers a fresh queue
+  step('cache', () => { clearTimeout(persist.t); store.set('voice2-cache', model.snapshot(current)); });
+  step('draft', saveDraft);
+  step('voice control', () => vctl.detach());   // the microphone stays open in `kept`
+  step('player', () => player.detach());
+  step('wake lock', () => { wakeLock?.release().catch(() => {}); wakeLock = null; });
+  step('log', () => log.flush());
+  return handoff;
+}
+return {stop, idle};
+}

@@ -46,7 +46,7 @@ const {createPlayer} = await import('../player.mjs');
 const lines = [], wrong = [];
 let done;
 const finished = new Promise(r => { done = r; });
-const player = createPlayer({
+const player = createPlayer({kept: {},
   log: (tag, msg) => lines.push(`${(performance.now() / 1000).toFixed(2)} ${tag} ${msg}`),
   voice,
   onItemStart: (it, i) => setTimeout(() => { const el = [...document.slots].find(e => !e.paused); const h = el?.heard(); lines.push(`  item ${i} heard "${h}"`); if (h !== it.text) wrong.push(`chunk ${i} expected "${it.text}" heard "${h}"`); }, 60),

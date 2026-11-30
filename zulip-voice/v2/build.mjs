@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 
 const output = process.argv[2];
 if (!output) throw Error('Usage: node build.mjs OUTPUT_DIRECTORY');
-const files = ['index.html', 'using.html', 'latency.mjs', 'kws.mjs', 'test.html', 'selftest.mjs', 'app.css', 'app.mjs', 'log.mjs', 'model.mjs', 'player.mjs', 'recorder.mjs', 'view.mjs', 'voice.mjs', 'zulip.mjs', 'text.mjs', 'zhpinyin.mjs', 'bpe.mjs', 'store.mjs', 'account.mjs', 'chrome.mjs', 'reads.mjs', 'grammar.mjs', 'gate.mjs', 'ratecap.mjs', 'voicecontrol.mjs', 'dictation.mjs', 'i18n.mjs'];
+const files = ['index.html', 'using.html', 'latency.mjs', 'kws.mjs', 'test.html', 'selftest.mjs', 'app.css', 'boot.mjs', 'app.mjs', 'log.mjs', 'model.mjs', 'player.mjs', 'recorder.mjs', 'view.mjs', 'voice.mjs', 'zulip.mjs', 'text.mjs', 'zhpinyin.mjs', 'bpe.mjs', 'store.mjs', 'account.mjs', 'chrome.mjs', 'reads.mjs', 'grammar.mjs', 'gate.mjs', 'ratecap.mjs', 'voicecontrol.mjs', 'dictation.mjs', 'i18n.mjs'];
 const here = name => new URL('./' + name, import.meta.url);
 const nm = name => new URL('./node_modules/' + name, import.meta.url);
 const sources = Object.fromEntries(await Promise.all(files.map(async name => [name, await readFile(here(name), 'utf8')])));
@@ -40,7 +40,7 @@ for (const name of files) {
   let text = sources[name];
   if (name.endsWith('.mjs')) text = text.replace(/(from '\.\/[\w-]+\.mjs)'/g, `$1?v=${version}'`).replace(/(import\('\.\/[\w-]+\.mjs)'\)/g, `$1?v=${version}')`);
   if (name === 'test.html') text = text.replace('src="selftest.mjs"', `src="selftest.mjs?v=${version}"`);
-  if (name === 'index.html') text = text.replace('href="app.css"', `href="app.css?v=${version}"`).replace('src="app.mjs"', `src="app.mjs?v=${version}"`);
+  if (name === 'index.html') text = text.replace('href="app.css"', `href="app.css?v=${version}"`).replace('src="boot.mjs" data-app="app.mjs" data-kws="./kws/"', `src="boot.mjs?v=${version}" data-app="app.mjs?v=${version}" data-kws="./${kwsDir}/"`);
   if (name === 'zulip.mjs') text = text.replace("'./voice_core.wasm'", `'./voice_core.wasm?v=${version}'`);
   if (name === 'kws.mjs') text = text.replace("const KWS_BASE = './kws/';", `const KWS_BASE = './${kwsDir}/';`);
   if (name === 'app.mjs') text = text.replace("const BUILD = 'v2.0'", `const BUILD = 'v2.0-${version}'`);

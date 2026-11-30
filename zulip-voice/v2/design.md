@@ -136,3 +136,16 @@ input mode pieces (voice control reply, 2026-11-26)
 - measured (Qwen3-ASR-0.6B, GPU 1, port 8771): about 0.1 s per second of speech at 15 s (1.5 s for 15.1 s of audio), 4.1 s for 27.7 s, 5.6 s for 42.8 s, 6.9 s for 70 s
 - end word: the open piece goes as audio if its newest text is not back yet (the relay transcribes it), otherwise as text; text after the end word is dropped
 - command mode keeps one clip per phrase; `recorder.setPieceMode`
+
+live update (no reload: a reload loses the microphone and audio permissions on iOS until a tap)
+- `index.html` loads `boot.mjs` (stable shell), which imports the app module named by `data-app`; build hashes every module URL, so a new build is a distinct set of modules
+- `boot.mjs` owns `kept` (mic stream and context, `<audio>` elements and their unlocked flag, keyword scripts, `kwsBase`) and records every timer, frame and listener a version registers (patched globals); `dispose` removes them
+- an app module exports `start({kept, handoff, host})` -> `{stop, idle}`; `stop()` saves cache and draft, `events.stop()`, `vctl.detach()` (recorder lets go of nodes, mic stays in `kept`), `player.detach()`, wake lock, log flush; returns the handoff
+- handoff: `pausedItem`, `userHold`, `follow`, `nowMsgId`, `nowIdx`, scroll; everything else comes from localStorage (topic, cache, drafts, outbox, settings, voice mode); the event queue is registered afresh
+- app polls `version.txt`; when newer and `idle()` (no playback or loading, no input session, empty draft, no unsent message, no open dialog, events live, no relay request pending) it calls `host.swap()`; a busy answer retries in 5 s
+- `swap`: fetch new `index.html`, import the new app, load its stylesheet (any failure: nothing changed) -> recheck idle -> `stop` old, dispose scope, replace app DOM (not `<audio>`/scripts), `start` new
+  - new `start` throws: new scope disposed, old DOM and stylesheet put back, old module started again with the same handoff (`handoff.restored` makes it log `swap not done`); that build is not retried; if that also fails, reload
+  - refused: keyword asset dir changed (`kws-<hash>` scripts cannot load twice in a page): the banner stays, a tap reloads
+- recorder `build` takes `kept.mic` when its stream is live: no `getUserMedia`; keyword spotter is freed and reloaded by the new version (start word is off for a few seconds)
+- a human pause survives: new player is idle, `pausedAcrossSwap()` blocks autoplay, play resumes the paused chunk (chunk granularity, not the millisecond)
+- known: late callbacks of the old version (a fetch in flight) may register a timer in the new scope; they only touch dead closures. A change to `boot.mjs` itself reaches a page only on reload

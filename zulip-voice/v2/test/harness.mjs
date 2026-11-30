@@ -53,13 +53,22 @@ async function answer(fake, route) {
 }
 
 /** Opens the page on `dist` (served by `srv`) as the human against `fake`. `prefs` seeds localStorage. Returns helpers; `close()` ends the browser. */
-export async function openApp({srv, fake, prefs = {}, browserName = process.env.BROWSER || 'chromium'}) {
+export async function openApp({srv, fake, prefs = {}, fakeMic = false, trackTimers = false, browserName = process.env.BROWSER || 'chromium'}) {
   const browser = await pw[browserName].launch({headless: true, args: browserName === 'chromium' ? ['--autoplay-policy=no-user-gesture-required'] : []});
   const context = await browser.newContext(browserName === 'webkit' ? pw.devices['iPhone 14'] : {viewport: {width: 390, height: 844}});
   await context.route(SITE + '/**', route => answer(fake, route).catch(() => {}));   // a page closed mid-request makes fulfil throw
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  if (fakeMic) await page.addInitScript(() => {   // a live silent stream (no microphone here); `window.__gum` counts the permission requests
+    window.__gum = 0;
+    Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async () => { window.__gum++; const c = new AudioContext(), d = c.createMediaStreamDestination(), o = c.createOscillator(); o.connect(d); o.start(); return d.stream; }});
+  });
+  if (trackTimers) await page.addInitScript(() => {   // every interval the page has really running, whoever set it: `window.__intervals.size`
+    const live = window.__intervals = new Set(), set = window.setInterval.bind(window), clear = window.clearInterval.bind(window);
+    window.setInterval = (...a) => { const id = set(...a); live.add(id); return id; };
+    window.clearInterval = window.clearTimeout = id => { clear(id); live.delete(id); };   // either clears either kind
+  });
   await page.addInitScript(({account, prefs}) => {
     if (localStorage.getItem('seeded')) return;
     localStorage.setItem('seeded', '1'); localStorage.setItem('zulip-voice-account', JSON.stringify(account));

@@ -37,7 +37,7 @@ const COMMAND_SOUND_MS = EARCON_NOTES.command.length * EARCON_NOTE_S * 1000;
  */
 export function createVoiceControl(ctx) {
   const {store, log, lat, player, zulip, voice, model, draft} = ctx;
-  const kwsSpotter = createKeywordSpotter({log});
+  const kwsSpotter = createKeywordSpotter({log, kept: ctx.kept});
 
   // ---- settings ----
   const kwsEnabled = () => store.get('voice2-kws', null) ?? true;   // on-device recognition is the default; the toggle in Settings turns it off
@@ -110,6 +110,7 @@ export function createVoiceControl(ctx) {
   const vcIdle = () => { const playing = ['playing', 'loading'].includes(player.position().status); setVcState(playing ? 'listening' : 'on', playing ? 'listening' : 'paused'); };
 
   const recorder = createRecorder({
+    kept: ctx.kept,
     pieceMsPerAudioS: () => voice.sttMsPerAudioS(),
     log, pieceTight: () => zulip.lowBudget() || zulip.callsLastMinute() > PIECE_TIGHT_CALLS_PER_MIN, partialReady: () => !pieceBusy && !zulip.rateLimitedForMs() && !zulip.lowBudget() && zulip.callsLastMinute() < PIECE_MAX_CALLS_PER_MIN, onClip: ctx.onClip, onLevel: ctx.onLevel, onBarge, onCommandClip,
     onSpeechOnset: () => { lastVoiceMs = Date.now(); if (!kwsSpotter.ready()) return; for (const w of kwsSpotter.restart(0.6)) onKwsHit(w); if (vc?.mode === 'command' || choiceOpen()) for (const tag of kwsSpotter.restartCommands(0.6)) onCommandHit(tag); },
@@ -626,6 +627,8 @@ export function createVoiceControl(ctx) {
 
   return {
     recorder, userSpeaking, announceSwitch, prebuildCommands, cancelWord, commandWord, zhWords, shownWord,
+    /** An app swap: this version lets go of the microphone without closing it (the next one takes it from `kept`) and frees the spotter. */
+    detach() { recorder.detach(); kwsSpotter.unload(); },
     enabled: () => voiceControl,
     sessionOpen: () => !!vc,
     micQuietMs: () => recorder.quietMs(),

@@ -74,7 +74,7 @@ function resampleToWav(frames, fromHz) {
 /** `start()` resolves to `{ok: true}` or `{ok: false, error}`. `onClip(blob, {ms})` per clip, `onLevel(0..1)` ~23 times a second. */
 export const EARCON_NOTES = {ready: [880, 1320], done: [1320, 880], cancel: [1319, 1047, 784], command: [740, 0, 740], tick: [1568], updated: [988, 740, 988], interrupted: [1000, 850, 720, 620], empty: [1100, 0, 1100], error: [1400, 1000, 1400, 1000], limited: [1568, 0, 1568, 0, 1568], pulseInput: [220, 0, 330], pulseCommand: [220, 0, 220]};   // every note is 600-1600 Hz: phone speakers play lower tones too quietly
 
-export function createRecorder({log, partialReady = () => true, pieceMsPerAudioS = () => 100, pieceTight = () => false, onClip, onLevel, onBarge, onCommandClip, onEarcon, onKwsAudio, onSpeechOnset}) {
+export function createRecorder({kept, log, partialReady = () => true, pieceMsPerAudioS = () => 100, pieceTight = () => false, onClip, onLevel, onBarge, onCommandClip, onEarcon, onKwsAudio, onSpeechOnset}) {
   /** Every change of the iOS audio session type goes through here and is logged (`route ...`): changes make the output volume jump. */
   const setSession = type => { try { if (navigator.audioSession.type !== type) { navigator.audioSession.type = type; log('route', `audioSession.type -> ${type}`); } } catch { /* unsupported */ } };
   let epoch = 0, ctx = null, stream = null, node = null, sourceNode = null, warm = null, capturing = false, listening = false, replyMode = false, backoff = false, earconUntilMs = 0, speechMuteUntilMs = 0, overPromptFired = false, sustainMs = 0, idleTimer = 0;
@@ -159,23 +159,27 @@ export function createRecorder({log, partialReady = () => true, pieceMsPerAudioS
     const mine = ++epoch;
     const cancelled = () => epoch !== mine;
     setSession('play-and-record');
-    const c = new (window.AudioContext || window.webkitAudioContext)();
-    let s = null;
+    const held = kept.mic?.ctx.state !== 'closed' && kept.mic?.stream.active ? kept.mic : null;   // an app swap leaves the open microphone in `kept`: no new permission is needed
+    const c = held?.ctx ?? new (window.AudioContext || window.webkitAudioContext)();
+    let s = held?.stream ?? null;
     const abandon = () => { s?.getTracks().forEach(t => t.stop()); c.close().catch(() => {}); throw Error('cancelled'); };   // `teardown` ran while this build was still waiting
     try {
-      const resumed = c.resume();
-      s = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
-      if (cancelled()) abandon();
-      for (const t of s.getTracks()) for (const ev of ['mute', 'unmute', 'ended']) t.addEventListener(ev, () => log('route', `mic track ${ev}`));
-      c.addEventListener('statechange', () => log('route', `audio context ${c.state}`));
-      await Promise.race([resumed, new Promise(r => setTimeout(r, 400))]);   // stays suspended until a gesture on iOS; a later tap resumes it
-      if (cancelled()) abandon();
-      const url = URL.createObjectURL(new Blob([WORKLET], {type: 'text/javascript'}));
-      await c.audioWorklet.addModule(url);
-      URL.revokeObjectURL(url);
-      if (cancelled()) abandon();
-    } catch (error) { if (error.message !== 'cancelled') { s?.getTracks().forEach(t => t.stop()); c.close().catch(() => {}); } throw error; }
-    ctx = c; stream = s;
+      if (held) { log('mic', 'taking over the open microphone'); if (cancelled()) throw Error('cancelled'); }
+      else {
+        const resumed = c.resume();
+        s = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+        if (cancelled()) abandon();
+        await Promise.race([resumed, new Promise(r => setTimeout(r, 400))]);   // stays suspended until a gesture on iOS; a later tap resumes it
+        if (cancelled()) abandon();
+        const url = URL.createObjectURL(new Blob([WORKLET], {type: 'text/javascript'}));
+        await c.audioWorklet.addModule(url);
+        URL.revokeObjectURL(url);
+        if (cancelled()) abandon();
+        for (const t of s.getTracks()) for (const ev of ['mute', 'unmute', 'ended']) t.addEventListener(ev, () => log('route', `mic track ${ev}`));
+      }
+    } catch (error) { if (error.message !== 'cancelled' && !held) { s?.getTracks().forEach(t => t.stop()); c.close().catch(() => {}); } throw error; }
+    ctx = c; stream = s; kept.mic = {ctx, stream};
+    c.addEventListener('statechange', () => log('route', `audio context ${c.state}`));
     sourceNode = ctx.createMediaStreamSource(stream);
     node = new AudioWorkletNode(ctx, 'cap');
     node.connect(ctx.destination);
@@ -195,6 +199,7 @@ export function createRecorder({log, partialReady = () => true, pieceMsPerAudioS
     node?.disconnect(); sourceNode?.disconnect();
     stream?.getTracks().forEach(track => track.stop());
     ctx?.close().catch(() => {});
+    if (kept.mic?.ctx === ctx) kept.mic = null;
     setSession('playback');
     ctx = stream = node = sourceNode = warm = null;
     log('mic', 'released');
@@ -268,6 +273,13 @@ export function createRecorder({log, partialReady = () => true, pieceMsPerAudioS
     /** ms since the microphone last heard speech (Infinity when the mic is off): playback starts only after a quiet spell. */
     quietMs: () => (!ctx || (!capturing && !listening)) ? Infinity : performance.now() - lastSpeechAt,
     active: () => capturing,
+    /** An app swap: lets go of the capture nodes but leaves the microphone open in `kept` for the next version. */
+    detach() {
+      epoch++; capturing = listening = false;
+      if (node) node.port.onmessage = null;
+      node?.disconnect(); sourceNode?.disconnect();
+      ctx = stream = node = sourceNode = warm = null;
+    },
     /** True while the microphone stream is open (dictation or voice control). */
     micOpen: () => !!ctx,
   };

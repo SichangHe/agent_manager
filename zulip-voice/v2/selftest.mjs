@@ -54,7 +54,7 @@ const steps = [
   {name: 'Microphone, recording and transcription (say a sentence)', async run() {
     const clips = [];
     // Runs first: iOS only starts the audio context inside the Start tap, so the recorder must start synchronously.
-    const rec = createRecorder({log, onClip: b => clips.push(b), onLevel() {}});
+    const rec = createRecorder({kept: {}, log, onClip: b => clips.push(b), onLevel() {}});
     const t0 = performance.now();
     const s = await w('microphone permission and start (allow the prompt)', rec.start(), 60000);
     if (!s.ok) throw Error(s.error);

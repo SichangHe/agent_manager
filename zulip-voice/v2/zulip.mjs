@@ -160,6 +160,8 @@ export function createEvents({core, zulip, log, eventTypes, onInit, onEvent, onS
 
   return {
     start() { if (!running) { running = true; feed(0); } },
+    /** Ends this connection (an app swap): no poll or timer continues, the in-flight poll is cut. The next version registers a fresh queue. */
+    stop() { running = false; clearTimeout(timer); abort?.abort(); },
     kick,
     info,
     queueId: () => core.conn_has_queue(h) ? queueId : null,

@@ -9,8 +9,8 @@ const KWS_BASE = './kws/';   // build.mjs rewrites this to the hashed asset dire
 const THRESHOLD = 0.25;   // tuned in research-kws: 41/42 clips, no false hit in 35 minutes of agent speech
 
 // 🧑 "I did not get any indicators": loading the spotter again after unload re-ran these scripts, which threw "Can't create duplicate variable: 'Stream'" and left the on-device words off. Each script now loads once per page.
-const loadedScripts = new Map();
-const loadScript = src => { if (!loadedScripts.has(src)) loadedScripts.set(src, loadScriptOnce(src).catch(e => { loadedScripts.delete(src); throw e; })); return loadedScripts.get(src); };
+const loadScript = (kept, src) => { kept.scripts ??= new Map();   // in `kept`: an app swap loads new modules into the same page, whose scripts must not run again
+  if (!kept.scripts.has(src)) kept.scripts.set(src, loadScriptOnce(src).catch(e => { kept.scripts.delete(src); throw e; })); return kept.scripts.get(src); };
 const loadScriptOnce = src => new Promise((resolve, reject) => { const el = document.createElement('script'); el.src = src; el.onload = resolve; el.onerror = () => reject(Error('failed to load ' + src)); document.head.append(el); });
 
 /** A spotter over the loaded model with `keywords` (one `PIECES [:boost] [#threshold] @TAG` per line). */
@@ -84,7 +84,7 @@ function pump(k, stream, samples) {
   return hits;
 }   // one second of audio kept for restarts
 
-export function createKeywordSpotter({log}) {
+export function createKeywordSpotter({log, kept}) {
   const agcState = {peak: 0};
   let lastX = null;   // the gain-adjusted samples of the latest `feed`, which the command spotter shares
   let kws = null, stream = null, loading = null, status = 'off', detail = '', wasm = null, bpe = null, cmd = null, cmdStream = null, cmdKey = '', ring = new Float32Array(0), peak = 0, alt = null, altUntil = 0, cmdAlt = null, cmdAltUntil = 0;   // status: off | loading | ready | failed
@@ -92,9 +92,8 @@ export function createKeywordSpotter({log}) {
   async function load() {
     const t0 = performance.now(), base = new URL(KWS_BASE, import.meta.url).href, pre = config.lang === 'zh' ? 'zh-' : '';
     const stage = name => log('kws', `${name} +${Math.round(performance.now() - t0)}ms`);
-    await loadScript(base + 'shim.js');
-    await loadScript(base + 'sherpa-onnx-wasm-web.js');
-    await loadScript(base + 'sherpa-onnx-kws.js');
+    kept.kwsBase = base;   // the shell refuses a swap to other assets: their scripts cannot load twice
+    for (const name of ['shim.js', 'sherpa-onnx-wasm-web.js', 'sherpa-onnx-kws.js']) await loadScript(kept, base + name);
     stage('scripts loaded');
     const bytes = name => cachedBytes(base + name);
     const wasmBinary = await bytes('sherpa-onnx-wasm.wasm');
