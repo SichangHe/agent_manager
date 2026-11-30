@@ -131,7 +131,7 @@ class Speech:
         self.qwen = AutoModelForMultimodalLM.from_pretrained(self.model, dtype=torch.bfloat16 if self.device == "cuda" else torch.float32, device_map=self.device)
         self.transcribe_qwen3(np.zeros(16000, dtype=np.float32) + 1e-3, force=True)
 
-    def transcribe_qwen3(self, samples: np.ndarray, force: bool = False, prompt: str = "") -> tuple[str, float]:
+    def transcribe_qwen3(self, samples: np.ndarray, force: bool = False, prompt: str = "", language: str | None = None) -> tuple[str, float]:
         """Return `(text, mean token logprob)` of the VAD-trimmed speech; `("", -9.0)` when VAD finds none."""
         from faster_whisper.vad import VadOptions, collect_chunks, get_speech_timestamps
 
@@ -139,7 +139,8 @@ class Speech:
         if not stamps and not force:
             return "", -9.0
         speech = collect_chunks(samples, stamps)[0] if stamps else samples
-        inputs = self.processor.apply_transcription_request(audio=speech, language=None, prompt=prompt or None).to(self.qwen.device, self.qwen.dtype)
+        # language None: auto-detect (mixed zh/en replies); "English" for keyword and command clips of the English interface
+        inputs = self.processor.apply_transcription_request(audio=speech, language=language, prompt=prompt or None).to(self.qwen.device, self.qwen.dtype)
         out = self.qwen.generate(**inputs, max_new_tokens=256, do_sample=False, output_scores=True, return_dict_in_generate=True)
         ids = out.sequences[:, inputs["input_ids"].shape[1]:]
         logprobs = self.qwen.compute_transition_scores(out.sequences, out.scores, normalize_logits=True)
@@ -189,7 +190,7 @@ class Speech:
                     self.kws.reset_stream(stream)
         return hits
 
-    def transcribe(self, data: bytes, prompt: str = "", kws: bool = False) -> dict[str, str] | str:
+    def transcribe(self, data: bytes, prompt: str = "", kws: bool = False, language: str | None = None) -> dict[str, str] | str:
         """Decode browser MP4/WebM/WAV, rejecting recordings longer than two minutes."""
         try:
             decoded = subprocess.run(
@@ -224,7 +225,7 @@ class Speech:
         if not samples.size or samples.size > MAX_AUDIO_S * 16000:
             return "Record between a fraction of a second and two minutes."
         if self.engine == "qwen3":
-            text, avg_logprob = self.transcribe_qwen3(samples, prompt=prompt)
+            text, avg_logprob = self.transcribe_qwen3(samples, prompt=prompt, language=language)
             heard = self.spot(samples) if kws and self.kws else None
             return {"text": text, "no_speech_prob": 0.0 if text else 1.0, "avg_logprob": avg_logprob, "kws": heard}
         segments, _ = self.stt.transcribe(
@@ -352,7 +353,8 @@ def handler(speech: Speech, port: int) -> type[BaseHTTPRequestHandler]:
                     result = speech.speak(text.strip())
                 else:
                     prompt = urllib.parse.unquote(self.headers.get("X-Prompt", ""))[:200]
-                    result = speech.transcribe(data, prompt, self.headers.get("X-Kws") == "1")
+                    lang = {"en": "English", "zh": "Chinese"}.get(self.headers.get("X-Lang", ""))
+                    result = speech.transcribe(data, prompt, self.headers.get("X-Kws") == "1", lang)
                 self.reply(422, {"error": result}) if isinstance(
                     result, str
                 ) else self.reply(200, result)

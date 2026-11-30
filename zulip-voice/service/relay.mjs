@@ -41,7 +41,7 @@ export function parseRequest(message, humanId, streamId) {
   if (request.op === 'tts' && request.texts !== undefined) {
     if (!Array.isArray(request.texts) || !request.texts.length || request.texts.length > (request.proactive ? MAX_TAIL_BATCH : MAX_BATCH) || request.texts.some(t => typeof t !== 'string' || !t.trim()) || request.texts.join('').length > (request.proactive ? 4 * MAX_TEXT_CHARS : MAX_TEXT_CHARS)) return null;
   } else if (request.op === 'tts' && (typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_TEXT_CHARS)) return null;
-  if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean'))) return null;
+  if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return null;
   if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return null;
   if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return null;
   if (request.op === 'send' && request.zhWords !== undefined && (typeof request.zhWords !== 'object' || request.zhWords === null || Object.entries(request.zhWords).some(([k, v]) => !['start', 'command', 'end', 'cancel'].includes(k) || typeof v !== 'string' || v.length > 20))) return null;
@@ -232,7 +232,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   async function transcribe(request, result) {
     const audio = await api.download(request.uri);
     const t = now();
-    const sttCall = () => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.kws ? {'X-Kws': '1'} : {})}, signal: AbortSignal.timeout(15000)});
+    const sttCall = () => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.lang === 'en' || request.lang === 'zh' ? {'X-Lang': request.lang} : {}), ...(request.kws ? {'X-Kws': '1'} : {})}, signal: AbortSignal.timeout(15000)});
     const response = await sttCall().catch(() => sttCall());   // one retry: the single-threaded speech service can drop a connection under load
     if (!response.ok) throw Error('Transcription failed: HTTP ' + response.status);
     const data = await response.json();
