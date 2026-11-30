@@ -510,7 +510,13 @@ function maybeAutoplay() {
   let pos = store.get('voice2-pos', null);
   if (pos && (model.find(pos.msgId)?.flags?.includes('read') || (pos.topic === current && !pastWatermark({msgId: pos.msgId, idx: pos.idx - 1})))) { store.set('voice2-pos', null); pos = null; }   // finished, or older than the watermark   // a finished message is never resumed
   const resumable = pos?.topic === current && model.find(pos.msgId) && itemsOf(model.find(pos.msgId), pos.idx).length;
-  if (!speakable.length && !resumable) { hideBanner(); return; }
+  if (!speakable.length && !resumable) {
+    hideBanner();
+    // 🧑 "after I've just switched agent, [I need to know] whether I'm expecting something to play or not": nothing to play here -> the end-of-queue sound and a note
+    if (switchedTo === current && model.isLoaded(current)) { switchedTo = null; log('audio', `switched to ${current}: nothing to play`); player.earcon([587, 440], EARCON_NOTE_S); toast(t('toast.nothingNew')); }
+    return;
+  }
+  if (switchedTo === current) switchedTo = null;   // something will play: that is the answer
   if (!player.isUnlocked()) { showBanner(t('toast.tapListenN', {n: speakable.length}), 'tap', () => { player.unlock(); maybeAutoplay(); }); return; }
   hideBanner();
   const at = pos?.topic === current ? model.find(pos.msgId) : null;
@@ -670,6 +676,7 @@ function switchBack() {
 }
 
 let lastSwitchMs = 0;
+let switchedTo = null;   // the thread just switched to, until autoplay says whether anything plays there
 function switchTopic(topic, confirmed = false) {
   if (topic === urgentTopic) hideUrgent();
   // 🧑 "make the urgent channels just redirect the human to the real channels": an urgent-channel thread opens the agent's AMH thread of the same
@@ -681,6 +688,7 @@ function switchTopic(topic, confirmed = false) {
       log('app', `urgent thread ${topic}: redirected to ${m[1]}`);
       topic = m[1];
     } }
+  switchedTo = autoplay ? topic : null;
   lastSwitchMs = Date.now();
   setFollow(true);
   lat.begin('switchfeed', 'switch-render');
