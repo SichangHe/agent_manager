@@ -258,7 +258,7 @@ export function createVoiceControl(ctx) {
     const listening = !!vc || choiceOpen();
     // Domain words bias reply dictation only; never a prompt that names the control words: the model echoes it back on noise. Start-word clips also get keyword spotting on the server.
     let r = await voice.stt(blob, getLang() === 'zh' ? (vc?.mode === 'command' || choiceOpen() ? ZH_COMMAND_PROMPT : DOMAIN_PROMPT_ZH) : vc && vc.mode !== 'command' && (meta.speechMs ?? 0) >= 1500 ? DOMAIN_PROMPT : EN_HINT,   // English interface: a plain English hint, or the auto-detecting model writes a short English word as Chinese ("potato" -> 葡萄, log 2026-11-29 23:00)   // 中文: always a Chinese prompt, so the auto-detecting model keeps Chinese instead of translating to English (🧑 "中间翻译成不同语言的问题")
-      !listening, {patient: !!meta.final || (!meta.piece && !!vc)});
+      !listening, {patient: !!meta.final || (!meta.piece && !!vc), lang: getLang() !== 'zh' && !(vc && vc.mode !== 'command') ? 'en' : undefined});   // 🧑 "based on the language setting, we should have some preferences for which language we presume": English interface, keyword and command clips are transcribed as English; replies keep auto-detection (mixed zh/en) with the language hint
     // 🧑 "if the front end. Detects something like the start words. But confidence is low. Then. We should request the backend to do it again. And confirm."
     const lowConfidence = r.ok && !listening && (r.noSpeechProb > START_MAX_NO_SPEECH || r.avgLogprob < START_MIN_LOGPROB);
     if (lowConfidence && Date.now() - lastHitAt < 3000) {
