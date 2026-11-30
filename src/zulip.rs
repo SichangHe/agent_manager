@@ -156,6 +156,9 @@ fn long_poll_http() -> &'static ureq::Agent {
     })
 }
 
+/// Whether the last wait on Zulip's event push succeeded, so the human's messages arrive without polling.
+pub static PUSH_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Zulip's own push of new messages: `wake` gets a unit for each batch of events with a message from the human (other posts, such as the bot's own, would make intake run constantly), so intake need not wait for its next poll.
 ///
 /// Never returns; a lost queue is registered anew, and any other failure waits a few seconds, since the periodic poll still finds every message.
@@ -189,6 +192,7 @@ pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::s
             queue = Some((id, last));
             Ok(())
         });
+        PUSH_LIVE.store(step.is_ok(), std::sync::atomic::Ordering::Relaxed);
         if let Err(error) = step {
             log(&format!("Zulip push: {error}; retrying in 5 s"));
             std::thread::sleep(Duration::from_secs(5));
