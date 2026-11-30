@@ -1079,7 +1079,7 @@ function renderConn(info) {
 function debugStatus() {
   const info = events.info();
   return [
-    `build ${BUILD}  ${new Date().toISOString()}`,
+    `build ${BUILD}  ${new Date().toISOString()}  interface ${getLang()}  keywords ${['start', 'command', 'end', 'cancel'].map(r => vctl.shownWord(r)).join('/')}`,
     `ua: ${navigator.userAgent}`,
     `page: ${document.visibilityState}, navigator.onLine=${navigator.onLine}`,
     `events: ${info.state} queue=${info.queueId} lastOk=${info.lastOkAgoMs ?? '-'}ms fails=${info.failures} poll=${info.pollAgeMs ?? '-'}ms`,
@@ -1108,7 +1108,7 @@ $('dbg-copy').onclick = async () => {
   try { await navigator.clipboard.writeText(text); toast(t('toast.copied')); }
   catch { const range = document.createRange(); range.selectNodeContents($('debug-log')); getSelection().removeAllRanges(); getSelection().addRange(range); toast(t('toast.selectAll')); }
 };
-async function sendLog(label) { const r = await voice.sendLog(label, debugStatus() + '\n' + log.text()); log('app', `log sent (${label}): ${r.ok ? 'ok' : r.error}`); return r; }
+async function sendLog(label) { const r = await voice.sendLog(label, log.text() + '\n--- status ---\n' + debugStatus());   // status last: only the newest part of a long log is sent log('app', `log sent (${label}): ${r.ok ? 'ok' : r.error}`); return r; }
 $('dbg-send').onclick = async () => toast((await sendLog('manual')).ok ? t('toast.sent') : t('toast.sendFailed'));
 $('dbg-clear').onclick = () => { log.clear(); renderDebug(); };
 $('dbg-kick').onclick = () => events.kick('manual');
