@@ -29,15 +29,6 @@ fn save(store: &Store, marks: &BTreeMap<String, Value>) -> Result<(), String> {
     store.set_record(RECORD, &json!(marks).to_string())
 }
 
-/// Whether a `tell human` is urgent: `--urgent`, the PB urgent report stream, or a sign-in / CAPTCHA notice.
-pub fn is_urgent(flag: bool, subject: &str, report_label: Option<&str>) -> bool {
-    let subject = subject.trim().to_lowercase();
-    flag || report_label.is_some_and(|label| label.trim() == "pb urgent")
-        || subject.contains("pb urgent")
-        || subject.starts_with("sign-in needed")
-        || subject.contains("captcha")
-}
-
 /// Whether a message goes to the urgent Zulip channel: an explicit --urgent, or a sign-in/CAPTCHA notice. PB reports never do; they have their own channels.
 // 🧑 "Agents are not using the \"urgent\" channel correctly. stock news watch is not really urgent, while the uiclient experiments that needed my attention was. This needs complete rework by amh agents"
 pub fn for_channel(flag: bool, subject: &str) -> bool {
@@ -128,11 +119,6 @@ mod tests {
 
     #[test]
     fn urgent_paths() {
-        assert!(super::is_urgent(true, "", None));
-        assert!(super::is_urgent(false, "Re: pb urgent", None));
-        assert!(super::is_urgent(false, "", Some("pb urgent")));
-        assert!(super::is_urgent(false, "Sign-in needed: gmail", None));
-        assert!(!super::is_urgent(false, "pb news", Some("pb news")));
         assert!(!super::for_channel(false, "pb urgent"));
         assert!(super::for_channel(false, "Sign-in needed: gmail") && super::for_channel(true, ""));
     }
