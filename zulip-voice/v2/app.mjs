@@ -1226,6 +1226,9 @@ async function checkForUpdate() {
 }
 /** 🧑 phone kept running an old build after fixes shipped: reload by itself once nothing is going on (no playback, no input session, empty draft); the outbox is in localStorage, so nothing is lost. */
 function reloadWhenIdle() {
+  // 🧑 "when the browser page reloads, the pad loses its ability to get voice ... the user has to click something. And in voice control, the user does not click":
+  // with voice control on, the page never reloads itself; the update waits for a tap on the banner (that tap re-grants the microphone) or for voice control off
+  if (vctl.enabled()) { log('app', 'update waiting: voice control is on (a reload would need a tap to get the microphone back)'); return; }
   const st = player.position().status;
   const idle = !['playing', 'loading'].includes(st) && !vctl.userSpeaking() && !dictation.active() && !draftEl.value.trim();
   if (idle || document.visibilityState === 'hidden') { log('app', `reloading for the update (player ${st}, page ${document.visibilityState})`); location.reload(); }
