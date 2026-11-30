@@ -20,8 +20,13 @@ const MIN_AGE_S: i64 = 1800;
 /// Replacements per hour over all agents, so an outage does not restart everything at once.
 const MAX_REPLACES_H: usize = 6;
 const HOUR_S: i64 = 3600;
-/// More agents down at once than this looks like an Omnigent or provider outage: leave them to come back.
+/// More agents down at once than this looks like an Omnigent or provider outage, or a reboot.
 const MAX_DOWN: usize = 10;
+/// During such an outage, resumes sent per pass (a pass is a minute), so runners restart at the machine's start rate.
+const OUTAGE_RESUMES: usize = 2;
+/// An outage that lasts this long is treated as over: what is still down is replaced as usual (capped per hour).
+// 🧑 "Agent should handle all agent resumptions, or maybe just restart those agents if resumption doesn't work": after the Nov 25 reboot 17-28 agents stayed down for hours because the outage guard did nothing.
+const OUTAGE_S: i64 = 1800;
 
 /// Per task: the agent address last seen, when it was first seen failed-or-not, and when it was resumed.
 #[derive(Default, Clone, PartialEq, Debug)]
@@ -35,6 +40,8 @@ struct Seen {
 struct State {
     tasks: BTreeMap<String, Seen>,
     replaces_s: Vec<i64>,
+    /// When the current stretch of more than `MAX_DOWN` agents down began.
+    outage_s: Option<i64>,
 }
 
 impl State {
@@ -56,6 +63,7 @@ impl State {
             .as_array()
             .map(|all| all.iter().filter_map(Value::as_i64).collect())
             .unwrap_or_default();
+        state.outage_s = value["outage_s"].as_i64();
         state
     }
 
@@ -70,7 +78,7 @@ impl State {
                 )
             })
             .collect();
-        json!({"tasks": tasks, "replaces_s": self.replaces_s})
+        json!({"tasks": tasks, "replaces_s": self.replaces_s, "outage_s": self.outage_s})
     }
 }
 
@@ -148,17 +156,24 @@ pub fn pass(
             seen.resumed_s = None;
         }
     }
-    if down.len() > MAX_DOWN {
+    // Many down at once (an outage or a reboot): resume a few per pass and replace nobody, until it has lasted `OUTAGE_S`.
+    let outage = down.len() > MAX_DOWN;
+    state.outage_s = match (outage, state.outage_s) {
+        (false, _) => None,
+        (true, Some(since)) => Some(since),
+        (true, None) => Some(now_s),
+    };
+    let young_outage = state.outage_s.is_some_and(|since| now_s < since + OUTAGE_S);
+    if outage {
         logs.push(format!(
-            "revive: {} agents down at once; looks like an outage, nothing done",
-            down.len()
+            "revive: {} agents down at once (outage since {}s ago); resuming {OUTAGE_RESUMES} per pass{}",
+            down.len(),
+            now_s - state.outage_s.unwrap_or(now_s),
+            if young_outage { ", replacing none yet" } else { "" }
         ));
-        if state != before {
-            let _ = store.set_record(RECORD, &state.to_json().to_string());
-        }
-        return logs;
     }
-    let mut replaced = false;
+    let mut resumes_left = if outage { OUTAGE_RESUMES } else { usize::MAX };
+    let mut replaced = young_outage;
     state.replaces_s.retain(|&s| s > now_s - HOUR_S);
     for (name, (task, evidence)) in down {
         let Some(seen) = state.tasks.get(name).cloned() else {
@@ -166,7 +181,9 @@ pub fn pass(
         };
         match step(&seen, &state.replaces_s, now_s) {
             Step::Wait | Step::Capped => {}
+            Step::Resume if resumes_left == 0 => {}
             Step::Resume => {
+                resumes_left -= 1;
                 let text = "amh: your session failed or stopped. Resume your task from where you left off: check your open items with `amh todo list`.";
                 let sent = omnigent::send_now_traced(settings, task.address(), text, None);
                 logs.push(format!(
@@ -262,6 +279,7 @@ mod tests {
         let mut state = State::default();
         state.tasks.insert("x.md".into(), seen(3, Some(4)));
         state.replaces_s = vec![9];
+        state.outage_s = Some(7);
         assert_eq!(State::from_json(&state.to_json()), state);
     }
 }
