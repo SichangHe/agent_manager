@@ -1991,7 +1991,12 @@ fn agent_post_target(settings: &Settings, store: &Store, topic: &str) -> Result<
     let task = task.filter(|task| task.status() != "done" && task.address().starts_with(omnigent::PREFIX));
     Ok(match task {
         Some(task) => Some(task.address().to_owned()),
-        None if crate::remote::is_main(settings) => Some(settings::get(settings, "main_manager").to_owned()),
+        // A post addressed to an agent session this machine does not run belongs to another machine
+        // (one that could not reach its own agent and posted it again): never the main manager's.
+        // (via main_manager.md) "my messages to ruby1_manager.md come back to me as incoming agent messages with my own address as sender"
+        None if crate::remote::is_main(settings) && !topic.starts_with(omnigent::PREFIX) => {
+            Some(settings::get(settings, "main_manager").to_owned())
+        }
         None => None,
     })
 }
