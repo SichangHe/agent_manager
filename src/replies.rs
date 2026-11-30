@@ -24,6 +24,13 @@ fn folder(state_dir: &Path) -> PathBuf {
     state_dir.join("amh-replies")
 }
 
+/// Whether any agent still owes the human a turn reply.
+pub fn owed(state_dir: &Path) -> bool {
+    fs::read_dir(folder(state_dir)).is_ok_and(|mut entries| {
+        entries.any(|entry| entry.is_ok_and(|entry| !entry.file_name().to_string_lossy().starts_with('.')))
+    })
+}
+
 /// The time to pass to `expect`, taken before sending, so no text of the turn predates it.
 pub fn now_s() -> i64 {
     chrono::Utc::now().timestamp()

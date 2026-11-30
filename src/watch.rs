@@ -1930,6 +1930,19 @@ fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     MAIL_POLL
 }
 
+/// Send the end-of-turn replies owed to the human; checked every 2 s while any is owed, so a reply leaves soon after its turn ends.
+fn replies_once(settings: &Settings, store: &Store) -> Duration {
+    let phase = Instant::now();
+    for line in crate::replies::forward(settings, store) {
+        log(&line);
+    }
+    log_elapsed("turn replies", phase);
+    match crate::replies::owed(&store.state_dir) {
+        true => Duration::from_secs(2),
+        false => MAIL_POLL,
+    }
+}
+
 /// Loop forever; the service manager restarts the process if it dies. Returns the exit status when the settings cannot be read.
 pub fn run() -> u8 {
     let mut watcher = Watcher {
@@ -1966,6 +1979,7 @@ pub fn run() -> u8 {
     let (zulip_wake, zulip_woken) = std::sync::mpsc::channel();
     std::thread::spawn(move || crate::zulip::push_wakeups(settings::load, zulip_wake));
     every("Zulip intake", MAIL_POLL, zulip_once, Some(zulip_woken));
+    every("turn replies", MAIL_POLL, replies_once, None);
     every("archive", ARCHIVE_EVERY, archive_once, None);
     every("git commit", COMMIT_EVERY, commit_once, None);
     loop {
@@ -2035,11 +2049,6 @@ pub fn run() -> u8 {
         if crate::daemon::stopping() {
             return 0;
         }
-        let phase = Instant::now();
-        for line in crate::replies::forward(&settings, &store) {
-            log(&line);
-        }
-        log_elapsed("turn replies", phase);
         if let Err(error) = crate::actions::index_stopped(&store) {
             log(&format!("indexing stopped marks failed: {error}"));
         }
