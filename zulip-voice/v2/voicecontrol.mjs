@@ -66,7 +66,8 @@ export function createVoiceControl(ctx) {
   let voiceControl = store.get('voice2-vc', false), voiceListening = false;   // a saved "on" needs one tap after load before the microphone may open
   let vc = null;   // the open session: `{base, text, timer, emptyTimer, mode, parts, openedAt, sawCommand, ending, toldOffline}`
   let pendingChoice = null;   // a switch waiting for yes/no/number: `{names, until, confirm}`
-  let utterancePending = false, utteranceTimer = 0;   // set on speech detection, cleared when its clip is handled (or after 6 s if no clip comes)
+  let utterancePending = false, utteranceTimer = 0;
+  const serverChecks = [];   // times of server keyword checks in the last minute   // set on speech detection, cleared when its clip is handled (or after 6 s if no clip comes)
   let announcingUntil = 0, sayingUntil = 0;   // a switch announcement / our own prompt is playing until then
   let bargePaused = false, lastReplyEndMs = 0, lastVoiceReply = {key: '', ms: 0};
   const kwsHitMs = {};
@@ -240,7 +241,14 @@ export function createVoiceControl(ctx) {
     lat.stage('sw', 'clip-end');
     const graceReopen = !vc && !pendingChoice && !!emptyClosedAt && Date.now() - (meta.ms ?? 0) < emptyClosedAt + EMPTY_GRACE_MS;   // 🧑 2026-11-26 speech 0.7 s after an empty session timed out was dropped: it is uploaded, and counts as the reply
     if (graceReopen) log('vc', 'speech right after an empty session timed out: uploading it as the reply');
-    if (!vc && !pendingChoice && kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500 && !graceReopen) { log('vc', 'start-word clip with no local keyword: not uploaded'); standby(); return; }   // the on-device spotter hears start words; an upload per noise clip is the biggest source of Zulip calls
+    // 🧑 "it's very difficult to trigger command mode": while an agent message plays, the on-device spotter often misses the keyword under the playback (log 2026-11-30 00:03).
+    // A short clip then still goes to the server (at most 6 a minute), whose transcript ("Potato.", "Attention, ...") opens the mode.
+    const playing = ['playing', 'loading'].includes(player.position().status);
+    const keywordSized = (meta.speechMs ?? 0) >= 300 && (meta.speechMs ?? 0) <= 3000;
+    while (serverChecks.length && serverChecks[0] < Date.now() - 60000) serverChecks.shift();
+    const serverCheck = playing && keywordSized && serverChecks.length < 6;
+    if (serverCheck && !vc && !pendingChoice && kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500 && !graceReopen) { serverChecks.push(Date.now()); log('vc', 'start-word clip with no local keyword during playback: checking on the server'); }
+    else if (!vc && !pendingChoice && kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500 && !graceReopen) { log('vc', 'start-word clip with no local keyword: not uploaded'); standby(); return; }   // the on-device spotter hears start words; an upload per noise clip is the biggest source of Zulip calls
     if (!vc && !pendingChoice) {
       startWordUploads = startWordUploads.filter(t => Date.now() - t < 60000);
       if (startWordUploads.length >= UPLOADS_PER_MIN || zulip.rateLimitedForMs() > 0) { log('vc', `dropped a clip without uploading (${startWordUploads.length} uploads this minute${zulip.rateLimitedForMs() ? ', Zulip rate limit' : ''})`); recorder.setReplyMode(false); vcIdle(); return; }
