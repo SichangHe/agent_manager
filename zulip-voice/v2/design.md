@@ -149,3 +149,7 @@ live update (no reload: a reload loses the microphone and audio permissions on i
 - recorder `build` takes `kept.mic` when its stream is live: no `getUserMedia`; keyword spotter is freed and reloaded by the new version (start word is off for a few seconds)
 - a human pause survives: new player is idle, `pausedAcrossSwap()` blocks autoplay, play resumes the paused chunk (chunk granularity, not the millisecond)
 - known: late callbacks of the old version (a fetch in flight) may register a timer in the new scope; they only touch dead closures. A change to `boot.mjs` itself reaches a page only on reload
+
+## Web app and Neovim plugin parity
+
+🧑 "Keep the web app and the Neovim plugin in sync on features": a voice or reading feature added to one client is added to the other in the same change, or the gap is written down here.
