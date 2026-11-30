@@ -1083,7 +1083,7 @@ for (const dialog of document.querySelectorAll('dialog')) {
 
 
 // ---- connection and debug ----
-let lastState = 'connecting', lastAutoLogMs = 0, wasLimited = false, wasDown = false;
+let lastState = 'connecting', lastAutoLogMs = 0, wasLimited = false, wasDown = false, saidOffline = false;
 /** Every problem has its own sound (600-1600 Hz, played on the app's audio element): empty = nothing was sent, error = gave up, limited = Zulip rate limit. */
 function cue(kind) { if (vctl.userSpeaking() || dictation.active()) { log('audio', `cue ${kind} not played: the human is in an input session (shown on screen instead)`); return; } player.earcon(EARCON_NOTES[kind], EARCON_NOTE_S); }
 function renderConn(info) {
@@ -1092,6 +1092,8 @@ function renderConn(info) {
   lastState = info.state;
   const limited = !!zulip.rateLimitedForMs(); if (limited && !wasLimited) cue('limited'); wasLimited = limited;
   const down = info.state === 'retrying' || info.state === 'offline';
+  if (info.state === 'offline' && !saidOffline && !vctl.sessionOpen() && !dictation.active()) player.earcon(EARCON_NOTES.disconnected, 0.7);
+  saidOffline = info.state === 'offline' || (saidOffline && info.state !== 'live');   // 🧑 classic disconnection sound: a continuous glide down
   zulip.setOnline(!down, info.state === 'offline');
   document.body.classList.toggle('offline', down);
   // 🧑 "when we lose connection while playing ... play the loading sound, and as soon as we get a connection back, resume, unless that's cancelled"
