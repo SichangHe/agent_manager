@@ -416,6 +416,8 @@ export function createVoiceControl(ctx) {
     else if (said.length) sayAndMute(said.join(tr('sep')));   // e.g. "paused"
     else for (const nav of navs) ctx.navigate(nav);
     if (navigated && vc && !left) { finishSession(); vcIdle(); left = true; }
+    // 🧑 "we are still having the command mode staying in the command mode while a command has already been registered; we should exit that mode after commands are issued"
+    if (done.length && vc && !left) { log('vc', 'command done: command mode closed'); finishSession(); vcIdle(); left = true; }
     if (vc && !left) armCommandTimer();
     return done;
   }
@@ -467,9 +469,10 @@ export function createVoiceControl(ctx) {
   let lastVoiceMs = 0, lastPulseMs = 0;
   setInterval(() => showModeBanner(), 500);   // hides it after MODE_BANNER_MS or when the session ends
   setInterval(() => {   // the mode beat: only in an open session, only while nobody (neither the human nor the app) is making sound
-    if (!vc || vc.ending || recorder.inUtterance() || Date.now() < sayingUntil || recorder.earconLeftMs() > 0) { if (recorder.inUtterance()) lastVoiceMs = Date.now(); return; }
+    // 🧑 "play the indicator sounds of the input and command regardless of whether the user is still speaking, so they know they are in the correct mode"
+    if (!vc || vc.ending || Date.now() < sayingUntil || recorder.earconLeftMs() > 0) return;
     if (['playing', 'loading'].includes(player.position().status) || lastLocalNav) return;
-    const quietSince = Math.max(lastVoiceMs, lastPulseMs, vc.openedAt ?? 0);
+    const quietSince = Math.max(lastPulseMs, vc.openedAt ?? 0);
     if (Date.now() - quietSince < MODE_PULSE_MS) return;
     lastPulseMs = Date.now(); recorder.beep(vc.mode === 'command' ? 'pulseCommand' : 'pulseInput'); showModeBanner(true);
   }, 500);
