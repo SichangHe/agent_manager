@@ -21,7 +21,7 @@ for m in "$R"/research-kws/sherpa-onnx-kws-*; do [ -e "$W/wt/zulip-voice/researc
 cd "$W/wt/zulip-voice/v2"
 node build.mjs "$W/build" >/dev/null   # first: it builds the Rust core that the unit tests load
 node test/unit.mjs
-for B in chromium webkit; do BROWSER=$B DIST="$W/build" node "$R/v2/test/scenarios.mjs" || { echo "deploy: a regression scenario fails in $B; nothing published"; exit 1; }; done
+for B in chromium webkit; do BROWSER=$B DIST="$W/build" node "$W/wt/zulip-voice/v2/test/scenarios.mjs" || { echo "deploy: a regression scenario fails in $B; nothing published"; exit 1; }; done
 V=$(cat "$W/build/version.txt")
 PORT=$((20000 + RANDOM % 20000))
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$W/build" >/dev/null 2>&1 & SRV=$!

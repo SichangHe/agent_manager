@@ -409,6 +409,11 @@ export function createVoiceControl(ctx) {
     // Only a real sentence is kept: at least 3 words, or 6 Chinese characters; anything shorter is noise or the command word misheard, and is dropped quietly.
     const sentence = t => t.split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).length >= 3 || (t.match(/[\u3400-\u9fff]/g) ?? []).length >= 6;
     const kept = sentence(kept0) ? kept0 : '';
+    // 🧑 "an utterance that matches no command but fuzzy-matches an agent name (like "to a terminal vis") switches to that agent": a bare name, or "to <name>", after the command word
+    if (!done.length && ignored.length && vc && !suspended) {
+      const spoken = ignored.join(' ').replace(/^((to|a|an|the|agent)\s+)+/, ''), ranked = spoken ? rank(spoken) : [];
+      if (clearWinner(ranked)) { log('vc', `bare agent name "${ignored.join(' ')}": switching to ${ranked[0].t.name}`); done.push('switch'); recorder.beep('tick'); finishSession(true); voiceSwitch(spoken); return done; }
+    }
     if (!done.length && ignored.length && vc && !kept && kept0 && !sentence(ignored.join(' '))) { log('vc', `command mode: "${kept0}" too short to be a reply or a command; ignored`); if (vc && !left) armCommandTimer(); return done; }
     if (!done.length && ignored.length && vc && kept) {   // 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away": it joins the reply text; "tomato" or silence returns to input mode with it
       log('vc', `not a command: kept as reply text "${kept}"`); appendText(kept); showSessionText();
