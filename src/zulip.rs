@@ -150,10 +150,15 @@ fn long_poll_http() -> &'static ureq::Agent {
 // 🧑 "Messages arrive time. Onto the server and response. Time."
 pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::sync::mpsc::Sender<()>) -> ! {
     let mut queue: Option<(String, i64)> = None;
+    // The bot's own posts also arrive as events; waking for those would make intake run after every reply.
+    let mut bot: Option<u64> = None;
     loop {
         let step = settings_now().and_then(|settings| {
             if !enabled(&settings) {
                 return Err("Zulip is off".to_owned());
+            }
+            if bot.is_none() {
+                bot = api(&settings, "GET", "users/me", &[])?["user_id"].as_u64();
             }
             let (id, last) = match queue.take() {
                 Some(known) => known,
@@ -165,7 +170,7 @@ pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::s
             let got = request(&settings, "GET", "events", &[("queue_id", id.clone()), ("last_event_id", last.to_string())], None)?;
             let events = got["events"].as_array().ok_or("Zulip gave no events")?;
             let last = events.iter().filter_map(|event| event["id"].as_i64()).fold(last, i64::max);
-            if events.iter().any(|event| event["type"] == "message") {
+            if events.iter().any(|event| event["type"] == "message" && event["message"]["sender_id"].as_u64() != bot) {
                 let _ = wake.send(());
             }
             queue = Some((id, last));
