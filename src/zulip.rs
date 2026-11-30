@@ -133,15 +133,25 @@ fn http() -> &'static ureq::Agent {
 }
 
 /// Zulip calls this process made in the current minute, to tell who burns the rate limit.
-fn count_call() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    static MINUTE: AtomicU64 = AtomicU64::new(0);
-    static CALLS: AtomicU64 = AtomicU64::new(0);
+/// A minute with more than 60 calls is logged with its callers (method, path, the thread that called), most first.
+fn count_call(method: &str, path: &str) -> u64 {
+    static MINUTE: std::sync::Mutex<(u64, BTreeMap<String, u64>)> = std::sync::Mutex::new((0, BTreeMap::new()));
     let minute = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() / 60);
-    if MINUTE.swap(minute, Relaxed) != minute {
-        CALLS.store(0, Relaxed);
+    let Ok(mut state) = MINUTE.lock() else { return 0 };
+    if state.0 != minute {
+        let total: u64 = state.1.values().sum();
+        if total > 60 {
+            let mut top: Vec<_> = state.1.iter().collect();
+            top.sort_by(|a, b| b.1.cmp(a.1));
+            let listed: Vec<String> = top.iter().take(8).map(|(key, n)| format!("{n} {key}")).collect();
+            eprintln!("amh: {total} Zulip calls last minute: {}", listed.join(", "));
+        }
+        *state = (minute, BTreeMap::new());
     }
-    CALLS.fetch_add(1, Relaxed) + 1
+    let resource = path.split('/').take(2).map(|part| if part.bytes().all(|b| b.is_ascii_digit()) { "N" } else { part }).collect::<Vec<_>>().join("/");
+    let key = format!("{method} {resource} [{}]", std::thread::current().name().unwrap_or("main"));
+    *state.1.entry(key).or_default() += 1;
+    state.1.values().sum()
 }
 
 /// A client whose timeout outlasts Zulip's long poll for events.
@@ -545,7 +555,7 @@ fn request(
         settings::get(&values, "ZULIP_BOT_EMAIL"),
         settings::get(&values, "ZULIP_BOT_API_KEY")
     ));
-    let calls = count_call();
+    let calls = count_call(method, path);
     let agent = if path == "events" { long_poll_http() } else { http() };
     let url = format!("{site}/api/v1/{path}");
     let response = match method {
