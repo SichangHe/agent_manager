@@ -277,17 +277,17 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     isUnlocked: () => unlocked,
     /** An app swap: silences this player's elements (they stay in `kept`) without telling the core or the app. */
     detach() { sayGen++; for (const el of [...slots.map(s => s.el), sayEl, earEl, ambientEl]) el.pause(); ambientOn = false; },
-    /** Faint relaxing music (soft bell-like pentatonic notes), made locally; `ambient(true)` fades it in over 2 s where volume works, `ambient(false)` stops it at once. */
+    /** The waiting sound: a quiet phone ringback, made locally; `ambient(true)` fades it in over 2 s where volume works, `ambient(false)` stops it at once. */
     ambient(on) {
       if (on === ambientOn) return;
       ambientOn = on; clearInterval(ambientFade);
       if (on) {
         if (!unlocked) { ambientOn = false; return; }
         if (!ambientUrl) {
-          const hz = 16000, secs = 20, n = hz * secs, pcm = new Int16Array(n), buf = new Float32Array(n);   // slow bell-like pentatonic notes, 2 s apart, each ringing out for ~4 s; the tail wraps round so the loop is seamless
-          const tune = [523, 659, 784, 659, 587, 784, 880, 659, 523, 587];
-          tune.forEach((f, k) => { const start = Math.round(k * 2 * hz); for (let i = 0; i < hz * 4.5; i++) { const t = i / hz, env = Math.min(1, t / 0.05) * Math.exp(-t * 1.1), v = (Math.sin(2 * Math.PI * f * t) + 0.25 * Math.sin(4 * Math.PI * f * t) * Math.exp(-t * 2)) * env; buf[(start + i) % n] += v; } });
-          for (let i = 0; i < n; i++) pcm[i] = Math.round(Math.max(-1, Math.min(1, buf[i] * 0.09)) * 32767);
+          // 🧑 "I don't like the loading music. It is unclear it means loading ... like existing loading sounds": the familiar phone ringback (440 + 480 Hz, 2 s on, 4 s off), quiet
+          const hz = 16000, secs = 6, n = hz * secs, pcm = new Int16Array(n), buf = new Float32Array(n);
+          for (let i = 0; i < 2 * hz; i++) { const t = i / hz, env = Math.min(1, t / 0.03, (2 - t) / 0.03); buf[i] = env * 0.5 * (Math.sin(2 * Math.PI * 440 * t) + Math.sin(2 * Math.PI * 480 * t)); }
+          for (let i = 0; i < n; i++) pcm[i] = Math.round(Math.max(-1, Math.min(1, buf[i] * 0.12)) * 32767);
           const head = new DataView(new ArrayBuffer(44)), w = (o, t) => [...t].forEach((c, i) => head.setUint8(o + i, c.charCodeAt(0)));
           w(0, 'RIFF'); head.setUint32(4, 36 + pcm.byteLength, true); w(8, 'WAVEfmt '); head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, hz, true); head.setUint32(28, hz * 2, true); head.setUint16(32, 2, true); head.setUint16(34, 16, true); w(36, 'data'); head.setUint32(40, pcm.byteLength, true);
           ambientUrl = URL.createObjectURL(new Blob([head, pcm], {type: 'audio/wav'}));
@@ -306,7 +306,9 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     /** Plays a short synthesized earcon on the speech element (no AudioContext): same output path and level as speech, about -13 LUFS like the clips. */
     earcon(notes, noteS, volume = 0.45) {
       const hz = 24000, gain = volume, n = Math.round(noteS * hz), pcm = new Int16Array(n * notes.length);
-      notes.forEach((f, k) => { for (let i = 0; i < n; i++) { const env = Math.min(1, i / (hz * 0.01), (n - i) / (hz * 0.03)); pcm[k * n + i] = Math.round(Math.sin(2 * Math.PI * f * i / hz) * env * gain * 32767); } });
+      // a note given as [from, to] glides continuously between the two (🧑 disconnection: "a continuous downward sound")
+      let phase = 0;
+      notes.forEach((f, k) => { const [a, b] = Array.isArray(f) ? f : [f, f]; for (let i = 0; i < n; i++) { const env = Math.min(1, i / (hz * 0.01), (n - i) / (hz * 0.03)); phase += 2 * Math.PI * (a + (b - a) * i / n) / hz; pcm[k * n + i] = Math.round(Math.sin(phase) * env * gain * 32767); } });
       const head = new DataView(new ArrayBuffer(44)), w = (o, t) => [...t].forEach((c, i) => head.setUint8(o + i, c.charCodeAt(0)));
       w(0, 'RIFF'); head.setUint32(4, 36 + pcm.byteLength, true); w(8, 'WAVEfmt '); head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, hz, true); head.setUint32(28, hz * 2, true); head.setUint16(32, 2, true); head.setUint16(34, 16, true); w(36, 'data'); head.setUint32(40, pcm.byteLength, true);
       const url = URL.createObjectURL(new Blob([head, pcm], {type: 'audio/wav'}));
