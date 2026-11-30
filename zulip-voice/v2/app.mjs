@@ -661,7 +661,7 @@ function renderPrevButton() {
 function switchNextUnread() {
   // 🧑 "It should switch to the top of the list ... not the one after the agent on the list ... the next highest priority thing": the first thread of the
   // list as shown (urgent unread, other unread, then by priority) that is not the current one
-  const next = rank('').map(x => x.t).find(t => t.name !== current);
+  const next = rank('').map(x => x.t).find(t => t.name !== current && t.name !== 'urgent · ' + current);   // the urgent copy of this thread redirects back to it
   if (!next) { toast(t('toast.noOther')); return false; }
   if (!(next.unread > 0)) toast(t('toast.noUnreadElsewhere'));
   switchTopic(next.name);
