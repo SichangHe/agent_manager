@@ -22,6 +22,8 @@ use crate::{guest, omnigent, settings};
 const MAINTAIN_EVERY: Duration = Duration::from_secs(300);
 // 🧑 "Why so slow ... Improve it"
 const MAIL_POLL: Duration = Duration::from_secs(5);
+/// How long Zulip intake sleeps while Zulip's event push wakes it for the human's messages.
+const PUSHED_POLL: Duration = Duration::from_secs(15);
 /// How often old events and requests are archived.
 const ARCHIVE_EVERY: Duration = Duration::from_secs(86400);
 const RECONNECT: Duration = Duration::from_secs(30);
@@ -1927,7 +1929,11 @@ fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     }
     parts_ms.push(lap.elapsed().as_millis());
     log_elapsed(&format!("Zulip intake (human, guest, agent posts ms: {parts_ms:?})"), phase);
-    MAIL_POLL
+    // The human's messages wake this run while the push works, so only guest and agent posts wait for the poll.
+    match crate::zulip::PUSH_LIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        true => PUSHED_POLL,
+        false => MAIL_POLL,
+    }
 }
 
 /// Send the end-of-turn replies owed to the human; checked every 2 s while any is owed, so a reply leaves soon after its turn ends.
