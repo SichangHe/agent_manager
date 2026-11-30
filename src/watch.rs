@@ -1977,7 +1977,7 @@ pub fn run() -> u8 {
     std::thread::spawn(scan_agents);
     std::thread::spawn(poll_mail);
     let (zulip_wake, zulip_woken) = std::sync::mpsc::channel();
-    std::thread::spawn(move || crate::zulip::push_wakeups(settings::load, zulip_wake));
+    std::thread::spawn(move || crate::zulip::push_wakeups(settings::load, zulip_wake, log));
     every("Zulip intake", MAIL_POLL, zulip_once, Some(zulip_woken));
     every("turn replies", MAIL_POLL, replies_once, None);
     every("archive", ARCHIVE_EVERY, archive_once, None);
