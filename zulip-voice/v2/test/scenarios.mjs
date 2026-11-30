@@ -246,6 +246,7 @@ scenarios.liveSwapFailureKeepsOldVersion = async ctx => {
   await app.page.locator('#draft').fill('typing still works');
   await app.submit();
   await app.waitFor('the send works', () => document.querySelectorAll('.msg').length === 2);
+  for (let i = 0; i < 50 && !fake.messages.some(m => m.content === 'typing still works'); i++) await sleep(100);   // the bubble shows before the post reaches the server
   assert.equal(fake.messages.filter(m => m.content === 'typing still works').length, 1);
 };
 
