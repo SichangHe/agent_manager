@@ -1231,8 +1231,8 @@ document.addEventListener('pointerdown', e => { const b = e.target.closest?.('bu
 
 // ---- live update: when a newer build is published, swap to it inside this page once idle (no reload: a reload loses the microphone until a tap) ----
 let updateShown = false, latestBuild = '', failedBuild = '', swapping = false;
-/** Nothing is going on that a swap would cut: no playback, input session, draft, unsent message or open dialog, and the event connection is live. */
-const idle = () => !['playing', 'loading'].includes(player.position().status) && !vctl.sessionOpen() && !vctl.userSpeaking() && !dictation.active() && !draftEl.value.trim()
+/** Nothing is going on that a swap would cut: no playback, input session, unsent message or open dialog, and the event connection is live. */
+const idle = () => !['playing', 'loading'].includes(player.position().status) && !vctl.sessionOpen() && !vctl.userSpeaking() && !dictation.active()   // a draft does not block a swap: it is saved per topic and read back by the new version
   && events.info().state === 'live' && (voice.pendingCount?.() ?? 0) === 0 && ![...locals.values()].flat().some(l => l.state === 'sending' || l.state === 'queued') && !document.querySelector('dialog[open]');
 async function checkForUpdate() {
   const mine = BUILD.replace(/^v2\.0-?/, '');

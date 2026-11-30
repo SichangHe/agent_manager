@@ -128,7 +128,10 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
     if (!capturing && !frames.length) {   // voice control: only sustained speech (not echo blips) barges in
       if (performance.now() < earconUntilMs) {   // our own chime or prompt must not count as speech: no barge-in, no clip
         if (performance.now() >= speechMuteUntilMs && speaking) { sustainMs += ms; if (sustainMs >= BARGE_MS && !overPromptFired) { overPromptFired = true; log('mic', 'speech over our own prompt: spotters restarted'); onSpeechOnset?.(); } } else { sustainMs = 0; if (!speaking) overPromptFired = false; }   // but the keyword spotters still restart on a start word spoken over it
-        preroll = []; return;
+        // 🧑 "the command mode. Not really worked well. It keeps saying 'command not recognized.' ... As soon as the command mode start word ends, whatever it is. After it, should be considered the command."
+        // Inside a session the audio is kept (not heard as speech yet, not dropped): "potato switch to ..." is said straight through the 0.7 s command chime, and its first words used to vanish.
+        if (replyMode) { preroll.push(frame); while (preroll.length * ms > LISTEN_PREROLL_MS) preroll.shift(); } else preroll = [];
+        return;
       }
       if (!speaking && sustainMs >= 80 && sustainMs < BARGE_MS) log('mic', `near miss: speech ${Math.round(sustainMs)}ms < ${BARGE_MS}ms (level ${level.toFixed(3)}, floor ${noise.toFixed(3)})`);
       sustainMs = speaking ? sustainMs + ms : 0;

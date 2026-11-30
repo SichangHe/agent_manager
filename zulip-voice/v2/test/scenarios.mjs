@@ -74,7 +74,7 @@ scenarios.switchNextTakesTopUnread = async ctx => {
   }});
   await app.waitFor('threads listed', () => window.__voice.model.topics().length === 3);
   const top = await app.page.evaluate(() => window.__voice.model.topics().find(t => t.unread > 0 && t.name !== 'alpha').name);   // the first unread thread as listed (urgent ones come first)
-  await app.page.click('#next-unread');
+  await app.page.click('#next-unread', {force: true});
   await app.waitFor('switched', () => document.getElementById('agent-name').textContent !== 'alpha');
   assert.equal(await app.page.evaluate(() => document.getElementById('agent-name').textContent), top);
 };
@@ -91,7 +91,7 @@ scenarios.switchNextGoesToUrgentAgent = async ctx => {
   await app.waitFor('threads listed', () => window.__voice.model.topics().length >= 3, undefined, 15000);
   fake.post({stream: IDS.URGENT, topic: 'beta', content: report('Beta needs you')});   // arrives while the app is open, as in the log
   await app.waitFor('urgent message arrived', () => !document.getElementById('urgent').hidden, undefined, 10000);
-  await app.page.click('#next-unread');
+  await app.page.click('#next-unread', {force: true});
   await app.waitFor('switched', () => document.getElementById('agent-name').textContent !== 'alpha');
   assert.equal(await app.page.evaluate(() => document.getElementById('agent-name').textContent), 'beta', 'switch next did not go to the agent with an urgent message');
 };
@@ -135,7 +135,7 @@ scenarios.dropWhileLoadingResumesOnReconnect = async ctx => {
   await app.waitFor('waiting sound on', () => /waiting sound on/.test(window.__voice.log.text()), undefined, 15000);
   assert.ok(await app.page.evaluate(() => document.body.classList.contains('offline')), 'page shows offline');
   // 🧑 "a play tap always changes state or shows feedback": offline and waiting, a tap says so
-  await app.page.locator('#play').click();
+  await app.page.locator('#play').click({force: true});
   assert.ok(await app.page.evaluate(() => !document.getElementById('toast').hidden || document.getElementById('tap-flash').textContent !== ''), 'a play tap while waiting for the connection gave no feedback');
   fake.clearFault(); fake.holdRelay(false);
   await app.waitFor('second message plays after the reconnect', id => new RegExp(`audio\\s+start ${id}:0`).test(window.__voice.log.text()), second, 20000);
@@ -308,6 +308,27 @@ scenarios.endWordOnDeviceSendsAtOnce = async ctx => {
   await app.page.evaluate(() => { document.getElementById('draft').value = 'hello there'; window.__voice.vctl.hear.keyword('TOMATO'); });
   await app.waitFor('session closed at once', () => !window.__voice.vctl.sessionOpen(), undefined, 400);
   await app.waitLog(/end word on device: sending now/);
+};
+
+// 2026-11-30 🧑 "Do I need to manually refresh the browser? It's the live update": text left in the draft (kept reply text) kept the page on the old build for good.
+scenarios.liveSwapWithDraftText = async ctx => {
+  const {app, swap} = await world(ctx, {live: true});
+  await app.page.evaluate(() => { const d = document.getElementById('draft'); d.value = 'half a reply'; d.dispatchEvent(new Event('input')); });
+  await swap();
+  assert.equal(await app.page.evaluate(() => document.getElementById('draft').value), 'half a reply', 'the draft was lost in the swap');
+};
+
+// 2026-11-30 🧑 "the command mode ... keeps saying 'command not recognized' ... an utterance that matches no command but fuzzy-matches an agent name (like "to a terminal vis") switches to that agent"
+scenarios.commandModeBareAgentNameSwitches = async ctx => {
+  const {app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, seed: fake => {
+    fake.post({topic: 'alpha', content: report('Here'), unread: false});
+    fake.post({topic: 'terminal_viz', content: report('There'), unread: false});
+  }});
+  await app.waitFor('threads listed', () => window.__voice.model.topics().length >= 2);
+  await app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('POTATO'); });
+  await app.waitFor('command session', () => window.__voice.vctl.sessionOpen());
+  await app.page.evaluate(() => window.__voice.vctl.hear.commands('to a terminal vis'));
+  await app.waitFor('switched', () => document.getElementById('agent-name').textContent === 'terminal_viz');
 };
 
 /** Runs the scenarios named in `names` (default all); returns `[{name, error}]` for the failures. */

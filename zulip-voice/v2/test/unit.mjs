@@ -163,6 +163,11 @@ assert.ok(ms > 1000 && ms < 8000, 'wav duration ' + ms);
   assert.doesNotMatch(vc, /END_WORD_QUIET_MS/);   // an on-device end word sends at once
 }
 
+{ // the command chime does not swallow the speech that follows the command word (source-level guard)
+  const {readFileSync} = await import('node:fs');
+  assert.match(readFileSync(new URL('../recorder.mjs', import.meta.url), 'utf8'), /if \(replyMode\) \{ preroll\.push\(frame\);[^]*?\} else preroll = \[\];\s*return;/);
+}
+
 // the start word followed by Chinese text with a full-width comma and no space
 assert.equal(afterStartWord('Attention，这是哪个中文模型？', 'attention'), '这是哪个中文模型？');
 assert.equal(afterStartWord('Attention. 你好', 'attention'), '你好');
