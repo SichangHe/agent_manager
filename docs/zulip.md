@@ -56,9 +56,12 @@
 - attachments upload to Zulip and appear as links in the private message
   - retain the existing combined size limit of 20 MB
 - `amh-zulip-aliases.json` maps migrated email Message-IDs to `zulip:ID` for subsequent replacement
-- failed sends retain private payloads in `amh-zulip-pending`
+- 🧑 "fix the. Queuing, the queuing doesn't work. That's a spec." (Nov 29: a rate-limited `tell human` was queued and arrived 5.5 min late, after newer messages, while the human asked twice where it was)
+  - a send first sends any queued payloads (`drain_pending`), so it never overtakes them
+  - a rate limit is waited out in the send: retries after 5, 20 and 40 s
+  - still failing: the payload stays in `amh-zulip-pending`; the watcher retries it every pass (~5 s), oldest first, stopping at a rate limit
   - verify delivery before retrying because a lost network response may conceal a successful send
-  - these payloads are not automatically retried
+  - a late delivery is told to the sending agent (`zulip:ID`, "do not resend"); payloads older than 24 h move to `stale/`
 
 manager reports
 - `report_sink.TAG = "FILE"`: `amh tell manager` from a worker of the task with tag TAG, and that worker's closing notice, are appended to FILE and do not wake the manager; for workers started by a script
