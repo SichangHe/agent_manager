@@ -299,15 +299,36 @@ scenarios.pauseSuspendsEverythingUntilCommandResume = async ctx => {
   await app.waitFor('playing again', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
 };
 
-// 2026-11-30 🧑 "Why does the app wait? For silence ... so that cut immediately when the end word is detected. On the client side. ... it should be instant."
+// 2026-11-30 🧑 "Why does the app wait? For silence ... so that cut immediately when the end word is detected. On the client side. ... it should be instant." and
+// "I do like the instant. Notification ... if the server thinks that's not the end word, we would send that message information back to the client, which would play a notification sound."
+// The microphone here carries continuous noise, so there is never a quiet moment.
+const endWordWorld = async (ctx, stt) => {
+  const w = await world(ctx, {fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  w.fake.setStt(stt);
+  await w.app.unlock();
+  await w.app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION'); });
+  await w.app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
+  await w.app.waitLog(/speech detected while idle \(session open\)/);   // the recorder holds a piece
+  return w;
+};
 scenarios.endWordOnDeviceSendsAtOnce = async ctx => {
-  const {fake, app} = await world(ctx, {prefs: {'voice2-vc': true, 'voice2-kws': true}});
-  await app.unlock();
-  await app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION'); });
-  await app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
-  await app.page.evaluate(() => { document.getElementById('draft').value = 'hello there'; window.__voice.vctl.hear.keyword('TOMATO'); });
-  await app.waitFor('session closed at once', () => !window.__voice.vctl.sessionOpen(), undefined, 400);
-  await app.waitLog(/end word on device: sending now/);
+  const {fake, app} = await endWordWorld(ctx, 'please fix the build tomato');
+  const t0 = Date.now();
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
+  await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 6000);
+  assert.ok(Date.now() - t0 < 4000, 'the reply waited for silence');
+  assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), false);
+  await sleep(500);
+  assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /build/.test(m.content)), 'the reply was not posted');
+};
+scenarios.falseEndWordReopensInputMode = async ctx => {
+  const {fake, app} = await endWordWorld(ctx, 'the weather is nice today');
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
+  await app.waitLog(/end word not confirmed/);
+  assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), true, 'the session closed');
+  assert.match(await app.page.evaluate(() => document.getElementById('draft').value), /weather is nice/, 'the text was lost');
+  await sleep(500);
+  assert.ok(!fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha'), 'something was posted');
 };
 
 /** Runs the scenarios named in `names` (default all); returns `[{name, error}]` for the failures. */
