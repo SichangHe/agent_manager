@@ -23,6 +23,7 @@
     <div id="mode-banner" hidden><b id="mode-name"></b> <span id="mode-hint"></span></div>
     <header id="bar">
       <button id="agent" class="chip" data-i18n-aria="agent.chooseAria" aria-label="Choose agent"><span id="agent-name">…</span><svg viewBox="0 0 24 24" class="i"><path d="M6 9l6 6 6-6"/></svg><b id="agent-unread" hidden></b></button>
+      <button type="button" id="side-toggle" class="icon" aria-pressed="true" aria-label="Show or hide the agent list"><svg viewBox="0 0 24 24" class="i"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
       <span class="grow"></span>
       <button id="conn" class="chip quiet" data-i18n-aria="conn.aria" aria-label="Connection and debug"><i id="conn-dot"></i><span id="conn-text"></span></button>
       <button id="settings" class="icon" data-i18n-aria="settings" aria-label="Settings"><svg viewBox="0 0 24 24" class="i"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
@@ -57,7 +58,7 @@
 </div>
 
 <dialog id="picker" data-i18n-aria="agent.chooseAria" aria-label="Choose agent"><div class="sheet">
-  <div class="sheet-head"><input id="search" type="search" placeholder="Search agents" data-i18n-ph="search.ph" autocomplete="off" autocapitalize="none" spellcheck="false"><button class="close icon" data-close data-i18n-aria="close" aria-label="Close"><svg viewBox="0 0 24 24" class="i"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="sheet-head"><input id="search" type="search" placeholder="Search agents" data-i18n-ph="search.ph" autocomplete="off" autocapitalize="none" spellcheck="false"><button id="side-close" class="close icon" data-i18n-aria="close" aria-label="Close"><svg viewBox="0 0 24 24" class="i"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
   <ul id="topics"></ul>
 </div></dialog>
 
