@@ -1243,7 +1243,8 @@ document.addEventListener('pointerdown', e => { const b = e.target.closest?.('bu
 // ---- live update: when a newer build is published, swap to it inside this page once idle (no reload: a reload loses the microphone until a tap) ----
 let updateShown = false, latestBuild = '', failedBuild = '', swapping = false;
 /** Nothing is going on that a swap would cut: no playback, input session, unsent message or open dialog, and the event connection is live. */
-const idle = () => !['playing', 'loading'].includes(player.position().status) && !vctl.sessionOpen() && !vctl.userSpeaking() && !dictation.active()   // a draft does not block a swap: it is saved per topic and read back by the new version
+// 🧑 2026-11-30 "the live reload could pretty much happen anywhere ... the plane flying while swapping parts in": playback no longer blocks a swap (the new version resumes the chunk); only an open input session, speech or a send in flight does
+const idle = () => !vctl.sessionOpen() && !vctl.userSpeaking() && !dictation.active()   // a draft does not block a swap: it is saved per topic and read back by the new version
   && events.info().state === 'live' && (voice.pendingCount?.() ?? 0) === 0 && ![...locals.values()].flat().some(l => l.state === 'sending' || l.state === 'queued') && !document.querySelector('dialog[open]');
 async function checkForUpdate() {
   const mine = BUILD.replace(/^v2\.0-?/, '');
@@ -1290,12 +1291,14 @@ if (handoff) {
   ({pausedItem, userHold, follow, nowMsgId, nowIdx} = handoff);
   if (nowMsgId !== null) highlight();
   feed.scrollTop = handoff.scrollTop;
+  if (handoff.wasPlaying) setTimeout(resumeAfterPause, 300);   // playback carries on from the chunk it was in
   log('app', handoff.restored ? `swap not done, still on ${BUILD}: ${handoff.restored}` : `swapped in from ${handoff.build}${pausedItem ? `; paused at ${pausedItem.msgId}:${pausedItem.idx}` : ''}`);
 }
 window.__voice = {model, player, events, voice, zulip, log, vctl, build: BUILD, cfg: () => ({...cfg, key: '…'}), current: () => current};
 /** Tears this version down for a swap and returns what the next one resumes from. Each step is isolated: a failure is logged and the rest still runs. */
 function stop() {
-  const handoff = {pausedItem, userHold, follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD};
+  const wasPlaying = ['playing', 'loading'].includes(player.position().status) && !userHold;
+  const handoff = {pausedItem, userHold, follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD, wasPlaying};
   const step = (what, fn) => { try { fn(); } catch (error) { log('app', `stop ${what}: ${error.message}`); } };
   step('events', () => events.stop());   // the next version registers a fresh queue
   step('cache', () => { clearTimeout(persist.t); store.set('voice2-cache', model.snapshot(current)); });
