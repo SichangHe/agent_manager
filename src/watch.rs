@@ -1543,7 +1543,7 @@ fn open_items_note(store: &Store, asker: &str) -> Result<String, String> {
 /// When each open human item was last checked with its asker (`check_human_items`): `{ID: EPOCH_S}`.
 const HUMAN_ITEM_CHECKS: &str = "amh-human-item-checks.json";
 
-/// Once a day per human item a day old or more: ask its asker to withdraw it when outdated; withdraw it when its asker is closed.
+/// Once a day per human item a day old or more: ask its asker to withdraw it when outdated; an item whose asker is closed stays.
 // 🧑 "You are almost always very outdated. Try to find out how to avoid that." (via human_mgr.md: "ask the owning agent to reconfirm or withdraw any human item older than a day")
 fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
     const DAY_S: i64 = 86400;
@@ -1561,7 +1561,6 @@ fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
     let all = store.all()?;
     let active: BTreeSet<String> = store.active()?.into_iter().map(|t| t.name).collect();
     let mut by_asker: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut closed = Vec::new();
     for r in &open {
         let added_s = r.added_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.timestamp());
         if added_s.is_none_or(|at| now_s - at < DAY_S) || checked.get(&r.id).is_some_and(|at| now_s - at < DAY_S) {
@@ -1572,19 +1571,10 @@ fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
             continue;
         }
         checked.insert(r.id.clone(), now_s);
-        match active.contains(&r.creator) {
-            true => by_asker.entry(r.creator.clone()).or_default().push(format!("- {}: {}", r.id, r.text)),
-            false => closed.push((r.id.clone(), r.creator.clone())),
+        // 🧑 "We lost pending items for the human because threads were closed.": an item whose asker is closed stays open for the human.
+        if active.contains(&r.creator) {
+            by_asker.entry(r.creator.clone()).or_default().push(format!("- {}: {}", r.id, r.text));
         }
-    }
-    if !closed.is_empty() {
-        let _lock = store.lock()?;
-        let mut human = store.load(crate::tasks::HUMAN_TASK)?;
-        for (id, asker) in &closed {
-            crate::requests::finish(&mut human, id, &format!("withdrawn by amh: its asker {asker} is closed"))?;
-        }
-        store.save(&human)?;
-        log(&format!("withdrew human items of closed tasks: {}", closed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ")));
     }
     for (asker, lines) in by_asker {
         let text = format!(
