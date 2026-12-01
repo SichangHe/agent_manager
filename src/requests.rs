@@ -203,8 +203,14 @@ pub fn finish(task: &mut Task, given: &str, evidence: &str) -> Result<Request, S
     if request.stage != Stage::Added {
         return Err("amh: resolution already requested; wait for the creator".to_owned());
     }
+    // 🧑 "amh should not provide friction": a wait on a date or in words never stops closing an item early; only waits on other items do.
+    request.blockers.retain(|b| !b.starts_with(DATE) && !b.starts_with(EXTERNAL));
     if !request.blockers.is_empty() {
-        return Err("amh: request still has unresolved dependencies".to_owned());
+        return Err(format!(
+            "amh: request still waits for {}; resolve those first, or drop a wrong one with `amh todo wait {} --clear-for ID`",
+            request.blockers.join(", "),
+            request.id
+        ));
     }
     request.evidence = evidence.to_owned();
     // Items on the human's own task are the human's to resolve, whoever asked.

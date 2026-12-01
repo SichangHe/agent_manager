@@ -1180,8 +1180,8 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 match crate::zulip::unread_earlier(&settings, task.tag(), &replaces) {
                     Ok(left) if !left.is_empty() => {
                         return Err(format!(
-                            "amh: nothing sent, no item changed: the human has not read your earlier update(s) {}. Read them with `amh mail unread`, then send ONE message holding only what is still current and needed from them and from this one, with --replaces for each of those IDs. Drop what is outdated; do not copy old text verbatim.",
-                            left.join(", ")
+                            "amh: nothing sent, no item changed: the human has not read your earlier update(s), shown below. Send ONE message holding only what is still current and needed from them and from this one, with --replaces for each of their IDs. Drop what is outdated; do not copy old text verbatim.\n{}",
+                            left.join("\n")
                         ));
                     }
                     Ok(_) => {}
@@ -1431,9 +1431,23 @@ pub fn run(values: &Value) -> Result<u8, String> {
         }
         ("todo", "replace") => {
             let _lock = store.lock()?;
-            let mut task = store.own(text("task_file"))?;
-            tasks::replace_item(&mut task, need("old"), need("new"))?;
-            store.save(&task)?;
+            let caller = store.own(text("task_file"))?;
+            // 🧑 "amh should not provide friction": OLD may be a request ID, also of a human item the caller asked.
+            let old = need("old");
+            let owner = match find_owner(&store, old)? {
+                Some(owner) if owner.name == caller.name => owner,
+                Some(owner) if owner.name == tasks::HUMAN_TASK
+                    && requests::read(&owner)?.iter().any(|r| r.id == old && r.creator == caller.name) => owner,
+                Some(owner) => return Err(format!("amh: {old} is on {}; only its owner, or for a human item its asker, may reword it", owner.name)),
+                None => caller,
+            };
+            let mut owner = owner;
+            let item = requests::read(&owner)?
+                .into_iter()
+                .find(|r| r.id == old && r.stage != requests::Stage::Resolved)
+                .map_or_else(|| old.to_owned(), |r| r.text);
+            tasks::replace_item(&mut owner, &item, need("new"))?;
+            store.save(&owner)?;
             "replaced 1 open item\n".to_owned()
         }
         ("todo", "approve") | ("todo", "reject") => {

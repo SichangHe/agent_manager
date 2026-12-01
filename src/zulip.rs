@@ -429,7 +429,7 @@ pub fn unread_earlier(settings: &Settings, tag: &str, skip: &[String]) -> Result
     // 🧑 "do we also give the very short start and end of the messages? ... Three words. At the start and end."
     Ok(mergeable(settings, stream, tag, messages, bot, skip)?
         .into_iter()
-        .map(|(id, hint)| format!("{id} (\"{hint}\")"))
+        .map(|(id, text)| format!("{id}:\n{}", text.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n")))
         .collect())
 }
 
@@ -481,21 +481,16 @@ fn mergeable(
         if !unread_by_human(settings, id)? {
             break;
         }
-        earlier.push((key, hint(message["content"].as_str().unwrap_or_default(), tag)));
+        earlier.push((key, without_header(message["content"].as_str().unwrap_or_default(), tag)));
     }
     Ok(earlier)
 }
 
-/// The first and last three words of an update's text, without its `[tag]` header, to recognise it by.
-fn hint(content: &str, tag: &str) -> String {
-    let text = match content.split_once('\n') {
-        Some((first, rest)) if is_header(first, tag) => rest,
-        _ => content,
-    };
-    let words: Vec<&str> = text.split_whitespace().collect();
-    match words.len() {
-        0..=6 => words.join(" "),
-        n => format!("{} … {}", words[..3].join(" "), words[n - 3..].join(" ")),
+/// An update's text without its `[tag]` header line.
+fn without_header(content: &str, tag: &str) -> String {
+    match content.split_once('\n') {
+        Some((first, rest)) if is_header(first, tag) => rest.trim().to_owned(),
+        _ => content.trim().to_owned(),
     }
 }
 
@@ -1418,8 +1413,6 @@ mod tests {
     fn a_header_without_a_title_is_the_task_s_update() {
         assert!(is_header("[t]", "t") && is_header("[t] Status", "t"));
         assert!(!is_header("[t2]", "t") && !is_header("[tt] x", "t"));
-        assert_eq!(hint("[t]\n\na b c d e f g", "t"), "a b c … e f g");
-        assert_eq!(hint("x y", "t"), "x y");
         let bot = 7;
         let messages = [
             json!({"id": 1, "sender_id": bot, "content": "[t]\n\nold"}),
