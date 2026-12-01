@@ -1159,6 +1159,13 @@ pub fn incoming(settings: &Settings, cursor: u64) -> Result<(Vec<Value>, u64), S
         id => Some(id.parse().map_err(|_| "invalid zulip.stream_id")?),
     };
     let sides = side_streams(settings);
+    // A query by sender sees only channels the bot is in: join every side channel once per process (the human's pb-news replies were dropped, Nov 30).
+    static JOINED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if JOINED.get().is_none() && !sides.is_empty() {
+        let channels: Vec<Value> = sides.iter().map(|name| json!({"name": name})).collect();
+        api(settings, "POST", "users/me/subscriptions", &[("subscriptions", Value::Array(channels).to_string())])?;
+        let _ = JOINED.set(());
+    }
     let result = api(
         settings,
         "GET",
