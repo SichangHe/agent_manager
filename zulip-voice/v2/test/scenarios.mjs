@@ -345,7 +345,7 @@ const sideSeed = fake => { fake.post({topic: 'alpha', content: report('Here'), u
 scenarios.wideScreenDocksAgentSidebar = async ctx => {
   const {app} = await world(ctx, {topic: 'alpha', seed: sideSeed});
   await app.page.setViewportSize({width: 1200, height: 800});
-  const state = () => app.page.evaluate(() => { const p = document.getElementById('picker'), r = p.getBoundingClientRect(); return {open: p.open, left: r.left, w: r.width, rows: p.querySelectorAll('#topics li').length, cur: p.querySelector('li[aria-current]')?.textContent ?? '', agent: document.getElementById('agent-name').textContent, feedLeft: document.getElementById('feed').getBoundingClientRect().left}; });
+  const state = () => app.page.evaluate(() => { const p = document.getElementById('picker'), r = p.getBoundingClientRect(); return {open: p.open, left: r.left, w: r.width, rows: p.querySelectorAll('#topics li').length, cur: p.querySelector('li[aria-current]')?.textContent ?? '', modal: p.matches(':modal'), agent: document.getElementById('agent-name').textContent, feedLeft: document.getElementById('feed').getBoundingClientRect().left}; });
   await app.waitFor('sidebar listed', () => document.querySelectorAll('#picker #topics li').length >= 2 && document.documentElement.classList.contains('side'));
   let s = await state();
   assert.ok(s.open && s.left === 0 && s.w > 200 && s.feedLeft >= s.w - 1, 'sidebar not docked at left beside the feed: ' + JSON.stringify(s));
@@ -353,11 +353,13 @@ scenarios.wideScreenDocksAgentSidebar = async ctx => {
   await app.page.click('#picker #topics li:not([aria-current])');
   await app.waitFor('switched', () => document.getElementById('agent-name').textContent === 'beta');
   s = await state(); assert.ok(s.open && s.cur.startsWith('beta'), 'sidebar closed or highlight stale after a switch');
-  await app.page.click('#side-toggle');
-  s = await state(); assert.ok(!s.open && s.feedLeft < 50, 'toggle did not hide the sidebar');
+  assert.equal(await app.page.isVisible('#agent'), false, 'bottom agent chip repeated beside the open sidebar');
+  await app.page.click('#side-close');
+  s = await state(); assert.ok(!s.open && s.feedLeft < 50, 'close did not hide the sidebar');
+  assert.equal(await app.page.isVisible('#agent'), true, 'chip missing while the sidebar is hidden');
   assert.equal(await app.page.evaluate(() => localStorage.getItem('voice2-side')), 'false');
-  await app.page.click('#side-toggle');
-  assert.ok((await state()).open, 'toggle did not show the sidebar again');
+  await app.page.click('#agent');
+  s = await state(); assert.ok(s.open && s.left === 0 && !s.modal, 'chip did not reopen the docked sidebar');
 };
 
 scenarios.narrowScreenKeepsAgentPickerModal = async ctx => {

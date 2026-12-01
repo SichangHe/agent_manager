@@ -798,14 +798,12 @@ function closePicker() { if (docked()) { if (wasDocked) openPicker(); } else $('
 function applyDock() {
   const d = docked();
   document.documentElement.classList.toggle('side', d);
-  $('side-toggle').setAttribute('aria-pressed', String(sideOn));
   if (d === wasDocked) return;
   wasDocked = d;
   if ($('picker').open) $('picker').close();
   if (d) { document.documentElement.classList.remove('picker-open'); $('search').value = ''; openPicker(); }
 }
 function setSide(on) { sideOn = on; store.set('voice2-side', on); applyDock(); }
-$('side-toggle').onclick = () => setSide(!sideOn);
 $('side-close').onclick = () => { if (docked()) setSide(false); else $('picker').close(); };
 sideMq.addEventListener('change', applyDock);
 
@@ -1072,7 +1070,10 @@ $('picker').addEventListener('touchmove', e => { if (!e.target.closest('#topics'
 $('picker').addEventListener('click', e => { if (e.target === $('picker') && !docked()) $('picker').close(); });
 window.visualViewport?.addEventListener('scroll', () => { if ($('picker').open && visualViewport.offsetTop) scrollTo(0, 0); });
 // Enter in the search box closes the dialog and focus returns to the button, whose key-up would reopen it: ignore that click.
-$('agent').onclick = $('find').onclick = () => { if (Date.now() - pickerClosedMs < 400) return; $('search').value = ''; openPicker(); };
+$('agent').onclick = $('find').onclick = () => {
+  if (sideMq.matches) { if (!sideOn) setSide(true); $('search').value = ''; openPicker(); $('search').focus(); return; }   // wide: the chip (and find) open the sidebar, never the modal
+  if (Date.now() - pickerClosedMs < 400) return; $('search').value = ''; openPicker();
+};
 $('search').oninput = openPicker;
 applyDock();
 $('search').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const first = rank($('search').value)[0]; if (first) switchTopic(first.t.name); } };
