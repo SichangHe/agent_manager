@@ -12,6 +12,7 @@ The logic of the voice web app (`../v2`, as WASM) and nvim_zulip (as a native li
 - `tests/conn_sim.rs`: seeded simulation of the connection with lost answers, outages, expired queues, kicks, stalls, 429s; checks in-order gapless events per queue and catching up + Live once calm
 - `src/play.rs`: playback decisions of `../v2/player.mjs`. Verus proves: nothing plays during an input session, stale load/start results are ignored, one awaited request, a boundary into audio that does not follow pauses first, errors wait out their backoff, items end once each in order
 - `tests/play_sim.rs`: seeded simulation of playback with failing loads, rejected/blocked starts, stalls, non-following chunks, input sessions and user skips/pauses; checks audio only outside sessions, audio always matches the current item, items end in order, everything heard once calm
+- `src/audio.rs`: the audio actor for sounds around the message audio: one line of jobs (spoken prompts, chimes) played one at a time; a holding job pauses the message, which resumes only when the line is empty; cancel drops every queued job at once; the human's pause outranks a pending resume. Not Verus-verified (plain Rust behind `cfg(not(verus_keep_ghost))`); `tests/audio_sim.rs` simulates it. The web app (`../v2/player.mjs`) and nvim_zulip (`lua/zulip/audio.lua`) perform its actions
 - `tests/sim.rs`: seeded simulation of page + relay + Neovim on one key, with dropped requests, lost answers and outages; checks no 429, exactly-once delivery, and delivery once the network is calm
 
 Commands:

@@ -238,6 +238,39 @@ assert.equal(afterStartWord('你好', 'attention'), null);
   assert.ok(calls <= 2, 'no request storm: ' + calls);
 }
 
+{ // the audio actor (Rust core): a prompt pauses the message and waits its turn behind chimes; the message resumes when the line is empty; cancel drains at once
+  const played = [];
+  class El { constructor() { this.paused = true; this.currentTime = 0; this.readyState = 4; this.buffered = {length: 0}; } setAttribute() {} addEventListener() {} removeEventListener() {} load() {} pause() { this.paused = true; this.onpause?.(); } play() { played.push(this.src); this.paused = false; return Promise.resolve(); } }
+  globalThis.Audio = El;
+  const {createPlayer} = await import('../player.mjs');
+  const {loadCore} = await import('../zulip.mjs');
+  const core = await loadCore();
+  const part = {id: 'b1', messageId: 7, firstIdx: 0, texts: ['One.'], offsetsMs: [0], durationMs: 60000, audioURL: 'msg', arrivedMs: Date.now()};
+  const voice = {bundleFor: () => part, chunkIndex: () => 0, clipUrl: async c => ({ok: true, url: c.audioURL}), ttsBatch: async () => ({ok: true, clip: {audioURL: 'prompt', durationMs: 150}})};
+  const p = createPlayer({core, kept: {}, log: () => {}, voice});
+  p.play([{msgId: 7, idx: 0, text: 'One.', key: '7:0'}], 0);
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(p.position().status, 'playing');
+  const first = p.say('Now on X');
+  await first;
+  const second = p.say('Then Y');   // a later say() supersedes one still being made, so the second is asked once the first plays
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(p.position().status, 'paused', 'a prompt pauses the message');   // (checked after the 100 ms below)
+  assert.equal(played.filter(u => u === 'prompt').length, 1, 'one prompt at a time');
+  await second;
+  await new Promise(r => setTimeout(r, 1900));
+  assert.equal(played.filter(u => u === 'prompt').length, 2, 'the second prompt plays after the first');
+  assert.equal(p.position().status, 'playing', 'the message resumes when the line is empty');
+  const third = p.say('Z'); p.say('W');
+  await new Promise(r => setTimeout(r, 50));
+  p.stopSay();
+  assert.equal(await Promise.race([third, new Promise(r => setTimeout(() => r('late'), 300))]) !== undefined, true);
+  await new Promise(r => setTimeout(r, 1900));
+  assert.equal(played.filter(u => u === 'prompt').length, 3, 'cancel drops the queued prompt');
+  assert.equal(p.position().status, 'playing', 'the message resumes after a cancel');
+  p.stop();
+}
+
 // ratecap: never more than `cap` starts in any window; low priority limited to lowCap and served after high
 {
   const {createRateCap} = await import('../ratecap.mjs');
