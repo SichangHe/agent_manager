@@ -47,7 +47,24 @@ pub fn topic_for(settings: &Settings, store: &crate::store::Store, who: &str) ->
 pub fn elsewhere(settings: &Settings, lookup_error: &str) -> bool {
     stream(settings).is_some()
         && (lookup_error.contains("answered 404")
-            || (!is_main(settings) && lookup_error.starts_with("Omnigent is unreachable")))
+            || (!is_main(settings) && lookup_error.starts_with("Omnigent is unreachable") && no_omnigent_here(lookup_error)))
+}
+
+/// Whether an unreachable Omnigent means none runs on this machine (the connection was refused),
+/// rather than a slow or busy one, whose agents are still here and whose messages must wait, not go elsewhere.
+// (via mac_main_manager.md) ruby1's watcher reposted messages for its own ruby1_manager.md while ruby1's Omnigent answered in 2-11 s.
+fn no_omnigent_here(lookup_error: &str) -> bool {
+    let lower = lookup_error.to_lowercase();
+    lower.contains("connection refused") || lower.contains("os error 111") || lower.contains("os error 61")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_a_refused_connection_means_no_omnigent_here() {
+        assert!(super::no_omnigent_here("Omnigent is unreachable at http://127.0.0.1:6767/v1/x: io: Connection refused (os error 111)"));
+        assert!(!super::no_omnigent_here("Omnigent is unreachable at http://127.0.0.1:6767/v1/x: timeout: global"));
+    }
 }
 
 /// Post `text` in the agents' channel under `topic` (a task tag or an agent address); returns the message ID.
