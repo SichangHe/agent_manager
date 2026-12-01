@@ -46,6 +46,11 @@ let lastDelayToastMs = 0;
 const voice = createVoice({zulip, cfg, log, onDelay: ms => { if (Date.now() - lastDelayToastMs > 8000) { lastDelayToastMs = Date.now(); toast(t('toast.rateDelay', {s: Math.ceil(ms / 1000)})); } }});
 let current = store.get('voice2-topic', null);
 let autoplay = store.get('voice2-autoplay', true);
+// 🧑 "When the screen is wide enough ... agent selection panel to the left side ... able to be hidden": wide screens dock the picker as a sidebar (non-modal dialog); the choice is per device
+const SIDE_MIN_PX = 900;
+const sideMq = window.matchMedia(`(min-width: ${SIDE_MIN_PX}px)`);
+let sideOn = store.get('voice2-side', true), wasDocked = false;
+const docked = () => sideMq.matches && sideOn;
 let rate = store.get('voice2-rate', 1);
 let follow = true, nowMsgId = null, nowIdx = -1, hasEarlier = false, voiceState = {ok: null, text: 'checking'};
 let pendingSwitch = null;
@@ -201,6 +206,7 @@ function renderUnread() {
   const other = model.topics().filter(t => t.name !== current).reduce((n, t) => n + t.unread, 0);
   $('agent-unread').hidden = !other;
   $('agent-unread').textContent = other;
+  if (docked() && wasDocked) openPicker();   // the sidebar is always showing: keep its rows, highlight and unread badges current
   renderNextButton();
 }
 
@@ -718,7 +724,7 @@ function switchTopic(topic, confirmed = false) {
   setFollow(true);
   lat.begin('switchfeed', 'switch-render');
   lat.finish('switch', 'switched');
-  if (topic === current) { $('picker').close(); return; }
+  if (topic === current) { closePicker(); return; }
   player.stop();
   nowMsgId = null; pendingSwitch = null; hideBanner();
   saveDraft();
@@ -730,7 +736,7 @@ function switchTopic(topic, confirmed = false) {
   autosize();
   hasEarlier = false;
   renderFeed();
-  $('picker').close();
+  closePicker();
   loading = model.messages(topic).length ? null : topic;
   lat.finish('switchfeed', model.messages(topic).length ? 'from-cache' : 'EMPTY-cache');
   vctl.announceSwitch(topic, confirmed);   // before any playback starts: the click or "Now on X" is sequenced ahead of the messages, never over them
@@ -784,8 +790,24 @@ function openPicker() {
     const snip = last ? `${ago(last.timestamp)} · ${(model.isAgent(last) ? parsed(last).body || parsed(last).title : t('you.prefix') + last.content).replace(/\s+/g, ' ').slice(0, 90)}` : '';
     list.append(topicRow(topic, snip, topic.name === current, () => switchTopic(topic.name)));
   }
-  if (!$('picker').open) { $('picker').showModal(); fitPicker(); $('search').focus(); }
+  if (!$('picker').open) { if (docked()) $('picker').show(); else { $('picker').showModal(); fitPicker(); $('search').focus(); } }
 }
+/** Picks close the modal picker; the docked sidebar stays (its rows refresh). */
+function closePicker() { if (docked()) { if (wasDocked) openPicker(); } else $('picker').close(); }
+/** Docks or undocks the picker to match the width and the user's choice. */
+function applyDock() {
+  const d = docked();
+  document.documentElement.classList.toggle('side', d);
+  $('side-toggle').setAttribute('aria-pressed', String(sideOn));
+  if (d === wasDocked) return;
+  wasDocked = d;
+  if ($('picker').open) $('picker').close();
+  if (d) { document.documentElement.classList.remove('picker-open'); $('search').value = ''; openPicker(); }
+}
+function setSide(on) { sideOn = on; store.set('voice2-side', on); applyDock(); }
+$('side-toggle').onclick = () => setSide(!sideOn);
+$('side-close').onclick = () => { if (docked()) setSide(false); else $('picker').close(); };
+sideMq.addEventListener('change', applyDock);
 
 // ---- attachments: upload to Zulip, then the link goes into the draft like any message text ----
 $('attach').onclick = () => $('attach-input').click();
@@ -1035,7 +1057,7 @@ $('picker').addEventListener('close', () => { pickerClosedMs = Date.now(); });
 /** The keyboard shrinks the visual viewport (and iOS may scroll it): keep the picker inside it, so no gap opens between the picker and the keyboard. */
 function fitPicker() {
   const p = $('picker'), v = window.visualViewport;
-  if (!p.open || !v) return;
+  if (!p.open || !v || docked()) return;
   // 🧑 "The list still does not. Grow from the bottom up": the picker was pinned to the top of the visible area; it now sits on the bottom edge (just above the keyboard) and grows upward.
   p.style.position = 'fixed'; p.style.top = 'auto'; p.style.bottom = Math.max(0, window.innerHeight - v.offsetTop - v.height) + 'px'; p.style.margin = '0 auto'; p.style.maxHeight = Math.max(160, v.height - 8) + 'px';
   p.firstElementChild.style.maxHeight = p.style.maxHeight;
@@ -1044,14 +1066,15 @@ window.visualViewport?.addEventListener('resize', fitPicker);
 window.visualViewport?.addEventListener('scroll', fitPicker);
 $('picker').addEventListener('toggle', fitPicker);
 /** Sticky: while the picker is open the page behind it cannot scroll (iOS otherwise drags the whole menu with the page), and only the topic list scrolls. */
-$('picker').addEventListener('toggle', () => document.documentElement.classList.toggle('picker-open', $('picker').open));
-$('picker').addEventListener('close', () => { document.documentElement.classList.remove('picker-open'); scrollTo(0, 0); });
+$('picker').addEventListener('toggle', () => document.documentElement.classList.toggle('picker-open', $('picker').open && !docked()));
+$('picker').addEventListener('close', () => { document.documentElement.classList.remove('picker-open'); if (!docked()) scrollTo(0, 0); });
 $('picker').addEventListener('touchmove', e => { if (!e.target.closest('#topics')) e.preventDefault(); }, {passive: false});   // drags on the search row or backdrop do nothing
-$('picker').addEventListener('click', e => { if (e.target === $('picker')) $('picker').close(); });
+$('picker').addEventListener('click', e => { if (e.target === $('picker') && !docked()) $('picker').close(); });
 window.visualViewport?.addEventListener('scroll', () => { if ($('picker').open && visualViewport.offsetTop) scrollTo(0, 0); });
 // Enter in the search box closes the dialog and focus returns to the button, whose key-up would reopen it: ignore that click.
 $('agent').onclick = $('find').onclick = () => { if (Date.now() - pickerClosedMs < 400) return; $('search').value = ''; openPicker(); };
 $('search').oninput = openPicker;
+applyDock();
 $('search').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const first = rank($('search').value)[0]; if (first) switchTopic(first.t.name); } };
 $('play').onclick = togglePlay;
 /** Tap steps one chunk; holding for 0.5 s steps a whole message. */

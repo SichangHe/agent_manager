@@ -340,6 +340,36 @@ scenarios.liveSwapWithDraftText = async ctx => {
   assert.equal(await app.page.evaluate(() => document.getElementById('draft').value), 'half a reply', 'the draft was lost in the swap');
 };
 
+// 2026-12-01: 🧑 "When the screen is wide enough, the web app should put the agent selection panel to the left side ... able to be hidden, like a sidebar"
+const sideSeed = fake => { fake.post({topic: 'alpha', content: report('Here'), unread: false}); fake.post({topic: 'beta', content: report('There')}); };
+scenarios.wideScreenDocksAgentSidebar = async ctx => {
+  const {app} = await world(ctx, {topic: 'alpha', seed: sideSeed});
+  await app.page.setViewportSize({width: 1200, height: 800});
+  const state = () => app.page.evaluate(() => { const p = document.getElementById('picker'), r = p.getBoundingClientRect(); return {open: p.open, left: r.left, w: r.width, rows: p.querySelectorAll('#topics li').length, cur: p.querySelector('li[aria-current]')?.textContent ?? '', agent: document.getElementById('agent-name').textContent, feedLeft: document.getElementById('feed').getBoundingClientRect().left}; });
+  await app.waitFor('sidebar listed', () => document.querySelectorAll('#picker #topics li').length >= 2 && document.documentElement.classList.contains('side'));
+  let s = await state();
+  assert.ok(s.open && s.left === 0 && s.w > 200 && s.feedLeft >= s.w - 1, 'sidebar not docked at left beside the feed: ' + JSON.stringify(s));
+  assert.ok(s.cur.startsWith('alpha'), 'current thread not highlighted');
+  await app.page.click('#picker #topics li:not([aria-current])');
+  await app.waitFor('switched', () => document.getElementById('agent-name').textContent === 'beta');
+  s = await state(); assert.ok(s.open && s.cur.startsWith('beta'), 'sidebar closed or highlight stale after a switch');
+  await app.page.click('#side-toggle');
+  s = await state(); assert.ok(!s.open && s.feedLeft < 50, 'toggle did not hide the sidebar');
+  assert.equal(await app.page.evaluate(() => localStorage.getItem('voice2-side')), 'false');
+  await app.page.click('#side-toggle');
+  assert.ok((await state()).open, 'toggle did not show the sidebar again');
+};
+
+scenarios.narrowScreenKeepsAgentPickerModal = async ctx => {
+  const {app} = await world(ctx, {topic: 'alpha', seed: sideSeed});
+  await app.waitFor('threads listed', () => window.__voice.model.topics().length >= 2);
+  assert.equal(await app.page.evaluate(() => document.getElementById('picker').open || document.documentElement.classList.contains('side')), false, 'picker docked on a phone');
+  await app.page.click('#agent');
+  assert.equal(await app.page.evaluate(() => document.getElementById('picker').matches(':modal')), true);
+  await app.page.click('#picker #topics li:not([aria-current])');
+  await app.waitFor('switched and closed', () => document.getElementById('agent-name').textContent === 'beta' && !document.getElementById('picker').open);
+};
+
 // 2026-11-30 🧑 "the command mode ... keeps saying 'command not recognized' ... an utterance that matches no command but fuzzy-matches an agent name (like "to a terminal vis") switches to that agent"
 scenarios.commandModeBareAgentNameSwitches = async ctx => {
   const {app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, seed: fake => {
