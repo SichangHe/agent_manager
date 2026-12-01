@@ -1713,6 +1713,10 @@ pub fn run(values: &Value) -> Result<u8, String> {
         ("task", "status") => {
             let _lock = store.lock()?;
             let mut task = store.load(need("task"))?;
+            // 🧑 "We lost pending items for the human because threads were closed. ... We just need to close the ones that are actually done."
+            if need("status") == "done" {
+                requests::can_close(&task, &store.all()?)?;
+            }
             // 🧑 "Previously I asked for the task blocked on to block on other tasks, was that ever implemented?"
             // 🧑 "Let's disallow blocking on someone."
             let until = text("until")
