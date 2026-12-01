@@ -111,6 +111,8 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
         if (!bundle) return {ok: false, error: 'no audio for this chunk yet'};
         let r = await voice.clipUrl(bundle.part, URL_FRESH_MS);
         if (!r.ok) {   // the upload is gone: the service bundle was dropped; render this message's chunks fresh
+          // 🧑 2026-11-30 "it just got stuck. Saying that the clip ... has expired ... seemingly indefinitely": the dead part also sat in localParts, so every retry found it again
+          for (const [k, p] of localParts) if (p === bundle.part) localParts.delete(k);
           const retry = await ensureBundle(i);
           if (retry) return retry;
           bundle = bundleOf(item);
