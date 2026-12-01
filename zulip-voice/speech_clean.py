@@ -1,5 +1,5 @@
-"""Text cleanup before speech: the one rule set shared with mac-tts (Sources/mac-tts/Clean.swift).
-Source of truth for the rules' test vectors: the mac_tts repo, `tests/clean-vectors.json`; `speech-clean-vectors.json` here is a copy (sync it when that changes).
+"""Text cleanup before speech: the one rule set shared with wtts (Sources/wtts/Clean.swift).
+Source of truth for the rules' test vectors: the works-tts repo, `tests/clean-vectors.json`; `speech-clean-vectors.json` here is a copy (sync it when that changes).
 🧑 "We should have Mac TTS share some code with current AMH. A pre-processing about numbers, perhaps slash and backslash. And things like Unicode punctuation. Because the current model produces glitchy sounds when it sees. Unicode, punctuations"
 Rules, applied in this order by `clean`:
 - invisible characters (zero-width, soft hyphen) are dropped; Unicode spaces become spaces; bullets, dingbats, `·`, and `《》〈〉【】〔〕` become spaces.

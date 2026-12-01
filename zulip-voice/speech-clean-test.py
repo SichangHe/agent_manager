@@ -1,4 +1,4 @@
-"""Run the shared speech-cleanup vectors (`speech-clean-vectors.json`, copy of mac_tts `tests/clean-vectors.json`) through `speech_clean.clean`; prints only failures."""
+"""Run the shared speech-cleanup vectors (`speech-clean-vectors.json`, copy of works-tts `tests/clean-vectors.json`) through `speech_clean.clean`; prints only failures."""
 import json
 import pathlib
 import sys
