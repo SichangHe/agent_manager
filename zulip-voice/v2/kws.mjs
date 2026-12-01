@@ -67,9 +67,10 @@ function makeKws(keywords, threshold, module) {
 }
 
 /** Gain that brings quiet microphones up to a level the model was trained on (a phone held at arm's length peaks around 0.03): follows the peak of the last few seconds, at most 12x. */
-function agc(samples, state) {
+function agc(samples, state, ownSound = false) {
   let p = 0; for (let i = 0; i < samples.length; i++) { const a = Math.abs(samples[i]); if (a > p) p = a; }
-  state.peak = Math.max(p, state.peak * 0.9985);   // ~4 s memory at 12 chunks a second
+  // 🧑 2026-11-30 "Keywords don't. Really get detected": the mode beat now plays while the user speaks; its echo set the peak, cutting the gain for ~4 s. Our own sounds leave the peak as it was.
+  if (!ownSound) state.peak = Math.max(p, state.peak * 0.9985);   // ~4 s memory at 12 chunks a second
   const gain = Math.max(1, Math.min(12, 0.3 / Math.max(state.peak, 0.01)));
   if (gain === 1) return samples;
   const out = new Float32Array(samples.length); for (let i = 0; i < samples.length; i++) out[i] = Math.max(-1, Math.min(1, samples[i] * gain));
@@ -151,9 +152,9 @@ export function createKeywordSpotter({log, kept}) {
     /** Clears the command stream's audio history (call when command mode opens, so earlier speech cannot complete a phrase). */
     resetCommands() { if (cmd) { try { cmdStream.free(); } catch { /* freed */ } cmdStream = cmd.createStream(); } },
     /** Feeds 16 kHz mono float samples; returns the keywords heard (`ATTENTION`, `TOMATO`). */
-    feed(samples) {
+    feed(samples, ownSound = false) {
       if (!kws) return [];
-      const x = lastX = agc(samples, agcState);
+      const x = lastX = agc(samples, agcState, ownSound);
       const joined = new Float32Array(Math.min(RING_SAMPLES, ring.length + x.length)); joined.set(ring.subarray(Math.max(0, ring.length + x.length - RING_SAMPLES)), 0); joined.set(x, joined.length - x.length); ring = joined;
       const hits = pump(kws, stream, x);
       if (alt) { if (performance.now() > altUntil) { try { alt.free(); } catch { /* freed */ } alt = null; } else hits.push(...pump(kws, alt, x)); }

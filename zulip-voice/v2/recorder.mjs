@@ -116,7 +116,7 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
 
   function onFrame(frame) {
     if (!ctx || (!capturing && !listening)) return;   // frames after stop(), or while idle in the grace period
-    if (listening && !capturing && onKwsAudio && performance.now() >= speechMuteUntilMs) onKwsAudio(toKwsRate(frame));
+    if (listening && !capturing && onKwsAudio && performance.now() >= speechMuteUntilMs) onKwsAudio(toKwsRate(frame), performance.now() < earconUntilMs);
     const ms = frame.length / ctx.sampleRate * 1000;
     if (capturing && flowWaiters.length && (framesSeen++ >= 2 || frame.some(x => x !== 0))) { const w = flowWaiters.splice(0); w.forEach(f => f(true)); }   // the microphone really delivers audio now (some start with a silent gap)
     let sum = 0;
