@@ -34,3 +34,9 @@ why the 180 s rule stays
 
 limits
 - items only carry second timestamps; a natural end must be strictly later than the human message
+
+interrupting
+- 🧑 "We need a way to interrupt agents. Maybe messages starting with \"answer immediately\" ... It's ctrl c in some harnesses and I'm sure Omnigent has something"
+- Omnigent's session event `{"type": "interrupt"}` stops the running turn, as Ctrl+C/Esc does (Claude and Codex harnesses); the session stays (`omnigent::interrupt`)
+- a human message starting with "answer immediately" (or 立即回答/马上回答) to a `running` agent interrupts it first, then is delivered (`omnigent::wants_interrupt`, in `watch::attempt`)
+- `amh agent interrupt WHO [MESSAGE]`: the same for managers

@@ -900,6 +900,16 @@ fn attempt(
             (state, evidence) = omnigent::status(settings, &plan.target);
         }
     }
+    // The human's "answer immediately ..." stops the agent's running turn first, so it reads the message now.
+    if state == "running"
+        && let Some(reply) = reply
+        && omnigent::wants_interrupt(reply.split_once("\n\n").map_or(reply, |(_, body)| body))
+    {
+        match omnigent::interrupt(settings, &plan.target) {
+            Ok(()) => log(&format!("interrupted {} for the human's message", task.name)),
+            Err(error) => log(&format!("interrupting {} failed: {error}", task.name)),
+        }
+    }
     // A missing or stuck agent reads no messages, so its mail goes to its manager.
     let sent = match state {
         "missing" | "stuck" | "error" => Err(format!("the agent is {state}: {evidence}")),
