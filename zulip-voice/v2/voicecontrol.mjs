@@ -589,6 +589,7 @@ export function createVoiceControl(ctx) {
     clearTimeout(reply.timer); clearTimeout(reply.emptyTimer);
     // A piece whose newest audio has no transcript yet goes as audio (its older preview text is not trusted); finished text goes as text.
     let ready = joinText(reply.fixed, ...[...reply.pieces].sort((a, b) => a[0] - b[0]).filter(([, e]) => e.part.text !== null).map(([, e]) => e.text));
+    ready = afterStartWord(ready) ?? ready;   // 🧑 2026-11-30 the start word (also as 二天神) must never be sent
     if (why.includes('on device')) { const w = ready.trim().split(/\s+/); if (w.length && looksLikeClippedEndWord(w.at(-1))) { log('vc', `dropped the clipped end word "${w.at(-1)}"`); ready = w.slice(0, -1).join(' '); } }
     const items = [];
     if (reply.base.trim()) items.push({text: reply.base.trim()});
