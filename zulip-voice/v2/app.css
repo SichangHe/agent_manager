@@ -223,8 +223,7 @@ button.busy::after { content: ''; position: absolute; inset: -3px; border-radius
 #urgent-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 🧑 wide screens: the agent picker is a docked, hideable sidebar on the left (>= 900px, see SIDE_MIN_PX in app.mjs) */
-#side-toggle { display: none; }
-@media (min-width: 900px) { #side-toggle { display: grid; } }
+html.side #agent { display: none; }   /* the sidebar is the agent selector */
 html.side #app { margin-left: 320px; }
 html.side #picker { position: fixed; inset: 0 auto 0 0; width: 320px; max-width: 320px; height: 100dvh; max-height: none; margin: 0; border-radius: 0; border-right: 1px solid var(--line); background: var(--panel); z-index: 5; }
 html.side #picker .sheet { height: 100%; max-height: none; flex-direction: column; padding-top: calc(12px + var(--safe-t)); }
