@@ -95,8 +95,9 @@ const player = createPlayer({core, kept,
     log('read', `message ${item.msgId} finished${wasUnread ? '' : ' (was already read)'}`);
     markRead([item.msgId]);
     if (pendingSwitch?.msgId === item.msgId) runSwitch();
+    runUrgentNotice();
   },
-  onIdle() { store.set('voice2-pos', null); nowMsgId = null; highlight(); $('jump').hidden = true; if (pendingSwitch && (pendingSwitch.msgId === null || model.find(pendingSwitch.msgId)?.flags?.includes('read'))) runSwitch(); else if (pendingSwitch) pendingSwitch = null; /* an unplayed message's directive does not fire */ maybeAutoplay(); },
+  onIdle() { runUrgentNotice(); store.set('voice2-pos', null); nowMsgId = null; highlight(); $('jump').hidden = true; if (pendingSwitch && (pendingSwitch.msgId === null || model.find(pendingSwitch.msgId)?.flags?.includes('read'))) runSwitch(); else if (pendingSwitch) pendingSwitch = null; /* an unplayed message's directive does not fire */ maybeAutoplay(); },
   onStatus: renderTransport, onInterrupt: reason => interrupted(reason),
 });
 player.setRate(rate);
@@ -351,12 +352,21 @@ function showUrgent(m) {
   $('urgent-text').textContent = t('urgent.banner', {topic, text});
   $('urgent').hidden = false;
   log('app', `urgent message in ${m.subject}: pop-up shown`);
-  if (!vctl.sessionOpen() && !dictation.active() && !vctl.suspended()) {
-    player.earcon(EARCON_NOTES.limited, EARCON_NOTE_S);   // three high beeps
-    // 🧑 "in voice control mode, there's no way to know there is a notification, and who that notification is from": say it (the reading pauses for it)
-    if (vctl.enabled()) setTimeout(() => { if (!vctl.sessionOpen() && !dictation.active()) { const was = player.position().status === 'playing'; if (was) player.pause(); player.say(t('urgent.say', {topic: topic.replace(/_/g, ' ')})).then(() => { if (was && !userHold) player.resume(); }); } }, 700);
-  }
+  // 🧑 2026-11-30 "It overlaps with whatever that it's playing. What should happen is that it should wait until the current thing stops playing": a message being read finishes first (onItemEnd / onIdle run it)
   try { if (document.visibilityState === 'hidden' && globalThis.Notification?.permission === 'granted') new Notification(t('urgent.notify', {topic}), {body: text, tag: 'urgent-' + m.subject}); } catch { /* not supported */ }
+  urgentNotice = () => announceUrgent(topic);
+  if (!midMessage || player.position().status !== 'playing') runUrgentNotice();
+}
+let urgentNotice = null;
+function runUrgentNotice() { const f = urgentNotice; urgentNotice = null; f?.(); }
+function announceUrgent(topic) {
+  if (vctl.sessionOpen() || dictation.active() || vctl.suspended()) return;
+  const was = ['playing', 'loading'].includes(player.position().status); if (was) player.pause();
+  player.earcon(EARCON_NOTES.limited, EARCON_NOTE_S);   // three high beeps
+  // 🧑 "in voice control mode, there's no way to know there is a notification, and who that notification is from": say it (the reading pauses for it)
+  const resume = () => { if (was && !userHold) player.resume(); };
+  if (vctl.enabled()) setTimeout(() => { if (!vctl.sessionOpen() && !dictation.active()) player.say(t('urgent.say', {topic: topic.replace(/_/g, ' ')})).then(resume); else resume(); }, 700);
+  else setTimeout(resume, 700);
 }
 const hideUrgent = () => { $('urgent').hidden = true; urgentTopic = null; };
 $('urgent').onclick = e => { if (e.target.closest('#urgent-close')) { hideUrgent(); return; } const to = urgentTopic; hideUrgent(); if (to) switchTopic(to, true); };
