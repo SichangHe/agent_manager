@@ -24,6 +24,7 @@ const MIN_LEVEL = 0.008;     // lowered from 0.012 and the margin from 3x to 2.5
 const NOISE_MARGIN = 2.5;
 const BACKOFF_MARGIN = 5;   // after repeated empty results the room is noisy: only clearly louder speech may start a clip
 const BARGE_MS = 180;
+const EARLY_ONSET_MS = 60;   // speech this long restarts the keyword spotters (cheap; no clip)
 const LISTEN_PREROLL_MS = 1200;
 export const EARCON_NOTE_S = 0.14;
 const BACKOFF_BARGE_MS = 300;
@@ -77,7 +78,7 @@ export const EARCON_NOTES = {disconnected: [[880, 220]], ready: [880, 1320], don
 export function createRecorder({kept, log, partialReady = () => true, pieceMsPerAudioS = () => 100, pieceTight = () => false, onClip, onLevel, onBarge, onCommandClip, onEarcon, onKwsAudio, onSpeechOnset}) {
   /** Every change of the iOS audio session type goes through here and is logged (`route ...`): changes make the output volume jump. */
   const setSession = type => { try { if (navigator.audioSession.type !== type) { navigator.audioSession.type = type; log('route', `audioSession.type -> ${type}`); } } catch { /* unsupported */ } };
-  let epoch = 0, ctx = null, stream = null, node = null, sourceNode = null, warm = null, capturing = false, listening = false, replyMode = false, backoff = false, earconUntilMs = 0, speechMuteUntilMs = 0, overPromptFired = false, sustainMs = 0, idleTimer = 0;
+  let epoch = 0, ctx = null, stream = null, node = null, sourceNode = null, warm = null, capturing = false, listening = false, replyMode = false, backoff = false, earconUntilMs = 0, speechMuteUntilMs = 0, overPromptFired = false, earlyOnset = false, sustainMs = 0, idleTimer = 0;
   let flowWaiters = [], framesSeen = 0;
   let lastSpeechAt = 0;
   let frames = [], preroll = [], speechMs = 0, silentMs = 0, clipMs = 0, noise = 0.004, clipsOut = 0;
@@ -135,6 +136,8 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
       }
       if (!speaking && sustainMs >= 80 && sustainMs < BARGE_MS) log('mic', `near miss: speech ${Math.round(sustainMs)}ms < ${BARGE_MS}ms (level ${level.toFixed(3)}, floor ${noise.toFixed(3)})`);
       sustainMs = speaking ? sustainMs + ms : 0;
+      // 🧑 2026-11-30 "The problem with the command start word is that I need to say it actually loud": a quiet word rarely lasts the 180 ms barge-in, so the spotters (found reliable only when restarted at the speech) never restarted. Any 60 ms of speech restarts them now.
+      if (!sustainMs) earlyOnset = false; else if (!earlyOnset && sustainMs >= EARLY_ONSET_MS) { earlyOnset = true; onSpeechOnset?.(); }
       preroll.push(frame); while (preroll.length * ms > LISTEN_PREROLL_MS) preroll.shift();   // ring buffer: speech before the decision is kept
       if (sustainMs < (replyMode ? REPLY_BARGE_MS : backoff ? BACKOFF_BARGE_MS : BARGE_MS)) return;
       sustainMs = 0; log('mic', `barge-in: speech sustained ${replyMode ? REPLY_BARGE_MS : BARGE_MS}ms`); onBarge?.(); onSpeechOnset?.();
