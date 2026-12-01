@@ -1175,7 +1175,13 @@ pub fn run(values: &Value) -> Result<u8, String> {
             // 🧑 "if agents send multiple messages, before the human read any of them, they would send a replacement message that would only include what is still current and necessary to be read"
             // Nothing is sent and no item changes until the new message replaces every earlier unread one.
             // An emergency is never held back.
-            if crate::zulip::enabled(&settings) && !flag("email") && !flag("urgent") && text("report_label").is_none() {
+            // A report (subject naming a report channel, e.g. "Re: pb news") goes to its own channel and never adds to the task's unread updates.
+            let reports_to_channel = !settings::get(
+                &settings,
+                &format!("zulip.report_streams.{}", mail::bare(text("subject").unwrap_or_default()).trim()),
+            )
+            .is_empty();
+            if crate::zulip::enabled(&settings) && !flag("email") && !flag("urgent") && text("report_label").is_none() && !reports_to_channel {
                 let replaces: Vec<String> = many("replaces").into_iter().map(str::to_owned).collect();
                 match crate::zulip::unread_earlier(&settings, task.tag(), &replaces) {
                     Ok(left) if !left.is_empty() => {
