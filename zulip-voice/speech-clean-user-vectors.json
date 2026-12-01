@@ -1,0 +1,12 @@
+{
+ "_note": "Run by scripts/clean-test with tests/clean-user-config.toml overlaid on the defaults; agent_managers zulip-voice/speech-clean-user-vectors.json and wtts-clean-user-config.toml are copies.",
+ "cases": [
+  {"in": "AMH rocks", "out": "A M H rocks"},
+  {"in": "use v2.x now", "out": "use version 2 dot x, costs $5 now"},
+  {"in": "a -> b ~> c", "out": "a arrow b squiggle c"},
+  {"in": "wait… what", "out": "wait (pause) what"},
+  {"in": "wait…", "out": "wait!"},
+  {"in": "a — b", "out": "a - b"},
+  {"in": "a → b", "out": "a to b"}
+ ]
+}

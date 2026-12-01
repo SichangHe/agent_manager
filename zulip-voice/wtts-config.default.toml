@@ -1,0 +1,44 @@
+# wtts text cleanup defaults: the built-in rules, also used when ~/.config/wtts/config.toml is missing.
+# Your ~/.config/wtts/config.toml is read on top of this file: a key you set replaces the default,
+# [clean.symbols] entries add to or replace the default ones, [[clean.replace]] rules are added.
+# The server's speech_clean.py reads the same files (a copy of this one is zulip-voice/wtts-config.default.toml).
+# Format reference: README.md, "Text cleanup config".
+
+[clean]
+# Characters removed (zero-width characters, soft hyphen).
+drop = "​‌‍⁠﻿­"
+# Characters turned into a space (Unicode spaces, bullets, dingbats, CJK brackets).
+space = "              　•‣◦▪▫●○■□★☆✓✔✗✘·《》〈〉【】〔〕"
+# Quotation marks removed (they make Kokoro click or pause); apostrophes inside words such as don't stay.
+quotes = "\"“”„‟‘’‚‛'`´«»‹›「」『』﹁﹂＂＇〝〞〟"
+
+# Dashes (em dash, en dash, horizontal bar) and what they become.
+dash = ", "
+dash_han = "，"          # beside Chinese characters
+range = " to "          # en dash between digits: 1–5
+# Ellipses (…, ⋯, or 2+ dots that are not part of a word, number, or path): always a pause, never read as dots.
+ellipsis = ", "         # in the middle of a sentence
+ellipsis_end = "."      # at the end of the text (closing quotes and brackets may follow)
+ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
+
+# Symbols read as words: each becomes the word, spaces around it dropped.
+[clean.symbols]
+"→" = " to "
+"⇒" = " to "
+"➜" = " to "
+"➔" = " to "
+"➡" = " to "
+"⟶" = " to "
+"⟹" = " to "
+"->" = " to "
+"=>" = " to "
+"←" = " from "
+"⇐" = " from "
+"⟵" = " from "
+"↔" = " and "
+"⇔" = " and "
+
+# Your own replacements go in config.toml as [[clean.replace]] tables, run first, in order, on the raw text:
+#   [[clean.replace]]
+#   literal = "AMH"        # or: regex = "..."
+#   with = "A M H"         # in a regex replacement, $1 is group 1 and $$ is a dollar sign

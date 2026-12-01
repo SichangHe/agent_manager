@@ -172,6 +172,82 @@
   {
    "in": "Wait... what...",
    "out": "Wait, what."
+  },
+  {
+   "in": "Well... maybe.",
+   "out": "Well, maybe."
+  },
+  {
+   "in": "Hmm…",
+   "out": "Hmm."
+  },
+  {
+   "in": "Hmm... okay",
+   "out": "Hmm, okay"
+  },
+  {
+   "in": "Really…?",
+   "out": "Really?"
+  },
+  {
+   "in": "Wait...!",
+   "out": "Wait!"
+  },
+  {
+   "in": "Well, ... maybe",
+   "out": "Well, maybe"
+  },
+  {
+   "in": "Wait.... what",
+   "out": "Wait, what"
+  },
+  {
+   "in": "wait.. what",
+   "out": "wait, what"
+  },
+  {
+   "in": "wait...what",
+   "out": "wait, what"
+  },
+  {
+   "in": "3... 2... 1...",
+   "out": "3, 2, 1."
+  },
+  {
+   "in": "She said “maybe…”",
+   "out": "She said maybe."
+  },
+  {
+   "in": "Done… (really…)",
+   "out": "Done, (really.)"
+  },
+  {
+   "in": "a ... b",
+   "out": "a, b"
+  },
+  {
+   "in": "等等......好吧",
+   "out": "等等。好吧"
+  },
+  {
+   "in": "你好。。。",
+   "out": "你好。"
+  },
+  {
+   "in": "你好……。",
+   "out": "你好。"
+  },
+  {
+   "in": "你好…… 世界",
+   "out": "你好。 世界"
+  },
+  {
+   "in": "你好…",
+   "out": "你好。"
+  },
+  {
+   "in": "1.5 and v1..2",
+   "out": "1 point five and v1..2"
   }
  ]
 }
