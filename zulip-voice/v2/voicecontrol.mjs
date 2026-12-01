@@ -144,6 +144,10 @@ export function createVoiceControl(ctx) {
       openSession('', true);
       if (vc) vc.unconfirmed = true;   // the spotter can mistake the start word for this one: the transcript of the clip that opened it decides (handleCommandClip)
       enterCommandMode('');
+    } else if (word === 'POTATO' && commandWord() === 'potato' && vc && vc.mode !== 'command' && !vc.ending && !vc.verifying) {
+      // 🧑 2026-11-30 "It just ignores my command mode start word again and again": the on-device hit in input mode enters command mode; the words before it stay reply text.
+      // (A transcript-only "potato" inside dictation is still ignored: 🧑 earlier, Neovim "switches to command mode mid-input".)
+      vc.kwsCommand = Date.now(); enterCommandMode('');
     } else if (word === 'TOMATO' && vc?.mode === 'command') {
       leaveCommandMode('end word on device');
     } else if (word === 'TOMATO' && vc && normalize(resumePhrase()) === 'tomato') {

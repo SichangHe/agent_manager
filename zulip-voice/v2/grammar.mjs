@@ -80,8 +80,11 @@ export function afterStartWord(text, word) {
 }
 
 /** `text` without a trailing end phrase (`phrase` setting: "tomato" by sound, "over" also "over over"/"over and out", anything else fuzzily), or null when it does not end with one. */
+const TOMATO_ZH = /^(草莓头|番茄|西红柿|托马托|偷马头|头马头)[。.!！,，]*$/;   // the server's Chinese hearings of "tomato" (2026-11-30 log: 草莓头)
 export function stripResumePhrase(text, phraseSetting) {
-  const words = text.trim().split(/\s+/).filter(Boolean), norm = words.map(normalize);
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (normalize(phraseSetting) === 'tomato') { const i = words.length - 1; if (i >= 0 && TOMATO_ZH.test(words[i])) words[i] = 'tomato'; }
+  const norm = words.map(normalize);
   const phrase = normalize(phraseSetting);
   if (phrase === 'tomato' || phrase === 'over') {
     let n = norm.length;
