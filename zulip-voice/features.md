@@ -45,8 +45,8 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
   - web: done (app.mjs `setMediaSession`, `syncWakeLock`)
   - nvim: n/a (terminal)
 - Local speech: text-to-speech made on the user's machine instead of the service.
-  - web: missing (no mac_tts reference in v2/ or the relay; speech comes from the relay `tts` op, voice.mjs `ttsBatch`)
-  - nvim: done (local_tts.lua, option `voice.local_tts = { "mac-tts" }`)
+  - web: missing (no works-tts reference in v2/ or the relay; speech comes from the relay `tts` op, voice.mjs `ttsBatch`)
+  - nvim: done (local_tts.lua, option `voice.local_tts = { "wtts" }`)
 - Image previews under their link, PDF first page.
   - web: done (view.mjs `attachmentsEl`; setting "Hide attachments"). PDF first page: unsure, not read.
   - nvim: done (viz.lua; needs snacks.nvim and a graphics terminal; `p` toggles)
@@ -128,9 +128,9 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
 - Microphone choice.
   - web: unsure, browser picks the microphone; no chooser seen in settings
   - nvim: done (`:ZulipVoiceDevice`, `gvm`, `voice.device = "auto"`)
-- Local speech-to-text on the user's machine (mac_stt).
-  - web: missing (no mac_stt reference anywhere; STT goes through relay `stt`, voice.mjs `stt`)
-  - nvim: done (voice.lua `stt` with `voice.local_stt = { "mac-stt" }`); untested on a Mac
+- Local speech-to-text on the user's machine (works-stt).
+  - web: missing (no works-stt reference anywhere; STT goes through relay `stt`, voice.mjs `stt`)
+  - nvim: done (voice.lua `stt` with `voice.local_stt = { "wstt" }`); untested on a Mac
 - Unsent recordings survive reloads and are retried.
   - web: done (recorder.mjs queue, per using.html)
   - nvim: missing
@@ -219,11 +219,11 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
 ## Gaps
 
 Neovim is missing, most important first:
-- On-device keyword spotting: without `voice.local_stt`, every phrase costs an upload and a server round trip; with mac_stt it is transcribed on the laptop instead.
+- On-device keyword spotting: without `voice.local_stt`, every phrase costs an upload and a server round trip; with works-stt it is transcribed on the laptop instead.
 - Unsent-recording retry and offline cache of conversations (the outbox is done).
 
 Web is missing, most important first:
-- Local speech (mac_tts), which nvim has.
-- Local speech-to-text (mac_stt), which nvim has.
+- Local speech (works-tts), which nvim has.
+- Local speech-to-text (works-stt), which nvim has.
 - Microphone chooser: unsure.
 - New topic, edit, reactions: missing in both.

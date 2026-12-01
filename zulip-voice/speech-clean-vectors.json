@@ -1,5 +1,5 @@
 {
- "_note": "Source of truth: mac_tts repo tests/clean-vectors.json; agent_managers zulip-voice/speech-clean-vectors.json is a copy (cp it over when this changes). Rules: zulip-voice/speech_clean.py and mac_tts Sources/mac-tts/Clean.swift. Run by speech-clean-test.py and CI.",
+ "_note": "Source of truth: works-tts repo tests/clean-vectors.json; agent_managers zulip-voice/speech-clean-vectors.json is a copy (cp it over when this changes). Rules: zulip-voice/speech_clean.py and mac_tts Sources/mac-tts/Clean.swift. Run by speech-clean-test.py and CI.",
  "cases": [
   {
    "in": "Hello world.",
