@@ -114,7 +114,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("evidence").long("evidence").required(true).help("one sentence saying how you know they are finished, or why they were cancelled"))
                 .arg(Arg::new("quiet_because").long("quiet-because").value_name("WORDS").help("remove without messaging the human: only when the human wrote that they want no notice; give their own words, which are noted in the task file"))
             )
-            .subcommand(Command::new("replace").about("Reword one open item.")
+            .subcommand(Command::new("replace").about("Reword one open item: OLD is its request ID (also a human item you asked, `human.md#N`) or its exact text.")
                 .arg(Arg::new("task_file").long("task-file").value_name("NAME.md").help("your task file, when `amh` cannot tell who you are"))
                 .arg(Arg::new("old").required(true).value_name("OLD"))
                 .arg(Arg::new("new").required(true).value_name("NEW"))
