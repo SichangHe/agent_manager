@@ -31,6 +31,9 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   const slots = audio.slotEls.slice(0, N_SLOTS).map(el => ({used: 0, el, index: -1, ready: false, bundleId: null, chunk: null}));
   let items = [], index = -1, active = null, status = 'idle', unlocked = audio.unlocked, error = '';
   const h = core.play_new();   // this player's state in the core
+  // 🧑 2026-11-30 "The command response is overlapped with playback ... We should have a global lock ... to only have one speech happening at a time. After acquiring the lock, ... check whether they should be canceled."
+  // The speech lock: a spoken prompt holds it from start to end; the queue neither starts nor resumes while it is held, and a prompt that was superseded while waiting is dropped.
+  let saying = 0, sayTail = Promise.resolve(), heldBySay = false, resumeWanted = false;
   const sayEl = audio.say, earEl = audio.ear, ambientEl = Object.assign(audio.ambient, {loop: true, volume: 0});   // the waiting sound (generated locally on first use)
   let ambientUrl = '', ambientOn = false, ambientFade = 0;
   let rate = 1, lastTimeMs = 0;
@@ -171,7 +174,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   const pauseAll = () => { for (const s of slots) pauseEl(s); };
   /** Feeds one event to the core and performs what it returns, in its order: pause, ended, started, request. */
   function feed(tag, a = 0, b = 0) {
-    const req = core.play_step(h, tag, a, b, mayPlay() ? 1 : 0, Date.now());
+    const req = core.play_step(h, tag, a, b, mayPlay() && !saying ? 1 : 0, Date.now());
     const before = status, beforeIndex = index, gen = core.pl_gen(h), ended = core.pl_ended(), started = core.pl_started();
     status = STATUSES[core.pl_status(h)]; index = items.length ? core.pl_index(h) : -1;
     if (status !== before) log('audio', `${before} -> ${status}${index >= 0 ? ' item ' + index : ''}${status === 'error' ? ' ' + error : ''}`);
@@ -238,7 +241,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     });
     slot.el.addEventListener('pause', () => {
       const app = slot.appPause; slot.appPause = false;
-      if (app || slot !== active || status !== 'playing' || slot.el.ended || !mayPlay()) return;
+      if (app || slot !== active || status !== 'playing' || slot.el.ended || !mayPlay() || saying) return;
       log('audio', `external pause at t=${slot.el.currentTime.toFixed(2)}: resuming in place`);   // e.g. iOS interrupting for the microphone or a notification
       slot.el.play().catch(err => log('audio', `external pause resume failed: ${err.name}`));
     });
@@ -263,7 +266,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     feed(TICK, progressed ? 1 : 0);
   }, 1000);
 
-  return {
+  const api = {
     /** Call inside a user gesture. */
     unlock() {
       if (!unlocked) {
@@ -327,9 +330,18 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       if (!r.ok) return local();
       const u = await voice.clipUrl(r.clip, URL_FRESH_MS);
       if (!u.ok) return local();
-      if (myGen !== sayGen) return 0;   // interrupted while it was being made
+      const prev = sayTail; let release; sayTail = new Promise(r2 => { release = r2; });
+      await prev;   // the lock: an earlier prompt finishes first
+      if (myGen !== sayGen) { release(); return 0; }   // interrupted or superseded while it was made or waiting
+      saying++;
+      if (status === 'playing' || status === 'loading') { api.pause(true); heldBySay = true; }
       sayEl.src = u.url;
+      const ended = new Promise(r2 => { sayEl.onended = sayEl.onerror = sayEl.onpause = r2; setTimeout(r2, (r.clip.durationMs ?? 2000) / Math.max(0.5, sayEl.playbackRate || 1) + 1500); });
       await sayEl.play().catch(() => {});
+      ended.then(() => {
+        sayEl.onended = sayEl.onerror = sayEl.onpause = null; saying--; release();
+        if (!saying && (heldBySay || resumeWanted)) { heldBySay = resumeWanted = false; if (status === 'paused' && mayPlay()) api.resume(); }
+      });
       return r.clip.durationMs ?? 2000;
     },
     /** Replaces the queue and plays `startIndex`. */
@@ -341,14 +353,15 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     removeFuture(msgId) { items = items.filter((it, i) => i <= index || it.msgId !== msgId); for (const k of [...clips.keys()]) if (k > index) clips.delete(k); feed(TRUNCATE, items.length); },
     append(more) { items = items.concat(more); feed(APPEND, more.length); if (status === 'playing') prefetch(index + 1); },
     /** Remembers where in the chunk it stopped; a chunk that was mostly heard counts as heard on resume. */
-    pause() {
+    pause(fromLock = false) {
+      if (!fromLock) heldBySay = resumeWanted = false;   // the user's (or the app's) pause outranks the lock's resume
       if (status !== 'playing' && status !== 'loading' && status !== 'blocked' && status !== 'error') return;
       const b = status === 'playing' && items[index] ? bundleOf(items[index]) : null;
       pausedMs = b && active ? active.el.currentTime * 1000 : null;
       const done = !!b && pausedMs >= b.startMs + HEARD_FRACTION * (b.endMs - b.startMs) && pausedMs < b.endMs - 25;   // past the chunk's end: resume plays on from the audio clock and the boundary timer catches up
       feed(PAUSE, done ? 1 : 0);
     },
-    resume() { if (core.pl_paused_done(h)) { pausedMs = null; if (active) active.chunk = null; } feed(RESUME); },
+    resume() { if (saying) { resumeWanted = true; return; } if (core.pl_paused_done(h)) { pausedMs = null; if (active) active.chunk = null; } feed(RESUME); },
     retry() { feed(RETRY); },
     stop() { for (const s of slots) { pauseEl(s); s.index = -1; s.ready = false; s.bundleId = null; s.chunk = null; } clips.clear(); items = []; active = null; feed(STOP); index = -1; },
     /** Quiets playback while the user may be speaking (no effect where the platform ignores element volume, e.g. iOS). */
@@ -364,4 +377,5 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     },
     snapshot: () => ({status, index, queued: items.length, rate, unlocked, slots: slots.map(s => ({bundle: s.bundleId?.slice(-12), ready: s.ready, paused: s.el.paused, t: +s.el.currentTime.toFixed(1), rs: s.el.readyState})), clips: clips.size}),
   };
+  return api;
 }
