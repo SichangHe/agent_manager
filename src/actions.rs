@@ -1939,6 +1939,15 @@ pub fn run(values: &Value) -> Result<u8, String> {
             }
             said.to_owned()
         }
+        // 🧑 "We need a way to interrupt agents ... It's ctrl c in some harnesses and I'm sure Omnigent has something"
+        ("agent", "interrupt") => {
+            let at = agents::address_of(&store, need("who"))?;
+            omnigent::interrupt(&settings, &at).map_err(failed)?;
+            if let Some(message) = text("message") {
+                omnigent::send(&settings, &at, message).map_err(failed)?;
+            }
+            format!("{at} is interrupted{}\n", if text("message").is_some() { " and has your message" } else { "" })
+        }
         ("agent", "hold") => {
             let at = agents::address_of(&store, need("who"))?;
             // 🧑 "I heard that inbox triage was paused, which caused our inbox watch to break. This should never have happened."

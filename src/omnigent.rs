@@ -882,6 +882,19 @@ pub fn answer_question(
     .map(|_| ())
 }
 
+/// Interrupt an agent's running turn, as Ctrl+C or Esc does in its terminal; the session stays and takes the next message.
+// 🧑 "We need a way to interrupt agents ... It's ctrl c in some harnesses and I'm sure Omnigent has something"
+pub fn interrupt(settings: &Settings, address: &str) -> Result<(), String> {
+    post_event(settings, address, "interrupt", json!({})).map(|_| ())
+}
+
+/// Whether a message asks to interrupt the agent first: it starts with "answer immediately" (any case, leading punctuation and spaces ignored) or 立即回答/马上回答.
+// 🧑 "Maybe messages starting with \"answer immediately\""
+pub fn wants_interrupt(text: &str) -> bool {
+    let start = text.trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation()).to_lowercase();
+    start.starts_with("answer immediately") || start.starts_with("立即回答") || start.starts_with("马上回答")
+}
+
 /// Stop an agent by ending its session.
 ///
 /// Omnigent refuses to stop a session whose terminal has already vanished; such a session runs nothing, so that counts as stopped.
@@ -1264,5 +1277,16 @@ mod workspace_tests {
         let other = root.to_string_lossy().into_owned();
         assert_eq!(workspace(&settings, &other, "t").unwrap(), other);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod interrupt_tests {
+    #[test]
+    fn answer_immediately_asks_to_interrupt() {
+        assert!(super::wants_interrupt("Answer immediately: where is the draft?"));
+        assert!(super::wants_interrupt("  answer immediately, stop"));
+        assert!(super::wants_interrupt("立即回答：进度？"));
+        assert!(!super::wants_interrupt("Please answer when you can, not immediately"));
     }
 }
