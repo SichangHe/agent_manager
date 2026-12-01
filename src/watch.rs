@@ -561,16 +561,17 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
             {
                 let mut task = store.load(&routed)?;
                 let _queue = crate::store::Phase::new("zulip.store_and_queue");
+                // The asker resolves the items this answers; amh cannot tell which (resolving all of them made agents re-file the rest).
+                let body = match open_items_note(store, &task.name) {
+                    Ok(note) if !note.is_empty() => format!("{body}{note}"),
+                    _ => body.to_owned(),
+                };
+                let body = body.as_str();
                 write_private(&stored, &decide::stored_mail(&subject, body))
                     .map_err(|error| format!("cannot store Zulip message: {error}"))?;
                 task.body = decide::queued(&task.body, &name);
                 store.queue_mail(Some(&key), &task, &name)?;
                 log(&format!("Zulip {id} -> {}", task.name));
-                match resolve_answered(store, &task.name, &crate::zulip::own_text(body)) {
-                    Ok(ids) if !ids.is_empty() => log(&format!("human answered in {}'s thread; resolved {}", task.name, ids.join(", "))),
-                    Ok(_) => {}
-                    Err(error) => log(&format!("resolving {}'s human items failed: {error}", task.name)),
-                }
                 received(store, &task.name, &name);
                 let _ = crate::log::event(
                     &store.state_dir,
@@ -1519,27 +1520,24 @@ fn scan_agents() {
     }
 }
 
-/// Resolve the open human items `asker` gave the human, who just wrote in that task's thread; the caller holds the store lock.
-// 🧑 "You are almost always very outdated. Try to find out how to avoid that." (via human_mgr.md: "resolve an item when the human answers in its thread")
-fn resolve_answered(store: &Store, asker: &str, reply: &str) -> Result<Vec<String>, String> {
+/// A note listing the open human items `asker` gave the human, appended to the human's message in its thread; empty when none.
+// 🧑 "You are almost always very outdated. Try to find out how to avoid that." Resolving every item on any reply churned (human_mgr.md: ai_bubble_memo re-filed the same item 3 times in minutes), so the asker decides.
+fn open_items_note(store: &Store, asker: &str) -> Result<String, String> {
     if !store.contains(crate::tasks::HUMAN_TASK)? {
-        return Ok(Vec::new());
+        return Ok(String::new());
     }
-    let mut human = store.load(crate::tasks::HUMAN_TASK)?;
-    let ids: Vec<String> = crate::requests::read(&human)?
+    let open: Vec<String> = crate::requests::read(&store.load(crate::tasks::HUMAN_TASK)?)?
         .into_iter()
         .filter(|r| r.stage != crate::requests::Stage::Resolved && r.creator == asker)
-        .map(|r| r.id)
+        .map(|r| format!("- {}: {}", r.id, r.text))
         .collect();
-    if ids.is_empty() {
-        return Ok(ids);
+    if open.is_empty() {
+        return Ok(String::new());
     }
-    let said: String = reply.trim().chars().take(200).collect();
-    for id in &ids {
-        crate::requests::finish(&mut human, id, &format!("the human answered in {asker}'s thread: {said}"))?;
-    }
-    store.save(&human)?;
-    Ok(ids)
+    Ok(format!(
+        "\n\n(amh: your open items for the human are below. Resolve each one this message answers, or that is no longer needed, with `amh todo approve ID`; leave the others.)\n{}",
+        open.join("\n")
+    ))
 }
 
 /// When each open human item was last checked with its asker (`check_human_items`): `{ID: EPOCH_S}`.
@@ -1590,7 +1588,7 @@ fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
     }
     for (asker, lines) in by_asker {
         let text = format!(
-            "These items you gave the human are a day old or more. The human: \"You are almost always very outdated.\" For each: if it is outdated or no longer needed, withdraw it with `amh todo approve ID`; if it still stands but its wording is stale, withdraw it and ask again with `amh todo ask-human 'CURRENT WORDING'`; if it stands as written, do nothing. You are asked again in a day. When the human writes in your thread, amh resolves your open human items by itself.\n{}",
+            "These items you gave the human are a day old or more. The human: \"You are almost always very outdated.\" For each: if it is outdated or no longer needed, withdraw it with `amh todo approve ID`; if it still stands but its wording is stale, withdraw it and ask again with `amh todo ask-human 'CURRENT WORDING'`; if it stands as written, do nothing. You are asked again in a day. When the human writes in your thread, amh lists your open human items under the message; resolve the ones it answers.\n{}",
             lines.join("\n")
         );
         let address = store.load(&asker)?.address().to_owned();

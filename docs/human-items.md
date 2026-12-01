@@ -6,7 +6,7 @@
 - the task in `human_items.watcher` (default human_mgr.md) is told of each new or resolved item (`watch::tell_human_items`)
 - kept current
     - 🧑 "You are almost always very outdated. Try to find out how to avoid that."
-    - the human writes in a task's thread: amh resolves that task's open human items, with the reply as evidence (`watch::resolve_answered`, in Zulip intake)
+    - the human writes in a task's thread: amh appends that task's open human items to the message, and the task resolves the ones it answers (`watch::open_items_note`); resolving all of them on any reply made agents re-file the rest
     - an item a day old or more: once a day its asker is asked to withdraw it (`amh todo approve ID`) when outdated, or re-ask with current wording (`watch::check_human_items`, minute scan); record `amh-human-item-checks.json`
     - an item whose asker is closed is withdrawn; an asker with no task file here may be on another machine and is left alone
 - human_mgr.md's periodic reminder (`decide::CONSOLIDATE_TEXT`): reorder the threads with `amh task priority`, no what-next list
