@@ -327,6 +327,13 @@ pub fn can_close(task: &Task, all: &[Task]) -> Result<(), String> {
             if request.stage != Stage::Resolved
                 && (owner.name == task.name || request.creator == task.name)
             {
+                // 🧑 "We lost pending items for the human because threads were closed. ... We just need to close the ones that are actually done.": the old hint told tasks to withdraw the human's items so they could close.
+                if owner.name == crate::tasks::HUMAN_TASK {
+                    return Err(format!(
+                        "amh: {} still waits on the human ({}: {}), so it is not done: do not close it, and do not withdraw that item to close it. Withdraw it only if it is truly no longer needed.",
+                        task.name, request.id, request.text
+                    ));
+                }
                 return Err(format!(
                     "amh: {} must stay alive for unresolved request {}; {} resolves it with `amh todo done`, then {} with `amh todo approve`, which also works alone to withdraw it",
                     task.name, request.id, owner.name, request.creator
