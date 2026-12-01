@@ -26,6 +26,7 @@ const BACKOFF_MARGIN = 5;   // after repeated empty results the room is noisy: o
 const BARGE_MS = 180;
 const EARLY_ONSET_MS = 60;   // speech this long restarts the keyword spotters (cheap; no clip)
 const LISTEN_PREROLL_MS = 1200;
+const REPLY_PREROLL_MS = 2500;   // 🧑 2026-11-30 'switch back' heard as 'back': "potato, switch back" said straight through the chime; its first word was over 1.2 s before the clip began
 export const EARCON_NOTE_S = 0.14;
 const BACKOFF_BARGE_MS = 300;
 const REPLY_BARGE_MS = 100;        // while a spoken reply is open, a short word like "over" must still become a clip
@@ -131,14 +132,14 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
         if (performance.now() >= speechMuteUntilMs && speaking) { sustainMs += ms; if (sustainMs >= BARGE_MS && !overPromptFired) { overPromptFired = true; log('mic', 'speech over our own prompt: spotters restarted'); onSpeechOnset?.(); } } else { sustainMs = 0; if (!speaking) overPromptFired = false; }   // but the keyword spotters still restart on a start word spoken over it
         // 🧑 "the command mode. Not really worked well. It keeps saying 'command not recognized.' ... As soon as the command mode start word ends, whatever it is. After it, should be considered the command."
         // Inside a session the audio is kept (not heard as speech yet, not dropped): "potato switch to ..." is said straight through the 0.7 s command chime, and its first words used to vanish.
-        if (replyMode) { preroll.push(frame); while (preroll.length * ms > LISTEN_PREROLL_MS) preroll.shift(); } else preroll = [];
+        if (replyMode) { preroll.push(frame); while (preroll.length * ms > REPLY_PREROLL_MS) preroll.shift(); } else preroll = [];
         return;
       }
       if (!speaking && sustainMs >= 80 && sustainMs < BARGE_MS) log('mic', `near miss: speech ${Math.round(sustainMs)}ms < ${BARGE_MS}ms (level ${level.toFixed(3)}, floor ${noise.toFixed(3)})`);
       sustainMs = speaking ? sustainMs + ms : 0;
       // 🧑 2026-11-30 "The problem with the command start word is that I need to say it actually loud": a quiet word rarely lasts the 180 ms barge-in, so the spotters (found reliable only when restarted at the speech) never restarted. Any 60 ms of speech restarts them now.
       if (!sustainMs) earlyOnset = false; else if (!earlyOnset && sustainMs >= EARLY_ONSET_MS) { earlyOnset = true; onSpeechOnset?.(); }
-      preroll.push(frame); while (preroll.length * ms > LISTEN_PREROLL_MS) preroll.shift();   // ring buffer: speech before the decision is kept
+      preroll.push(frame); while (preroll.length * ms > (replyMode ? REPLY_PREROLL_MS : LISTEN_PREROLL_MS)) preroll.shift();   // ring buffer: speech before the decision is kept
       if (sustainMs < (replyMode ? REPLY_BARGE_MS : backoff ? BACKOFF_BARGE_MS : BARGE_MS)) return;
       sustainMs = 0; log('mic', `barge-in: speech sustained ${replyMode ? REPLY_BARGE_MS : BARGE_MS}ms`); onBarge?.(); onSpeechOnset?.();
       frames = preroll; preroll = []; clipMs = frames.length * ms; speechMs = replyMode ? REPLY_BARGE_MS : BARGE_MS; silentMs = 0;

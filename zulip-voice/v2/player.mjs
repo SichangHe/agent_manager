@@ -43,7 +43,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       const job = actor.q.shift();
       if (job.gen !== actor.gen) { job.start(0); continue; }   // cancelled while waiting
       if (job.speech) { saying++; if (status === 'playing' || status === 'loading') { api.pause(true); actor.heldMsg = true; } }
-      try { await job.play(); } catch { job.start(0); } finally { if (job.speech) saying--; }
+      actor.current = job; try { await job.play(); } catch { job.start(0); } finally { if (job.speech) saying--; }
     }
     actor.busy = false;
     if (actor.heldMsg || actor.resumeWanted) { actor.heldMsg = actor.resumeWanted = false; if (status === 'paused' && mayPlay()) api.resume(); }
@@ -335,12 +335,24 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       notes.forEach((f, k) => { const [a, b] = Array.isArray(f) ? f : [f, f]; for (let i = 0; i < n; i++) { const env = Math.min(1, i / (hz * 0.01), (n - i) / (hz * 0.03)); phase += 2 * Math.PI * (a + (b - a) * i / n) / hz; pcm[k * n + i] = Math.round(Math.sin(phase) * env * gain * 32767); } });
       const head = new DataView(new ArrayBuffer(44)), w = (o, t) => [...t].forEach((c, i) => head.setUint8(o + i, c.charCodeAt(0)));
       w(0, 'RIFF'); head.setUint32(4, 36 + pcm.byteLength, true); w(8, 'WAVEfmt '); head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, hz, true); head.setUint32(28, hz * 2, true); head.setUint16(32, 2, true); head.setUint16(34, 16, true); w(36, 'data'); head.setUint32(40, pcm.byteLength, true);
+      // 🧑 2026-11-30 "the notification sound of command mode start is noticeably later than the visual indication. I want that latency to be almost zero":
+      // an <audio> element decodes a new file first; the microphone's running audio context plays a buffer at once. The element is the fallback (no microphone open).
+      const ac = kept?.mic?.ctx, ms = noteS * notes.length * 1000;
+      if (ac && ac.state === 'running') {
+        const job = {speech: false, play: () => new Promise(done => {
+          const buf = ac.createBuffer(1, pcm.length, hz), ch = buf.getChannelData(0); for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+          const src = ac.createBufferSource(); src.buffer = buf; src.connect(ac.destination);
+          const t = setTimeout(done, ms + 300); src.onended = () => { clearTimeout(t); done(); };
+          src.start(); job.start(ms); job.stop = () => { try { src.stop(); } catch { /* ended */ } };
+        })};
+        enqueue(job); return;
+      }
       const url = URL.createObjectURL(new Blob([head, pcm], {type: 'audio/wav'}));
-      const job = {speech: false, play: () => playToEnd(earEl, url, noteS * notes.length * 1000, job).then(() => URL.revokeObjectURL(url))};
+      const job = {speech: false, play: () => playToEnd(earEl, url, ms, job).then(() => URL.revokeObjectURL(url))};
       enqueue(job);
     },
     /** Speaks `text` (a short prompt) on its own element, without touching the queue. Resolves with the spoken duration in ms (0 on failure). */
-    stopSay() { sayGen++; actor.gen++; for (const j of actor.q.splice(0)) j.start(0); sayEl.pause(); earEl.pause(); try { globalThis.speechSynthesis?.cancel(); } catch { /* ignore */ } },
+    stopSay() { sayGen++; actor.gen++; for (const j of actor.q.splice(0)) j.start(0); actor.current?.stop?.(); sayEl.pause(); earEl.pause(); try { globalThis.speechSynthesis?.cancel(); } catch { /* ignore */ } },
     async say(text) {
       const myGen = ++sayGen;
       const spoken = text.replace(/[_-]/g, ' ');
