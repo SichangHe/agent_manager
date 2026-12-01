@@ -1121,6 +1121,7 @@ function debugStatus() {
   const info = events.info();
   return [
     `build ${BUILD}  ${new Date().toISOString()}  interface ${getLang()}  keywords ${['start', 'command', 'end', 'cancel'].map(r => vctl.shownWord(r)).join('/')}`,
+    `update: latest ${latestBuild ?? 'same'} swapping=${swapping} failed=${failedBuild ?? '-'} idle=${idle()} (why a newer build is not running)`,
     `ua: ${navigator.userAgent}`,
     `page: ${document.visibilityState}, navigator.onLine=${navigator.onLine}`,
     `events: ${info.state} queue=${info.queueId} lastOk=${info.lastOkAgoMs ?? '-'}ms fails=${info.failures} poll=${info.pollAgeMs ?? '-'}ms`,
