@@ -6,6 +6,7 @@ use crate::conn::{self, Action, Conn, Event, Phase, PollOutcome, Status};
 use crate::outbox::{self, CheckOutcome, PostOutcome as Posted, Request, State};
 use crate::play::{self as pl, Player, Req as PlReq, Status as PlStatus};
 use crate::ratecap::{RateCap, Refusal};
+use crate::audio::{self, Act, Actor};
 use std::cell::{Cell, RefCell};
 
 pub const ABI: u32 = 1;
@@ -14,6 +15,8 @@ thread_local! {
     static CONNS: RefCell<Vec<Conn>> = const { RefCell::new(Vec::new()) };
     static RATES: RefCell<Vec<RateCap>> = const { RefCell::new(Vec::new()) };
     static PLAYERS: RefCell<Vec<Player>> = const { RefCell::new(Vec::new()) };
+    static ACTORS: RefCell<Vec<Actor>> = const { RefCell::new(Vec::new()) };
+    static ACTS: RefCell<Vec<Act>> = const { RefCell::new(Vec::new()) };
     static OUT: Cell<(f64, u32)> = const { Cell::new((f64::NAN, 0)) };
     static PL_OUT: Cell<pl::Out> = const { Cell::new(pl::Out { pause_audio: false, interrupt: false, ended: None, started: None, req: PlReq::None }) };
     static OB: Cell<[f64; 4]> = const { Cell::new([0.0; 4]) };
@@ -209,3 +212,38 @@ pub extern "C" fn pl_index(h: u32) -> f64 { player(h).index as f64 }
 pub extern "C" fn pl_gen(h: u32) -> f64 { player(h).gen as f64 }
 #[no_mangle]
 pub extern "C" fn pl_paused_done(h: u32) -> u32 { player(h).paused_done as u32 }
+
+// ---- audio actor (`audio.rs`) ----
+
+#[no_mangle]
+pub extern "C" fn au_new() -> u32 { ACTORS.with(|a| add(a, Actor::new())) }
+
+/// One step of audio actor `h`. Event tags: 0 enqueue (`id`, `holds`), 1 done (`id`), 2 cancel, 3 resume asked, 4 user paused.
+/// `msg_playing`: the message audio plays or loads; `msg_may_resume`: it is paused and may play. Returns how many actions follow;
+/// read action `i` with `au_kind(i)` (0 play, 1 stop, 2 drop, 3 pause message, 4 resume message) and `au_id(i)`.
+#[no_mangle]
+pub extern "C" fn au_step(h: u32, tag: u32, id: f64, holds: u32, msg_playing: u32, msg_may_resume: u32) -> u32 {
+    let id = id as u64;
+    let e = match tag {
+        0 => audio::Ev::Enqueue { id, holds: holds == 1 },
+        1 => audio::Ev::Done { id },
+        2 => audio::Ev::Cancel,
+        3 => audio::Ev::ResumeAsked,
+        _ => audio::Ev::UserPaused,
+    };
+    let acts = ACTORS.with_borrow_mut(|l| l.get_mut(h as usize).map(|a| a.step(e, msg_playing == 1, msg_may_resume == 1))).unwrap_or_default();
+    let n = acts.len() as u32;
+    ACTS.replace(acts);
+    n
+}
+#[no_mangle]
+pub extern "C" fn au_kind(i: u32) -> u32 {
+    ACTS.with_borrow(|a| match a.get(i as usize) { Some(Act::Play(_)) => 0, Some(Act::Stop(_)) => 1, Some(Act::Drop(_)) => 2, Some(Act::PauseMsg) => 3, Some(Act::ResumeMsg) => 4, None => 5 })
+}
+#[no_mangle]
+pub extern "C" fn au_id(i: u32) -> f64 {
+    ACTS.with_borrow(|a| match a.get(i as usize) { Some(Act::Play(x) | Act::Stop(x) | Act::Drop(x)) => *x as f64, _ => f64::NAN })
+}
+/// The job playing, or NaN.
+#[no_mangle]
+pub extern "C" fn au_current(h: u32) -> f64 { ACTORS.with_borrow(|l| l.get(h as usize).and_then(|a| a.current()).map_or(f64::NAN, |x| x as f64)) }

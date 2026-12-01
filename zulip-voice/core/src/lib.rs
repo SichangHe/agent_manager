@@ -1,5 +1,7 @@
 //! Logic shared by the amh voice web app (WASM) and nvim_zulip (native library).
 //! Pure state machines: events in, actions out; no I/O, no clock, no randomness.
+#[cfg(not(verus_keep_ghost))]
+pub mod audio;
 pub mod conn;
 pub mod outbox;
 pub mod play;
