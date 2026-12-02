@@ -199,7 +199,15 @@ export function createVoiceControl(ctx) {
   }
   function setCommands() { const phrases = commandPhrases(model.topics().slice(0, 40).map(t => ctx.topicOf(t.name))); localPhrases = new Map(phrases.map(p => [p.tag, p.say ?? p.text])); kwsSpotter.setCommands(phrases); }
   /** Rebuilds the command spotter ahead of time (about 0.7 s of work) whenever the agent list changes, so opening command mode never waits for it. */
-  function prebuildCommands() { clearTimeout(prebuildTimer); prebuildTimer = setTimeout(() => { if (kwsSpotter.ready() && kwsEnabled() && !sessionOpen()) setCommands(); }, 2500); }
+  // The rebuild blocks the page for ~1 s, so it waits for a quiet moment (nobody speaking, no session or command mode) and only runs when the phrase list changed.
+  function prebuildCommands() {
+    clearTimeout(prebuildTimer);
+    prebuildTimer = setTimeout(function again() {
+      if (!kwsSpotter.ready() || !kwsEnabled() || sessionOpen()) return;
+      if (userSpeaking() || bits() & STATE.command || recorder.quietMs() < 1500) { prebuildTimer = setTimeout(again, 1000); return; }
+      setCommands();
+    }, 2500);
+  }
   function armLocalCommands() { if (!kwsSpotter.ready() || !kwsEnabled()) return; setCommands(); kwsSpotter.resetCommands(); }
 
   // ---- speech: onset, clips, transcripts ----
