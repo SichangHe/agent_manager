@@ -50,7 +50,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       else if (kind === 4) api.resume(true);                                 // the line is empty: the message continues
     }
   }
-  function enqueue(job) { job.id = nextJob++; const started = new Promise(r => { job.start = r; }); jobs.set(job.id, job); actorStep(AU.ENQUEUE, job.id, job.speech ? 1 : 0); return started; }
+  function enqueue(job) { if (ambientJob && job !== ambientJob) api.ambient(false); job.id = nextJob++; const started = new Promise(r => { job.start = r; }); jobs.set(job.id, job); actorStep(AU.ENQUEUE, job.id, job.speech ? 1 : 0); return started; }
   async function runJob(job) {
     try { await job.play(); } catch { job.start(0); }
     if (job.speech) saying--;
@@ -65,7 +65,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     el.play().catch(fin); job.start(ms);
   });
   const sayEl = audio.say, earEl = audio.ear, ambientEl = Object.assign(audio.ambient, {loop: true, volume: 0});   // the waiting sound (generated locally on first use)
-  let ambientUrl = '', ambientOn = false, ambientFade = 0;
+  let ambientUrl = '', ambientOn = false, ambientPlaying = false, ambientJob = null;
   let rate = 1, lastTimeMs = 0;
   const clips = new Map();
   try { navigator.audioSession.type = 'playback'; } catch { /* unsupported */ }
@@ -311,33 +311,35 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     },
     isUnlocked: () => unlocked,
     /** An app swap: silences this player's elements (they stay in `kept`) without telling the core or the app. */
-    detach() { sayGen++; for (const el of [...slots.map(s => s.el), sayEl, earEl, ambientEl]) el.pause(); ambientOn = false; },
-    /** The waiting sound: a quiet phone ringback, made locally; `ambient(true)` fades it in over 2 s where volume works, `ambient(false)` stops it at once. */
+    detach() { sayGen++; ambientJob?.stop?.(); ambientJob = null; for (const el of [...slots.map(s => s.el), sayEl, earEl, ambientEl]) el.pause(); ambientOn = false; },
+    /** The waiting sound: a quiet phone ringback, made locally, played through the audio actor; `ambient(true)` starts it at once (after any sound playing), `ambient(false)` stops it at once. */
     ambient(on) {
       if (on === ambientOn) return;
-      ambientOn = on; clearInterval(ambientFade);
-      if (on) {
-        if (!unlocked) { ambientOn = false; return; }
-        if (!ambientUrl) {
-          // 🧑 "I don't like the loading music. It is unclear it means loading ... like existing loading sounds": the familiar phone ringback (440 + 480 Hz, 2 s on, 4 s off), quiet
-          const hz = 16000, secs = 6, n = hz * secs, pcm = new Int16Array(n), buf = new Float32Array(n);
-          for (let i = 0; i < 2 * hz; i++) { const t = i / hz, env = Math.min(1, t / 0.03, (2 - t) / 0.03); buf[i] = env * 0.5 * (Math.sin(2 * Math.PI * 440 * t) + Math.sin(2 * Math.PI * 480 * t)); }
-          for (let i = 0; i < n; i++) pcm[i] = Math.round(Math.max(-1, Math.min(1, buf[i] * 0.12)) * 32767);
-          const head = new DataView(new ArrayBuffer(44)), w = (o, t) => [...t].forEach((c, i) => head.setUint8(o + i, c.charCodeAt(0)));
-          w(0, 'RIFF'); head.setUint32(4, 36 + pcm.byteLength, true); w(8, 'WAVEfmt '); head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, hz, true); head.setUint32(28, hz * 2, true); head.setUint16(32, 2, true); head.setUint16(34, 16, true); w(36, 'data'); head.setUint32(40, pcm.byteLength, true);
-          ambientUrl = URL.createObjectURL(new Blob([head, pcm], {type: 'audio/wav'}));
-        }
-        if (!ambientEl.src) ambientEl.src = ambientUrl;
-        ambientEl.volume = 0; ambientEl.play().catch(() => {});
-        ambientFade = setInterval(() => { ambientEl.volume = Math.min(1, ambientEl.volume + 0.05); if (ambientEl.volume >= 1) clearInterval(ambientFade); }, 100);   // iOS ignores volume: the pad is already quiet
-      } else {
-        // iOS ignores `volume` (it stays 1), so a fade-out can never reach 0 and stop the pad: pause at once
-        ambientEl.volume = 0; ambientEl.pause();
+      ambientOn = on;
+      if (!on) { ambientJob?.stop?.(); ambientJob = null; return; }   // stopped at once; still queued: it never starts
+      if (!unlocked) { ambientOn = false; return; }
+      if (!ambientUrl) {
+        // 🧑 "I don't like the loading music. It is unclear it means loading ... like existing loading sounds": the familiar phone ringback (440 + 480 Hz, 2 s on, 4 s off), quiet
+        const hz = 16000, secs = 6, n = hz * secs, pcm = new Int16Array(n), buf = new Float32Array(n);
+        for (let i = 0; i < 2 * hz; i++) { const t = i / hz, env = Math.min(1, t / 0.03, (2 - t) / 0.03); buf[i] = env * 0.5 * (Math.sin(2 * Math.PI * 440 * t) + Math.sin(2 * Math.PI * 480 * t)); }
+        for (let i = 0; i < n; i++) pcm[i] = Math.round(Math.max(-1, Math.min(1, buf[i] * 0.12)) * 32767);
+        const head = new DataView(new ArrayBuffer(44)), w = (o, t) => [...t].forEach((c, i) => head.setUint8(o + i, c.charCodeAt(0)));
+        w(0, 'RIFF'); head.setUint32(4, 36 + pcm.byteLength, true); w(8, 'WAVEfmt '); head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, hz, true); head.setUint32(28, hz * 2, true); head.setUint16(32, 2, true); head.setUint16(34, 16, true); w(36, 'data'); head.setUint32(40, pcm.byteLength, true);
+        ambientUrl = URL.createObjectURL(new Blob([head, pcm], {type: 'audio/wav'}));
       }
+      // 🧑 2026-12-01 "the loading sound must play immediately": a job in the audio actor (never over speech), at full (already quiet) volume from the first sample, no fade-in
+      const job = ambientJob = {speech: false, play: () => new Promise(done => {
+        if (ambientJob !== job) { job.start(0); return done(); }   // switched off while queued
+        if (!ambientEl.src) ambientEl.src = ambientUrl;
+        ambientEl.volume = 1; ambientPlaying = true; ambientEl.currentTime = 0; ambientEl.play().catch(() => {});
+        job.stop = () => { ambientPlaying = false; ambientEl.pause(); done(); };
+        job.start(0);
+      })};
+      enqueue(job);
     },
     ambientOn: () => ambientOn,
     /** iOS can pause the pad on its own (audio session change, notification): restart it while it is meant to be on. Returns true if it had to. */
-    ambientKeep() { if (!ambientOn || !ambientEl.paused) return false; ambientEl.volume = 1; ambientEl.play().catch(() => {}); return true; },
+    ambientKeep() { if (!ambientPlaying || !ambientEl.paused) return false; ambientEl.volume = 1; ambientEl.play().catch(() => {}); return true; },
     /** Plays a short synthesized earcon on the speech element (no AudioContext): same output path and level as speech, about -13 LUFS like the clips. */
     earcon(notes, noteS, volume = 0.45) {
       const hz = 24000, gain = volume, n = Math.round(noteS * hz), pcm = new Int16Array(n * notes.length);

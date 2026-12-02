@@ -608,7 +608,8 @@ function jump(direction, whole = false, noRestart = false, defer = false) {
 
 // ---- waiting and interruptions: the user always knows whether audio is coming ----
 let lastInterruptMs = 0, waitingSinceMs = 0, lastPlayTapMs = 0, lastErrorTapMs = 0;
-const WAITING_SOUND_AFTER_MS = 5000;
+const WAITING_SOUND_AFTER_MS = 5000;   // the soft tick of the iOS fallback
+const LOADING_SOUND_AFTER_MS = 150;    // loading that ends sooner is silent; otherwise the waiting sound starts now (it used to wait for WAITING_SOUND_AFTER_MS)
 /** Playback stopped unexpectedly (load error, stall, play rejected): one distinct falling tone, at most every 20 s. */
 function interrupted(reason) {
   log('audio', `interrupted: ${reason}`);
@@ -617,7 +618,7 @@ function interrupted(reason) {
   player.earcon(EARCON_NOTES.interrupted, EARCON_NOTE_S);
 }
 let ambientStops = 0, lastWaitTickMs = 0, lastStatus = 'idle';
-/** Every second: is the user waiting for audio (loading or retrying, queue not empty)? After 5 s, a soft ambient pad fades in; it fades out when audio plays or the wait ends. */
+/** Every second: is the user waiting for audio (loading or retrying, queue not empty)? The 50 ms interval below starts the soft waiting sound after 150 ms; it stops when audio plays or the wait ends. */
 setInterval(() => {
   const {status} = player.position(), wanted = status === 'loading' || status === 'error' || status === 'blocked' || (status === 'paused' && !userHold && !zulip.isOnline());
   const waiting = wanted && !vctl.sessionOpen() && !dictation.active();
@@ -629,8 +630,14 @@ setInterval(() => {
   if (player.ambientKeep()) { ambientStops++; log('audio', 'waiting sound had stopped by itself: restarted'); }
   // 🧑 "I have no idea whether it just got stuck or it's finished": iOS kept stopping the pad every second (silent). Then a soft tick every 2 s says "still loading".
   if (ambientStops >= 2 && Date.now() - waitingSinceMs >= WAITING_SOUND_AFTER_MS && Date.now() - lastWaitTickMs >= 2000) { lastWaitTickMs = Date.now(); player.earcon(EARCON_NOTES.tick, EARCON_NOTE_S); }
-  if (Date.now() - waitingSinceMs >= WAITING_SOUND_AFTER_MS && !player.ambientOn()) { log('audio', `waiting sound on (${status} for ${Math.round((Date.now() - waitingSinceMs) / 1000)} s)`); player.ambient(true); }
 }, 1000);
+/** Every 50 ms: the waiting sound starts once the wait passes 150 ms and stops the moment it ends. */
+setInterval(() => {
+  const {status} = player.position(), wanted = status === 'loading' || status === 'error' || status === 'blocked' || (status === 'paused' && !userHold && !zulip.isOnline());
+  if (!wanted || vctl.sessionOpen() || dictation.active()) { if (player.ambientOn()) { log('audio', 'waiting sound off'); player.ambient(false); } return; }
+  waitingSinceMs ||= Date.now();
+  if (Date.now() - waitingSinceMs >= LOADING_SOUND_AFTER_MS && !player.ambientOn()) { log('audio', `waiting sound on (${status} for ${Date.now() - waitingSinceMs} ms)`); player.ambient(true); }
+}, 50);
 
 function togglePlay() {
   const {status} = player.position(), resumePaused = pausedAcrossSwap();
