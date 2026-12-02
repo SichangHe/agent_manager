@@ -3,6 +3,7 @@
 #[cfg(not(verus_keep_ghost))]
 pub mod audio;
 pub mod conn;
+pub mod mode;
 #[cfg(not(verus_keep_ghost))]
 pub mod grammar;
 pub mod outbox;

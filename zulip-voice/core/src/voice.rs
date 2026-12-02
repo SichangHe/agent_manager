@@ -4,6 +4,8 @@
 //! No I/O, no clock (every event carries `now`, in ms), no randomness. Shells own the microphone, the recognizer, the speaker and the UI; see `../DESIGN.md`.
 //! Port of `../v2/voicecontrol.mjs` (web) and `lua/zulip/handsfree.lua` (nvim_zulip), unified; not Verus-verified: `tests/voice_sim.rs` simulates it.
 use crate::grammar::*;
+pub use crate::mode::Mode;
+use crate::mode::{self, Move};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +58,8 @@ pub enum Act {
     StopSound,
     /// 🧑 "Feed whatever comes right after.": the command clip starts at this time of the shell's audio clock, taken from buffered audio, and everything spoken after it goes to the parser (no clipped "switch").
     CaptureFrom(u64),
+    /// A line for the shell's log (what the core decided and why).
+    Log(String),
     /// Cut the recording here and deliver it as a final transcript.
     Flush,
     /// The dictated text so far; the shell puts it after the draft it had when the session opened. Empty: nothing dictated.
@@ -95,19 +99,19 @@ const MIN_SPEECH_MS: u64 = 250;
 const MAX_NO_SPEECH: f64 = 0.6;
 const MIN_LOGPROB: f64 = -1.0;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode { Input, Command }
 #[derive(Clone, Debug)]
-struct Session { mode: Mode, fixed: String, stash: Vec<(u64, String)>, pieces: BTreeMap<u64, (String, bool)>, verifying: bool, unconfirmed: bool, shown: String }
+struct Session { fixed: String, stash: Vec<(u64, String)>, pieces: BTreeMap<u64, (String, bool)>, verifying: bool, unconfirmed: bool, shown: String }
 #[derive(Clone, Debug)]
 struct Choice { names: Vec<String>, confirm: bool }
 enum Job { Sound(Sound), Then(Act) }
 
+impl Default for Mode { fn default() -> Self { Mode::Standby } }
 #[derive(Default)]
 pub struct Core {
     cfg: Cfg, topics: Vec<Topic>, on: bool, dictating: bool,
     playing: bool, content: bool, user_held: bool, suspended: bool, voice_switch: bool,
-    s: Option<Session>, choice: Option<Choice>,
+    /// Standby exactly when `s` is None; changed only through `mode::step`.
+    mode: Mode, s: Option<Session>, choice: Option<Choice>,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64,
     armed: [bool; 6],
     /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
@@ -123,7 +127,8 @@ impl Core {
     pub fn new() -> Core { Core { cfg: Cfg::default(), ..Default::default() } }
     pub fn session_open(&self) -> bool { self.s.is_some() }
     /// The mode of the open session, fixed when it opened.
-    pub fn in_command(&self) -> bool { self.s.as_ref().is_some_and(|s| s.mode == Mode::Command) }
+    pub fn in_command(&self) -> bool { self.mode == Mode::Command }
+    pub fn mode(&self) -> Mode { self.mode }
     pub fn suspended(&self) -> bool { self.suspended }
     pub fn choice_open(&self) -> bool { self.choice.is_some() }
     /// How many sessions were opened so far (a send needs one each).
@@ -167,6 +172,7 @@ impl Core {
     }
 
     // ---- effects ----
+    fn log(&mut self, m: &str) { self.out.push(Act::Log(m.to_string())); }
     fn arm(&mut self, t: Timer, ms: u64) { self.armed[t as usize] = true; self.out.push(Act::StartTimer(t, ms)); }
     fn disarm(&mut self, t: Timer) { if std::mem::take(&mut self.armed[t as usize]) { self.out.push(Act::CancelTimer(t)); } }
     fn disarm_all(&mut self) { for t in TIMERS { self.disarm(t); } }
@@ -200,7 +206,7 @@ impl Core {
     fn settle(&mut self) {
         if self.cfg.autoplay && self.on && self.content && !self.playing && self.idle() && !self.suspended && !self.user_held && !self.dictating { self.play(); }
     }
-    fn close_all(&mut self) { self.s = None; self.choice = None; self.disarm_all(); self.interrupt(); }
+    fn close_all(&mut self) { self.close_session(); self.choice = None; self.disarm_all(); self.interrupt(); }
 
     // ---- keywords ----
     fn on_keyword(&mut self, k: Kw, end_ms: u64) {
@@ -209,11 +215,11 @@ impl Core {
         if self.suspended && k != Kw::Potato { return; }
         self.kw_ms[i] = Some(self.now);
         if self.cur_sound.is_some() && k != Kw::Tomato { self.interrupt(); }
-        let mode = self.s.as_ref().map(|s| (s.mode, s.verifying));
+        let mode = self.s.as_ref().map(|s| (self.mode, s.verifying));
         match (k, mode) {
-            (Kw::Attention, None) if self.choice.is_none() && self.word_is(&self.cfg.start, "attention") => self.open(false),
+            (Kw::Attention, None) if self.choice.is_none() && self.word_is(&self.cfg.start, "attention") => self.open(Mode::Input),
             (Kw::Tornado, _) if self.word_is(&self.cfg.cancel, "tornado") => { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } }
-            (Kw::Potato, None) if self.choice.is_none() && self.word_is(&self.cfg.command, "potato") => { self.open(true); self.out.push(Act::CaptureFrom(end_ms)); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); }
+            (Kw::Potato, None) if self.choice.is_none() && self.word_is(&self.cfg.command, "potato") => { self.open(Mode::Command); self.out.push(Act::CaptureFrom(end_ms)); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); }
             (Kw::Tomato, Some((Mode::Command, _))) => self.end_command(),
             (Kw::Tomato, Some((Mode::Input, false))) if self.word_is(&self.cfg.end, "tomato") => self.start_end_check(),
             _ => {}
@@ -231,23 +237,28 @@ impl Core {
         let Some(s) = &mut self.s else { return };
         if !std::mem::take(&mut s.verifying) { return; }
         self.disarm(Timer::Verify);
+        self.log("end word not confirmed: input mode again, text kept");
         self.earcon(Earcon::Ready);
         self.arm_session_timer();
     }
 
     // ---- session ----
-    fn open(&mut self, quiet: bool) {
+    fn open(&mut self, kind: Mode) {
         self.n_opened += 1;
+        self.mode = mode::step(self.mode, Move::Close);
+        self.mode = mode::step(self.mode, if kind == Mode::Command { Move::OpenCommand } else { Move::OpenInput });
+        let quiet = kind == Mode::Command;
         self.interrupt(); self.disarm_all();
         self.pause_msg();
         self.empty_closed_at = None;
-        self.s = Some(Session { mode: Mode::Input, fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, unconfirmed: false, shown: String::new() });
+        self.s = Some(Session { fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, unconfirmed: false, shown: String::new() });
         if !quiet { self.earcon(Earcon::Ready); }
         self.arm(Timer::Empty, EMPTY_MS);
         self.arm(Timer::Pulse, PULSE_MS);
     }
-    fn close_session(&mut self) { self.s = None; self.disarm_all(); }
+    fn close_session(&mut self) { self.s = None; self.mode = mode::step(self.mode, Move::Close); self.disarm_all(); }
     fn cancel_session(&mut self) {
+        self.log("cancel: reply discarded");
         self.close_session();
         self.floor_utt = self.max_utt;
         self.out.push(Act::Draft(String::new()));
@@ -255,7 +266,7 @@ impl Core {
     }
     fn arm_session_timer(&mut self) {
         let Some(s) = &self.s else { return };
-        if s.verifying || s.mode == Mode::Command { return; }
+        if s.verifying || self.mode == Mode::Command { return; }
         self.disarm(Timer::End); self.disarm(Timer::Empty);
         let text = self.text();
         let empty = normalize(&text).is_empty();
@@ -279,10 +290,11 @@ impl Core {
     fn on_timer(&mut self, t: Timer) {
         match t {
             Timer::Empty => {
-                if self.s.as_ref().is_none_or(|s| s.mode == Mode::Command) || !normalize(&self.text()).is_empty() { return; }
+                if self.s.is_none() || self.mode == Mode::Command || !normalize(&self.text()).is_empty() { return; }
                 // 🧑 2026-11-30 "my first input was cut cut off randomly, and then, the first half was thrown out": still talking (or a transcript not back) never closes the session
                 if self.has_pending() || self.now.saturating_sub(self.last_speech_ms) < EMPTY_HOLD_MS { self.arm(Timer::Empty, EMPTY_RETRY_MS); return; }
                 self.close_session();
+                self.log("empty session timed out");
                 self.empty_closed_at = Some(self.now);
                 self.earcon(Earcon::Empty);
             }
@@ -293,7 +305,7 @@ impl Core {
             Timer::Pulse => {
                 let Some(s) = &self.s else { return };
                 let quiet = self.cur_sound.is_none() && self.jobs.is_empty() && !self.playing && !self.has_pending();
-                let e = if s.mode == Mode::Command { Earcon::PulseCommand } else { Earcon::PulseInput };
+                let e = if self.mode == Mode::Command { Earcon::PulseCommand } else { Earcon::PulseInput };
                 if quiet && !self.suspended && !s.verifying { self.earcon(e); }
                 self.arm(Timer::Pulse, PULSE_MS);
             }
@@ -313,7 +325,7 @@ impl Core {
         if self.suspended && self.s.is_none() { return; }
         let mut heard = self.zh_fix(&text);
         if has_han(&heard) {
-            let in_reply = self.s.as_ref().is_some_and(|s| s.mode == Mode::Input) || skip > 0;
+            let in_reply = self.mode == Mode::Input || skip > 0;
             if !self.cfg.chinese_ui && !in_reply { heard = drop_han(&heard); } else if han_filler(&heard) { heard.clear(); }
         }
         let cmd_ctx = self.in_command() || self.choice.is_some() || normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
@@ -326,14 +338,14 @@ impl Core {
         (self.cur_utt, self.cur_ntok) = (utt, heard.split_whitespace().count());
         if let Some((sp, ns, lp)) = q { if self.s.is_none() && !normalize(&heard).is_empty() && (sp < MIN_SPEECH_MS || ns > MAX_NO_SPEECH || lp < MIN_LOGPROB) { return; } }
         if normalize(&heard).is_empty() {
-            if let Some(s) = &mut self.s { if s.mode == Mode::Input { s.pieces.insert(utt, (String::new(), fin)); } }
+            if let (Some(s), Mode::Input) = (&mut self.s, self.mode) { s.pieces.insert(utt, (String::new(), fin)); }
             if fin { self.end_not_confirmed(); self.note_transcript_end(); }
             self.show();
             return;
         }
         if self.choice.is_some() && fin && self.answer_choice(&heard) { return; }
         if self.s.is_none() { if fin { self.standby_final(&heard, onset); } return; }
-        let (mode, unconfirmed) = self.s.as_ref().map(|s| (s.mode, s.unconfirmed)).unwrap_or((Mode::Input, false));
+        let (mode, unconfirmed) = (self.mode, self.s.as_ref().is_some_and(|s| s.unconfirmed));
         if fin { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
         if mode == Mode::Command {
             if !fin { return; }   // a command line runs once, from its final transcript
@@ -399,16 +411,16 @@ impl Core {
         // 🧑 2026-11-26 speech right after an empty session timed out was dropped: it counts as the reply
         let grace = self.empty_closed_at.is_some_and(|t| onset.unwrap_or(self.now) < t + GRACE_MS);
         let rest = after_start(heard, &self.cfg.start);
-        if grace && !first_cmd { self.open(false); self.empty_closed_at = None; let r = rest.unwrap_or_else(|| heard.to_string()); self.add_text(self.max_utt, &r, true); return; }
+        if grace && !first_cmd { self.open(Mode::Input); self.empty_closed_at = None; let r = rest.unwrap_or_else(|| heard.to_string()); self.add_text(self.max_utt, &r, true); return; }
         if first_cmd && rest.is_none() {
-            self.open(true);
+            self.open(Mode::Command);
             let r = heard.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
             self.enter_command(&r);
             self.close_utt(self.cur_ntok);
             return;
         }
         let Some(r) = rest else { self.out.push(Act::Notify(Prompt::Ignored(heard.chars().take(60).collect()))); return };
-        self.open(false);
+        self.open(Mode::Input);
         if !r.trim().is_empty() { self.add_text(self.max_utt, &r, true); }
     }
 
@@ -417,7 +429,6 @@ impl Core {
     fn enter_command(&mut self, rest: &str) {
         if self.s.is_none() { return; }
         self.disarm(Timer::End); self.disarm(Timer::Empty);
-        if let Some(s) = &mut self.s { s.mode = Mode::Command; }
         self.earcon(Earcon::Command);
         self.arm(Timer::Command, COMMAND_MS);
         if !rest.trim().is_empty() { self.run(rest, ""); }
@@ -530,8 +541,10 @@ impl Core {
 
     // ---- sending ----
     /// The one place a reply leaves: once per session, never with control words in it.
-    fn send(&mut self, _why: &str) {
+    fn send(&mut self, why: &str) {
         let Some(s) = self.s.take() else { return };
+        self.log(&format!("{why}: sending now"));
+        self.mode = mode::step(self.mode, Move::Close);
         self.disarm_all();
         self.floor_utt = self.max_utt;
         let raw = Self::compose(&s);

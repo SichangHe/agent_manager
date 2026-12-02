@@ -14,12 +14,12 @@ const SWITCH_MS: u64 = 400;
 struct Env {
     core: Core, now: u64, timers: [Option<u64>; 6], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
     playing: bool, content: bool, sent: Vec<String>, acts: Vec<(u64, Act)>, draft: String,
-    opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>, modes: std::collections::BTreeMap<u64, bool>,
+    opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>, mode: voice_core::mode::Mode, opened: u64,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], modes: Default::default() };
+        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0 };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64 }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -35,7 +35,12 @@ impl Env {
             if open && !self.was_open { self.opens += 1; }
             if !open && self.was_open { self.ends += 1; }
             self.was_open = open;
-            if open { let (n, c) = (self.core.sessions_opened(), self.core.in_command()); if *self.modes.entry(n).or_insert(c) != c { self.err(format!("session {n} switched mode")); } }
+            let m = self.core.mode();
+            let reopened = self.core.sessions_opened() != self.opened;
+            self.opened = self.core.sessions_opened();
+            if !reopened && m != self.mode && self.mode != voice_core::mode::Mode::Standby && m != voice_core::mode::Mode::Standby { self.err(format!("mode went {:?} -> {m:?}", self.mode)); }
+            if (m == voice_core::mode::Mode::Standby) == open { self.err(format!("mode {m:?} with session_open {open}")); }
+            self.mode = m;
         }
     }
     fn apply(&mut self, a: Act, q: &mut Vec<Ev>) {
@@ -63,7 +68,7 @@ impl Env {
             Act::CancelTimer(t) => self.timers[t as usize] = None,
             Act::SwitchThread(n) => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: n.clone(), playable: true })); if self.redirect && n.starts_with("urgent") { self.later.push((self.now + SWITCH_MS + 100, Ev::ThreadChanged { name: n.replace("urgent · ", ""), playable: true })); } self.playing = false; }
             Act::SwitchBack | Act::SwitchNext => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: "other".into(), playable: true })); self.playing = false; }
-            Act::Flush | Act::CaptureFrom(_) | Act::Notify(_) | Act::UploadLog => {}
+            Act::Flush | Act::Log(_) | Act::CaptureFrom(_) | Act::Notify(_) | Act::UploadLog => {}
         }
     }
     /// Advances to `until`, delivering due timers, finished sounds and scheduled events in time order.
@@ -437,4 +442,15 @@ fn command_capture_starts_where_the_command_word_ends() {
     // the clipped hearing stays a navigation, as before
     let mut e = env(); e.start(); e.kw(Kw::Potato); e.speak("Back."); e.after(3000);
     assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(n) if n.dir == -1)));
+}
+
+/// The mode is Standby exactly when no session is open, and only Standby→{Input, Command}→Standby happens (also proved for `mode::step` in Verus).
+#[test]
+fn mode_matches_session() {
+    use voice_core::mode::Mode;
+    let mut e = env(); e.start();
+    assert_eq!(e.core.mode(), Mode::Standby);
+    e.kw(Kw::Attention); assert_eq!(e.core.mode(), Mode::Input);
+    e.kw(Kw::Tornado); assert_eq!(e.core.mode(), Mode::Standby);
+    e.after(2000); e.kw(Kw::Potato); assert_eq!(e.core.mode(), Mode::Command);
 }
