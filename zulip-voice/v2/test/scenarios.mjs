@@ -164,6 +164,31 @@ scenarios.swapWhileInInputSession = async ctx => {
   await app.waitFor('session carried on', () => window.__voice.vctl.sessionOpen(), undefined, 8000);
 };
 
+// 🧑 2026-12-02 "the command word is less sensitive just after leaving command mode" (log 20:34): the command spotter was rebuilt (~900 ms, page blocked) after every POTATO. Mode changes never rebuild it
+// while the phrase list is the same, and "skip backward"/"skip forward" are not spotted on-device (the number after them would be lost).
+scenarios.commandModeDoesNotRebuildTheSpotter = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true, seed: fake => {
+    fake.post({topic: 'alpha', content: report('Here'), unread: false}); fake.post({topic: 'beta', content: report('There'), unread: false});
+  }});
+  await app.unlock();
+  await app.waitFor('spotter ready', () => window.__voice.log.text().includes('kws    ready in'), undefined, 30000);
+  await app.page.evaluate(() => window.__voice.vctl.hear.on());
+  const builds = () => app.page.evaluate(() => (window.__voice.log.text().match(/command spotter: \d+ phrases/g) ?? []).length);
+  for (let i = 0; i < 3; i++) {
+    await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
+    await sleep(600);
+    await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
+    await sleep(1700);   // past the repeat window
+  }
+  fake.post({topic: 'beta', content: report('Newest'), unread: false});   // the thread list re-sorts: same phrases, another order
+  await sleep(1500);
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
+  await sleep(800);
+  assert.ok(await builds() <= 1, `the command spotter was rebuilt ${await builds()} times for 3 mode changes`);
+  const text = await app.page.evaluate(() => window.__voice.log.text());
+  assert.ok(!/skip (forward|backward)/.test((text.match(/command spotter: .*/g) ?? []).join()), 'skip phrases are spotted on-device');
+};
+
 // (b) 2026-11-29 b13da3e: Zulip lists the human's own API posts as unread and omits `sender_ids`, so threads counted them unread and sorted by unread instead of by priority.
 scenarios.ownUnreadAtRegistrationIsNotUnread = async ctx => {
   const {fake, app} = await world(ctx, {seed: fake => {
