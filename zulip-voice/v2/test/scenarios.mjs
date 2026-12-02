@@ -332,6 +332,28 @@ scenarios.falseEndWordReopensInputMode = async ctx => {
   assert.ok(!fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha'), 'something was posted');
 };
 
+// 🧑 2026-12-02 STANDING RULE "input mode and command mode must never switch into each other mid-session": "POTATO said during dictation must not enter command mode, and must not appear in the sent text either".
+// (Reverses 43e1093, which made an on-device POTATO inside dictation enter command mode.)
+scenarios.potatoDuringDictationNeverSwitchesMode = async ctx => {
+  const {fake, app} = await endWordWorld(ctx, 'please fix the potato build tomato');
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
+  await sleep(1200);
+  assert.ok(!/command mode/.test(await app.page.evaluate(() => window.__voice.log.text())), 'POTATO in dictation entered command mode');
+  assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), true);
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
+  await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 6000);
+  await sleep(500);
+  const m = fake.messages.find(m => m.sender_id === HUMAN && m.subject === 'alpha');
+  assert.ok(m && /fix the build/.test(m.content) && !/potato/i.test(m.content), 'POTATO reached the sent text: ' + m?.content);
+};
+// 🧑 2026-12-02 "Whatever I tried to say earlier was lost" (log 05:44:01): "tomato" ended the reply, the next words ("potato, switch next") began at once, and the confirmed end word dropped that audio.
+scenarios.speechRightAfterEndWordIsKept = async ctx => {
+  const {app} = await endWordWorld(ctx, 'please fix the build tomato');
+  await app.page.evaluate(() => { const r = window.__voice.vctl.recorder, d = r.drop; window.__drops = 0; r.drop = (...a) => { window.__drops++; return d.apply(r, a); }; const c = window.__voice.vctl.hear; c.keyword('TOMATO'); setTimeout(() => c.keyword('POTATO'), 300); });
+  await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 6000);
+  assert.equal(await app.page.evaluate(() => window.__drops), 0, 'the audio spoken after the end word was thrown away');
+};
+
 // 2026-11-30 🧑 "Do I need to manually refresh the browser? It's the live update": text left in the draft (kept reply text) kept the page on the old build for good.
 scenarios.liveSwapWithDraftText = async ctx => {
   const {app, swap} = await world(ctx, {live: true});
