@@ -70,5 +70,12 @@ Rule: take the web app's behavior unless a human quote contradicts it.
 
 ## Open questions for the human
 
-- A clipped "switch back" arrives as a bare `Back.` (143 ms of speech, log 2026-12-02 05:57). That is indistinguishable from the navigation "back". Options: (a) leave it; (b) treat a bare "back" under 250 ms of speech as switch back; (c) require "skip back" for navigation
+- (answered) A clipped "switch back" arrives as a bare `Back.`. 🧑 "Feed whatever comes right after." Done as: on the command word the core emits `CaptureFrom(end_ms)` (`end_ms` is in `Keyword`); a bare "back" stays navigation
 - Chinese control words: the core replaces the exact characters of the configured word (spaces and punctuation between them tolerated); the web app also matched by pinyin (same syllables, other tones/characters). Not ported yet
+
+## What each shell must provide for command capture
+
+- Report each keyword with the time its word ended on the audio clock (`Keyword.end_ms`), not the time the hit arrived (the spotter reports up to ~0.5 s late)
+- On `CaptureFrom(t)`: start the next command clip at `t`, from buffered audio, and keep feeding everything spoken after it until the utterance ends; the transcript goes to the core as one `Final`
+- Web (`v2/recorder.mjs`): already keeps `REPLY_PREROLL_MS` = 2500 ms of audio in reply mode (`LISTEN_PREROLL_MS` 1200 ms otherwise; `EARLY_ONSET_MS` 60 ms only restarts the spotters). The shell must cut the clip at `t` from that ring buffer, not at the speech onset, and must have turned reply mode on before the hit, since the ring only fills then. 2500 ms covers a hit up to 2.5 s after the word
+- nvim (`lua/zulip/voice.lua`): the pre-roll is `PREROLL_FRAMES = 12` frames, about 0.3 s: too short for a late hit. Needs a ring buffer of at least ~2.5 s kept while voice control is on, and the `kws:` events from wstt need the word's end time (today they carry arrival time only)

@@ -289,7 +289,7 @@ fn act_fields(a: &voice::Act) -> Vec<String> {
     use voice::Act::*;
     let s = |x: &str| x.to_string();
     match a {
-        Play => vec![s("play")], Pause => vec![s("pause")], StopSound => vec![s("stop_sound")], Flush => vec![s("flush")], UploadLog => vec![s("upload_log")], SwitchBack => vec![s("switch_back")], SwitchNext => vec![s("switch_next")],
+        Play => vec![s("play")], Pause => vec![s("pause")], StopSound => vec![s("stop_sound")], Flush => vec![s("flush")], CaptureFrom(ms) => vec![s("capture_from"), ms.to_string()], UploadLog => vec![s("upload_log")], SwitchBack => vec![s("switch_back")], SwitchNext => vec![s("switch_next")],
         Sound { id, sound: voice::Sound::Earcon(e) } => vec![s("sound"), id.to_string(), s("earcon"), s(earcon_name(*e))],
         Sound { id, sound: voice::Sound::Say(p) } => vec![s("sound"), id.to_string(), s("say"), prompt_fields(p)],
         Draft(t) => vec![s("draft"), t.clone()], Send(t) => vec![s("send"), t.clone()], SwitchThread(n) => vec![s("switch"), n.clone()],
@@ -316,7 +316,7 @@ fn parse_cfg(text: &str) -> voice::Cfg {
 }
 
 /// One event for voice core `h`; returns the output length (`vs_out`). Tags: 0 config (text `key=value` lines: start, command, end, cancel, zh `token:word;...`, chinese_ui, autoplay, switch_confirm, long_silence_ms),
-/// 1 topics (text lines `name<TAB>max_id`), 2 voice on (`a`), 3 dictating (`a`), 4 keyword (`a`: 0 attention, 1 potato, 2 tornado, 3 tomato), 5 onset (`a` utt), 6 partial (`a` utt, text),
+/// 1 topics (text lines `name<TAB>max_id`), 2 voice on (`a`), 3 dictating (`a`), 4 keyword (`a`: 0 attention, 1 potato, 2 tornado, 3 tomato; `b` the word's end time on the audio clock), 5 onset (`a` utt), 6 partial (`a` utt, text),
 /// 7 final (`a` utt, text, `b` speech ms, `c` no-speech probability, `d` average logprob), 8 failed (`a` utt), 9 chunk started, 10 chunk ended (`a` more), 11 message arrived (`a` here),
 /// 12 thread changed (text name, `a` playable), 13 tap (`a`: 0 send by hand, 1 toggle pause), 14 timer fired (`a`), 15 sound done (`a` id).
 /// # Safety
@@ -329,7 +329,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
         0 => voice::Ev::Config(parse_cfg(&text)),
         1 => voice::Ev::Topics(text.lines().filter_map(|l| l.split_once('\t')).map(|(n, i)| Topic { name: n.to_string(), max_id: i.parse().unwrap_or(0) }).collect()),
         2 => voice::Ev::VoiceOn(a == 1.0), 3 => voice::Ev::Dictating(a == 1.0),
-        4 => voice::Ev::Keyword(match a as u32 { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato }),
+        4 => voice::Ev::Keyword { end_ms: b as u64, word: match a as u32 { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato } },
         5 => voice::Ev::Onset { utt }, 6 => voice::Ev::Partial { utt, text },
         7 => voice::Ev::Final { utt, text, speech_ms: b as u64, no_speech: c, logprob: d },
         8 => voice::Ev::Failed { utt }, 9 => voice::Ev::ChunkStarted, 10 => voice::Ev::ChunkEnded { more: a == 1.0 },
