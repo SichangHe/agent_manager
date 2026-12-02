@@ -466,7 +466,7 @@ impl Core {
                 Cmd::SwitchTo(name) => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.switch_to(&name); left = true; }
                 Cmd::Cancel => { self.cancel_session(); return; }
                 Cmd::Nav(n) => { done += 1; said.push(Prompt::Nav(n.clone())); navs.push(n); }
-                Cmd::Pause | Cmd::Stop => { done += 1; self.pause_msg(); self.user_held = true; self.earcon(Earcon::Tick); said.push(Prompt::Paused); pausing |= c == Cmd::Pause; }
+                Cmd::Pause | Cmd::Stop => { done += 1; self.pause_msg(); self.user_held = true; if c == Cmd::Stop { self.earcon(Earcon::Tick); } said.push(Prompt::Paused); pausing |= c == Cmd::Pause; }
                 Cmd::Play => { done += 1; if self.suspended { self.suspended = false; } self.user_held = false; self.earcon(Earcon::Tick); said.push(Prompt::Playing); forced = true; }
                 Cmd::Unknown(w) => ignored.push(w),
             }
