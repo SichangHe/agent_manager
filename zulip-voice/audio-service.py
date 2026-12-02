@@ -104,7 +104,7 @@ class Speech:
             parts = zh_g2p.clauses(run) if chinese and ZH_G2P == "fix" else [(run, 0)]
             for part, pause_ms in parts:
                 asked = False
-                for result in pipeline(part, voice=voice):
+                for result in (r for seg in speech_clean.split_questions(part) for r in pipeline(seg, voice=voice)):  # one call per question: it gets its own pause
                     if result.audio is not None:
                         if last_speech:  # 🧑 "no gap between chunks of audio ... squashed": Kokoro yields one result per sentence; trimmed, they need a sentence pause back
                             chunks.append(np.zeros(max(SENTENCE_PAUSE_SAMPLES, question_samples if asked else 0), dtype=np.float32))
@@ -359,7 +359,7 @@ def handler(speech: Speech, port: int) -> type[BaseHTTPRequestHandler]:
                     if not isinstance(text, str) or not 0 < len(text.strip()) <= 2000:
                         self.reply(400, {"error": "Provide 1–2000 characters of text."})
                         return
-                    result = speech.speak(text.strip())
+                    result = speech.speak(text)  # not stripped: a trailing U+2029 marks the end of a paragraph; speak cleans the text
                 else:
                     prompt = urllib.parse.unquote(self.headers.get("X-Prompt", ""))[:200]
                     lang = {"en": "English", "zh": "Chinese"}.get(self.headers.get("X-Lang", ""))

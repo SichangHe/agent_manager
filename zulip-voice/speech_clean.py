@@ -92,6 +92,11 @@ def ends_with_question(text: str) -> bool:
     return text.rstrip(")]）】\"'”’」』»› \t\n\r").endswith(("?", "？"))
 
 
+def split_questions(text: str) -> list[str]:
+    """`text` cut after each `?` that is followed by a space and after each `？`, so each question can get its own pause."""
+    return [p for p in re.split(r"(?<=\?)\s+|(?<=？)", text) if p.strip()]
+
+
 def config_path() -> pathlib.Path:
     return pathlib.Path(os.environ.get("WTTS_CONFIG") or "~/.config/wtts/config.toml").expanduser()
 
