@@ -659,6 +659,7 @@ let lastTransport = {status: 'idle'};
 function renderTransport({status, error}) {
   lastTransport = {status, error};
   if (status === 'idle' && lastStatus === 'playing' && !vctl.userSpeaking() && !dictation.active()) { log('audio', 'queue finished: end sound'); player.earcon([587, 440], EARCON_NOTE_S); }   // 🧑 "no idea whether it just got stuck or it's finished"
+  if (status !== lastStatus) vctl.playback(status);
   lastStatus = status;
   $('play').dataset.state = status;
   try { navigator.mediaSession.playbackState = status === 'playing' || status === 'loading' ? 'playing' : status === 'paused' ? 'paused' : 'none'; } catch { /* unsupported */ }
@@ -874,7 +875,7 @@ function navigate({dir, whole, count, restart, unread}) {
 }
 
 const vctl = createVoiceControl({
-  kept, store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, sendLog, maybeAutoplay, resumeAfterPause, holdPlayback,
+  core, kept, store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, sendLog, maybeAutoplay, resumeAfterPause, holdPlayback,
   current: () => current, topicOf, dictating: () => dictation.active(), onClip: (...a) => dictation.onClip(...a), onLevel: drawLevel,
 });
 const dictation = createDictation({

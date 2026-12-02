@@ -279,7 +279,7 @@ fn prompt_fields(p: &Prompt) -> String {
         Prompt::NotCommand(t) => join("not_command", &[t.clone()]), Prompt::SwitchTo(n) => join("switch_to", &[n.clone()]), Prompt::NoAgent(n) => join("no_agent", &[n.clone()]), Prompt::NowOn(n) => join("now_on", &[n.clone()]), Prompt::Ignored(t) => join("ignored", &[t.clone()]),
         Prompt::Choices(ns) => join("choices", ns),
         Prompt::Nav(n) => join("nav", &[n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string()]),
-        Prompt::Many(ps) => join("many", &ps.iter().map(prompt_fields).collect::<Vec<_>>()),
+        Prompt::Many(ps) => join("many", &[ps.iter().map(prompt_fields).collect::<Vec<_>>().join("\u{1c}")]),
     }
 }
 fn earcon_name(e: Earcon) -> &'static str {
@@ -289,7 +289,7 @@ fn act_fields(a: &voice::Act) -> Vec<String> {
     use voice::Act::*;
     let s = |x: &str| x.to_string();
     match a {
-        Play => vec![s("play")], Pause => vec![s("pause")], StopSound => vec![s("stop_sound")], Flush => vec![s("flush")], CaptureFrom(ms) => vec![s("capture_from"), ms.to_string()], UploadLog => vec![s("upload_log")], SwitchBack => vec![s("switch_back")], SwitchNext => vec![s("switch_next")],
+        Play => vec![s("play")], Pause => vec![s("pause")], StopSound => vec![s("stop_sound")], Flush => vec![s("flush")], Log(t) => vec![s("log"), t.clone()], CaptureFrom(ms) => vec![s("capture_from"), ms.to_string()], UploadLog => vec![s("upload_log")], SwitchBack => vec![s("switch_back")], SwitchNext => vec![s("switch_next")],
         Sound { id, sound: voice::Sound::Earcon(e) } => vec![s("sound"), id.to_string(), s("earcon"), s(earcon_name(*e))],
         Sound { id, sound: voice::Sound::Say(p) } => vec![s("sound"), id.to_string(), s("say"), prompt_fields(p)],
         Draft(t) => vec![s("draft"), t.clone()], Send(t) => vec![s("send"), t.clone()], SwitchThread(n) => vec![s("switch"), n.clone()],

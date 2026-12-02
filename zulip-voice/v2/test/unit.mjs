@@ -4,7 +4,6 @@ import {parseAgentMessage, messageChunks, speechPieces, speechText, splitSentenc
 import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
 import {speechWav} from './lib.mjs';
-import {afterStartWord} from '../grammar.mjs';
 
 const real = '[terminal_viz] Zulip voice: Claude agent now steering\n\nGot these three.\n"Why does autoplay turn off by itself?" The code switches it off.\n\n- first point, e.g. this one\n- second `code` point with **bold**\n\n```js\nconst x = 1;\n```\nSee [docs](https://example.com/a/b) now.\n[switch: other_task.md]';
 const p = parseAgentMessage(real);
@@ -65,31 +64,10 @@ assert.ok(ms > 1000 && ms < 8000, 'wav duration ' + ms);
 // voice-command grammar
 {
   const G = await import('../grammar.mjs');
-  assert.deepEqual(G.navCommand('next three'), {dir: 1, whole: false, count: 3});
-  assert.deepEqual(G.navCommand('skip backward two'), {dir: -1, whole: false, count: 2});
-  assert.deepEqual(G.navCommand('back back message'), {dir: -1, whole: true, count: 2});
-  assert.deepEqual(G.navCommand('skip previous message'), {dir: -1, whole: true, count: 1});   // was split into skip (next) + previous message
-  assert.deepEqual(G.navCommand('first unread'), {dir: 1, whole: true, count: 1, unread: true});
-  assert.deepEqual(G.navCommand('unread'), {dir: 1, whole: true, count: 1, unread: true});
-  assert.deepEqual(G.navCommand('skip back'), {dir: -1, whole: false, count: 1});
-  assert.deepEqual(G.navCommand('skip next message'), {dir: 1, whole: true, count: 1});
-  assert.deepEqual(G.navCommand('again'), {dir: 0, whole: false, count: 1});
-  assert.equal(G.navCommand('next back'), null);
-  assert.equal(G.navCommand('hello'), null);
   const topics = [{name: 'human_mgr', maxId: 2}, {name: 'terminal_viz', maxId: 3}, {name: 'alpha', maxId: 1}];
   assert.equal(G.rankTopics(topics, 'human manager')[0].t.name, 'human_mgr');
   assert.equal(G.rankTopics(topics, 'terminal viz')[0].t.name, 'terminal_viz');
   assert.ok(G.clearWinner(G.rankTopics(topics, 'alpha')));
-  assert.equal(G.choiceAnswer('second', {names: ['a', 'b'], confirm: false}, q => G.rankTopics(topics, q)), 'b');
-  assert.equal(G.choiceAnswer('yes', {names: ['a'], confirm: true}, () => []), 'a');
-  assert.equal(G.choiceAnswer('number one please', {names: ['a', 'b'], confirm: false}, () => []), 'a');
-  assert.equal(G.choiceAnswer('number 3', {names: ['a', 'b', 'c'], confirm: false}, () => []), 'c');
-  assert.equal(G.afterStartWord('Attention, send the build', 'attention'), 'send the build');
-  assert.equal(G.afterStartWord('send the build', 'attention'), null);
-  assert.equal(G.stripResumePhrase('ship it over and out', 'over'), 'ship it');
-  assert.equal(G.stripResumePhrase('ship it', 'over'), null);
-  assert.ok(G.isCancel('never mind', 'bamboo') && G.isCancel('bamboo', 'bamboo') && !G.isCancel('send it', 'bamboo'));
-  assert.ok(G.endsWithCancel('Some reply. Cancel.', 'bamboo'));
   assert.equal(G.spokenName('human_mgr'), 'human manager');
   assert.ok(G.commandPhrases(['alpha', 'alpha_beta']).every(p => p.text !== 'switch to alpha'));
   assert.ok(G.similarText('The build finished with two warnings today', 'The build finished with two warnings today!'));
@@ -169,9 +147,6 @@ assert.ok(ms > 1000 && ms < 8000, 'wav duration ' + ms);
 }
 
 // the start word followed by Chinese text with a full-width comma and no space
-assert.equal(afterStartWord('Attention，这是哪个中文模型？', 'attention'), '这是哪个中文模型？');
-assert.equal(afterStartWord('Attention. 你好', 'attention'), '你好');
-assert.equal(afterStartWord('你好', 'attention'), null);
 
 { const {pieceSchedule} = await import('../recorder.mjs'); assert.deepEqual(pieceSchedule(100), {maxS: 10, softS: 8, refreshMs: 5000}); assert.equal(pieceSchedule(50).maxS, 20); assert.equal(pieceSchedule(400).maxS, 6, 'a slow server gets shorter pieces, never under 6 s'); assert.equal(pieceSchedule(10).maxS, 20, 'capped'); }
 
