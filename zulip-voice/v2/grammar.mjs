@@ -51,7 +51,7 @@ export const spokenName = topic => normalize(topic.replace(/[_-]/g, ' ')).split(
 const LOCAL_CMD_THRESHOLD = 0.3;
 /** Keyword-spotter phrases for command mode, given the raw topic names (most recent first). */
 export function commandPhrases(topics) {
-  const names = topics.map(spokenName).filter(Boolean);
+  const names = topics.map(spokenName).filter(n => /[a-z]/.test(n));   // 🧑 2026-12-02: "switch to 聊天" (no Latin piece to tell it apart) fired on every command; Chinese names take the server path
   const unique = [...new Set(names)].filter(n => !names.some(o => o !== n && o.startsWith(n + ' ')));   // "alpha" is left out while "alpha beta" exists: it would fire first
   // no on-device 'stop': it fired on 'stock' in 'switch to stock loss swap' (🧑 2026-11-30); stop/pause come from the transcript
   const fixed = [['CANCEL', 'cancel'], ['POSITIVE', 'positive'], ['NEGATIVE', 'negative'], ['SKIP_FORWARD', 'skip forward'], ['SKIP_BACKWARD', 'skip backward'], ['NUMBER_ONE', 'number one'], ['NUMBER_TWO', 'number two'], ['NUMBER_THREE', 'number three']];
