@@ -15,7 +15,7 @@ const OVERVIEW: &str = "What managers need to know:
   - done: only via `amh task close TASK.md`, which refuses while open items remain, stops the agent, moves the task to `previous`, and tells the human.
 - Open items: `amh todo` for your own; `amh task give` for an agent you manage. When only some items wait, use `amh todo wait` instead of blocking the task; waiting items are not reminded about.
 - Where a row sits in `TODO.md` follows its status; `amh task place TASK --under SECTION` pins it elsewhere when the human says so.
-- Messages: `amh tell manager`, `amh tell human`, `amh tell agent WHO`. The watcher delivers queued messages and human email, routes mail addressed `for manager` to the manager, and reminds idle agents of ready items.
+- Messages: `amh tell manager`, `amh tell human`, `amh tell agent WHO` (any agent, peers included; WHO is its task file, e.g. `notes_reconcile.md`). The watcher delivers queued messages and human email, routes mail addressed `for manager` to the manager, and reminds idle agents of ready items.
 - Watching agents: `amh agent problems`, `amh agent status TASK`, `amh agent replace`, `amh agent compact`.
 - Main manager: `amh manager become` makes you the main manager when the human asks; `amh manager watchers` restarts the watcher after amh changes; `amh manager worktree` lists uncommitted changes in manager-owned repositories.
 - The watcher archives events and resolved requests older than 30 days, and commits and pushes work-log Markdown hourly; you need not commit task files.
@@ -66,7 +66,7 @@ pub fn command() -> Command {
         .arg(Arg::new("task").required(true).value_name("NAME"))
         .arg(Arg::new("lines").short('n').long("lines").value_name("N").help("how many of the newest lines; default 60"))
     )
-    .subcommand(Command::new("tell").about("Send a message to your manager, the human, an agent you manage, or the guest.").subcommand_required(true).arg_required_else_help(true)
+    .subcommand(Command::new("tell").about("Send a message to your manager, the human, any other agent, or the guest.").subcommand_required(true).arg_required_else_help(true)
             .subcommand(Command::new("manager").about("Message your manager, like a chat message.").long_about("Message your manager, like a chat message.\n\nUse it only to ask for help or coordination, or to say you are done or blocked.\nAt most 600 characters. For details, write a file and name its path in the message.")
                 .arg(Arg::new("text").value_name("TEXT").conflicts_with("file").help("message; omit to read standard input"))
                 .arg(Arg::new("file").long("file").help("file holding the message"))
@@ -86,7 +86,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("attach").long("attach").action(ArgAction::Append).value_name("PATH").help("a file to attach, such as a figure the human asked to see; repeat as needed; 20 MB in total at most"))
                 .arg(Arg::new("replaces").long("replaces").action(ArgAction::Append).value_name("MESSAGE_ID").help("an earlier message of yours that this one replaces; it is deleted (an unread email goes to the trash); repeat as needed"))
             )
-            .subcommand(Command::new("agent").about("Message an agent you manage.").long_about("Message an agent you manage.\n\nWhen it passes on the human's words (quote them as `Human (verbatim): \"...\"` or give --human), the agent's end-of-turn reply goes to the human as if the human had written to it directly. The sender is your Omnigent session, or the runat address of --task-file TASK (also OMO_AGENT_TASK_FILE) when the session identity is unavailable. A script that is no agent passes --from NAME.")
+            .subcommand(Command::new("agent").about("Message any other agent (one you manage or a peer).").long_about("Message any other agent (one you manage or a peer).\n\nWhen it passes on the human's words (quote them as `Human (verbatim): \"...\"` or give --human), the agent's end-of-turn reply goes to the human as if the human had written to it directly. The sender is your Omnigent session, or the runat address of --task-file TASK (also OMO_AGENT_TASK_FILE) when the session identity is unavailable. A script that is no agent passes --from NAME.")
                 .arg(Arg::new("who").required(true).value_name("WHO").help("its task file name, or its address"))
                 .arg(Arg::new("text").required(false).value_name("TEXT").help("message; omit to read standard input"))
                 .arg(Arg::new("file").long("file").help("file holding the message, instead of TEXT"))
