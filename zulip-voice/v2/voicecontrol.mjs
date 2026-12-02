@@ -144,10 +144,8 @@ export function createVoiceControl(ctx) {
       openSession('', true);
       if (vc) vc.unconfirmed = true;   // the spotter can mistake the start word for this one: the transcript of the clip that opened it decides (handleCommandClip)
       enterCommandMode('');
-    } else if (word === 'POTATO' && commandWord() === 'potato' && vc && vc.mode !== 'command' && !vc.ending && !vc.verifying) {
-      // 🧑 2026-11-30 "It just ignores my command mode start word again and again": the on-device hit in input mode enters command mode; the words before it stay reply text.
-      // (A transcript-only "potato" inside dictation is still ignored: 🧑 earlier, Neovim "switches to command mode mid-input".)
-      vc.kwsCommand = Date.now(); enterCommandMode('');
+    // 🧑 STANDING RULE 2026-12-02: input mode and command mode never switch into each other mid-session. An on-device POTATO inside dictation does nothing (a POTATO right after the end word
+    // is the next utterance: its clip is kept and heard from standby). Removed: the 2026-11-30 branch that entered command mode from dictation (43e1093).
     } else if (word === 'TOMATO' && vc?.mode === 'command') {
       leaveCommandMode('end word on device');
     } else if (word === 'TOMATO' && vc && normalize(resumePhrase()) === 'tomato') {
@@ -552,7 +550,7 @@ export function createVoiceControl(ctx) {
     clearTimeout(vc.emptyTimer); vc.emptyTimer = 0;
     const checking = !!piece && vc.verifying && vc.verifyPiece === piece.id;
     if (checking && stripResumePhrase(heard) === null) endNotConfirmed('transcript has no end word');
-    if (stripResumePhrase(heard) !== null && !vc.sending) { const t = (afterStartWord(heard) ?? heard).trim(); if (piece) setPiece(piece.id, t); else { appendText(t); showSessionText(); } recorder.drop(); sendVoiceReplyNow('end word in the transcript'); return; }   // what follows the end word is dropped with the open piece   // no quiet window
+    if (stripResumePhrase(heard) !== null && !vc.sending) { const t = (afterStartWord(heard) ?? heard).trim(); if (piece) setPiece(piece.id, t); else { appendText(t); showSessionText(); } if (!checking) recorder.drop(); sendVoiceReplyNow('end word in the transcript', checking); return; }   // checking: the audio after the on-device end word is the NEXT utterance ("tomato, potato, switch next"), kept for standby; 2026-12-02 it was dropped here   // what follows the end word is dropped with the open piece   // no quiet window
     { const t = withoutStrayEndWords((afterStartWord(heard) ?? heard).trim()); if (piece) setPiece(piece.id, t); else { appendText(t); showSessionText(); } }
     setVcState('dictating', 'dictating');
     armSessionTimer();
@@ -582,10 +580,10 @@ export function createVoiceControl(ctx) {
     vcIdle();
   }
   /** The end word was heard: no quiet window, no waiting for transcripts. The clip in progress is cut here and the service transcribes whatever is not yet text. */
-  function sendVoiceReplyNow(why) {
+  function sendVoiceReplyNow(why, keepNewAudio = false) {
     const reply = vc; if (!reply || reply.ending) return;
     reply.ending = true; clearTimeout(reply.verifyTimer);
-    recorder.flush();   // hands the last clip to onCommandClip, which records it in reply.parts
+    if (!keepNewAudio) recorder.flush();   // hands the last clip to onCommandClip, which records it in reply.parts
     clearTimeout(reply.timer); clearTimeout(reply.emptyTimer);
     // A piece whose newest audio has no transcript yet goes as audio (its older preview text is not trusted); finished text goes as text.
     let ready = joinText(reply.fixed, ...[...reply.pieces].sort((a, b) => a[0] - b[0]).filter(([, e]) => e.part.text !== null).map(([, e]) => e.text));
