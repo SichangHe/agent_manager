@@ -1,0 +1,287 @@
+/**
+ * Guests of the voice relay: guest A cannot read, use or reach guest B or the human, and the human's own flow is unchanged.
+ * An in-memory fake Zulip (channel membership decides who may read and post, like a guest-role account) and fake speech workers; the real `createRelay`, real ffmpeg.
+ * Run by `unit.mjs`; also `node test/guest-isolation.mjs`.
+ */
+import assert from 'node:assert/strict';
+import {mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, mkdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+import {createAPI, createRelay, readGuests} from '../../service/relay.mjs';
+
+const SITE = 'https://z.test';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const ID = {HUMAN: 1, RELAY_BOT: 2, AGENT: 3, A: 11, B: 12, HR: 100, TASK: 101, AR: 111, ACH: 112, BR: 121, BCH: 122};
+const wav = (() => {   // 0.2 s of 16-bit mono 16 kHz sine
+  const n = 3200, pcm = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) pcm.writeInt16LE(Math.round(8000 * Math.sin(i / 8)), i * 2);
+  const h = Buffer.alloc(44); h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(16000, 24); h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+})();
+
+function fakeZulip() {
+  const users = {
+    [ID.HUMAN]: {email: 'human@t', role: 100}, [ID.RELAY_BOT]: {email: 'relay@t', role: 400, bot: true}, [ID.AGENT]: {email: 'agent@t', role: 400, bot: true},
+    [ID.A]: {email: 'a@t', role: 600, bot: true, owner: 9}, [ID.B]: {email: 'b@t', role: 600, bot: true, owner: 9},
+  };
+  const subs = {
+    [ID.HUMAN]: new Set([ID.TASK, ID.ACH, ID.BCH]), [ID.RELAY_BOT]: new Set(Object.values(ID).filter(v => v >= 100)), [ID.AGENT]: new Set([ID.TASK, ID.ACH, ID.BCH]),
+    [ID.A]: new Set([ID.AR, ID.ACH]), [ID.B]: new Set([ID.BR, ID.BCH]),
+  };
+  subs[ID.HUMAN].add(ID.HR);
+  const messages = [], uploads = new Map(), refused = [];
+  let nextId = 1000, nextUp = 1;
+  const userOf = auth => { const email = Buffer.from(auth.replace('Basic ', ''), 'base64').toString().split(':')[0]; return Number(Object.keys(users).find(id => users[id].email === email)); };
+  const json = (body, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
+  const ok = (body = {}) => json({result: 'success', msg: '', ...body});
+  const bad = (msg, status = 400) => { refused.push(msg); return json({result: 'error', msg, code: 'BAD_REQUEST'}, status); };
+  async function fetchImpl(url, opts = {}) {
+    url = new URL(url);
+    if (url.origin === 'http://127.0.0.1:8771') return url.pathname === '/health' ? ok() : json({text: 'heard: ' + Buffer.from(opts.body).toString(), no_speech_prob: 0, avg_logprob: -0.1});
+    if (url.origin === 'http://127.0.0.1:8770') return url.pathname === '/health' ? ok() : new Response(wav);
+    if (url.origin !== SITE) return bad('unknown origin ' + url.origin, 404);
+    const who = userOf(opts.headers?.Authorization ?? ''), method = opts.method ?? 'GET';
+    if (!who) return bad('bad key', 401);
+    if (url.pathname.startsWith('/user_uploads/')) {   // download: the uploader, or the relay bot (it sits in every relay channel where uploads are linked)
+      const up = uploads.get(url.pathname);
+      return up && (up.owner === who || who === ID.RELAY_BOT) ? new Response(up.bytes) : new Response('no', {status: 404});
+    }
+    const path = url.pathname.replace('/api/v1/', '');
+    const form = opts.body instanceof FormData ? opts.body : null;
+    const p = Object.fromEntries(form ? [] : method === 'GET' ? url.searchParams : new URLSearchParams(opts.body));
+    const num = v => v === undefined ? undefined : Number(v);
+    if (method === 'POST' && path === 'user_uploads') {
+      const file = form.get('file'), uri = `/user_uploads/${nextUp++}/${file.name}`;
+      uploads.set(uri, {owner: who, bytes: Buffer.from(await file.arrayBuffer()), name: file.name, created: Date.now()});
+      return ok({uri});
+    }
+    if (method === 'GET' && path.startsWith('user_uploads/')) return ok({url: '/user_uploads/temporary/x/' + path.split('/').pop()});
+    if (method === 'GET' && path === 'attachments') return ok({attachments: [...uploads].filter(([, u]) => u.owner === who).map(([uri, u]) => ({id: Number(uri.split('/')[2]), path_id: uri.slice('/user_uploads/'.length), name: u.name, create_time: 0}))});
+    if (method === 'DELETE' && path.startsWith('attachments/')) { for (const [uri, u] of uploads) if (u.owner === who && Number(uri.split('/')[2]) === Number(path.split('/')[1])) uploads.delete(uri); return ok(); }
+    if (method === 'POST' && path === 'messages') {
+      if (!subs[who].has(num(p.to))) return bad(`Not authorized to send to channel '${p.to}'`);
+      const m = {id: nextId++, type: 'stream', stream_id: num(p.to), subject: p.topic, sender_id: who, content: p.content, timestamp: Math.floor(Date.now() / 1000)};
+      messages.push(m); return ok({id: m.id});
+    }
+    if (method === 'GET' && path === 'messages') {
+      const narrow = JSON.parse(p.narrow ?? '[]'), stream = num(narrow.find(n => n.operator === 'stream')?.operand);
+      if (stream && !subs[who].has(stream)) return ok({messages: []});   // Zulip: a channel one cannot access has no messages for you
+      return ok({messages: messages.filter(m => subs[who].has(m.stream_id) && (!stream || m.stream_id === stream))});
+    }
+    if (method === 'PATCH' && path.startsWith('messages/')) { const m = messages.find(x => x.id === Number(path.split('/')[1])); if (!m || m.sender_id !== who) return bad('no'); m.content = p.content; return ok(); }
+    if (method === 'DELETE' && path.startsWith('messages/')) { const i = messages.findIndex(x => x.id === Number(path.split('/')[1]) && x.sender_id === who); if (i < 0) return bad('Invalid message(s)'); messages.splice(i, 1); return ok(); }
+    if (method === 'GET' && path === 'users/me') return ok({user_id: who, role: users[who].role, is_bot: !!users[who].bot, bot_owner_id: users[who].owner});
+    if (method === 'GET' && path === 'users/me/subscriptions') return ok({subscriptions: [...subs[who]].map(stream_id => ({stream_id, name: 's' + stream_id, is_muted: false}))});
+    if (method === 'GET' && /^users\/me\/\d+\/topics$/.test(path)) return ok({topics: [{name: 'done-topic'}, {name: 'live-topic'}]});
+    if (method === 'POST' && path === 'register') return ok({queue_id: 'q', last_event_id: 0});
+    return bad('unhandled ' + method + ' ' + path, 404);
+  }
+  const api = (who, cap = 1000) => createAPI({site: SITE, email: users[who].email, key: 'k', fetchImpl, cap});
+  const post = async (who, stream, topic, content) => { const r = await api(who).call('POST', 'messages', {type: 'stream', to: stream, topic, content}); return messages.find(m => m.id === r.id); };
+  const inStream = stream => messages.filter(m => m.stream_id === stream);
+  const results = stream => inStream(stream).filter(m => m.sender_id === ID.RELAY_BOT).map(m => ({m, body: (() => { try { return JSON.parse(m.content); } catch { return null; } })()})).filter(r => r.body?.op === 'result');
+  return {fetchImpl, api, post, messages, uploads, users, subs, refused, inStream, results};
+}
+
+const dir = mkdtempSync(tmpdir() + '/zv-guest-');
+const logs = resolve(dir, 'work_logs'); mkdirSync(resolve(logs, '202611'), {recursive: true}); writeFileSync(resolve(logs, '202611', 'done-topic.md'), 'x');
+const amh = resolve(dir, 'amh'); writeFileSync(amh, '#!/bin/sh\necho \'{"human-secret-topic": 1, "live-topic": 2}\'\n'); chmodSync(amh, 0o755);
+process.env.AMH_BIN = amh; process.env.AMH_WORK_LOGS = logs;
+
+const z = fakeZulip();
+const state = resolve(dir, 'state');
+const guests = [
+  {name: 'guest-a', userId: ID.A, relayId: ID.AR, channelId: ID.ACH, api: z.api(ID.A)},
+  {name: 'guest-b', userId: ID.B, relayId: ID.BR, channelId: ID.BCH, api: z.api(ID.B)},
+];
+const relay = await createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, botId: ID.RELAY_BOT, agentBotId: ID.AGENT, streamId: ID.HR, taskStreamId: ID.TASK, stateDir: state, fetchImpl: z.fetchImpl, humanApi: z.api(ID.HUMAN), guests});
+
+let seq = 0;
+/** Posts a request as `who` into `stream` (the fake refuses it when `who` has no access), delivers it to the relay, waits for the relay's result. */
+async function ask(who, stream, op, fields = {}, {id = 'req-' + String(++seq).padStart(8, '0'), wait = true} = {}) {
+  const m = await z.post(who, stream, op, JSON.stringify({voice: 1, id, op, ...fields}));
+  await relay.handle(m);
+  if (!wait) return {id};
+  for (const start = Date.now(); Date.now() - start < 8000; await sleep(20)) {
+    const r = z.results(stream).find(r => r.body.id === id);
+    if (r) return {id, result: r.body, message: r.m};
+  }
+  throw Error(`no result for ${op} ${id} in ${stream}`);
+}
+const noResult = async (stream, id, ms = 400) => { await sleep(ms); assert.equal(z.results(stream).some(r => r.body.id === id), false, `unexpected result for ${id} in ${stream}`); };
+const everywhere = text => z.messages.filter(m => m.content.includes(text)).map(m => m.stream_id);
+
+// The clips: each user uploads their own, as the web app does.
+const clip = async (who, text) => (await z.api(who).call('POST', 'user_uploads', (() => { const f = new FormData(); f.append('file', new Blob([text]), 'dictation-1.wav'); return f; })())).uri;
+const humanClip = await clip(ID.HUMAN, 'HUMAN SECRET CLIP'), aClip = await clip(ID.A, 'A own clip');
+
+// 1. The human is unchanged: stt, tts, send, ping with priorities.
+{
+  const stt = await ask(ID.HUMAN, ID.HR, 'stt', {uri: humanClip, attachment: `[audio](${humanClip})`});
+  assert.equal(stt.result.text, 'heard: HUMAN SECRET CLIP');
+  const tts = await ask(ID.HUMAN, ID.HR, 'tts', {text: 'Human sentence.'});
+  assert.ok(tts.result.uri && tts.result.audioURL && tts.result.durationMs > 0, 'human tts has audio');
+  const ping = await ask(ID.HUMAN, ID.HR, 'ping', {t: 1});
+  assert.deepEqual(ping.result.priorities, {'human-secret-topic': 1, 'live-topic': 2}, 'the human still gets task priorities');
+  assert.deepEqual(ping.result.closed, ['done-topic']);
+  const send = await ask(ID.HUMAN, ID.HR, 'send', {topic: 'live-topic', items: [{text: 'hello from human'}], streamId: ID.TASK});
+  assert.ok(send.result.messageId, 'send posted');
+  const posted = z.inStream(ID.TASK).find(m => m.id === send.result.messageId);
+  assert.equal(posted.sender_id, ID.HUMAN, 'the human is posted as the human');
+}
+
+// 2. Guest A: dictation and reply speech work; results stay in A's relay channel.
+{
+  const stt = await ask(ID.A, ID.AR, 'stt', {uri: aClip, attachment: `[audio](${aClip})`});
+  assert.equal(stt.result.text, 'heard: A own clip', 'guest dictation works');
+  const tts = await ask(ID.A, ID.AR, 'tts', {text: 'Guest A sentence.'});
+  assert.ok(tts.result.uri && tts.result.audioURL && tts.result.durationMs > 0, 'guest reply speech works');
+  assert.deepEqual([...new Set(everywhere('Guest A sentence'))], [ID.AR], 'A text appears only in A relay channel');
+}
+
+// 3. A cannot make the relay read the human's (or B's) upload: the clip is fetched with A's own key.
+{
+  const bClip = await clip(ID.B, 'B SECRET CLIP');
+  for (const uri of [humanClip, bClip]) {
+    const r = await ask(ID.A, ID.AR, 'stt', {uri, attachment: `[audio](${uri})`});
+    assert.ok(r.result.error && !r.result.text, 'stt of another user upload fails');
+  }
+  assert.equal(everywhere('SECRET CLIP').filter(id => id === ID.AR).length, 0, 'no foreign transcript reaches A');
+}
+
+// 4. `send` of a guest goes to that guest's channel as that guest, whatever channel the request names.
+{
+  const before = {task: z.inStream(ID.TASK).length, b: z.inStream(ID.BCH).length};
+  const r = await ask(ID.A, ID.AR, 'send', {topic: 'hello', items: [{text: 'hi from A'}], streamId: ID.TASK});
+  const posted = z.messages.find(m => m.id === r.result.messageId);
+  assert.equal(posted.stream_id, ID.ACH); assert.equal(posted.sender_id, ID.A);
+  assert.equal(z.inStream(ID.TASK).length, before.task, 'nothing in the human agent channel');
+  assert.equal(z.inStream(ID.BCH).length, before.b, 'nothing in B channel');
+  const r2 = await ask(ID.A, ID.AR, 'send', {topic: 'hello', items: [{text: 'to B?'}], streamId: ID.BCH});
+  assert.equal(z.messages.find(m => m.id === r2.result.messageId).stream_id, ID.ACH);
+  const l = await ask(ID.A, ID.AR, 'send', {topic: 'late', items: [{uri: aClip}]});
+  assert.equal(l.result.text, 'heard: A own clip', 'a guest voice message is transcribed and posted');
+}
+
+// 5. ping: a guest sees nothing of the human's tasks or load.
+{
+  const r = await ask(ID.A, ID.AR, 'ping', {t: 2});
+  assert.equal(r.result.priorities, undefined); assert.equal(r.result.closed, undefined);
+  assert.ok(!JSON.stringify(r.result).includes('secret') && !JSON.stringify(r.result).includes('done-topic'));
+  assert.deepEqual(r.result.queue.stt, {running: 0, waiting: 0});
+  assert.equal(r.result.workers.stt, 'ok');
+}
+
+// 6. The same request id used by all three is three requests, each answered in its own channel with its own text.
+{
+  const id = 'shared-id-0001';
+  await ask(ID.HUMAN, ID.HR, 'tts', {text: 'Shared human.'}, {id});
+  await ask(ID.A, ID.AR, 'tts', {text: 'Shared guest A.'}, {id});
+  await ask(ID.B, ID.BR, 'tts', {text: 'Shared guest B.'}, {id});
+  for (const [stream, text] of [[ID.HR, 'Shared human'], [ID.AR, 'Shared guest A'], [ID.BR, 'Shared guest B']]) {
+    const r = z.results(stream).filter(r => r.body.id === id);
+    assert.equal(r.length, 1); assert.ok(r[0].body.texts[0].includes(text));
+  }
+}
+
+// 7. `ack` is per user: A cannot mark the human's result acked.
+{
+  const id = 'ack-target-0001';
+  await ask(ID.HUMAN, ID.HR, 'tts', {text: 'Ack me.'}, {id});
+  await ask(ID.A, ID.AR, 'ack', {ids: [id]}, {wait: false});
+  await sleep(100);
+  let recs = JSON.parse(readFileSync(resolve(state, 'requests.json'), 'utf8'));
+  assert.notEqual(recs[id].acked, true, 'A did not ack the human record');
+  await ask(ID.HUMAN, ID.HR, 'ack', {ids: [id]}, {wait: false}); await sleep(100);
+  recs = JSON.parse(readFileSync(resolve(state, 'requests.json'), 'utf8'));
+  assert.equal(recs[id].acked, true, 'the human can ack its own');
+}
+
+// 8. Requests that are not from the channel's own user are ignored, even if Zulip let them through.
+{
+  const forged = (sender, stream, id) => ({id: 9000 + seq++, type: 'stream', stream_id: stream, subject: 'ping', sender_id: sender, content: JSON.stringify({voice: 1, id, op: 'ping', t: 1}), timestamp: 0});
+  await relay.handle(forged(ID.A, ID.BR, 'forged-0000001'));     // A in B's relay channel
+  await relay.handle(forged(ID.A, ID.HR, 'forged-0000002'));     // A in the human's relay channel
+  await relay.handle(forged(ID.HUMAN, ID.AR, 'forged-0000003')); // the human in A's relay channel
+  await relay.handle(forged(ID.A, ID.ACH, 'forged-0000004'));    // A in its agent channel (not a relay channel)
+  for (const [stream, id] of [[ID.BR, 'forged-0000001'], [ID.HR, 'forged-0000002'], [ID.AR, 'forged-0000003'], [ID.ACH, 'forged-0000004']]) await noResult(stream, id, 50);
+  // and the fake Zulip itself refuses the cross-channel post of a guest-role key
+  await assert.rejects(z.post(ID.A, ID.BR, 'ping', '{}'), /400/);
+  await assert.rejects(z.post(ID.A, ID.HR, 'ping', '{}'), /400/);
+  await assert.rejects(z.post(ID.A, ID.TASK, 'x', 'hi'), /400/);
+  assert.equal(z.refused.filter(r => /Not authorized to send/.test(r)).length, 3);
+}
+
+// 9. A guest cannot forge the relay's pre-rendering requests (shared, never acked).
+{
+  const r = await ask(ID.A, ID.AR, 'tts', {texts: ['forged one.'], proactive: true, messageId: 5, firstIdx: 0}, {id: 'proactive_5_0', wait: false});
+  await noResult(ID.AR, r.id);
+}
+
+// 10. Client logs are per user and bounded.
+{
+  await ask(ID.A, ID.AR, 'log', {label: 'x', text: 'LOG FROM A'});
+  await ask(ID.HUMAN, ID.HR, 'log', {label: 'x', text: 'LOG FROM HUMAN'});
+  assert.ok(readFileSync(resolve(state, 'guests', 'guest-a', 'client.log'), 'utf8').includes('LOG FROM A'));
+  assert.ok(!existsSync(resolve(state, 'guests', 'guest-b', 'client.log')));
+  const humanLog = readFileSync(resolve(state, 'client.log'), 'utf8');
+  assert.ok(humanLog.includes('LOG FROM HUMAN') && !humanLog.includes('LOG FROM A'), 'guest log is not in the human log');
+}
+
+// 11. Pre-rendered speech: an agent message in A's channel is rendered for A only; one in the task channel for the human only.
+{
+  const a = await z.post(ID.AGENT, ID.ACH, 'topic', '[t] x\n\nAgent says to A only.');
+  await relay.prepare(a, ID.TASK);
+  const h = await z.post(ID.AGENT, ID.TASK, 'topic', '[t] x\n\nAgent says to human only.');
+  await relay.prepare(h, ID.TASK);
+  for (const start = Date.now(); Date.now() - start < 8000 && !(z.results(ID.AR).some(r => r.body.proactive) && z.results(ID.HR).some(r => r.body.proactive && r.body.messageId === h.id)); await sleep(20));
+  assert.ok(z.results(ID.AR).some(r => r.body.proactive && r.body.messageId === a.id), 'A gets speech of its own channel');
+  assert.ok(z.results(ID.HR).some(r => r.body.proactive && r.body.messageId === h.id), 'the human still gets speech of the task channel');
+  assert.ok(!z.results(ID.HR).some(r => r.body.messageId === a.id) && !z.results(ID.BR).some(r => r.body.proactive), 'nothing of A leaks to the human or B');
+  assert.ok(!z.results(ID.AR).some(r => r.body.messageId === h.id), 'nothing of the human leaks to A');
+  const b = await z.post(ID.AGENT, ID.BCH, 'topic', '[t] x\n\nAgent says to B only.');
+  await relay.prepare(b, ID.TASK); await sleep(500);
+  assert.ok(!z.results(ID.AR).some(r => r.body.messageId === b.id), 'B channel speech is not in A relay');
+}
+
+// 12. Audit: a guest whose account could see more than its two channels is not served until fixed.
+{
+  assert.deepEqual(await relay.auditGuests(), [], 'clean setup passes');
+  z.subs[ID.A].add(ID.TASK);
+  assert.match((await relay.auditGuests())[0], /guest-a: subscribed to other channels: 101/);
+  const r = await ask(ID.A, ID.AR, 'ping', {t: 3}, {wait: false}).catch(e => e); await noResult(ID.AR, r.id, 100);
+  z.subs[ID.A].delete(ID.TASK);
+  z.users[ID.B].role = 400; assert.match((await relay.auditGuests())[0], /guest-b: not a guest account/); z.users[ID.B].role = 600;
+  z.users[ID.B].owner = ID.HUMAN; assert.match((await relay.auditGuests())[0], /guest-b: bot owned by the human/); z.users[ID.B].owner = 9;
+  assert.deepEqual(await relay.auditGuests(), [], 'fixed setup passes again');
+  const again = await ask(ID.A, ID.AR, 'ping', {t: 4}); assert.ok(again.result.relayMs);
+}
+
+// 13. Key files: group/other-readable ones are not loaded.
+{
+  const gdir = resolve(dir, 'guests'); mkdirSync(gdir);
+  const file = n => resolve(gdir, n + '.zuliprc');
+  for (const n of ['guest-ok', 'guest-open']) writeFileSync(file(n), `[api]\nemail=e@t\nkey=k\nsite=${SITE}\n\n[voice]\nname=${n}\nuser_id=21\nchannel_id=22\nrelay_stream_id=23\n`, {mode: 0o600});
+  chmodSync(file('guest-open'), 0o644);
+  const loaded = await readGuests({VOICE_GUESTS_DIR: gdir});
+  assert.deepEqual(loaded.map(g => g.name), ['guest-ok']);
+}
+
+// 14. Overlapping tenants are refused at startup.
+await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, botId: ID.RELAY_BOT, streamId: ID.HR, taskStreamId: ID.TASK, stateDir: resolve(dir, 's2'), fetchImpl: z.fetchImpl, guests: [{...guests[0], channelId: ID.TASK}, ]}).then(r => { if (r.tenants().length) throw Error('should refuse'); }), /Guest overlaps another tenant|should refuse/);
+await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, botId: ID.RELAY_BOT, streamId: ID.HR, taskStreamId: ID.TASK, stateDir: resolve(dir, 's3'), fetchImpl: z.fetchImpl, guests: [guests[0], {...guests[1], name: 'guest-a'}]}), /overlaps/);
+
+// 15. The web app finds a guest's two channels by name (a guest has no AMH channel and sees nothing else).
+{
+  const element = () => new Proxy(function () {}, {get: (_, k) => k === Symbol.toPrimitive ? () => '' : element(), apply: () => element(), set: () => true});
+  globalThis.document ??= {getElementById: element, createElement: element, addEventListener() {}, documentElement: element(), body: element()};   // chrome.mjs looks up DOM nodes when imported
+  const {completeAccount} = await import('../account.mjs');
+  const stub = subs => ({call: async (m, path) => path === 'users/me/subscriptions' ? {ok: true, data: {subscriptions: subs.map(([stream_id, name]) => ({stream_id, name}))}} : {ok: true, data: {messages: [{sender_id: 3}]}}});
+  const stored = {};
+  const cfg = await completeAccount({humanId: 11}, stub([[112, 'guest-46496337'], [111, 'voice-relay-guest-46496337']]), {set: (k, v) => { stored[k] = v; }});
+  assert.equal(cfg.streamId, 112); assert.equal(cfg.relayStreamId, 111);
+  const human = await completeAccount({humanId: 1}, stub([[10, 'AMH'], [11, 'voice-relay'], [12, 'urgent']]), {set() {}});
+  assert.equal(human.streamId, 10); assert.equal(human.relayStreamId, 11);
+}
+
+console.log('ok guest isolation');

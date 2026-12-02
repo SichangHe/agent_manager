@@ -58,3 +58,13 @@ limits and ordering
 nvim sketch
 - STT: `curl -F file=@clip.wav .../user_uploads` then `curl -d type=stream -d to=<relay id> -d topic=stt -d content='{"voice":1,"id":"nv_1234567","op":"stt","uri":"..."}'`, then poll `GET messages` on topic `stt` for that id
 - TTS: same with topic `tts`; download `audioURL` and play with any player
+
+guests (other people using the same service)
+- 🧑 "use the same org" (guests: two people, each with a private channel `guest-<id>`)
+- each guest is a separate tenant: own Zulip identity and key, own private agent channel `guest-<id>`, own private relay channel `voice-relay-guest-<id>`
+  - the identity is a guest-role bot `guest-<id> (voice)` (the guest has no Zulip account); posts made with `send` or by the web app appear as that bot
+  - Zulip enforces the first wall: a guest-role account reads and posts only in channels it is subscribed to (exactly its two); the bot is owned by an administrator account that is in no channel, because Zulip lets a bot post wherever its owner is subscribed
+  - the relay enforces the second: the tenant comes from the relay channel a request arrived in (never from the request); results, `ack`, ids, logs, `send` target, uploads (fetched with the guest's own key), `ping` content are all per tenant; `proactive` requests from a guest are dropped; each guest has at most 20 requests in flight, and runs after the human's explicit requests
+  - at start and every 10 minutes the relay audits each guest (role 600, subscribed to nothing but its two channels, not owned by the human) and stops serving one that fails
+- key file per guest: `~/.config/zulip-voice/guests/<channel>.zuliprc` (mode 600, outside git): `[api]` for the web app login, `[voice]` for the relay; created by `service/provision-guest.mjs guest-<id>`
+- web app login: paste the file's `[api]` section like the human's zuliprc; the app finds the two channels by name
