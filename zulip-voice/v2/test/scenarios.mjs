@@ -189,6 +189,60 @@ scenarios.commandModeDoesNotRebuildTheSpotter = async ctx => {
   assert.ok(!/skip (forward|backward)/.test((text.match(/command spotter: .*/g) ?? []).join()), 'skip phrases are spotted on-device');
 };
 
+// 🧑 2026-12-02 "send log seems to do nothing" (the relay received no log after 20:34Z): every command, said after the command word with no pause, reaches its action.
+const commandWorld = async (ctx, extra = {}) => {
+  const w = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true, seed: fake => {
+    fake.post({topic: 'alpha', content: report('Here'), unread: false}); fake.post({topic: 'beta', content: report('There'), unread: false}); fake.post({topic: 'gamma', content: report('New one')});
+  }, ...extra});
+  await w.app.unlock();
+  await w.app.waitFor('spotter ready', () => window.__voice.log.text().includes('kws    ready in'), undefined, 30000);
+  await w.app.page.evaluate(() => window.__voice.vctl.hear.on());
+  return w;
+};
+const inCommand = async (app, said) => {   // the command word, then the command (as the transcript delivers it), nothing in between
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
+  await app.page.evaluate(t => window.__voice.vctl.hear.commands(t), said);
+};
+scenarios.commandSendLog = async ctx => {
+  const {fake, app} = await commandWorld(ctx);
+  await inCommand(app, 'Send log to server.');
+  await app.waitFor('a log reached the relay', () => true);
+  await sleep(1500);
+  assert.ok(fake.relayRequests.some(r => r.op === 'log'), 'send log: the relay got no log');
+};
+// the log's quotes and newlines double when JSON-encoded: a long, quote-heavy log must still go through under Zulip's 10000-character message limit
+scenarios.sendLogQuoteHeavyLog = async ctx => {
+  const {fake, app} = await commandWorld(ctx);
+  await app.page.evaluate(() => { for (let i = 0; i < 400; i++) window.__voice.log('vc', `heard "quoted \\"text\\" number ${i}" (speech ${i}ms)\n"x"`); });
+  await inCommand(app, 'Send log to server.');
+  await sleep(2500);
+  const logs = fake.relayRequests.filter(r => r.op === 'log');
+  assert.ok(logs.length >= 1, 'a quote-heavy log never reached the relay');
+};
+
+// Every command, said right after the command word (no pause), reaches its action with the real spotter configuration.
+scenarios.commandsEndToEnd = async ctx => {
+  const {fake, app} = await commandWorld(ctx);
+  const cur = () => app.page.evaluate(() => window.__voice.current());
+  const logHas = re => app.page.evaluate(src => new RegExp(src).test(window.__voice.log.text()), re.source);
+  const gap = () => sleep(1700);   // past the repeat window of the command word
+  await inCommand(app, 'Switch next.');
+  await app.waitFor('switched to the unread thread', () => window.__voice.current() === 'gamma'); await gap();
+  await inCommand(app, 'Switch back.');
+  await app.waitFor('switched back', () => window.__voice.current() === 'alpha'); await gap();
+  await inCommand(app, 'Switch to beta.');
+  await app.waitFor('switched to beta', () => window.__voice.current() === 'beta'); await gap();
+  await inCommand(app, 'Skip back 3.');
+  await app.waitFor('skip back 3', () => /navigate previous x3/.test(window.__voice.log.text())); await gap();
+  await inCommand(app, 'Skip backward three times.');
+  await app.waitFor('skip backward three times', () => (window.__voice.log.text().match(/navigate previous x3/g) ?? []).length >= 2); await gap();
+  await inCommand(app, 'Next message.');
+  await app.waitFor('next message', () => /navigate next message x1/.test(window.__voice.log.text())); await gap();
+  await inCommand(app, 'Send log to server.');
+  await app.waitFor('send log', () => true); await sleep(1500);
+  assert.ok(fake.relayRequests.some(r => r.op === 'log'), 'send log did nothing');
+};
+
 // (b) 2026-11-29 b13da3e: Zulip lists the human's own API posts as unread and omits `sender_ids`, so threads counted them unread and sorted by unread instead of by priority.
 scenarios.ownUnreadAtRegistrationIsNotUnread = async ctx => {
   const {fake, app} = await world(ctx, {seed: fake => {

@@ -1,6 +1,7 @@
 /** Client of the voice service (`service/protocol.md`): STT, TTS, ping through the relay channel. Results arrive via `onMessage`. */
 
 import {t} from './i18n.mjs';
+const LOG_ENCODED_MAX = 8500;   // the encoded text of one part: the request message around it must stay under Zulip's 10000 characters
 const LOG_PART_CHARS = 9000, LOG_MAX_CHARS = 18000;   // the newest two parts: a whole log was 6 posts, and the voice command "send log" can be said several times
 const URL_TTL_MS = 50000;
 const PREPARED_TTL_MS = 6 * 3600000;
@@ -141,8 +142,14 @@ export function createVoice({zulip, cfg, log, onDelay}) {
   async function sendLog(label, text) {
     if (zulip.rateLimitedForMs()) return {ok: false, error: t('err.rateLimited')};   // a log is the biggest request there is: never while limited
     if (logInFlight) return logInFlight;
+    // 🧑 2026-12-02 "send log does nothing" (no log reached the relay after 20:34Z): a part of 9000 characters, JSON-escaped (every quote and newline doubles), went past Zulip's 10000-character
+    // message limit, so every log failed. Parts are cut by their encoded size now.
     const tail = text.slice(-LOG_MAX_CHARS), parts = [];
-    for (let at = 0; at < tail.length; at += LOG_PART_CHARS) parts.push(tail.slice(at, at + LOG_PART_CHARS));
+    for (let at = 0; at < tail.length;) {
+      let end = Math.min(tail.length, at + LOG_PART_CHARS);
+      while (end - at > 100 && JSON.stringify(tail.slice(at, end)).length > LOG_ENCODED_MAX) end = at + Math.floor((end - at) * 0.9);
+      parts.push(tail.slice(at, end)); at = end;
+    }
     logInFlight = (async () => {
       for (const [i, part] of parts.entries()) {   // numbered parts, appended by the service in order
         const r = await request('log', {label: parts.length > 1 ? `${label} part ${i + 1}/${parts.length}` : label, text: part}, 15000);
