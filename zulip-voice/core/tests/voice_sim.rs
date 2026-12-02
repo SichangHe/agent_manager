@@ -377,3 +377,48 @@ fn fuzz_invariants() {
     let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
     match std::env::var("SIM_SEED").ok().and_then(|v| v.parse::<u64>().ok()) { Some(s) => fuzz(s), None => (1..=runs).for_each(fuzz) }
 }
+
+// ---- lost speech, 2026-12-01 21:19-21:21 (/tmp/terminal_viz_scratch/lost_speech_report.md) ----
+/// Cause 1: a finished reply swallowed the rest of its utterance ("...bugs that way, tomato, potato. Switch next." was one utterance).
+#[test]
+fn lost_speech_reply_then_commands_in_one_utterance() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    let u = e.say(&["Just do them all", "Just do them all. Tomato.", "Just do them all. Tomato. Potato."], "Just do them all. Tomato. Potato. Switch next.", 4000);
+    e.after(5000);
+    assert_eq!(e.sent, ["Just do them all."], "{}", e.acts());
+    assert!(e.acts.iter().any(|(_, a)| *a == Act::SwitchNext), "the command after the end word was lost\n{}", e.acts());
+    e.ev(Ev::Final { utt: u, text: "Just do them all. Tomato. Potato. Switch next.".into(), speech_ms: 4000, no_speech: 0.0, logprob: 0.0 });
+    assert_eq!(e.sent.len(), 1); e.ok();
+}
+/// The same, when the end word came as an on-device hit and the transcript's final carries the whole utterance.
+#[test]
+fn lost_speech_words_after_end_word_become_a_new_reply() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    e.say(&["First reply. Tomato."], "First reply. Tomato. Attention. Second reply. Tomato.", 5000);
+    e.after(5000);
+    assert_eq!(e.sent, ["First reply.", "Second reply."], "{}", e.acts()); e.ok();
+}
+/// Cause 3: a replaced utterance replaced the reply text. Unrelated new wording keeps the old words; a dip coming back drops the stash.
+#[test]
+fn lost_speech_unrelated_wording_keeps_the_old_words() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    let u = e.say(&["Just do them all. We do not need them deployed. Right now, so."], "Just do them all. We do not need them deployed. Right now, so.", 3000);
+    e.ev(Ev::Partial { utt: u, text: "Switch next.".into() });
+    assert!(e.core.session_open());
+    e.ev(Ev::Partial { utt: u + 0, text: "Something else entirely different from before here.".into() });
+    e.kw(Kw::Tomato); e.speak("and done. Tomato.");
+    e.after(3000);
+    assert!(e.sent.iter().any(|t| t.contains("Just do them all")), "old wording vanished: {:?}", e.sent); e.ok();
+}
+/// Cause 4: the start word in command mode with no command is a reply, not thrown away.
+#[test]
+fn lost_speech_start_word_in_command_mode_is_a_reply() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato);
+    e.speak("Attention. Please look at the build log. Tomato.");
+    e.after(3000);
+    assert_eq!(e.sent, ["Please look at the build log."], "{}", e.acts()); e.ok();
+}
