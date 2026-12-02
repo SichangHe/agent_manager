@@ -85,7 +85,13 @@ function pump(k, stream, samples) {
   return hits;
 }   // one second of audio kept for restarts
 
+/** Identity of a command phrase list: the same phrases in another order (the thread list re-sorts all the time) are the same spotter. */
+export const commandKey = phrases => JSON.stringify(phrases.map(p => [p.tag, p.text, p.threshold ?? 0]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
+/** Notices audio frames that arrive late (the page was busy): `tick(now)` returns the gap in ms when it exceeds `limitMs` since the previous frame, else 0. Audio frames come every ~85 ms. */
+export function createGapMonitor(limitMs = 400) { let last = 0; return {tick(now) { const gap = last ? now - last : 0; last = now; return gap > limitMs ? Math.round(gap) : 0; }}; }
+
 export function createKeywordSpotter({log, kept}) {
+  const gaps = createGapMonitor(); let building = null;   // `building`: what the page was busy with (a spotter rebuild), named in the late-frame log
   const agcState = {peak: 0};
   let lastX = null;   // the gain-adjusted samples of the latest `feed`, which the command spotter shares
   let kws = null, stream = null, loading = null, status = 'off', detail = '', wasm = null, bpe = null, cmd = null, cmdStream = null, cmdKey = '', ring = new Float32Array(0), peak = 0, alt = null, altUntil = 0, cmdAlt = null, cmdAltUntil = 0;   // status: off | loading | ready | failed
@@ -131,14 +137,17 @@ export function createKeywordSpotter({log, kept}) {
      */
     setCommands(phrases) {
       if (!wasm || !bpe) return 0;
-      const key = JSON.stringify(phrases.map(p => [p.tag, p.text, p.threshold ?? 0]));
+      const key = commandKey(phrases);
       if (key === cmdKey && cmd) return 0;
       const t0 = performance.now();
       const lines = phrases.map(p => { const t = encodeBpe(bpe, p.text); return t.length ? `${t.join(' ')} ${p.threshold ? '#' + p.threshold + ' ' : ''}@${p.tag}` : null; }).filter(Boolean).join('\n');
-      try { cmdStream?.free(); cmd?.free(); } catch { /* freed */ }
-      cmd = lines ? makeKws(lines, 0.3, wasm) : null; cmdStream = cmd?.createStream() ?? null; cmdKey = key;
+      // the old spotter keeps listening until the new one exists (nothing is torn down before the build ends); the build itself is one blocking wasm call, so the caller picks a quiet moment
+      const next = lines ? makeKws(lines, 0.3, wasm) : null, nextStream = next?.createStream() ?? null;
+      const old = [cmdStream, cmd]; cmd = next; cmdStream = nextStream; cmdKey = key;
+      try { old[0]?.free(); old[1]?.free(); } catch { /* freed */ }
       const ms = Math.round(performance.now() - t0);
-      log('kws', `command spotter: ${phrases.length} phrases in ${ms}ms`);
+      building = {ms, at: performance.now()};
+      log('kws', `command spotter: ${phrases.length} phrases in ${ms}ms (the page was blocked this long)`);
       return ms;
     },
     commandsReady: () => !!cmd,
@@ -153,6 +162,8 @@ export function createKeywordSpotter({log, kept}) {
     resetCommands() { if (cmd) { try { cmdStream.free(); } catch { /* freed */ } cmdStream = cmd.createStream(); } },
     /** Feeds 16 kHz mono float samples; returns the keywords heard (`ATTENTION`, `TOMATO`). */
     feed(samples, ownSound = false) {
+      const gap = gaps.tick(performance.now());
+      if (gap) log('kws', `late audio frames: ${gap} ms since the previous batch${building && performance.now() - building.at < gap + 100 ? ` (a command spotter rebuild blocked the page ${building.ms} ms)` : ''}`);
       if (!kws) return [];
       const x = lastX = agc(samples, agcState, ownSound);
       const joined = new Float32Array(Math.min(RING_SAMPLES, ring.length + x.length)); joined.set(ring.subarray(Math.max(0, ring.length + x.length - RING_SAMPLES)), 0); joined.set(x, joined.length - x.length); ring = joined;

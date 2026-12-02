@@ -4,6 +4,7 @@ import {parseAgentMessage, messageChunks, speechPieces, speechText, splitSentenc
 import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
 import {speechWav} from './lib.mjs';
+import {commandKey, createGapMonitor} from '../kws.mjs';
 
 const real = '[terminal_viz] Zulip voice: Claude agent now steering\n\nGot these three.\n"Why does autoplay turn off by itself?" The code switches it off.\n\n- first point, e.g. this one\n- second `code` point with **bold**\n\n```js\nconst x = 1;\n```\nSee [docs](https://example.com/a/b) now.\n[switch: other_task.md]';
 const p = parseAgentMessage(real);
@@ -269,3 +270,13 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers
 
+
+// The command spotter is rebuilt only when its phrases change (not when the thread list re-sorts), and late audio frames are noticed.
+{
+  const a = [{tag: 'A', text: 'switch to alpha'}, {tag: 'B', text: 'switch to beta'}], b = [a[1], a[0]];
+  assert.equal(commandKey(a), commandKey(b), 'the same phrases in another order are one spotter');
+  assert.notEqual(commandKey(a), commandKey([a[0]]), 'a changed list is a new spotter');
+  const g = createGapMonitor(400);
+  assert.equal(g.tick(1000), 0); assert.equal(g.tick(1085), 0); assert.equal(g.tick(2235), 1150, 'a 1.15 s stall is reported'); assert.equal(g.tick(2320), 0);
+  console.log('ok kws rebuild key and late-frame monitor');
+}
