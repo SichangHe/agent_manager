@@ -483,6 +483,8 @@ function takeReplacement(m) {
 
 // ---- reading ----
 function playFrom(m, idx = 0) {
+  // 🧑 2026-12-02 "the audio playing is from the agent before the switch, not the one on screen": delayed starts (700 ms after an edit or delete, a skip burst) captured the thread left; only the thread on screen plays
+  if (m.subject !== current) { log('app', `not playing ${m.id}: its thread ${m.subject} is not the one on screen (${current})`); return; }
   setFollow(true);
   player.unlock();
   const later = model.agentMessages(current).filter(x => x.id > m.id);
@@ -734,6 +736,7 @@ function switchTopic(topic, confirmed = false) {
   lat.finish('switch', 'switched');
   if (topic === current) { closePicker(); return; }
   player.stop();
+  clearTimeout(burst?.timer); burst = null; clearTimeout(maybeAutoplay.t); clearTimeout(resumeAfterPause.t); pausedItem = null;   // nothing scheduled for the thread left starts later
   nowMsgId = null; pendingSwitch = null; hideBanner();
   saveDraft();
   if (current && current !== topic) { previousTopic = current; store.set('voice2-prev', current); }   // Alt-Tab style: the topic we just left
