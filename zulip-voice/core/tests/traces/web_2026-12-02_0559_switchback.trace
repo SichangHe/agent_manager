@@ -1,0 +1,10 @@
+# web client.log 2026-12-02 05:59:04-05:59:05 and 05:58:48 report "switch back did not catch the switch and just got the back in the command mode"
+topics human_mgr|terminal_viz
+0 kw POTATO
+300 onset 1
+1100 final 1 Switch back.
+6000 kw POTATO
+6300 onset 2
+7600 final 2 Potato, switchback, tomato.
+expect act SwitchBack
+expect nosend

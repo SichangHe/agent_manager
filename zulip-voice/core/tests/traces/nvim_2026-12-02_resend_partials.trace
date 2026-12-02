@@ -1,0 +1,14 @@
+# nvim_zulip stream partials (client.log 2026-12-02 11:01): the growing partial of one utterance keeps containing the end word; the reply is sent once.
+topics human_mgr|terminal_viz
+0 kw ATTENTION
+500 onset 26
+1500 partial 26 Please check the build
+2500 partial 26 Please check the build. Tomato.
+3000 partial 26 Please check the build. Tomato.
+3500 partial 26 Please check the build. Tomato.
+4000 final 26 Please check the build. Tomato.
+4200 onset 27
+4800 partial 27 Please check the build. Tomato. Attention.
+5200 final 27 Please check the build. Tomato. Attention.
+expect send Please check the build.
+expect sends 1

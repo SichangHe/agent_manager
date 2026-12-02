@@ -1,0 +1,548 @@
+//! Voice control as one pure state machine: events in (keyword hit, transcript partial/final with an utterance id, speech onset, chunk started/ended,
+//! message arrived, thread changed, tap, timer fired, sound done), actions out (play/pause, sounds, draft, send, switch thread, navigate, notify, timers, upload log).
+//! 🧑 "Everything should be in the Rust core ... The Rust core should also be. Mostly pure, so that we can hook it up into a simulation. environment"
+//! No I/O, no clock (every event carries `now`, in ms), no randomness. Shells own the microphone, the recognizer, the speaker and the UI; see `../DESIGN.md`.
+//! Port of `../v2/voicecontrol.mjs` (web) and `lua/zulip/handsfree.lua` (nvim_zulip), unified; not Verus-verified: `tests/voice_sim.rs` simulates it.
+use crate::grammar::*;
+use std::collections::{BTreeMap, VecDeque};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kw { Attention, Potato, Tornado, Tomato }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timer { Empty = 0, End = 1, Command = 2, Choice = 3, Verify = 4, Pulse = 5 }
+const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand }
+/// Spoken prompts, rendered (language, wording) by the shell.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Prompt { NoConn, Unrecognized, NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, Nav(Nav), NowOn(String), Ignored(String), Many(Vec<Prompt>) }
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sound { Earcon(Earcon), Say(Prompt) }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap { SendDraft, TogglePause }
+
+#[derive(Clone, Debug)]
+pub enum Ev {
+    Config(Cfg), Topics(Vec<Topic>),
+    /// Voice control switched on or off; `Dictating`: the human types or dictates by hand, voice control stays out.
+    VoiceOn(bool), Dictating(bool),
+    /// The on-device spotter heard a control word.
+    Keyword(Kw),
+    /// Speech began (utterance `utt`, ids rise).
+    Onset { utt: u64 },
+    Partial { utt: u64, text: String },
+    Final { utt: u64, text: String, speech_ms: u64, no_speech: f64, logprob: f64 },
+    /// The transcription of `utt` failed.
+    Failed { utt: u64 },
+    ChunkStarted, ChunkEnded { more: bool },
+    /// A message arrived; `here`: in the thread being read.
+    MessageArrived { here: bool },
+    /// The thread shown changed (any reason); `playable`: it has something to read.
+    ThreadChanged { name: String, playable: bool },
+    Tap(Tap),
+    TimerFired(Timer),
+    SoundDone(u64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    /// Start or resume reading (nothing when there is nothing to read).
+    Play,
+    Pause,
+    /// Play sound `id` now and report `SoundDone(id)`; never two at once, never over reading.
+    Sound { id: u64, sound: Sound },
+    /// Cut the sound playing short; its `SoundDone` still follows.
+    StopSound,
+    /// Cut the recording here and deliver it as a final transcript.
+    Flush,
+    /// The dictated text so far; the shell puts it after the draft it had when the session opened. Empty: nothing dictated.
+    Draft(String),
+    Send(String),
+    SwitchThread(String), SwitchBack, SwitchNext,
+    Navigate(Nav),
+    Notify(Prompt),
+    StartTimer(Timer, u64), CancelTimer(Timer),
+    UploadLog,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cfg {
+    /// Control words in their internal tokens (a Chinese word is matched through `zh` and acts as its role's token).
+    pub start: String, pub command: String, pub end: String, pub cancel: String,
+    pub zh: Vec<(String, String)>,
+    pub chinese_ui: bool, pub autoplay: bool, pub switch_confirm: bool, pub long_silence_ms: u64,
+}
+impl Default for Cfg {
+    fn default() -> Self { Cfg { start: "attention".into(), command: "potato".into(), end: "tomato".into(), cancel: "tornado".into(), zh: vec![], chinese_ui: false, autoplay: true, switch_confirm: false, long_silence_ms: 20_000 } }
+}
+
+const EMPTY_MS: u64 = 8000;
+const EMPTY_HOLD_MS: u64 = 3000;
+const EMPTY_RETRY_MS: u64 = 2000;
+const COMMAND_MS: u64 = 8000;
+const CHOICE_MS: u64 = 20_000;
+const VERIFY_MS: u64 = 8000;
+const PULSE_MS: u64 = 5000;
+const END_QUIET_MS: u64 = 1000;
+const GRACE_MS: u64 = 3000;
+const SAME_KW_MS: u64 = 1500;
+const PENDING_MAX_MS: u64 = 30_000;
+const DUP_MS: u64 = 120_000;
+const MIN_SPEECH_MS: u64 = 250;
+const MAX_NO_SPEECH: f64 = 0.6;
+const MIN_LOGPROB: f64 = -1.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode { Input, Command }
+#[derive(Clone, Debug)]
+struct Session { mode: Mode, fixed: String, pieces: BTreeMap<u64, (String, bool)>, verifying: bool, unconfirmed: bool, shown: String }
+#[derive(Clone, Debug)]
+struct Choice { names: Vec<String>, confirm: bool }
+enum Job { Sound(Sound), Then(Act) }
+
+#[derive(Default)]
+pub struct Core {
+    cfg: Cfg, topics: Vec<Topic>, on: bool, dictating: bool,
+    playing: bool, content: bool, user_held: bool, suspended: bool, voice_switch: bool,
+    s: Option<Session>, choice: Option<Choice>,
+    jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64,
+    armed: [bool; 6],
+    /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
+    pending: BTreeMap<u64, u64>,
+    max_utt: u64, floor_utt: u64, last_cmd_utt: u64,
+    last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
+    out: Vec<Act>, now: u64, n_opened: u64,
+}
+
+impl Core {
+    pub fn new() -> Core { Core { cfg: Cfg::default(), ..Default::default() } }
+    pub fn session_open(&self) -> bool { self.s.is_some() }
+    pub fn in_command(&self) -> bool { self.s.as_ref().is_some_and(|s| s.mode == Mode::Command) }
+    pub fn suspended(&self) -> bool { self.suspended }
+    pub fn choice_open(&self) -> bool { self.choice.is_some() }
+    /// How many sessions were opened so far (a send needs one each).
+    pub fn sessions_opened(&self) -> u64 { self.n_opened }
+    pub fn held(&self) -> bool { self.user_held }
+    pub fn sound_busy(&self) -> bool { self.cur_sound.is_some() || !self.jobs.is_empty() }
+    /// Nothing for the core to do until the next event.
+    pub fn idle(&self) -> bool { self.s.is_none() && self.choice.is_none() && !self.sound_busy() }
+
+    /// One event at time `now` (ms) -> the actions the shell carries out, in order.
+    pub fn step(&mut self, ev: Ev, now: u64) -> Vec<Act> {
+        self.now = now;
+        self.pending.retain(|_, t| now.saturating_sub(*t) < PENDING_MAX_MS);
+        self.on_event(ev);
+        self.settle();
+        std::mem::take(&mut self.out)
+    }
+
+    fn word_is(&self, w: &str, role: &str) -> bool { normalize(w) == role }
+    fn zh_fix(&self, t: &str) -> String { canon_zh(t, &self.cfg.zh) }
+
+    fn on_event(&mut self, ev: Ev) {
+        match ev {
+            Ev::Config(c) => self.cfg = c,
+            Ev::Topics(t) => self.topics = t,
+            Ev::VoiceOn(on) => { self.on = on; if !on { self.close_all(); } }
+            Ev::Dictating(d) => self.dictating = d,
+            Ev::Keyword(k) => self.on_keyword(k),
+            Ev::Onset { utt } => self.on_onset(utt),
+            Ev::Partial { utt, text } => self.on_text(utt, text, false, None),
+            Ev::Final { utt, text, speech_ms, no_speech, logprob } => self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))),
+            Ev::Failed { utt } => { self.pending.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
+            Ev::ChunkStarted => { self.playing = true; self.content = true; }
+            Ev::ChunkEnded { more } => { self.playing = false; self.content = more; }
+            Ev::MessageArrived { here } => { if here { self.content = true; } }
+            Ev::ThreadChanged { name, playable } => self.on_thread(name, playable),
+            Ev::Tap(t) => self.on_tap(t),
+            Ev::TimerFired(t) => { if std::mem::take(&mut self.armed[t as usize]) { self.on_timer(t); } }
+            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.pump(); if self.s.is_some() { self.arm(Timer::Pulse, PULSE_MS); } } }
+        }
+    }
+
+    // ---- effects ----
+    fn arm(&mut self, t: Timer, ms: u64) { self.armed[t as usize] = true; self.out.push(Act::StartTimer(t, ms)); }
+    fn disarm(&mut self, t: Timer) { if std::mem::take(&mut self.armed[t as usize]) { self.out.push(Act::CancelTimer(t)); } }
+    fn disarm_all(&mut self) { for t in TIMERS { self.disarm(t); } }
+    fn pause_msg(&mut self) { if self.playing { self.playing = false; self.out.push(Act::Pause); } }
+    fn play(&mut self) { self.playing = true; self.out.push(Act::Play); }
+    /// Queue a sound; the line plays one at a time, and reading is paused first.
+    fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) { return; } self.jobs.push_back(Job::Sound(s)); self.pump(); }
+    fn earcon(&mut self, e: Earcon) { self.sound(Sound::Earcon(e)); }
+    fn say(&mut self, p: Prompt) { self.sound(Sound::Say(p)); }
+    /// Runs `a` once the sounds queued before it are done (a navigation waits for its spoken confirmation).
+    fn then(&mut self, a: Act) { self.jobs.push_back(Job::Then(a)); self.pump(); }
+    fn pump(&mut self) {
+        while self.cur_sound.is_none() {
+            match self.jobs.pop_front() {
+                Some(Job::Sound(sound)) => { self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id); self.out.push(Act::Sound { id, sound }); }
+                Some(Job::Then(a)) => { if matches!(a, Act::Navigate(_) | Act::Play) { self.playing = true; self.user_held = false; } self.out.push(a); }
+                None => break,
+            }
+        }
+    }
+    /// Drops every queued sound and stops the one playing.
+    fn interrupt(&mut self) { self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); } }
+    fn show(&mut self) {
+        let Some(s) = &self.s else { return };
+        let text = join(&s.fixed, s.pieces.values().map(|p| p.0.as_str()));
+        if text != s.shown { self.out.push(Act::Draft(text.clone())); if let Some(s) = &mut self.s { s.shown = text; } }
+    }
+    fn text(&self) -> String { self.s.as_ref().map(|s| join(&s.fixed, s.pieces.values().map(|p| p.0.as_str()))).unwrap_or_default() }
+    /// Reading resumes by itself when nothing else holds it.
+    fn settle(&mut self) {
+        if self.cfg.autoplay && self.on && self.content && !self.playing && self.idle() && !self.suspended && !self.user_held && !self.dictating { self.play(); }
+    }
+    fn close_all(&mut self) { self.s = None; self.choice = None; self.disarm_all(); self.interrupt(); }
+
+    // ---- keywords ----
+    fn on_keyword(&mut self, k: Kw) {
+        let i = k as usize;
+        if !self.on || self.dictating || self.kw_ms[i].is_some_and(|t| self.now - t < SAME_KW_MS) { return; }
+        if self.suspended && k != Kw::Potato { return; }
+        self.kw_ms[i] = Some(self.now);
+        if self.cur_sound.is_some() && k != Kw::Tomato { self.interrupt(); }
+        let mode = self.s.as_ref().map(|s| (s.mode, s.verifying));
+        match (k, mode) {
+            (Kw::Attention, None) if self.choice.is_none() && self.word_is(&self.cfg.start, "attention") => self.open(false),
+            (Kw::Tornado, _) if self.word_is(&self.cfg.cancel, "tornado") => { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } }
+            (Kw::Potato, None) if self.choice.is_none() && self.word_is(&self.cfg.command, "potato") => { self.open(true); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); }
+            (Kw::Potato, Some((Mode::Input, false))) if self.word_is(&self.cfg.command, "potato") => self.enter_command(""),
+            (Kw::Tomato, Some((Mode::Command, _))) => self.leave_command(),
+            (Kw::Tomato, Some((Mode::Input, false))) if self.word_is(&self.cfg.end, "tomato") => self.start_end_check(),
+            _ => {}
+        }
+    }
+    /// 🧑 "cut immediately when the end word is detected ... if the server thinks that's not the end word, we would send that message information back to the client"
+    fn start_end_check(&mut self) {
+        self.disarm(Timer::End); self.disarm(Timer::Empty);
+        if let Some(s) = &mut self.s { s.verifying = true; }
+        self.out.push(Act::Flush);
+        self.earcon(Earcon::Done);
+        self.arm(Timer::Verify, VERIFY_MS);
+    }
+    fn end_not_confirmed(&mut self) {
+        let Some(s) = &mut self.s else { return };
+        if !std::mem::take(&mut s.verifying) { return; }
+        self.disarm(Timer::Verify);
+        self.earcon(Earcon::Ready);
+        self.arm_session_timer();
+    }
+
+    // ---- session ----
+    fn open(&mut self, quiet: bool) {
+        self.n_opened += 1;
+        self.interrupt(); self.disarm_all();
+        self.pause_msg();
+        self.empty_closed_at = None;
+        self.s = Some(Session { mode: Mode::Input, fixed: String::new(), pieces: BTreeMap::new(), verifying: false, unconfirmed: false, shown: String::new() });
+        if !quiet { self.earcon(Earcon::Ready); }
+        self.arm(Timer::Empty, EMPTY_MS);
+        self.arm(Timer::Pulse, PULSE_MS);
+    }
+    fn close_session(&mut self) { self.s = None; self.disarm_all(); }
+    fn cancel_session(&mut self) {
+        self.close_session();
+        self.floor_utt = self.max_utt;
+        self.out.push(Act::Draft(String::new()));
+        self.earcon(Earcon::Cancel);
+    }
+    fn arm_session_timer(&mut self) {
+        let Some(s) = &self.s else { return };
+        if s.verifying || s.mode == Mode::Command { return; }
+        self.disarm(Timer::End); self.disarm(Timer::Empty);
+        let text = self.text();
+        let empty = normalize(&text).is_empty();
+        if self.has_pending() { self.arm(if empty { Timer::Empty } else { Timer::End }, EMPTY_RETRY_MS); return; }   // speech in progress: its transcript re-arms, the retry is the backstop
+        if !empty {
+            let ms = if strip_end(&text, &self.cfg.end).is_some() { END_QUIET_MS } else { self.cfg.long_silence_ms };
+            if ms > 0 { self.arm(Timer::End, ms); }
+        } else { self.arm(Timer::Empty, EMPTY_MS); }
+    }
+    fn has_pending(&self) -> bool { self.pending.keys().any(|u| *u > self.floor_utt) }
+    fn note_transcript_end(&mut self) { if self.s.is_some() && !self.has_pending() { self.arm_session_timer(); } }
+
+    fn on_onset(&mut self, utt: u64) {
+        self.max_utt = self.max_utt.max(utt);
+        self.last_speech_ms = self.now;
+        if self.dictating || (self.suspended && self.s.is_none()) { return; }
+        self.pending.insert(utt, self.now);
+        if self.s.is_some() { self.arm_session_timer(); self.arm(Timer::Pulse, PULSE_MS); }
+    }
+
+    fn on_timer(&mut self, t: Timer) {
+        match t {
+            Timer::Empty => {
+                if self.s.as_ref().is_none_or(|s| s.mode == Mode::Command) || !normalize(&self.text()).is_empty() { return; }
+                // 🧑 2026-11-30 "my first input was cut cut off randomly, and then, the first half was thrown out": still talking (or a transcript not back) never closes the session
+                if self.has_pending() || self.now.saturating_sub(self.last_speech_ms) < EMPTY_HOLD_MS { self.arm(Timer::Empty, EMPTY_RETRY_MS); return; }
+                self.close_session();
+                self.empty_closed_at = Some(self.now);
+                self.earcon(Earcon::Empty);
+            }
+            Timer::End => { if self.s.is_none() { return; } if self.has_pending() { self.arm(Timer::End, 1500); } else { self.send("end timer"); } }
+            Timer::Command => self.leave_command_silence(),
+            Timer::Choice => self.cancel_choice(),
+            Timer::Verify => self.end_not_confirmed(),
+            Timer::Pulse => {
+                let Some(s) = &self.s else { return };
+                let quiet = self.cur_sound.is_none() && self.jobs.is_empty() && !self.playing && !self.has_pending();
+                let e = if s.mode == Mode::Command { Earcon::PulseCommand } else { Earcon::PulseInput };
+                if quiet && !self.suspended && !s.verifying { self.earcon(e); }
+                self.arm(Timer::Pulse, PULSE_MS);
+            }
+        }
+    }
+
+    // ---- transcripts ----
+    fn service_noconn(&mut self) {
+        if !self.suspended && self.in_command() { self.earcon(Earcon::Empty); self.out.push(Act::Notify(Prompt::NoConn)); self.say(Prompt::NoConn); }
+        self.arm_session_timer();
+    }
+    fn on_text(&mut self, utt: u64, text: String, fin: bool, q: Option<(u64, f64, f64)>) {
+        self.max_utt = self.max_utt.max(utt);
+        let onset = if fin { self.pending.remove(&utt) } else { None };
+        if utt <= self.floor_utt || self.dictating { if fin { self.note_transcript_end(); } return; }   // the reply this belongs to was already sent or discarded
+        if self.suspended && self.s.is_none() { return; }
+        let mut heard = self.zh_fix(&text);
+        if has_han(&heard) {
+            let in_reply = self.s.as_ref().is_some_and(|s| s.mode == Mode::Input);
+            if !self.cfg.chinese_ui && !in_reply { heard = drop_han(&heard); } else if han_filler(&heard) { heard.clear(); }
+        }
+        let cmd_ctx = self.in_command() || self.choice.is_some() || normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
+        if cmd_ctx && has_han(&heard) { heard = zh_to_en(&heard); }
+        // dictation drowned in control words is an echo of noise
+        if let Some((sp, ns, lp)) = q { if self.s.is_none() && !normalize(&heard).is_empty() && (sp < MIN_SPEECH_MS || ns > MAX_NO_SPEECH || lp < MIN_LOGPROB) { return; } }
+        if normalize(&heard).is_empty() {
+            if let Some(s) = &mut self.s { if s.mode == Mode::Input { s.pieces.insert(utt, (String::new(), fin)); } }
+            if fin { self.end_not_confirmed(); self.note_transcript_end(); }
+            self.show();
+            return;
+        }
+        if self.choice.is_some() && fin && self.answer_choice(&heard) { return; }
+        if self.s.is_none() { if fin { self.standby_final(&heard, onset); } return; }
+        let (mode, unconfirmed) = self.s.as_ref().map(|s| (s.mode, s.unconfirmed)).unwrap_or((Mode::Input, false));
+        if fin { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
+        if mode == Mode::Command {
+            if !fin { return; }   // a command line runs once, from its final transcript
+            let first_is_cmd = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
+            if unconfirmed && after_start(&heard, &self.cfg.start).is_some() && !first_is_cmd && !self.suspended {
+                // the spotter mistook the start word for the command word: it was input mode after all
+                if let Some(s) = &mut self.s { s.mode = Mode::Input; }
+                self.disarm(Timer::Command); self.earcon(Earcon::Ready);
+                self.add_text(utt, &heard, fin);
+                return;
+            }
+            self.command_final(utt, &heard);
+            return;
+        }
+        self.add_text(utt, &heard, fin);
+    }
+
+    /// Text in input mode (a growing piece's partial or final transcript).
+    fn add_text(&mut self, utt: u64, heard: &str, fin: bool) {
+        if self.s.is_none() { return; }
+        let cancel = self.cfg.cancel.clone();
+        if has_cancel_word(heard, &cancel) || ends_with_cancel(heard, &cancel) { self.cancel_session(); return; }
+        let body = after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string());
+        let ws: Vec<&str> = body.split_whitespace().collect();
+        if let Some(at) = ws.iter().position(|w| is_command_word(w, &self.cfg.command)) {
+            // 🧑 2026-11-30 "It just ignores my command mode start word again and again": an utterance that begins with the command word is a command; mid-sentence it stays an ignored word
+            if at == 0 && fin { self.piece_set(utt, String::new(), fin); let rest = ws[1..].join(" "); self.enter_command(&rest); return; }
+            let kept = [&ws[..at], &ws[at + 1..]].concat().join(" ");
+            return self.add_text(utt, &kept, fin);
+        }
+        self.disarm(Timer::Empty);
+        let verifying = self.s.as_ref().is_some_and(|s| s.verifying);
+        if let Some(before) = strip_end(&body, &self.cfg.end) {
+            self.piece_set(utt, clean(&before, &self.cfg), fin);
+            self.send("end word");
+            return;
+        }
+        if verifying && fin { self.end_not_confirmed(); }
+        self.piece_set(utt, clean(&body, &self.cfg), fin);
+        self.arm_session_timer();
+    }
+    fn piece_set(&mut self, utt: u64, t: String, fin: bool) {
+        if let Some(s) = &mut self.s { if s.pieces.get(&utt).is_some_and(|p| p.1) && !fin { return; } s.pieces.insert(utt, (t, fin)); }
+        self.show();
+    }
+
+    fn standby_final(&mut self, heard: &str, onset: Option<u64>) {
+        let first_cmd = normalize(heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
+        // 🧑 2026-11-26 speech right after an empty session timed out was dropped: it counts as the reply
+        let grace = self.empty_closed_at.is_some_and(|t| onset.unwrap_or(self.now) < t + GRACE_MS);
+        let rest = after_start(heard, &self.cfg.start);
+        if grace && !first_cmd { self.open(false); self.empty_closed_at = None; let r = rest.unwrap_or_else(|| heard.to_string()); self.add_text(self.max_utt, &r, true); return; }
+        if first_cmd && rest.is_none() {
+            self.open(true);
+            let r = heard.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
+            self.enter_command(&r);
+            return;
+        }
+        let Some(r) = rest else { self.out.push(Act::Notify(Prompt::Ignored(heard.chars().take(60).collect()))); return };
+        self.open(false);
+        if !r.trim().is_empty() { self.add_text(self.max_utt, &r, true); }
+    }
+
+    // ---- command mode ----
+    fn enter_command(&mut self, rest: &str) {
+        if self.s.is_none() { return; }
+        self.disarm(Timer::End); self.disarm(Timer::Empty);
+        let first = self.s.as_ref().is_some_and(|s| s.mode != Mode::Command);
+        if let Some(s) = &mut self.s { s.mode = Mode::Command; }
+        if first { self.earcon(Earcon::Command); }
+        self.arm(Timer::Command, COMMAND_MS);
+        if !rest.trim().is_empty() { self.run(rest, ""); }
+    }
+    fn leave_command_silence(&mut self) {
+        if !self.in_command() { return; }
+        if self.suspended || self.text().trim().is_empty() {
+            self.close_session();
+            if !self.suspended { self.earcon(Earcon::Done); }
+        } else { self.leave_command(); }
+    }
+    fn leave_command(&mut self) {
+        if !self.in_command() { return; }
+        self.disarm(Timer::Command);
+        if self.suspended { self.close_session(); return; }
+        if let Some(s) = &mut self.s { s.mode = Mode::Input; }
+        self.earcon(Earcon::Ready);
+        self.arm_session_timer();
+    }
+    fn command_final(&mut self, utt: u64, heard: &str) {
+        if utt <= self.last_cmd_utt { return; }
+        self.last_cmd_utt = utt;
+        let body = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
+        if strip_end(&body, &self.cfg.end).is_some() && !has_cancel_word(&body, &self.cfg.cancel) { self.leave_command(); return; }
+        self.run(&body, heard);
+    }
+
+    /// Words after the command word, executed in order. Unknown words are ignored; nothing here becomes reply text.
+    fn run(&mut self, text: &str, raw: &str) {
+        let mut cmds = parse_commands(text, &self.cfg.command, &self.cfg.cancel);
+        if self.suspended {   // only resume counts; everything else is ignored without a sound
+            if !cmds.contains(&Cmd::Play) { self.arm(Timer::Command, COMMAND_MS); return; }
+            cmds = vec![Cmd::Play];
+        }
+        let (mut said, mut navs, mut ignored, mut done, mut pausing, mut forced) = (vec![], vec![], vec![], 0, false, false);
+        let mut left = false;
+        for c in cmds {
+            match c {
+                Cmd::SendLog => { done += 1; self.earcon(Earcon::Tick); self.out.push(Act::UploadLog); said.push(Prompt::SendingLog); }
+                Cmd::NextAgent => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchNext); self.voice_switch = true; left = true; }
+                Cmd::SwitchBack => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchBack); self.voice_switch = true; left = true; }
+                Cmd::SwitchTo(name) => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.switch_to(&name); left = true; }
+                Cmd::Cancel => { self.cancel_session(); return; }
+                Cmd::Nav(n) => { done += 1; said.push(Prompt::Nav(n.clone())); navs.push(n); }
+                Cmd::Pause | Cmd::Stop => { done += 1; self.pause_msg(); self.user_held = true; self.earcon(Earcon::Tick); said.push(Prompt::Paused); pausing |= c == Cmd::Pause; }
+                Cmd::Play => { done += 1; if self.suspended { self.suspended = false; } self.user_held = false; self.earcon(Earcon::Tick); said.push(Prompt::Playing); forced = true; }
+                Cmd::Unknown(w) => ignored.push(w),
+            }
+            if left { break; }
+        }
+        if done == 0 && !ignored.is_empty() && !self.suspended && !left { if self.unknown(&ignored, raw) { return; } }
+        if !said.is_empty() && !left { self.say(Prompt::Many(said)); }
+        for n in navs { self.then(Act::Navigate(n)); }
+        if forced { self.then(Act::Play); }
+        if done > 0 && !left { self.close_session(); left = true; }   // 🧑 "we should exit that mode after commands are issued"
+        if pausing { self.suspended = true; self.choice = None; self.disarm(Timer::Choice); }
+        if !left && self.s.is_some() { self.arm(Timer::Command, COMMAND_MS); }
+    }
+    /// Nothing understood: a bare agent name switches; a real sentence joins the reply; else say so. Returns true when the command line is fully handled.
+    fn unknown(&mut self, ignored: &[String], raw: &str) -> bool {
+        let spoken = ignored.join(" ");
+        let name = ["to ", "a ", "an ", "the ", "agent "].iter().fold(spoken, |n, p| n.strip_prefix(p).map(str::to_string).unwrap_or(n));
+        let ranked = if name.is_empty() { vec![] } else { rank_topics(&self.topics, &name) };
+        if clear_winner(&ranked) { self.earcon(Earcon::Tick); self.close_session(); let n = ranked[0].0.name.clone(); self.switch_to(&n); return true; }
+        // 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away": at least 3 words (or 6 Han characters) join the reply
+        let kept0 = clean(&after_start(raw, &self.cfg.start).unwrap_or_else(|| raw.to_string()), &self.cfg);
+        let sentence = |t: &str| t.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() >= 3 || t.chars().filter(|c| is_han(*c)).count() >= 6;
+        if sentence(&kept0) {
+            if let Some(s) = &mut self.s { s.fixed = join(&s.fixed, [kept0.as_str()]); }
+            self.show();
+            self.earcon(Earcon::Empty); self.say(Prompt::NotCommand(kept0));
+        } else { self.earcon(Earcon::Empty); self.say(Prompt::Unrecognized); }
+        self.arm(Timer::Command, COMMAND_MS);
+        true
+    }
+
+    // ---- switching ----
+    fn switch_to(&mut self, spoken: &str) {
+        if normalize(spoken).is_empty() {
+            let names = self.topics.iter().take(3).map(|t| t.name.clone()).collect();
+            self.choice = Some(Choice { names, confirm: false }); self.arm(Timer::Choice, CHOICE_MS); self.say(Prompt::Which); return;
+        }
+        let ranked = rank_topics(&self.topics, spoken);
+        if ranked.is_empty() { self.say(Prompt::NoAgent(spoken.to_string())); return; }
+        let clear = clear_winner(&ranked);
+        let names: Vec<String> = if clear { vec![ranked[0].0.name.clone()] } else { ranked.iter().take(3).map(|x| x.0.name.clone()).collect() };
+        if clear && !self.cfg.switch_confirm { self.voice_switch = true; self.out.push(Act::SwitchThread(names[0].clone())); return; }
+        self.say(if clear { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) });
+        self.choice = Some(Choice { names, confirm: clear });
+        self.arm(Timer::Choice, CHOICE_MS);
+    }
+    fn answer_choice(&mut self, heard: &str) -> bool {
+        let Some(ch) = self.choice.clone() else { return false };
+        let w = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
+        if let Some(name) = choice_answer(&w, &ch.names, ch.confirm, &self.topics) {
+            self.choice = None; self.disarm(Timer::Choice); self.close_session();
+            self.voice_switch = true; self.out.push(Act::SwitchThread(name)); return true;
+        }
+        if negative(&w) || is_cancel(&w, &self.cfg.cancel) { self.cancel_choice(); self.close_session(); return true; }
+        self.s.is_none()   // while the question is open, speech outside a session is not a start
+    }
+    fn cancel_choice(&mut self) { if self.choice.take().is_some() { self.disarm(Timer::Choice); self.earcon(Earcon::Cancel); } }
+    /// "Now on X" and a click after a switch; reading follows by itself (autoplay).
+    fn on_thread(&mut self, name: String, playable: bool) {
+        self.interrupt(); self.pause_msg();
+        self.content = playable; self.user_held = false;
+        if let Some(c) = self.choice.take() { let _ = c; self.disarm(Timer::Choice); }
+        let confirmed = std::mem::take(&mut self.voice_switch);
+        if !self.on || self.suspended || self.s.is_some() { return; }
+        if confirmed { self.earcon(Earcon::Command); }
+        if !(confirmed && playable) { self.say(Prompt::NowOn(name)); }
+    }
+
+    fn on_tap(&mut self, t: Tap) {
+        match t {
+            Tap::SendDraft => { if self.s.is_some() { self.close_session(); } }   // the draft was sent by hand: a later timer must not send it again
+            Tap::TogglePause if self.s.is_some() => {}   // nothing plays inside a session
+            Tap::TogglePause => if self.playing { self.pause_msg(); self.user_held = true; } else { self.user_held = false; if self.content { self.then(Act::Play); } },
+        }
+    }
+
+    // ---- sending ----
+    /// The one place a reply leaves: once per session, never with control words in it.
+    fn send(&mut self, _why: &str) {
+        let Some(s) = self.s.take() else { return };
+        self.disarm_all();
+        self.floor_utt = self.max_utt;
+        let raw = join(&s.fixed, s.pieces.values().map(|p| p.0.as_str()));
+        let text = clean(&raw, &self.cfg);
+        self.out.push(Act::Draft(String::new()));
+        let key = normalize(&text);
+        if key.is_empty() || has_cancel_word(&raw, &self.cfg.cancel) { self.earcon(Earcon::Cancel); return; }
+        if self.last_reply.0 == key && self.now.saturating_sub(self.last_reply.1) < DUP_MS { self.earcon(Earcon::Empty); return; }
+        self.last_reply = (key, self.now);
+        if !s.verifying { self.earcon(Earcon::Done); }
+        self.out.push(Act::Send(text));
+    }
+}
+
+fn join<'a>(first: &'a str, rest: impl IntoIterator<Item = &'a str>) -> String {
+    std::iter::once(first).chain(rest).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
+/// Reply text without control words: no start word anywhere (the human's invariant: the start word never reaches a sent text), no end word anywhere ("Tomato." mid-reply is a command, never text), and the text from a command word on is dropped.
+/// 🧑 2026-11-30 the start word (also as 二天神) must never be sent
+fn clean(t: &str, cfg: &Cfg) -> String {
+    let mut t = t.trim().to_string();
+    while let Some(r) = after_start(&t, &cfg.start) { t = r; }
+    let ws: Vec<&str> = t.split_whitespace().collect();
+    let cut = ws.iter().position(|w| is_command_word(w, &cfg.command)).unwrap_or(ws.len());
+    let ws = &ws[..cut];
+    let ws = if cfg.end == "tomato" { remove_control(ws, "tomato") } else { ws.iter().map(|s| s.to_string()).collect() };
+    let ws: Vec<&str> = ws.iter().map(String::as_str).collect();
+    let ws = if cfg.start == "attention" { remove_control(&ws, "attention") } else { ws.iter().map(|s| s.to_string()).collect() };
+    START_ZH.iter().fold(ws.join(" "), |t, z| t.replace(z, "")).split_whitespace().collect::<Vec<_>>().join(" ")
+}

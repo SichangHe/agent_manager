@@ -1,0 +1,366 @@
+//! Pure text rules of voice control: normalization, control-word matching by sound (incl. the Chinese hearings), the command grammar, agent-name ranking.
+//! Port of `../v2/grammar.mjs` and the control-word half of `../v2/text.mjs`; no state, no I/O.
+
+pub fn is_han(c: char) -> bool { ('\u{3400}'..='\u{9fff}').contains(&c) }
+pub fn has_han(t: &str) -> bool { t.chars().any(is_han) }
+
+/// Lowercase letters, digits and Han characters only, single spaces. Han is kept: dropping it made an all-Chinese piece look empty.
+pub fn normalize(t: &str) -> String {
+    let s: String = t.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || is_han(c) { c } else { ' ' }).collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut next = vec![i];
+        for j in 1..=b.len() { next.push((row[j] + 1).min(next[j - 1] + 1).min(row[j - 1] + usize::from(a[i - 1] != b[j - 1]))); }
+        row = next;
+    }
+    row[b.len()]
+}
+
+fn letters(w: &str) -> String { w.to_lowercase().chars().filter(|c| c.is_ascii_lowercase()).collect() }
+
+/// Rough phonetic key: c/q/ck -> k, doubled letters collapsed, every vowel run -> `a`.
+pub fn sound_key(word: &str) -> String {
+    let s = letters(word).replace("ck", "k").replace(['c', 'q'], "k");
+    let mut out = String::new();
+    let mut prev = ' ';
+    for c in s.chars() {
+        if c == prev { continue; }
+        prev = c;
+        let v = "aeiouy".contains(c);
+        if v && out.ends_with('a') { continue; }
+        out.push(if v { 'a' } else { c });
+    }
+    out
+}
+
+/// Whether the spoken words `parts` (1 to 3 adjacent words) sound like control word `name` (`tomato` or `attention`); split forms must match exactly for tomato.
+pub fn sounds_like(name: &str, parts: &[&str]) -> bool {
+    let raw = letters(&parts.concat());
+    let k = sound_key(&raw);
+    let (key, max, multi, ok) = match name {
+        "tomato" => (sound_key("tomato"), 1, 0, k.starts_with('t') && k.contains('m') && !k.ends_with('s') && k.len() >= 5),
+        "attention" => (sound_key("attention"), 1, 1, raw.starts_with('a') && k.starts_with('a') && k.contains('t') && k.contains('n') && k.len() >= 6),
+        _ => return false,
+    };
+    ok && edit_distance(&k, &key) <= if parts.len() > 1 { multi } else { max }
+}
+
+/// Sound match for any configured keyword: one edit on the sound key (exact for split forms).
+pub fn sounds_like_word(word: &str, parts: &[&str]) -> bool {
+    let (t, k) = (sound_key(word), sound_key(&parts.concat()));
+    t.len() >= 3 && k.len() >= 3 && edit_distance(&k, &t) <= if parts.len() > 1 { 0 } else if t.len() >= 5 { 1 } else { 0 }
+}
+
+/// The server's Chinese hearings of the end word and the start word (logs 2026-11-30: 草莓头, 二天神).
+const TOMATO_ZH: [&str; 5] = ["草莓头", "番茄", "西红柿", "托马托", "偷马头"];
+pub const START_ZH: [&str; 8] = ["二天神", "二天身", "爱天神", "阿天神", "额天神", "艾天神", "阿腾神", "二腾神"];
+const ZH_PUNCT: &[char] = &['。', '.', '!', '！', ',', '，', '、', '?', '？'];
+
+fn words(t: &str) -> Vec<&str> { t.split_whitespace().collect() }
+fn trim_punct(w: &str) -> &str { w.trim_matches(|c: char| ZH_PUNCT.contains(&c)) }
+
+fn end_count(name: &str, ws: &[&str]) -> usize {
+    (1..=3).find(|&k| ws.len() >= k && sounds_like(name, &ws[ws.len() - k..])).unwrap_or(0)
+}
+fn strip_trailing(ws: &[&str], name: &str) -> usize {
+    let mut n = ws.len();
+    while n > 0 {
+        let k = end_count(name, &ws[..n]);
+        if k == 0 { break; }
+        n -= k;
+    }
+    n
+}
+
+/// `text` without a leading start word (sound match, Chinese hearings, repeats collapsed), or None when it does not start with one.
+pub fn after_start(text: &str, word: &str) -> Option<String> {
+    let mut ws: Vec<String> = words(text).iter().map(|s| s.to_string()).collect();
+    if let Some(first) = ws.first().cloned() {   // "Attention，这是…": a Chinese sentence follows the start word without a space
+        if let Some(i) = first.find(is_han) { if i > 0 { ws.splice(0..1, [first[..i].to_string(), first[i..].to_string()]); } }
+    }
+    if word == "attention" {
+        if let Some(f) = ws.first().cloned() {
+            let t = trim_punct(&f).to_string();
+            if let Some(z) = START_ZH.iter().find(|z| t.starts_with(**z) || f.starts_with(**z)) {
+                let rest = f.trim_start_matches(z).trim_start_matches(ZH_PUNCT).to_string();
+                ws.remove(0);
+                if !rest.is_empty() { ws.insert(0, rest); }
+                return Some(ws.join(" "));
+            }
+        }
+        let refs: Vec<&str> = ws.iter().map(|s| s.as_str()).collect();
+        let mut i = 0;
+        loop {
+            let k = (1..=3).find(|&m| i + m <= refs.len() && sounds_like("attention", &refs[i..i + m])).unwrap_or(0);
+            if k == 0 { break; }
+            i += k;
+        }
+        return if i > 0 { Some(refs[i..].join(" ")) } else { None };
+    }
+    let is_start = |w: &str| { let n = normalize(w); !n.is_empty() && edit_distance(&n, word) <= word.len() / 4 };
+    let i = ws.iter().take_while(|w| is_start(w)).count();
+    if i == 0 { None } else { Some(ws[i..].join(" ")) }
+}
+
+/// `text` without a trailing end phrase (sound match; `tomato` also by its Chinese hearings), or None when it does not end with one.
+pub fn strip_end(text: &str, phrase: &str) -> Option<String> {
+    let mut ws: Vec<String> = words(text).iter().map(|s| s.to_string()).collect();
+    let phrase = normalize(phrase);
+    if phrase == "tomato" {
+        let trimmed = text.trim_end_matches(|c: char| c.is_whitespace() || ZH_PUNCT.contains(&c));
+        if let Some(z) = TOMATO_ZH.iter().find(|z| trimmed.ends_with(**z)) { return Some(trimmed[..trimmed.len() - z.len()].trim_end().to_string()); }
+        if let Some(l) = ws.last_mut() { if TOMATO_ZH.contains(&trim_punct(l)) { *l = "tomato".into(); } }
+        let refs: Vec<&str> = ws.iter().map(|s| s.as_str()).collect();
+        let kept = strip_trailing(&refs.iter().map(|w| trim_punct(w)).collect::<Vec<_>>(), "tomato");
+        return if kept < ws.len() { Some(ws[..kept].join(" ")) } else { None };
+    }
+    let k = phrase.split(' ').count();
+    if !phrase.is_empty() && ws.len() >= k && edit_distance(&normalize(&ws[ws.len() - k..].join(" ")), &phrase) <= phrase.len() / 6 { Some(ws[..ws.len() - k].join(" ")) } else { None }
+}
+
+pub fn is_command_word(w: &str, command: &str) -> bool { let n = normalize(w); !n.is_empty() && (n == command || sounds_like_word(command, &[&n])) }
+pub fn is_cancel_word(w: &str, cancel: &str) -> bool { let n = normalize(w); !n.is_empty() && (n == cancel || sounds_like_word(cancel, &[&n])) }
+/// A whole utterance that cancels: "cancel", "never mind", or only the rare cancel word.
+pub fn is_cancel(t: &str, cancel: &str) -> bool {
+    matches!(t, "cancel" | "cancel that" | "never mind" | "scratch that" | "forget it") || (!t.is_empty() && t.split(' ').all(|x| is_cancel_word(x, cancel)))
+}
+/// The rare cancel word counts anywhere in an utterance.
+pub fn has_cancel_word(t: &str, cancel: &str) -> bool { normalize(t).split(' ').any(|w| is_cancel_word(w, cancel)) }
+/// The last sentence of `text` is only a cancel phrase ("Some reply. Cancel.").
+pub fn ends_with_cancel(t: &str, cancel: &str) -> bool {
+    t.split(['.', '!', '?']).map(normalize).filter(|x| !x.is_empty()).next_back().is_some_and(|l| is_cancel(&l, cancel))
+}
+/// `ws` without any word that sounds like control word `name`.
+pub fn remove_control(ws: &[&str], name: &str) -> Vec<String> { ws.iter().filter(|w| !sounds_like(name, &[w])).map(|w| w.to_string()).collect() }
+
+/// Chinese control words of the settings (token, word) replaced by their internal tokens: same characters, punctuation and spaces between them skipped.
+pub fn canon_zh(text: &str, zh: &[(String, String)]) -> String {
+    let mut t: Vec<char> = text.chars().collect();
+    for (token, word) in zh.iter().filter(|(_, w)| has_han(w)) {
+        let want: Vec<char> = word.chars().filter(|c| is_han(*c)).collect();
+        let mut out: Vec<char> = vec![];
+        let mut i = 0;
+        while i < t.len() {
+            let (mut j, mut n) = (i, 0);
+            while is_han(t[i]) && j < t.len() && n < want.len() {
+                if t[j] == want[n] { n += 1; j += 1; } else if n > 0 && (t[j].is_whitespace() || ZH_PUNCT.contains(&t[j])) { j += 1; } else { break; }
+            }
+            if n == want.len() && n > 0 { out.extend(format!(" {token} ").chars()); i = j; } else { out.push(t[i]); i += 1; }
+        }
+        t = out;
+    }
+    t.iter().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Han characters (and CJK punctuation) removed: the auto-detecting model writes noise as 嗯/啊 when the interface is English.
+pub fn drop_han(t: &str) -> String { t.chars().map(|c| if is_han(c) || ('\u{3000}'..='\u{303f}').contains(&c) || ('\u{ff00}'..='\u{ffef}').contains(&c) { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ") }
+/// A lone filler (one or two Han characters, nothing else meaningful).
+pub fn han_filler(t: &str) -> bool {
+    let n = t.chars().filter(|c| is_han(*c)).count();
+    n > 0 && n <= 2 && t.chars().all(|c| !c.is_alphanumeric() || "嗯啊呃哦唔噢诶欸哎嘿哈呀吧了的好".contains(c))
+}
+
+// ---- Chinese commands -> the English grammar ----
+const ZH_CMD: [(&str, &str); 27] = [
+    ("发送日志", " send log "), ("上传日志", " send log "), ("发日志", " send log "),
+    ("下一个智能体", " next agent "), ("下一个代理", " next agent "), ("下一个未读", " next agent "), ("下一个线程", " next agent "), ("下一个对话", " next agent "),
+    ("切回去", " switch back "), ("切换回去", " switch back "), ("返回上一个智能体", " switch back "), ("回到上一个智能体", " switch back "),
+    ("切换到", " switch to "), ("切换至", " switch to "), ("切到", " switch to "), ("转到", " switch to "),
+    ("第一条未读", " first unread "), ("跳到未读", " first unread "), ("从头开始", " restart "), ("重新开始", " restart "),
+    ("下一条消息", " next message "), ("上一条消息", " previous message "), ("快进", " skip forward "), ("后退", " skip backward "),
+    ("再说一遍", " again "), ("暂停", " pause "), ("继续播放", " play "),
+];
+const ZH_CMD2: [(&str, &str); 13] = [
+    ("下一句", " next "), ("下一个", " next "), ("下一条", " next "), ("上一句", " back "), ("上一个", " back "), ("上一条", " back "),
+    ("跳过", " skip "), ("继续", " play "), ("取消", " cancel "), ("是的", " yes "), ("不对", " no "), ("算了", " no "), ("重复", " again "),
+];
+fn zh_num(c: char) -> Option<&'static str> {
+    Some(match c { '一' => "one", '二' | '两' => "two", '三' => "three", '四' => "four", '五' => "five", '六' => "six", '七' => "seven", '八' => "eight", '九' => "nine", '十' => "ten", _ => return None })
+}
+/// Chinese command phrases rewritten to the English command words ("后退三条" -> "skip backward three"; "下四个" -> "next four"); other text is kept.
+pub fn zh_to_en(text: &str) -> String {
+    if !has_han(text) { return text.to_string(); }
+    let mut t = text.replace(|c: char| ZH_PUNCT.contains(&c), " ");
+    for (z, e) in ZH_CMD.iter().chain(ZH_CMD2.iter()) { t = t.replace(z, e); }
+    let cs: Vec<char> = t.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        if (c == '下' || c == '上') && i + 1 < cs.len() && (zh_num(cs[i + 1]).is_some() || cs[i + 1].is_ascii_alphanumeric()) {   // 下/上 + count + measure word
+            let mut j = i + 1;
+            let mut num = String::new();
+            while j < cs.len() && (zh_num(cs[j]).is_some() || cs[j].is_ascii_alphanumeric()) { num += &zh_num(cs[j]).map_or(cs[j].to_string(), |n| format!(" {n} ")); j += 1; }
+            if j < cs.len() && "个条句段".contains(cs[j]) { out += &format!(" {} {} ", if c == '下' { "next" } else { "back" }, num.trim()); i = j + 1; continue; }
+        }
+        if let Some(n) = zh_num(c) { out += &format!(" {n} "); } else if "个条句次段".contains(c) { out.push(' '); } else { out.push(c); }
+        i += 1;
+    }
+    normalize(&out)
+}
+
+// ---- command grammar ----
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nav { pub dir: i32, pub whole: bool, pub count: u32, pub unread: bool, pub restart: bool }
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd { SendLog, NextAgent, SwitchBack, SwitchTo(String), Cancel, Nav(Nav), Pause, Stop, Play, Unknown(String) }
+
+fn number(w: &str) -> Option<u32> {
+    Some(match w { "to" | "too" | "two" | "2" => 2, "won" | "one" | "1" => 1, "for" | "four" | "4" => 4, "three" | "3" => 3, "five" | "5" => 5, "six" | "6" => 6, "seven" | "7" => 7, "eight" | "8" => 8, "nine" | "9" => 9, "ten" | "10" => 10, _ => return None })
+}
+/// A whole phrase that is only navigation: "back", "previous message", "next three", "skip forward two", "again", "restart", "first unread".
+pub fn nav_command(phrase: &str) -> Option<Nav> {
+    let tokens: Vec<&str> = words(phrase);
+    let whole = tokens.iter().any(|t| *t == "message" || *t == "messages");
+    let rest: Vec<&str> = tokens.iter().copied().filter(|t| *t != "message" && *t != "messages").collect();
+    let nav = |dir, count| Some(Nav { dir, whole, count, unread: false, restart: false });
+    if !rest.is_empty() && rest.len() <= 5 && rest.contains(&"unread") && rest.iter().all(|t| ["first", "unread", "go", "to", "the", "skip"].contains(t)) { return Some(Nav { dir: 1, whole: true, count: 1, unread: true, restart: false }); }
+    let dir_word = |w: &str| match w { "forward" | "forwards" | "ahead" | "next" => Some(1), "backward" | "backwards" | "back" | "previous" | "last" => Some(-1), _ => None };
+    if rest.first() == Some(&"skip") && rest.len() <= 3 {
+        if let Some(d) = rest.get(1).and_then(|w| dir_word(w)) {
+            let c = if rest.len() == 3 { number(rest[2]) } else { Some(1) };
+            if let Some(c) = c { return nav(d, c); }
+        }
+    }
+    let starts = ["restart", "start", "beginning", "top"];
+    if !rest.is_empty() && rest.len() <= 3 && rest.iter().all(|t| starts.contains(t) || ["from", "the", "go", "to"].contains(t)) && rest.iter().any(|t| starts.contains(t)) { return Some(Nav { dir: -1, whole: true, count: 1, unread: false, restart: true }); }
+    let kind = |t: &str| match t { "back" | "previous" | "last" => Some(-1), "next" | "skip" | "forward" => Some(1), "again" | "repeat" => Some(0), _ => None };
+    if rest.len() == 2 {
+        if let (Some(n), None) = (number(rest[1]), number(rest[0])) { if let Some(d) = kind(rest[0]) { if d != 0 { return nav(d, n); } } }
+    }
+    if rest.is_empty() || rest.len() > 5 { return None; }
+    let dirs: Vec<Option<i32>> = rest.iter().map(|t| kind(t)).collect();
+    if dirs.iter().any(|d| d.is_none()) || dirs.iter().any(|d| *d != dirs[0]) { return None; }
+    let d = dirs[0]?;
+    nav(d, if d == 0 { 1 } else { rest.len() as u32 })
+}
+
+/// "switch back" and its hearings: fused ("switchback"), "switched back", "which back", "twitch back", "go back", "previous agent".
+fn switch_back(ws: &[&str]) -> usize {
+    let joined = ws.iter().take(3).copied().collect::<Vec<_>>();
+    let sw = |w: &str| matches!(w, "switch" | "switched" | "switching" | "which" | "twitch" | "swish");
+    match joined.as_slice() {
+        [a, ..] if matches!(*a, "switchback" | "switchedback") => 1,
+        [a, "back", "to", ..] if sw(a) || *a == "go" => if joined.get(3).is_some() || ws.len() >= 3 { ws.len().min(5) } else { 2 },
+        [a, "back", ..] if sw(a) || *a == "go" => 2,
+        ["previous", "agent", ..] => 2,
+        ["switch", "to", "previous", ..] | ["switch", "to", "the", "previous", ..] => ws.len().min(4),
+        _ => 0,
+    }
+}
+fn next_agent(ws: &[&str]) -> usize {
+    let sw = |w: &str| matches!(w, "switch" | "which" | "twitch" | "swish" | "go");
+    let tail = |i: usize| matches!(ws.get(i).copied(), Some("agent" | "thread" | "unread" | "one"));
+    match ws {
+        ["next", "agent" | "thread" | "unread" | "one", ..] => if ws.get(2) == Some(&"agent") || ws.get(2) == Some(&"thread") { 3 } else { 2 },
+        [a, "next", ..] if sw(a) => if tail(2) { 3 } else { 2 },
+        [a, "to", "next", ..] if sw(a) => if tail(3) { 4 } else { 3 },
+        [a, "to", "the", "next", ..] if sw(a) => if tail(4) { 5 } else { 4 },
+        _ => 0,
+    }
+}
+fn send_log(ws: &[&str]) -> usize {
+    let v = |w: &str| matches!(w, "send" | "sand" | "stand" | "sat" | "set" | "upload");
+    match ws {
+        [a, "the", "log" | "logs", ..] if v(a) => 3,
+        [a, "debug", "log", ..] if v(a) => 3,
+        [a, "log" | "logs", ..] if v(a) => 2,
+        [a] if v(&a.trim_end_matches("log")) && a.ends_with("log") && a.len() > 3 => 1,   // "satlog"
+        _ => 0,
+    }
+}
+
+/// Words after the command word, parsed in order: "next three back one switch to human manager". Names after "switch to" take the rest of the utterance.
+pub fn parse_commands(text: &str, command: &str, cancel: &str) -> Vec<Cmd> {
+    let all = normalize(text);
+    let owned: Vec<String> = all.split(' ').filter(|w| !w.is_empty() && !is_command_word(w, command)).map(|s| s.to_string()).collect();
+    let mut ts: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+    let mut out = vec![];
+    while !ts.is_empty() {
+        let n = send_log(&ts);
+        if n > 0 { ts.drain(..n); out.push(Cmd::SendLog); continue; }
+        let n = next_agent(&ts);
+        if n > 0 { ts.drain(..n); out.push(Cmd::NextAgent); break; }
+        let n = switch_back(&ts);
+        if n > 0 { ts.drain(..n); out.push(Cmd::SwitchBack); break; }
+        if matches!(ts[0], "switch" | "switched" | "switching" | "go") && matches!(ts.get(1), Some(&"to" | &"agent" | &"agents")) {
+            let skip = if matches!(ts[1], "agent" | "agents") && ts.get(2) == Some(&"to") { 3 } else { 2 };
+            out.push(Cmd::SwitchTo(ts[skip.min(ts.len())..].join(" ")));
+            break;
+        }
+        if is_cancel(&ts[..ts.len().min(2)].join(" "), cancel) || is_cancel_word(ts[0], cancel) || ts[0] == "cancel" { out.push(Cmd::Cancel); break; }
+        if let Some(take) = (1..=ts.len().min(5)).rev().find(|n| nav_command(&ts[..*n].join(" ")).is_some()) {
+            let nav = nav_command(&ts[..take].join(" ")).unwrap_or_else(|| unreachable!());
+            ts.drain(..take);
+            out.push(Cmd::Nav(nav));
+            continue;
+        }
+        let t = ts.remove(0);
+        out.push(match t { "stop" | "wait" => Cmd::Stop, "pause" => Cmd::Pause, "play" | "resume" | "continue" => Cmd::Play, _ => Cmd::Unknown(t.to_string()) });
+    }
+    out
+}
+
+pub fn positive(w: &str) -> bool { matches!(w, "positive" | "yes" | "yeah" | "yep" | "sure" | "ok" | "okay" | "correct") }
+pub fn negative(w: &str) -> bool { matches!(w, "negative" | "no" | "nope" | "cancel" | "cancel that" | "none" | "never mind" | "scratch that" | "stop") }
+
+// ---- agent names ----
+#[derive(Clone, Debug)]
+pub struct Topic { pub name: String, pub max_id: u64 }
+fn abbreviation(w: &str) -> Option<&'static str> {
+    Some(match w { "mgr" => "manager", "manager" => "mgr", "viz" => "visualization", "impl" => "implementation", "cfg" => "config", "config" => "cfg", "dev" => "developer", "ops" => "operations", "eval" => "evaluation", "exp" => "experiment", "doc" | "docs" => "documentation", "repo" => "repository", "infra" => "infrastructure", "ui" => "uiclient", "pr" => "pullrequest", "ci" => "continuous", "ml" => "machinelearning", "db" => "database", _ => return None })
+}
+fn name_words(name: &str) -> String { normalize(&name.replace(['_', '-'], " ")) }
+fn same(a: &str, b: &str) -> bool {
+    let ab = |x: &str, y: &str| abbreviation(x).is_some_and(|e| e == y || (y.len() >= 3 && e.starts_with(y)));
+    a == b || ab(a, b) || ab(b, a) || (a.len() >= 3 && b.starts_with(a)) || (b.len() >= 3 && a.starts_with(b)) || (a.len() >= 4 && edit_distance(a, b) <= 1)
+}
+/// 0..1: how well every spoken word matches some word of the topic name ("human manager" ~ human_mgr).
+pub fn token_score(query: &str, name: &str) -> f64 {
+    let (q, n) = (normalize(query), name_words(name));
+    let (qs, ns): (Vec<&str>, Vec<&str>) = (q.split(' ').filter(|s| !s.is_empty()).collect(), n.split(' ').filter(|s| !s.is_empty()).collect());
+    if qs.is_empty() || ns.is_empty() { return 0.0; }
+    let matched = qs.iter().filter(|x| ns.iter().any(|y| same(x, y))).count() as f64 / qs.len() as f64;
+    let cover = ns.iter().filter(|y| qs.iter().any(|x| same(x, y))).count() as f64 / ns.len() as f64;
+    if matched == 1.0 { 0.7 + 0.3 * cover } else { matched * 0.7 }
+}
+/// Topics ranked by how well they match `query`; urgent-channel threads count only when "urgent" was said or nothing else matches (🧑 "it shouldn't give me the option of urgent paper writeup").
+pub fn rank_topics(topics: &[Topic], query: &str) -> Vec<(Topic, f64)> {
+    let q = normalize(query);
+    let q_flat = q.replace(' ', "");
+    if q_flat.is_empty() { return topics.iter().map(|t| (t.clone(), 1.0)).collect(); }
+    let mut r: Vec<(Topic, f64)> = topics.iter().map(|t| {
+        let name = name_words(&t.name);
+        let flat = name.replace(' ', "");
+        let ts = token_score(query, &t.name);
+        let score = if ts >= 0.85 { ts } else if flat == q_flat { 1.0 } else if flat.contains(&q_flat) { 0.9 } else if q.split(' ').all(|w| name.contains(w)) { 0.8 }
+            else { 1.0 - edit_distance(&flat.chars().take(q_flat.len() + 2).collect::<String>(), &q_flat) as f64 / q_flat.len().max(1) as f64 };
+        (t.clone(), score)
+    }).filter(|x| x.1 >= 0.4).collect();
+    r.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(b.0.max_id.cmp(&a.0.max_id)));
+    let urgent = |n: &str| n.starts_with("urgent · ");
+    let said_urgent = q.contains("urgent") || query.contains("紧急");
+    let any_plain = r.iter().any(|x| !urgent(&x.0.name));
+    r.retain(|x| !urgent(&x.0.name) || said_urgent || !any_plain);
+    r
+}
+/// The top match is clearly better than the next.
+pub fn clear_winner(r: &[(Topic, f64)]) -> bool { !r.is_empty() && r[0].1 >= 0.8 && (r.len() == 1 || r[0].1 - r[1].1 >= 0.15) }
+/// The answer to an open switch question: the picked name. A numbered list also accepts the name itself.
+pub fn choice_answer(w: &str, names: &[String], confirm: bool, topics: &[Topic]) -> Option<String> {
+    if confirm { return if positive(w) { names.first().cloned() } else { None }; }
+    let t: Vec<&str> = w.split(' ').filter(|s| !s.is_empty()).collect();
+    let n = if t.first().is_some_and(|x| *x == "number" || *x == "the") { t.get(1).copied() } else if t.len() == 1 { Some(t[0]) } else { None };
+    if let Some(n) = n {
+        let i = ["one first 1 won", "two second 2 to too", "three third 3"].iter().position(|g| g.split(' ').any(|x| x == n));
+        if let Some(i) = i { return names.get(i).cloned(); }
+    }
+    let q = w.trim_start_matches("switch to ").trim_start_matches("go to ").trim_start_matches("agent ");
+    let r = rank_topics(topics, q);
+    if !w.is_empty() && clear_winner(&r) { Some(r[0].0.name.clone()) } else { None }
+}

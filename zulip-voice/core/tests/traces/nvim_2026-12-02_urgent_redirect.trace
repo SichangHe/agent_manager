@@ -1,0 +1,6 @@
+# nvim_zulip log 2026-12-01 20:41-21:00: "urgent thread urgent > uiclient_steer redirected to AMH > uiclient_steer": the switch lands on the urgent thread, which redirects back. Reading goes on, "resume" works.
+topics urgent · uiclient_steer|uiclient_steer|human_mgr
+0 kw POTATO
+300 onset 1
+1500 final 1 switch to urgent uiclient steer
+expect act SwitchThread("urgent · uiclient_steer")
