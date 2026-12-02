@@ -63,11 +63,11 @@
   },
   {
    "in": "see src/main.rs.",
-   "out": "see src slash main dot rs."
+   "out": "see src slash main dot R S."
   },
   {
    "in": "edit ./a/../b.txt now",
-   "out": "edit dot slash a slash dot dot slash b dot txt now"
+   "out": "edit dot slash a slash dot dot slash b dot T X T now"
   },
   {
    "in": "/usr/local/bin/tool",
@@ -83,7 +83,7 @@
   },
   {
    "in": "C:\\Users\\me\\file.txt",
-   "out": "C: backslash Users backslash me backslash file dot txt"
+   "out": "C: backslash Users backslash me backslash file dot T X T"
   },
   {
    "in": "and/or read/write",
@@ -248,6 +248,14 @@
   {
    "in": "1.5 and v1..2",
    "out": "1 point five and v1..2"
+  },
+  {
+   "in": "Read development.md and negotiation.md.",
+   "out": "Read development dot M D and negotiation dot M D."
+  },
+  {
+   "in": "Edit Cargo.toml, src/main.rs, and run.sh; e.g. 1.5 stays.",
+   "out": "Edit Cargo dot toml, src slash main dot R S, and run dot S H; e.g. 1 point five stays."
   }
  ]
 }
