@@ -38,6 +38,62 @@ ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
 "↔" = " and "
 "⇔" = " and "
 
+# File names: "development.md" is read "development dot M D", not "M'd".
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.md\b'
+with = " dot M D"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.rs\b'
+with = " dot R S"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.py\b'
+with = " dot P Y"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.js\b'
+with = " dot J S"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.ts\b'
+with = " dot T S"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.sh\b'
+with = " dot S H"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.txt\b'
+with = " dot T X T"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.pdf\b'
+with = " dot P D F"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.csv\b'
+with = " dot C S V"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.cpp\b'
+with = " dot C P P"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.tex\b'
+with = " dot tech"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.html\b'
+with = " dot H T M L"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.json\b'
+with = " dot JSON"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.toml\b'
+with = " dot toml"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.yaml\b'
+with = " dot yaml"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.yml\b'
+with = " dot yaml"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.lua\b'
+with = " dot lua"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.swift\b'
+with = " dot swift"
+
 # Your own replacements go in config.toml as [[clean.replace]] tables, run first, in order, on the raw text:
 #   [[clean.replace]]
 #   literal = "AMH"        # or: regex = "..."
