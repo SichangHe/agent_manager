@@ -14,12 +14,12 @@ const SWITCH_MS: u64 = 400;
 struct Env {
     core: Core, now: u64, timers: [Option<u64>; 6], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
     playing: bool, content: bool, sent: Vec<String>, acts: Vec<(u64, Act)>, draft: String,
-    opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>,
+    opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>, modes: std::collections::BTreeMap<u64, bool>,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![] };
+        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], modes: Default::default() };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64 }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -35,6 +35,7 @@ impl Env {
             if open && !self.was_open { self.opens += 1; }
             if !open && self.was_open { self.ends += 1; }
             self.was_open = open;
+            if open { let (n, c) = (self.core.sessions_opened(), self.core.in_command()); if *self.modes.entry(n).or_insert(c) != c { self.err(format!("session {n} switched mode")); } }
         }
     }
     fn apply(&mut self, a: Act, q: &mut Vec<Ev>) {
@@ -157,30 +158,28 @@ fn bare_back_navigates() {
     assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(n) if n.dir == -1 && n.count == 1)), "{}", e.acts());
 }
 
-/// 🧑 2026-11-30 "It just ignores my command mode start word again and again": potato mid-dictation
+/// 🧑 standing rule: input mode and command mode never switch into each other. POTATO during dictation is not a command and not text.
 #[test]
-fn potato_mid_dictation_enters_command_mode() {
+fn potato_in_dictation_is_dropped() {
     let mut e = env(); e.start();
     e.kw(Kw::Attention);
     e.speak("Some words already");
     e.kw(Kw::Potato);
-    assert!(e.core.in_command(), "{}", e.acts());
-    e.speak("next two"); e.after(3000);
-    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(n) if n.dir == 1 && n.count == 2)), "{}", e.acts());
-    assert!(e.sent.is_empty()); e.ok();
+    assert!(!e.core.in_command() && e.core.session_open(), "{}", e.acts());
+    e.speak("potato next two. Buy a potato salad. Tomato."); e.after(3000);
+    assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_) | Act::CaptureFrom(_))), "{}", e.acts());
+    assert_eq!(e.sent, ["Some words already next two. Buy a salad."], "{}", e.acts()); e.ok();
 }
-/// A transcript that begins with the command word is a command; the word in the middle of a sentence is just dropped.
+/// A command session never turns into input: the end word, or a start word with a reply, ends it (a new session may open).
 #[test]
-fn potato_in_transcripts() {
+fn command_session_never_becomes_input() {
     let mut e = env(); e.start();
-    e.kw(Kw::Attention);
-    e.speak("Potato next three"); e.after(3000);
-    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(n) if n.count == 3)), "{}", e.acts());
-    let mut e = env(); e.start();
-    e.kw(Kw::Attention);
-    e.speak("Buy a potato salad. Tomato.");
-    e.after(3000);
-    assert_eq!(e.sent, ["Buy a salad."]);
+    e.kw(Kw::Potato); e.kw(Kw::Tomato);
+    assert!(!e.core.session_open(), "{}", e.acts());
+    e.after(3000); e.kw(Kw::Potato);
+    let n = e.core.sessions_opened();
+    e.speak("Attention. A reply after the start word. Tomato."); e.after(3000);
+    assert!(e.core.sessions_opened() > n && e.sent == ["A reply after the start word."], "{}", e.acts()); e.ok();
 }
 
 /// 🧑 草莓头 for tomato and 二天神 for attention (logs 2026-11-30)
