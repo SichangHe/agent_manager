@@ -122,6 +122,7 @@ pub struct Core {
 impl Core {
     pub fn new() -> Core { Core { cfg: Cfg::default(), ..Default::default() } }
     pub fn session_open(&self) -> bool { self.s.is_some() }
+    /// The mode of the open session, fixed when it opened.
     pub fn in_command(&self) -> bool { self.s.as_ref().is_some_and(|s| s.mode == Mode::Command) }
     pub fn suspended(&self) -> bool { self.suspended }
     pub fn choice_open(&self) -> bool { self.choice.is_some() }
@@ -213,8 +214,7 @@ impl Core {
             (Kw::Attention, None) if self.choice.is_none() && self.word_is(&self.cfg.start, "attention") => self.open(false),
             (Kw::Tornado, _) if self.word_is(&self.cfg.cancel, "tornado") => { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } }
             (Kw::Potato, None) if self.choice.is_none() && self.word_is(&self.cfg.command, "potato") => { self.open(true); self.out.push(Act::CaptureFrom(end_ms)); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); }
-            (Kw::Potato, Some((Mode::Input, false))) if self.word_is(&self.cfg.command, "potato") => { self.out.push(Act::CaptureFrom(end_ms)); self.enter_command("") }
-            (Kw::Tomato, Some((Mode::Command, _))) => self.leave_command(),
+            (Kw::Tomato, Some((Mode::Command, _))) => self.end_command(),
             (Kw::Tomato, Some((Mode::Input, false))) if self.word_is(&self.cfg.end, "tomato") => self.start_end_check(),
             _ => {}
         }
@@ -287,7 +287,7 @@ impl Core {
                 self.earcon(Earcon::Empty);
             }
             Timer::End => { if self.s.is_none() { return; } if self.has_pending() { self.arm(Timer::End, 1500); } else { self.send("end timer"); } }
-            Timer::Command => self.leave_command_silence(),
+            Timer::Command => self.end_command(),
             Timer::Choice => self.cancel_choice(),
             Timer::Verify => self.end_not_confirmed(),
             Timer::Pulse => {
@@ -338,19 +338,13 @@ impl Core {
         if mode == Mode::Command {
             if !fin { return; }   // a command line runs once, from its final transcript
             let first_is_cmd = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
-            if unconfirmed && after_start(&heard, &self.cfg.start).is_some() && !first_is_cmd && !self.suspended {
-                // the spotter mistook the start word for the command word: it was input mode after all
-                if let Some(s) = &mut self.s { s.mode = Mode::Input; }
-                self.disarm(Timer::Command); self.earcon(Earcon::Ready);
-                self.add_text(utt, &heard, fin);
-                return;
-            }
+            // The spotter mistook the start word for the command word, or a reply follows the start word: never a mode switch inside a session; this one ends and a new input session opens.
             // 🧑 lost speech 2026-12-01: the start word in command mode with no command is a reply, never thrown away
             let only_unknown = parse_commands(&heard, &self.cfg.command, &self.cfg.cancel).iter().all(|c| matches!(c, Cmd::Unknown(_)));
-            if after_start(&heard, &self.cfg.start).is_some_and(|r| !r.trim().is_empty()) && only_unknown && !self.suspended {
-                if let Some(s) = &mut self.s { s.mode = Mode::Input; }
-                self.disarm(Timer::Command); self.earcon(Earcon::Ready);
-                self.add_text(utt, &heard, fin);
+            let started = after_start(&heard, &self.cfg.start).is_some_and(|r| !r.trim().is_empty());
+            if started && !self.suspended && ((unconfirmed && !first_is_cmd) || only_unknown) {
+                self.close_session();
+                self.standby_final(&heard, None);
                 return;
             }
             self.command_final(utt, &heard);
@@ -367,13 +361,7 @@ impl Core {
         let body = after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string());
         let (head, rest) = match split_end(&body, &self.cfg.end, &self.cfg.command) { Some((b, r)) => (b, Some(r)), None => (body, None) };
         let mut ws: Vec<&str> = head.split_whitespace().collect();
-        // 🧑 2026-11-30 "It just ignores my command mode start word again and again": an utterance that begins with the command word is a command; mid-sentence it stays an ignored word
-        if ws.first().is_some_and(|w| is_command_word(w, &self.cfg.command)) && (fin || rest.is_some()) {
-            self.piece_set(utt, String::new(), fin);
-            self.enter_command(&ws[1..].join(" "));
-            if rest.is_some() || fin { self.close_utt(self.cur_ntok); }
-            return;
-        }
+        // 🧑 standing rule: input mode and command mode never switch into each other: the command word in dictation is dropped, never a command, never text
         ws.retain(|w| !is_command_word(w, &self.cfg.command));
         self.disarm(Timer::Empty);
         let verifying = self.s.as_ref().is_some_and(|s| s.verifying);
@@ -425,35 +413,27 @@ impl Core {
     }
 
     // ---- command mode ----
+    /// Makes the session just opened a command session (the mode of a session is fixed when it opens).
     fn enter_command(&mut self, rest: &str) {
         if self.s.is_none() { return; }
         self.disarm(Timer::End); self.disarm(Timer::Empty);
-        let first = self.s.as_ref().is_some_and(|s| s.mode != Mode::Command);
         if let Some(s) = &mut self.s { s.mode = Mode::Command; }
-        if first { self.earcon(Earcon::Command); }
+        self.earcon(Earcon::Command);
         self.arm(Timer::Command, COMMAND_MS);
         if !rest.trim().is_empty() { self.run(rest, ""); }
     }
-    fn leave_command_silence(&mut self) {
+    /// A command session ends; it never turns into input mode.
+    fn end_command(&mut self) {
         if !self.in_command() { return; }
-        if self.suspended || self.text().trim().is_empty() {
-            self.close_session();
-            if !self.suspended { self.earcon(Earcon::Done); }
-        } else { self.leave_command(); }
+        self.close_session();
+        if !self.suspended { self.earcon(Earcon::Done); }
     }
-    fn leave_command(&mut self) {
-        if !self.in_command() { return; }
-        self.disarm(Timer::Command);
-        if self.suspended { self.close_session(); return; }
-        if let Some(s) = &mut self.s { s.mode = Mode::Input; }
-        self.earcon(Earcon::Ready);
-        self.arm_session_timer();
-    }
+
     fn command_final(&mut self, utt: u64, heard: &str) {
         if utt <= self.last_cmd_utt { return; }
         self.last_cmd_utt = utt;
         let body = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
-        if strip_end(&body, &self.cfg.end).is_some() && !has_cancel_word(&body, &self.cfg.cancel) { self.leave_command(); return; }
+        if strip_end(&body, &self.cfg.end).is_some() && !has_cancel_word(&body, &self.cfg.cancel) { self.end_command(); return; }
         self.run(&body, heard);
         self.close_utt(self.cur_ntok);
     }
@@ -498,11 +478,7 @@ impl Core {
         // 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away": at least 3 words (or 6 Han characters) join the reply
         let kept0 = clean(&after_start(raw, &self.cfg.start).unwrap_or_else(|| raw.to_string()), &self.cfg);
         let sentence = |t: &str| t.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() >= 3 || t.chars().filter(|c| is_han(*c)).count() >= 6;
-        if sentence(&kept0) {
-            if let Some(s) = &mut self.s { s.fixed = join(&s.fixed, [kept0.as_str()]); }
-            self.show();
-            self.earcon(Earcon::Empty); self.say(Prompt::NotCommand(kept0));
-        } else { self.earcon(Earcon::Empty); self.say(Prompt::Unrecognized); }
+        if sentence(&kept0) { self.earcon(Earcon::Empty); self.say(Prompt::NotCommand(kept0)); } else { self.earcon(Earcon::Empty); self.say(Prompt::Unrecognized); }
         self.arm(Timer::Command, COMMAND_MS);
         true
     }

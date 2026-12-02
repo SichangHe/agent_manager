@@ -48,11 +48,13 @@ Shells own: the microphone, recorder and speech spotter, the speech-to-text call
 
 - Lost speech (2026-12-01, `lost_speech_report.md`), ported as rules: (1) a reply that ends ends only the words it used (`closed`): the words after an end word in the same utterance are a new utterance (a command, or a second reply); (3) a piece replaced by unrelated wording keeps the old wording (`stash`), dropped again if the later wording starts with it; (4) the start word in command mode with no command is a reply. (2), the anchor of a rolling recognizer window by a repeated phrase, is the stream layer's (`stream.lua`), outside the core until playback/reading and the recognizer adapter migrate; principle kept: when unsure, keep the text
 
+- 🧑 standing rule (Dec 2): input (dictation) mode and command mode never switch into each other within a session. The mode is fixed when the session opens. POTATO in dictation, by keyword or in a transcript, is dropped (not a command, not text); the end word, silence or a finished command ends a command session; a start word with a reply inside a command session ends it and opens a new input session. Fuzz checks that no session ever changes mode
+
 ## Differences between web and nvim, resolved
 
 Rule: take the web app's behavior unless a human quote contradicts it.
 - Web has keyword-spotter command phrases and "skip count" waiting for the transcript; nvim has neither. Taken: core runs the final transcript only. The web's on-device skip wait (🧑 "I don't want the skip command to become slow") is not in the core yet; shells may still add it (see Open questions)
-- Web ignores a transcript-only "potato" inside dictation; nvim switched to command mode mid-input (🧑 earlier complaint). Taken: the on-device keyword always enters command mode (🧑 Nov 30 "It just ignores my command mode start word again and again"); in a transcript, a command word that begins an utterance does too, mid-sentence it is dropped
+- Web ignores a transcript-only "potato" inside dictation; nvim switched to command mode mid-input (🧑 earlier complaint). Superseded by the standing rule above: the command word inside dictation is dropped
 - Web needs the server keyword list (`r.kws`) to confirm a start word; nvim does not. Taken: the transcript must begin with the start word (or the on-device keyword already opened the session)
 - "switch back": web matched the exact phrases; Whisper's variants failed. Taken: also fused (switchback, switchedback), `switched/which/twitch/swish back`, `go back`, `previous agent`
 - Mode names, prompts: the shell renders `Prompt` in its language, so wording can still differ per shell, decisions cannot
