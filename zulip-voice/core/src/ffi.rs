@@ -276,7 +276,7 @@ fn prompt_fields(p: &Prompt) -> String {
     let join = |k: &str, xs: &[String]| std::iter::once(k.to_string()).chain(xs.iter().cloned()).collect::<Vec<_>>().join("\u{1d}");
     match p {
         Prompt::NoConn => "no_conn".into(), Prompt::Unrecognized => "unrecognized".into(), Prompt::Which => "which".into(), Prompt::Paused => "paused".into(), Prompt::Playing => "playing".into(), Prompt::SendingLog => "sending_log".into(),
-        Prompt::NotCommand(t) => join("not_command", &[t.clone()]), Prompt::SwitchTo(n) => join("switch_to", &[n.clone()]), Prompt::NoAgent(n) => join("no_agent", &[n.clone()]), Prompt::NowOn(n) => join("now_on", &[n.clone()]), Prompt::Ignored(t) => join("ignored", &[t.clone()]),
+        Prompt::NotCommand(t) => join("not_command", &[t.clone()]), Prompt::SwitchTo(n) => join("switch_to", &[n.clone()]), Prompt::NoAgent(n) => join("no_agent", &[n.clone()]), Prompt::Ignored(t) => join("ignored", &[t.clone()]),
         Prompt::Choices(ns) => join("choices", ns),
         Prompt::Nav(n) => join("nav", &[n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string()]),
         Prompt::Many(ps) => join("many", &[ps.iter().map(prompt_fields).collect::<Vec<_>>().join("\u{1c}")]),
@@ -292,6 +292,7 @@ fn act_fields(a: &voice::Act) -> Vec<String> {
         Play => vec![s("play")], Pause => vec![s("pause")], StopSound => vec![s("stop_sound")], Flush => vec![s("flush")], Log(t) => vec![s("log"), t.clone()], CaptureFrom(ms) => vec![s("capture_from"), ms.to_string()], UploadLog => vec![s("upload_log")], SwitchBack => vec![s("switch_back")], SwitchNext => vec![s("switch_next")],
         Sound { id, sound: voice::Sound::Earcon(e) } => vec![s("sound"), id.to_string(), s("earcon"), s(earcon_name(*e))],
         Sound { id, sound: voice::Sound::Say(p) } => vec![s("sound"), id.to_string(), s("say"), prompt_fields(p)],
+        Sound { id, sound: voice::Sound::Announce(n) } => vec![s("sound"), id.to_string(), s("announce"), n.clone()],
         Draft(t) => vec![s("draft"), t.clone()], Send(t) => vec![s("send"), t.clone()], SwitchThread(n) => vec![s("switch"), n.clone()],
         Navigate(n) => vec![s("navigate"), n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string()],
         Notify(p) => vec![s("notify"), prompt_fields(p)],

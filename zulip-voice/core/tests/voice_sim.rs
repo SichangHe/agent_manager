@@ -454,3 +454,21 @@ fn mode_matches_session() {
     e.kw(Kw::Tornado); assert_eq!(e.core.mode(), Mode::Standby);
     e.after(2000); e.kw(Kw::Potato); assert_eq!(e.core.mode(), Mode::Command);
 }
+
+/// 🧑 (Dec 2) "after a voice switch, the core emits an action to announce the target ... both apps must behave identically": every voice switch announces its target, by any route; a switch by hand does not.
+#[test]
+fn voice_switch_announces_the_target() {
+    let announced = |e: &Env| e.acts.iter().filter_map(|(_, a)| match a { Act::Sound { sound: Sound::Announce(n), .. } => Some(n.clone()), _ => None }).collect::<Vec<_>>();
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.speak("switch to terminal viz"); e.after(5000);
+    assert_eq!(announced(&e), ["terminal_viz"], "{}", e.acts()); e.ok();
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.speak("switch back"); e.after(5000);
+    assert_eq!(announced(&e), ["other"], "{}", e.acts());
+    let mut e = env(); e.start();   // a switch not by voice: nothing to announce
+    e.ev(Ev::ThreadChanged { name: "human_mgr".into(), playable: true }); e.after(3000);
+    assert!(announced(&e).is_empty());
+    let mut e = env(); e.redirect = true; e.start();   // redirect: the thread you land on is announced, once per change
+    e.kw(Kw::Potato); e.speak("switch to urgent paper writeup"); e.after(5000);
+    assert!(!announced(&e).is_empty()); e.ok();
+}
