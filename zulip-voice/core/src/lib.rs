@@ -3,9 +3,13 @@
 #[cfg(not(verus_keep_ghost))]
 pub mod audio;
 pub mod conn;
+#[cfg(not(verus_keep_ghost))]
+pub mod grammar;
 pub mod outbox;
 pub mod play;
 pub mod ratecap;
+#[cfg(not(verus_keep_ghost))]
+pub mod voice;
 /// Not verified: plain glue that converts numbers and keeps handles; Verus skips it.
 #[cfg(not(verus_keep_ghost))]
 pub mod ffi;

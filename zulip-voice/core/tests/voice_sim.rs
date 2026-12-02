@@ -1,0 +1,379 @@
+//! Simulation of voice control: a fake shell (timers, sounds that take time, reading, thread switches) around `voice::Core`.
+//! Scripted scenarios (one per bug of the week), replays of real log excerpts (`tests/traces/*.trace`), and seeded fuzzing.
+//! The shell checks the invariants on every action: never two sounds at once, never a sound over reading, one send per session,
+//! no control word in a sent text, reading never started inside a session, and (once calm) reading not stuck held with no session open.
+//! `SIM_RUNS=N`, `SIM_SEED=S` as in the other simulations.
+use voice_core::grammar::{after_start, has_cancel_word, is_command_word, sounds_like, Topic};
+use voice_core::voice::{Act, Cfg, Core, Ev, Kw, Sound, Tap, Timer};
+
+const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse];
+const EARCON_MS: u64 = 300;
+const SAY_MS: u64 = 1500;
+const SWITCH_MS: u64 = 400;
+
+struct Env {
+    core: Core, now: u64, timers: [Option<u64>; 6], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
+    playing: bool, content: bool, sent: Vec<String>, acts: Vec<(u64, Act)>, draft: String,
+    opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>,
+}
+
+impl Env {
+    fn new(cfg: Cfg, topics: &[&str]) -> Env {
+        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![] };
+        e.ev(Ev::Config(cfg));
+        e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64 }).collect()));
+        e.ev(Ev::VoiceOn(true));
+        e
+    }
+    fn err(&mut self, m: String) { self.errs.push(format!("t={} {m}", self.now)); }
+    fn ev(&mut self, ev: Ev) {
+        let mut q = vec![ev];
+        while let Some(ev) = q.pop() {
+            let acts = self.core.step(ev, self.now);
+            for a in acts { self.apply(a, &mut q); }
+            let open = self.core.session_open();
+            if open && !self.was_open { self.opens += 1; }
+            if !open && self.was_open { self.ends += 1; }
+            self.was_open = open;
+        }
+    }
+    fn apply(&mut self, a: Act, q: &mut Vec<Ev>) {
+        self.acts.push((self.now, a.clone()));
+        match a {
+            Act::Play => {
+                if self.core.session_open() && !matches!(self.acts.iter().rev().nth(1), Some((_, Act::Navigate(_)))) && self.core.in_command() { self.err("Play inside a command session".into()); }
+                if self.content && !self.playing { if self.sound.is_some() { self.err("reading started over a sound".into()); } self.playing = true; q.push(Ev::ChunkStarted); }
+            }
+            Act::Navigate(_) => { if self.content { if self.sound.is_some() { self.err("navigation started reading over a sound".into()); } if !self.playing { q.push(Ev::ChunkStarted); } self.playing = true; } }
+            Act::Pause => self.playing = false,
+            Act::Sound { id, ref sound } => {
+                if self.sound.is_some() { self.err(format!("two sounds at once ({a:?})")); }
+                if self.playing { self.err(format!("sound over reading ({a:?})")); }
+                self.sound = Some((id, self.now + if matches!(sound, Sound::Earcon(_)) { EARCON_MS } else { SAY_MS }));
+            }
+            Act::StopSound => { if let Some((id, _)) = self.sound { self.sound = Some((id, self.now)); } }
+            Act::Draft(t) => self.draft = t,
+            Act::Send(t) => {
+                if after_start(&t, "attention").is_some() { self.err(format!("start word in the sent text: {t:?}")); }
+                if t.split_whitespace().any(|w| sounds_like("tomato", &[w]) || sounds_like("attention", &[w]) || is_command_word(w, "potato")) || has_cancel_word(&t, "tornado") { self.err(format!("control word in the sent text: {t:?}")); }
+                self.sent.push(t);
+            }
+            Act::StartTimer(t, ms) => self.timers[t as usize] = Some(self.now + ms),
+            Act::CancelTimer(t) => self.timers[t as usize] = None,
+            Act::SwitchThread(n) => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: n.clone(), playable: true })); if self.redirect && n.starts_with("urgent") { self.later.push((self.now + SWITCH_MS + 100, Ev::ThreadChanged { name: n.replace("urgent · ", ""), playable: true })); } self.playing = false; }
+            Act::SwitchBack | Act::SwitchNext => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: "other".into(), playable: true })); self.playing = false; }
+            Act::Flush | Act::Notify(_) | Act::UploadLog => {}
+        }
+    }
+    /// Advances to `until`, delivering due timers, finished sounds and scheduled events in time order.
+    fn run_to(&mut self, until: u64) {
+        loop {
+            let mut next: Option<(u64, u8, usize)> = None;
+            let mut consider = |t: u64, k: u8, i: usize| if t <= until && next.is_none_or(|n| (t, k) < (n.0, n.1)) { next = Some((t, k, i)); };
+            for (i, t) in self.timers.iter().enumerate() { if let Some(t) = t { consider(*t, 0, i); } }
+            if let Some((_, t)) = self.sound { consider(t, 1, 0); }
+            for (i, (t, _)) in self.later.iter().enumerate() { consider(*t, 2, i); }
+            let Some((t, k, i)) = next else { break };
+            self.now = self.now.max(t);
+            match k {
+                0 => { self.timers[i] = None; self.ev(Ev::TimerFired(TIMERS[i])); }
+                1 => { let (id, _) = self.sound.take().unwrap_or_else(|| unreachable!()); self.ev(Ev::SoundDone(id)); }
+                _ => { let (_, e) = self.later.remove(i); if let Ev::ThreadChanged { .. } = e { self.playing = false; self.content = true; } self.ev(e); }
+            }
+        }
+        self.now = self.now.max(until);
+    }
+    fn after(&mut self, ms: u64) { self.run_to(self.now + ms); }
+    fn kw(&mut self, k: Kw) { self.ev(Ev::Keyword(k)); }
+    /// One utterance: onset, `partials` as it grows, the final transcript; speech takes `ms` in all.
+    fn say(&mut self, partials: &[&str], fin: &str, ms: u64) -> u64 {
+        self.utt += 1; let utt = self.utt;
+        self.ev(Ev::Onset { utt });
+        let step = ms / (partials.len() as u64 + 1);
+        for p in partials { self.after(step); self.ev(Ev::Partial { utt, text: p.to_string() }); }
+        self.after(step);
+        self.ev(Ev::Final { utt, text: fin.to_string(), speech_ms: ms, no_speech: 0.0, logprob: -0.1 });
+        utt
+    }
+    fn speak(&mut self, text: &str) { self.say(&[], text, 1200); }
+    fn start(&mut self) { self.content = true; self.ev(Ev::MessageArrived { here: true }); self.after(10); }
+    fn ok(&self) { assert!(self.errs.is_empty(), "{:#?}", self.errs); }
+    fn acts(&self) -> String { self.acts.iter().map(|(t, a)| format!("{t} {a:?}")).collect::<Vec<_>>().join("\n") }
+}
+fn env() -> Env { Env::new(Cfg::default(), &["human_mgr", "terminal_viz", "paper_writeup", "urgent · paper_writeup"]) }
+
+/// 🧑 "reply sent 3-4 times per utterance (each partial with the end word re-sent)"
+#[test]
+fn one_send_per_utterance() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    let u = e.say(&["Hello", "Hello world", "Hello world. Tomato.", "Hello world. Tomato."], "Hello world. Tomato.", 2000);
+    for _ in 0..3 { e.ev(Ev::Partial { utt: u, text: "Hello world. Tomato.".into() }); e.ev(Ev::Final { utt: u, text: "Hello world. Tomato.".into(), speech_ms: 2000, no_speech: 0.0, logprob: 0.0 }); }
+    e.after(30_000);
+    assert_eq!(e.sent, ["Hello world."], "{}", e.acts()); e.ok();
+}
+
+/// 🧑 2026-11-30 "my first input was cut cut off randomly, and then, the first half was thrown out": the empty-session timer fires while the human is mid-sentence
+#[test]
+fn empty_timeout_mid_speech_keeps_the_input() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    e.after(7500);
+    e.say(&["First part of a long"], "First part of a long sentence. Tomato.", 5000);   // speech runs over the 8 s empty timer
+    e.after(5000);
+    assert_eq!(e.sent, ["First part of a long sentence."], "{}", e.acts()); e.ok();
+}
+/// The same bug when the timer already closed the session: speech that began 0.4 s later counts as the reply, with no start word.
+#[test]
+fn speech_right_after_empty_timeout_is_the_reply() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    e.after(8000 + 100);
+    assert!(!e.core.session_open());
+    e.ev(Ev::Onset { utt: 9 }); e.after(900);
+    e.ev(Ev::Final { utt: 9, text: "My email inbox is full. Tomato.".into(), speech_ms: 900, no_speech: 0.0, logprob: 0.0 });
+    e.after(5000);
+    assert_eq!(e.sent, ["My email inbox is full."], "{}", e.acts()); e.ok();
+}
+
+/// 🧑 'switch back' heard as 'back' / "switchback" fused (log 2026-12-02 05:58-05:59)
+#[test]
+fn switch_back_variants() {
+    for said in ["Switch back.", "Switchback.", "Switched back.", "Which back.", "Twitch back.", "Go back.", "Previous agent."] {
+        let mut e = env(); e.start();
+        e.kw(Kw::Potato);
+        e.speak(said);
+        assert!(e.acts.iter().any(|(_, a)| *a == Act::SwitchBack), "{said}: {}", e.acts()); e.ok();
+    }
+    let mut e = env(); e.start();
+    e.speak("Potato, switchback, tomato.");   // from standby, in one utterance
+    assert!(e.acts.iter().any(|(_, a)| *a == Act::SwitchBack), "{}", e.acts()); assert!(e.sent.is_empty());
+}
+/// A bare "back" stays a one-step navigation (the web app's behavior); see DESIGN.md for the open question about a clipped "switch".
+#[test]
+fn bare_back_navigates() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.speak("Back."); e.after(3000);
+    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(n) if n.dir == -1 && n.count == 1)), "{}", e.acts());
+}
+
+/// 🧑 2026-11-30 "It just ignores my command mode start word again and again": potato mid-dictation
+#[test]
+fn potato_mid_dictation_enters_command_mode() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    e.speak("Some words already");
+    e.kw(Kw::Potato);
+    assert!(e.core.in_command(), "{}", e.acts());
+    e.speak("next two"); e.after(3000);
+    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(n) if n.dir == 1 && n.count == 2)), "{}", e.acts());
+    assert!(e.sent.is_empty()); e.ok();
+}
+/// A transcript that begins with the command word is a command; the word in the middle of a sentence is just dropped.
+#[test]
+fn potato_in_transcripts() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    e.speak("Potato next three"); e.after(3000);
+    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(n) if n.count == 3)), "{}", e.acts());
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    e.speak("Buy a potato salad. Tomato.");
+    e.after(3000);
+    assert_eq!(e.sent, ["Buy a salad."]);
+}
+
+/// 🧑 草莓头 for tomato and 二天神 for attention (logs 2026-11-30)
+#[test]
+fn chinese_hearings_of_the_control_words() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    e.speak("二天神。你好，我回来了。草莓头。");
+    e.after(3000);
+    assert_eq!(e.sent, ["你好，我回来了。"], "{}", e.acts()); e.ok();
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    e.speak("Is noticeably later than the visual indication.");
+    e.speak("草莓头。");   // the end word alone, after the text
+    e.after(2000);
+    assert_eq!(e.sent, ["Is noticeably later than the visual indication."], "{}", e.acts());
+}
+
+/// 🧑 "stuck after switching to an urgent thread that redirected back ('resume' did nothing)"
+#[test]
+fn urgent_redirect_does_not_stick() {
+    let mut e = env(); e.redirect = true; e.start();
+    e.kw(Kw::Potato);
+    e.speak("switch to urgent paper writeup");
+    e.after(3000);
+    assert!(e.playing, "autoplay after the switch: {}", e.acts());
+    // held by a stop, then switched away and back: the hold is gone and "resume" works anyway
+    e.kw(Kw::Potato); e.speak("stop"); e.after(3000);
+    assert!(!e.playing && e.core.held());
+    e.kw(Kw::Potato); e.speak("resume"); e.after(3000);
+    assert!(e.playing && !e.core.held(), "{}", e.acts()); e.ok();
+}
+/// 🧑 "After switching. If autoplay is on, of course it should automatically play."
+#[test]
+fn switch_then_autoplay() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.speak("switch to terminal viz");
+    e.after(5000);
+    assert!(e.playing, "{}", e.acts()); e.ok();
+    let mut cfg = Cfg::default(); cfg.autoplay = false;
+    let mut e = Env::new(cfg, &["terminal_viz", "human_mgr"]); e.start();
+    e.kw(Kw::Potato); e.speak("switch to terminal viz"); e.after(5000);
+    assert!(!e.playing);
+}
+
+/// 🧑 "prompts overlapping playback": every sound waits for reading to pause and for the sound before it
+#[test]
+fn prompts_never_overlap() {
+    let mut e = env(); e.start();
+    assert!(e.playing);
+    e.kw(Kw::Potato);
+    e.speak("next two back one pause");
+    e.after(20_000);
+    e.ok();
+    assert!(e.core.suspended());
+}
+
+#[test]
+fn cancel_and_duplicates() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("Throw this away"); e.kw(Kw::Tornado);
+    e.after(2000);
+    assert!(e.sent.is_empty() && e.playing, "{}", e.acts());
+    e.kw(Kw::Attention); e.speak("Same reply. Tomato."); e.after(3000);
+    e.kw(Kw::Attention); e.speak("Same reply. Tomato."); e.after(3000);
+    assert_eq!(e.sent, ["Same reply."]); e.ok();
+}
+#[test]
+fn end_word_by_device_needs_the_transcript() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("A false alarm so far");
+    e.kw(Kw::Tomato);   // spotter fired: flush, last piece checked
+    e.speak("and more words");   // no end word in it: input again, nothing sent
+    assert!(e.sent.is_empty() && e.core.session_open());
+    e.kw(Kw::Tomato); e.speak("the end. Tomato.");
+    e.after(2000);
+    assert_eq!(e.sent, ["A false alarm so far and more words the end."], "{}", e.acts());
+}
+#[test]
+fn suspended_by_pause_until_resume() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.speak("pause"); e.after(5000);
+    assert!(e.core.suspended() && !e.playing);
+    e.kw(Kw::Attention); e.speak("attention hello"); e.after(20_000);
+    assert!(e.sent.is_empty() && !e.core.session_open() && !e.playing);
+    e.kw(Kw::Potato); e.speak("resume"); e.after(3000);
+    assert!(!e.core.suspended() && e.playing, "{}", e.acts()); e.ok();
+}
+#[test]
+fn tap_send_by_hand_closes_the_session() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("typed instead"); e.ev(Ev::Tap(Tap::SendDraft)); e.after(30_000);
+    assert!(e.sent.is_empty() && !e.core.session_open());
+}
+
+// ---- trace replay ----
+/// A trace file: `cfg key=value ...`, `topics a|b`, then `<ms> <event>` lines (`kw X`, `onset N`, `partial N text`, `final N text`, `chunk-start`, `chunk-end`, `message`, `tap send`),
+/// then `expect send <text>` / `expect nosend` / `expect act <Debug text>` / `expect idle`.
+fn replay(path: &str) {
+    let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (mut cfg, mut topics) = (Cfg::default(), vec![]);
+    let mut lines = src.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).peekable();
+    while let Some(l) = lines.peek() {
+        if let Some(r) = l.strip_prefix("cfg ") { for kv in r.split(' ') { match kv.split_once('=') { Some(("zh", v)) => cfg.chinese_ui = v == "1", Some(("autoplay", v)) => cfg.autoplay = v == "1", _ => {} } } }
+        else if let Some(r) = l.strip_prefix("topics ") { topics = r.split('|').map(str::to_string).collect(); }
+        else { break; }
+        lines.next();
+    }
+    let names: Vec<&str> = topics.iter().map(String::as_str).collect();
+    let mut e = Env::new(cfg, &names); e.now = 0; e.content = true; e.ev(Ev::MessageArrived { here: true });
+    let mut expects = vec![];
+    for l in lines {
+        if let Some(x) = l.strip_prefix("expect ") { expects.push(x.to_string()); continue; }
+        let (t, rest) = l.split_once(' ').unwrap_or((l, ""));
+        e.run_to(t.parse().unwrap_or_else(|_| panic!("{path}: bad time in {l}")));
+        let (kind, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+        let num = |s: &str| s.split(' ').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or_else(|| panic!("{path}: {l}"));
+        let text = || arg.split_once(' ').map_or("", |x| x.1).to_string();
+        match kind {
+            "kw" => e.kw(match arg { "ATTENTION" => Kw::Attention, "POTATO" => Kw::Potato, "TORNADO" => Kw::Tornado, _ => Kw::Tomato }),
+            "onset" => e.ev(Ev::Onset { utt: num(arg) }),
+            "partial" => e.ev(Ev::Partial { utt: num(arg), text: text() }),
+            "final" => e.ev(Ev::Final { utt: num(arg), text: text(), speech_ms: 800, no_speech: 0.0, logprob: -0.1 }),
+            "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => e.ev(Ev::ChunkEnded { more: true }),
+            "message" => e.ev(Ev::MessageArrived { here: true }),
+            "tap" => e.ev(Ev::Tap(Tap::SendDraft)),
+            _ => panic!("{path}: unknown event {l}"),
+        }
+    }
+    e.after(40_000);
+    e.ok();
+    for x in expects {
+        match x.split_once(' ').unwrap_or((&x, "")) {
+            ("send", t) => assert!(e.sent.iter().any(|s| s == t), "{path}: no send {t:?}; sent {:?}\n{}", e.sent, e.acts()),
+            ("nosend", _) => assert!(e.sent.is_empty(), "{path}: sent {:?}", e.sent),
+            ("sends", n) => assert_eq!(e.sent.len().to_string(), n, "{path}: sent {:?}", e.sent),
+            ("act", d) => assert!(e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: no action {d}\n{}", e.acts()),
+            ("idle", _) => assert!(e.core.idle(), "{path}: not idle"),
+            _ => panic!("{path}: bad expectation {x}"),
+        }
+    }
+}
+#[test]
+fn traces() {
+    let mut files: Vec<_> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/traces")).expect("traces dir").filter_map(|f| f.ok()).map(|f| f.path()).filter(|p| p.extension().is_some_and(|x| x == "trace")).collect();
+    files.sort();
+    assert!(!files.is_empty());
+    for f in files { replay(f.to_str().unwrap_or_default()); }
+}
+
+// ---- fuzzing ----
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 }
+    fn below(&mut self, n: u64) -> u64 { self.next() % n }
+    fn pick<'a>(&mut self, xs: &[&'a str]) -> &'a str { xs[self.below(xs.len() as u64) as usize] }
+}
+const WORDS: [&str; 30] = ["hello", "world", "attention", "Attention.", "tomato", "Tomato.", "potato", "Potato,", "tornado", "cancel", "next", "back", "two", "switch", "switchback", "to", "terminal", "viz", "草莓头。", "二天神。", "pause", "resume", "stop", "the", "send", "log", "yes", "number", "one", "this is a sentence"];
+
+fn fuzz(seed: u64) {
+    let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+    let mut e = env(); e.redirect = r.below(2) == 0; e.start();
+    for _ in 0..120 {
+        e.run_to(e.now + 1 + r.below(2500));
+        match r.below(14) {
+            0 => e.kw(match r.below(4) { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato }),
+            1 | 2 | 3 | 4 | 5 => {
+                let text: Vec<&str> = (0..1 + r.below(7)).map(|_| r.pick(&WORDS)).collect();
+                let full = text.join(" ");
+                e.utt += 1; let u = e.utt;
+                e.ev(Ev::Onset { utt: u });
+                for k in 1..=text.len().min(3) { if r.below(2) == 0 { e.after(200); e.ev(Ev::Partial { utt: u, text: text[..k.min(text.len())].join(" ") }); } }
+                if r.below(5) > 0 { e.after(300 + r.below(1500)); e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100 + r.below(2000), no_speech: 0.0, logprob: -0.2 }); if r.below(4) == 0 { e.ev(Ev::Partial { utt: u, text: full.clone() }); e.ev(Ev::Final { utt: u, text: full, speech_ms: 800, no_speech: 0.0, logprob: -0.2 }); } }
+                else if r.below(2) == 0 { e.ev(Ev::Failed { utt: u }); }
+            }
+            6 => { let more = r.below(2) == 0; e.playing = false; e.content = more; e.ev(Ev::ChunkEnded { more }); }
+            7 => e.ev(Ev::MessageArrived { here: r.below(2) == 0 }),
+            8 => e.ev(Ev::Tap(if r.below(2) == 0 { Tap::SendDraft } else { Tap::TogglePause })),
+            9 => e.ev(Ev::Dictating(r.below(3) == 0)),
+            _ => {}
+        }
+        assert!(e.sent.len() as u64 <= e.core.sessions_opened(), "seed {seed}: more sends than sessions");
+    }
+    e.ev(Ev::Dictating(false));
+    // calm: every timer runs out, sounds finish
+    e.run_to(e.now + 200_000);
+    let held = e.core.held();
+    assert!(e.errs.is_empty(), "seed {seed}: {:#?}\n{}", e.errs, e.acts());
+    assert!(!e.core.session_open(), "seed {seed}: a session stayed open\n{}", e.acts().lines().filter(|l| !l.contains("Pulse")).collect::<Vec<_>>().into_iter().rev().take(14).collect::<Vec<_>>().join("\n"));
+    if !e.core.suspended() && !held && !e.core.choice_open() && e.content && e.core.idle() { assert!(e.playing || !e.content, "seed {seed}: reading stuck with no session open\n{}", e.acts()); }
+}
+#[test]
+fn fuzz_invariants() {
+    let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    match std::env::var("SIM_SEED").ok().and_then(|v| v.parse::<u64>().ok()) { Some(s) => fuzz(s), None => (1..=runs).for_each(fuzz) }
+}

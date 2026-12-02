@@ -1,0 +1,10 @@
+# web client.log 2026-11-29 22:19:10-22:19:15 (zh interface): "二天神。" is the server's hearing of the start word "attention"; the dictation after it is sent without it.
+cfg zh=1
+topics human_mgr|terminal_viz
+0 kw ATTENTION
+900 onset 1
+4100 final 1 二天神。
+4300 onset 2
+8300 final 2 我想把这个功能改一下。草莓头。
+expect send 我想把这个功能改一下。
+expect sends 1

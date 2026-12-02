@@ -1,0 +1,10 @@
+# web client.log 2026-12-02 05:58:57-05:59:05 (times in ms from 05:58:50). A long dictation, then "草莓头。" alone (the server's hearing of "tomato"),
+# then "Potato, switch back." / "Potato, switchback, tomato." as dictation. The reply is sent once; the control words never reach the text.
+topics human_mgr|terminal_viz|paper_writeup
+0 kw ATTENTION
+1000 onset 1
+6900 final 1 Is, noticeably later than the visual, indication. I want that latency to be almost zero.
+7100 onset 2
+7313 final 2 草莓头。
+expect send Is, noticeably later than the visual, indication. I want that latency to be almost zero.
+expect sends 1

@@ -1,0 +1,9 @@
+# web client.log 2026-12-02 05:57:21-05:59:05: "Potato." (command mode), "Back." (143 ms of speech) navigates one back; later the on-device POTATO
+# fires inside a dictation and "Potato, switch back." then "Potato, switchback, tomato." arrive. The command word ends input mode and the commands run.
+topics human_mgr|terminal_viz
+0 kw POTATO
+200 onset 1
+700 final 1 Potato.
+1800 onset 2
+2300 final 2 Back.
+expect act Navigate(Nav { dir: -1, whole: false, count: 1

@@ -1,0 +1,72 @@
+# voice-core design: one pure core, thin shells
+(authored by agents unless marked 🧑)
+
+Status: step 1 of the migration (voice control first, then playback/reading, then the thread list). Branch `core-rewrite`; `main` keeps the old code and its bug fixes.
+
+## What the human asked
+
+- 🧑 Dec 2: "As I said before. Everything should be in the Rust core and call. Interfaces to use the web UI or NeoVim. I O and. Tools like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation. environment to do simulation tests. And we can catch bugs that way,"
+- 🧑 Nov 29: "Rust core design: the core sends actions over a channel that the shells carry out (e.g. after a chunk plays, move the cursor to its end)"
+- 🧑 Nov 30: "Web + Neovim share almost all code; only I/O and 'tool use' (notifications, audio, UI) differ per shell, e.g. a generic notify action → web banner / Neovim notification"
+- 🧑 Dec 1: "After switching. If autoplay is on, of course it should automatically play. I think there might be some. Overcomplicated logic inside your app that you can streamline"
+- 🧑 (via the coordinator, Dec 2): "We should open a new branch and develop there. And as it's a rewrite, we should try to make it clean. And at the same time, we should keep the old branch and fix any bugs there." and "it clean."
+
+## The one state machine
+
+`voice::Core::step(event, now_ms) -> Vec<Act>`. Everything voice control decides is in it. The core has no I/O, no clock (each event carries `now`), no randomness, no threads. The web app (WASM) and nvim_zulip (native, LuaJIT FFI) load the same code through the same C ABI (`ffi.rs`, handles, `vs_*` functions; text crosses as pointer + length).
+
+Inputs (`voice::Ev`), each with a time:
+- `Keyword(Attention | Potato | Tornado | Tomato)`: the on-device spotter heard a control word
+- `Onset{utt}`: speech began (utterance ids rise)
+- `Partial{utt, text}`, `Final{utt, text, speech_ms, no_speech, logprob}`, `Failed{utt}`: transcripts of an utterance
+- `ChunkStarted`, `ChunkEnded{more}`: reading progress
+- `MessageArrived{here}`, `ThreadChanged{name, playable}`
+- `Tap(SendDraft | TogglePause)`: the human did it by hand (key or tap)
+- `TimerFired(t)`, `SoundDone(id)`
+- `Config`, `Topics`, `VoiceOn`, `Dictating`
+
+Outputs (`voice::Act`), in order:
+- `Play`, `Pause`: reading
+- `Sound{id, Earcon | Say(Prompt)}`, `StopSound`: the shell plays it and answers `SoundDone(id)`. The core serializes: one sound at a time, reading paused first
+- `Draft(text)`: the dictated text so far (the shell puts it after the draft it had when the session opened)
+- `Send(text)`, `SwitchThread`, `SwitchBack`, `SwitchNext`, `Navigate(nav)`, `UploadLog`
+- `Notify(Prompt)`: generic notice (web banner / Neovim notification)
+- `StartTimer(t, ms)`, `CancelTimer(t)`: the shell owns timers; a fired timer the core no longer wants is ignored
+- `Flush`: cut the recording here and deliver it as a `Final`
+
+Shells own: the microphone, recorder and speech spotter, the speech-to-text calls (and utterance ids), the speaker (earcon wave forms, spoken prompts, wording and language of each `Prompt`), the draft box or buffer, Zulip, timers. Shells do not decide anything about voice control.
+
+## Rules that make the known bugs impossible
+
+- One send per session: `send` takes the session; every later transcript with an utterance id at or below the high-water mark `floor_utt` (set at send and at cancel) is dropped. Partials with the end word, repeated finals and late finals cannot re-send
+- Partials never run commands; a command line runs once, from its final transcript, once per utterance id
+- The empty-session timer never closes a session while speech began and its transcript is not back (or speech was heard within 3 s). Speech starting within 3 s after an empty session closed is the reply, with or without the start word
+- Every sound queues behind the one playing and behind reading's pause; a navigation or `Play` queued after its spoken confirmation runs only when the line is empty. Opening a session or a keyword hit drops all queued sounds
+- After any thread change the core clears its hold; if autoplay is on and nothing holds, it plays. `resume`/`play` in command mode always emits `Play`
+- Reading starts again by itself (`settle`) whenever: autoplay on, something to read, no session, no open question, not suspended, not held by `stop`/`pause`, no sound
+- Reply text is cleaned in one place (`clean`): no start word at the head (also 二天神 and sound-alikes), no end word anywhere (also 草莓头), nothing from the command word on; a cancel word anywhere discards the reply; the same reply within 120 s is not sent twice
+
+## Differences between web and nvim, resolved
+
+Rule: take the web app's behavior unless a human quote contradicts it.
+- Web has keyword-spotter command phrases and "skip count" waiting for the transcript; nvim has neither. Taken: core runs the final transcript only. The web's on-device skip wait (🧑 "I don't want the skip command to become slow") is not in the core yet; shells may still add it (see Open questions)
+- Web ignores a transcript-only "potato" inside dictation; nvim switched to command mode mid-input (🧑 earlier complaint). Taken: the on-device keyword always enters command mode (🧑 Nov 30 "It just ignores my command mode start word again and again"); in a transcript, a command word that begins an utterance does too, mid-sentence it is dropped
+- Web needs the server keyword list (`r.kws`) to confirm a start word; nvim does not. Taken: the transcript must begin with the start word (or the on-device keyword already opened the session)
+- "switch back": web matched the exact phrases; Whisper's variants failed. Taken: also fused (switchback, switchedback), `switched/which/twitch/swish back`, `go back`, `previous agent`
+- Mode names, prompts: the shell renders `Prompt` in its language, so wording can still differ per shell, decisions cannot
+- The first dictated piece used to wait for the keyword when the clip was a bare 'back': kept as navigation (see Open questions)
+
+## Simulation
+
+`tests/voice_sim.rs` wraps the core in a fake shell with timers, sounds that take time, reading and thread redirects, and checks on every action: never two sounds at once, never a sound over reading, `Play` never inside a command session, one send per session, no control word in a sent text. After the calm: no session open, reading not stuck held. Scenarios reproduce each bug of the week; `tests/traces/*.trace` replay excerpts of the real logs (`client.log`, web `vc` lines and nvim stream partials); seeded fuzzing (`SIM_RUNS`, `SIM_SEED`) throws random events and words (including the hearings) at it.
+
+## Migration order
+
+1. voice control (this step): `grammar.rs`, `voice.rs`, `ffi.rs`, shells wired
+2. playback/reading: `play.rs` + `audio.rs` merged into the same event/action stream
+3. thread list
+
+## Open questions for the human
+
+- A clipped "switch back" arrives as a bare `Back.` (143 ms of speech, log 2026-12-02 05:57). That is indistinguishable from the navigation "back". Options: (a) leave it; (b) treat a bare "back" under 250 ms of speech as switch back; (c) require "skip back" for navigation
+- Chinese control words: the core replaces the exact characters of the configured word (spaces and punctuation between them tolerated); the web app also matched by pinyin (same syllables, other tones/characters). Not ported yet
