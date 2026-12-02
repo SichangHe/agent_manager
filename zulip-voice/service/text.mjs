@@ -3,6 +3,8 @@ import {P as ZH_PINYIN, A as ZH_ALT} from './zhpinyin.mjs';
 
 const MAX_CHUNK_CHARS = 240;
 const MAX_TTS_CHARS = 1800;
+/** U+2029 PARAGRAPH SEPARATOR, appended to the speech of a paragraph's last chunk; speech_clean.split_paragraph_mark and wtts read it. */
+export const PARAGRAPH_END = '\u2029';
 const MAX_CHUNKS_PER_MESSAGE = 20;
 
 export function splitSentences(text) {
@@ -141,13 +143,15 @@ export function messageChunks(body) {
       group += sentence;
     }
     emit();
+    if (chunks.length && chunks[chunks.length - 1].block === b) chunks[chunks.length - 1].endsBlock = true;
   });
   let idx = 0;
   const spoken = [];
   for (const chunk of chunks) {
     const parts = speechText(chunk.text).match(new RegExp(`[\\s\\S]{1,${MAX_TTS_CHARS}}`, 'g')) || [];
     if (!parts.length) { spoken.push({...chunk, speech: '', idx: -1}); continue; }
-    parts.forEach((speech, k) => spoken.push({...chunk, text: k ? '' : chunk.text, speech, idx: idx++}));
+    // the last chunk of a paragraph, bullet or heading ends with PARAGRAPH_END: the speech engine adds a pause there ([pauses] paragraph_ms in the wtts config)
+    parts.forEach((speech, k) => spoken.push({...chunk, text: k ? '' : chunk.text, speech: chunk.endsBlock && k === parts.length - 1 ? speech + PARAGRAPH_END : speech, idx: idx++}));
   }
   return {blocks, chunks: spoken};
 }

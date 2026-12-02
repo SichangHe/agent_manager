@@ -47,6 +47,10 @@ def build_config(docs: list[dict]) -> dict:
     """The default config overlaid with each of `docs` (parsed TOML): strings replaced, symbols merged by key, replace rules appended."""
     cfg: dict = {"symbols": {}, "replace": []}
     for doc in docs:
+        for key in ("question_ms", "paragraph_ms"):
+            v = doc.get("pauses", {}).get(key)
+            if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                cfg[key] = v
         clean_ = doc.get("clean", {})
         cfg.update({k: clean_[k] for k in STRINGS if isinstance(clean_.get(k), str)})
         cfg["symbols"].update({k: v for k, v in clean_.get("symbols", {}).items() if isinstance(v, str)})
@@ -72,6 +76,20 @@ def build_config(docs: list[dict]) -> dict:
         chars.update({c: chr(c - 0xFEE0) for c in range(start, stop)})
     cfg["chars"] = chars
     return cfg
+
+
+PARAGRAPH_MARK = "\u2029"  # the end of a paragraph or bullet, put at the end of a chunk's text by service/text.mjs
+
+
+def split_paragraph_mark(text: str) -> tuple[str, bool]:
+    """`text` without trailing paragraph marks (and spaces around them), and whether there were any."""
+    stripped = text.rstrip()  # str.rstrip() strips U+2029 too
+    return (stripped, True) if PARAGRAPH_MARK in text[len(stripped):] else (text, False)
+
+
+def ends_with_question(text: str) -> bool:
+    """Whether the sentence `text` ends with a question mark (closing brackets and quotes may follow)."""
+    return text.rstrip(")]）】\"'”’」』»› \t\n\r").endswith(("?", "？"))
 
 
 def config_path() -> pathlib.Path:
