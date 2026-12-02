@@ -204,13 +204,13 @@ pub fn han_filler(t: &str) -> bool {
 }
 
 // ---- Chinese commands -> the English grammar ----
-const ZH_CMD: [(&str, &str); 27] = [
+const ZH_CMD: [(&str, &str); 33] = [
     ("发送日志", " send log "), ("上传日志", " send log "), ("发日志", " send log "),
     ("下一个智能体", " next agent "), ("下一个代理", " next agent "), ("下一个未读", " next agent "), ("下一个线程", " next agent "), ("下一个对话", " next agent "),
     ("切回去", " switch back "), ("切换回去", " switch back "), ("返回上一个智能体", " switch back "), ("回到上一个智能体", " switch back "),
     ("切换到", " switch to "), ("切换至", " switch to "), ("切到", " switch to "), ("转到", " switch to "),
     ("第一条未读", " first unread "), ("跳到未读", " first unread "), ("从头开始", " restart "), ("重新开始", " restart "),
-    ("下一条消息", " next message "), ("上一条消息", " previous message "), ("快进", " skip forward "), ("后退", " skip backward "),
+    ("下一条消息", " next message "), ("上一条消息", " previous message "), ("快进", " skip forward "), ("后退", " skip backward "), ("快退", " skip backward "), ("回退", " skip backward "), ("跳回", " skip backward "), ("往回跳", " skip backward "), ("往前跳", " skip forward "), ("跳前", " skip forward "),
     ("再说一遍", " again "), ("暂停", " pause "), ("继续播放", " play "),
 ];
 const ZH_CMD2: [(&str, &str); 13] = [
@@ -253,7 +253,8 @@ fn number(w: &str) -> Option<u32> {
 }
 /// A whole phrase that is only navigation: "back", "previous message", "next three", "skip forward two", "again", "restart", "first unread".
 pub fn nav_command(phrase: &str) -> Option<Nav> {
-    let tokens: Vec<&str> = words(phrase);
+    // "skip backward three times", "skip back 3 steps": the count word may be followed by a unit
+    let tokens: Vec<&str> = words(phrase).into_iter().filter(|t| !matches!(*t, "times" | "time" | "steps" | "step")).collect();
     let whole = tokens.iter().any(|t| *t == "message" || *t == "messages");
     let rest: Vec<&str> = tokens.iter().copied().filter(|t| *t != "message" && *t != "messages").collect();
     let nav = |dir, count| Some(Nav { dir, whole, count, unread: false, restart: false });

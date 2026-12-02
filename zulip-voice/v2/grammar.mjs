@@ -54,7 +54,7 @@ export function commandPhrases(topics) {
   const names = topics.map(spokenName).filter(n => /[a-z]/.test(n));   // 🧑 2026-12-02: "switch to 聊天" (no Latin piece to tell it apart) fired on every command; Chinese names take the server path
   const unique = [...new Set(names)].filter(n => !names.some(o => o !== n && o.startsWith(n + ' ')));   // "alpha" is left out while "alpha beta" exists: it would fire first
   // no on-device 'stop': it fired on 'stock' in 'switch to stock loss swap' (🧑 2026-11-30); stop/pause come from the transcript
-  const fixed = [['CANCEL', 'cancel'], ['POSITIVE', 'positive'], ['NEGATIVE', 'negative'], ['SKIP_FORWARD', 'skip forward'], ['SKIP_BACKWARD', 'skip backward'], ['NUMBER_ONE', 'number one'], ['NUMBER_TWO', 'number two'], ['NUMBER_THREE', 'number three']];
+  const fixed = [['CANCEL', 'cancel'], ['POSITIVE', 'positive'], ['NEGATIVE', 'negative'], ['NUMBER_ONE', 'number one'], ['NUMBER_TWO', 'number two'], ['NUMBER_THREE', 'number three']];
   return [...fixed.map(([tag, text]) => ({tag, text, threshold: LOCAL_CMD_THRESHOLD})),
     ...unique.map(n => ({tag: 'SWITCH_TO_' + n.toUpperCase().replace(/[^A-Z0-9]+/g, '_'), text: 'switch to ' + n, threshold: LOCAL_CMD_THRESHOLD, say: 'switch to ' + n}))];
 }
