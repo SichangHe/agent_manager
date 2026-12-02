@@ -322,6 +322,10 @@ export function createVoiceControl(ctx) {
     /** For tests and the debug page: what the device or the transcript would deliver. */
     hear: {keyword: onKwsHit, commands: text => finalText(++utteranceCount, text, 800, 0, 0), on: () => { voiceControl = true; vs(TAG.voiceOn, '', 1); }},
     sessionOpen,
+    /** For a live swap: the input session or command mode open now. */
+    snapshot: () => ({session: sessionOpen(), command: !!(bits() & STATE.command)}),
+    /** The next version reopens what was open: the core is new, so the keyword that opens it is replayed (the draft is read back from the store). */
+    resume(s) { if (!s || !voiceControl || !(s.session || s.command)) return; vs(TAG.voiceOn, '', 1); if (s.session) vs(TAG.keyword, '', KW.ATTENTION, Date.now()); else if (s.command) vs(TAG.keyword, '', KW.POTATO, Date.now()); },
     micQuietMs: () => recorder.quietMs(),
     /** A saved "on" re-arms after reload: try at once, else on the first tap anywhere. */
     relocalize() { setVcState(...vcShown); },
