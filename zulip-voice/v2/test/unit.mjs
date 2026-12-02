@@ -26,6 +26,7 @@ const spoken = chunks.filter(c => c.speech);
 assert.deepEqual(spoken.map(c => c.idx), spoken.map((_, i) => i), 'chunk idx must be 0..n-1 in order');
 assert.ok(!spoken.some(c => /const x/.test(c.speech)), 'code blocks are not spoken');
 assert.ok(!spoken.some(c => /\*\*|`|https?:/.test(c.speech)), 'markdown is cleaned for speech: ' + JSON.stringify(spoken.map(c => c.speech)));
+assert.deepEqual(speechPieces('[t] x\n\nIs it? Yes.\n\n- one\n- two?'), ['Is it? Yes.' + '\u2029', 'one\u2029', 'two?\u2029'], 'a paragraph or bullet ends with U+2029 (a pause in the speech engine)');
 assert.deepEqual(speechPieces(real), spoken.map(c => c.speech).slice(0, 20), 'relay pieces equal client chunks');
 assert.equal(speechText('call terminal_viz now'), 'call terminal viz now');
 assert.equal(splitSentences('One. Two! Three?').length, 3);

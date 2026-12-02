@@ -1,0 +1,13 @@
+{
+ "_note": "Shared with agent_managers zulip-voice/pause-vectors.json: split_paragraph_mark(in) is (text, paragraph); ends_with_question(in) is question. U+2029 marks the end of a paragraph or bullet.",
+ "cases": [
+  {"in": "Hello there.", "text": "Hello there.", "paragraph": false, "question": false},
+  {"in": "Hello there. ", "text": "Hello there.", "paragraph": true, "question": false},
+  {"in": "Is it ready?   ", "text": "Is it ready?", "paragraph": true, "question": true},
+  {"in": "Really?!", "text": "Really?!", "paragraph": false, "question": false},
+  {"in": "He asked \"why?\"", "text": "He asked \"why?\"", "paragraph": false, "question": true},
+  {"in": "你好吗？", "text": "你好吗？", "paragraph": false, "question": true},
+  {"in": "What (maybe?)", "text": "What (maybe?)", "paragraph": false, "question": true},
+  {"in": "Is a?b fine", "text": "Is a?b fine", "paragraph": false, "question": false}
+ ]
+}
