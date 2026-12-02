@@ -94,23 +94,32 @@ class Speech:
     def speak(self, text: str) -> bytes | str:
         """Return a mono WAV or an error, without retaining conversation text."""
         chunks, last_speech = [], False
+        text, paragraph = speech_clean.split_paragraph_mark(text)
+        pauses = speech_clean.load_config()
+        question_samples = SAMPLE_RATE_HZ * pauses["question_ms"] // 1000  # extra silence after a sentence that is a question
+        tail_extra = 0  # ... of the last sentence of the previous run
         for chinese, run in split_chinese(speech_clean.clean(text)):
             pipeline, voice = (self.tts_zh, ZH_VOICE) if chinese else (self.tts, "af_heart")
             # "fix": one Kokoro call per clause so 。！？；：，、 each get their own pause (Kokoro itself cuts only at ASCII .!?)
             parts = zh_g2p.clauses(run) if chinese and ZH_G2P == "fix" else [(run, 0)]
             for part, pause_ms in parts:
-                for result in pipeline(part, voice=voice):
+                asked = False
+                for result in (r for seg in speech_clean.split_questions(part) for r in pipeline(seg, voice=voice)):  # one call per question: it gets its own pause
                     if result.audio is not None:
                         if last_speech:  # 🧑 "no gap between chunks of audio ... squashed": Kokoro yields one result per sentence; trimmed, they need a sentence pause back
-                            chunks.append(np.zeros(SENTENCE_PAUSE_SAMPLES, dtype=np.float32))
+                            chunks.append(np.zeros(max(SENTENCE_PAUSE_SAMPLES, question_samples if asked else 0), dtype=np.float32))
                         chunks.append(trim_silence(result.audio.cpu().numpy()))
                         last_speech = True
+                        asked = speech_clean.ends_with_question(result.graphemes or "")
                 # Kokoro pads each run with ~0.4 s lead and ~0.5-1 s tail silence; trimmed, a small pause remains.
-                chunks.append(np.zeros(RUN_PAUSE_SAMPLES + SAMPLE_RATE_HZ * pause_ms // 1000, dtype=np.float32))
+                chunks.append(np.zeros(RUN_PAUSE_SAMPLES + SAMPLE_RATE_HZ * pause_ms // 1000 + (question_samples if asked and last_speech else 0), dtype=np.float32))
+                tail_extra = question_samples if asked and last_speech else 0
                 last_speech = False
         if chunks:
             chunks.pop()
-            chunks.append(np.zeros(CHUNK_TAIL_SAMPLES, dtype=np.float32))  # the relay joins chunks back to back: this is the gap between them
+            # 🧑 "give me some room to think after each question": a question gets question_ms of silence, the end of a paragraph or bullet paragraph_ms (the longer one when both)
+            tail = max(CHUNK_TAIL_SAMPLES, tail_extra, SAMPLE_RATE_HZ * pauses["paragraph_ms"] // 1000 if paragraph else 0)
+            chunks.append(np.zeros(tail, dtype=np.float32))  # the relay joins chunks back to back: this is the gap between them
         if not any(c.size for c in chunks):
             return "No speech produced for this text."
         output = io.BytesIO()
@@ -350,7 +359,7 @@ def handler(speech: Speech, port: int) -> type[BaseHTTPRequestHandler]:
                     if not isinstance(text, str) or not 0 < len(text.strip()) <= 2000:
                         self.reply(400, {"error": "Provide 1–2000 characters of text."})
                         return
-                    result = speech.speak(text.strip())
+                    result = speech.speak(text)  # not stripped: a trailing U+2029 marks the end of a paragraph; speak cleans the text
                 else:
                     prompt = urllib.parse.unquote(self.headers.get("X-Prompt", ""))[:200]
                     lang = {"en": "English", "zh": "Chinese"}.get(self.headers.get("X-Lang", ""))

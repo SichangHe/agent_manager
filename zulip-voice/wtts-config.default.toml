@@ -98,3 +98,8 @@ with = " dot swift"
 #   [[clean.replace]]
 #   literal = "AMH"        # or: regex = "..."
 #   with = "A M H"         # in a regex replacement, $1 is group 1 and $$ is a dollar sign
+
+[pauses]
+# Silence in milliseconds added to the speech so the listener has room to think. Whole numbers.
+question_ms = 1500   # after each sentence ending in a question mark (? or ？)
+paragraph_ms = 800   # after each paragraph or bullet: callers mark its end with U+2029 at the end of the text; with a question at its end the longer of the two applies
