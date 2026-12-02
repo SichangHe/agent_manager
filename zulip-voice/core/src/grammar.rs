@@ -123,6 +123,21 @@ pub fn strip_end(text: &str, phrase: &str) -> Option<String> {
     if !phrase.is_empty() && ws.len() >= k && edit_distance(&normalize(&ws[ws.len() - k..].join(" ")), &phrase) <= phrase.len() / 6 { Some(ws[..ws.len() - k].join(" ")) } else { None }
 }
 
+/// The end word in the middle of an utterance that goes on: `(text before it, text after it)`. The end word must be followed by nothing, or by a command or start word
+/// (a streaming recognizer keeps one utterance running: "... that way, tomato, potato. Switch next."), so "tomato soup" stays text.
+pub fn split_end(text: &str, phrase: &str, command: &str) -> Option<(String, String)> {
+    let ws = words(text);
+    if normalize(phrase) != "tomato" { return strip_end(text, phrase).map(|b| (b, String::new())); }
+    let trimmed = text.trim_end_matches(|c: char| c.is_whitespace() || ZH_PUNCT.contains(&c));
+    if let Some(z) = TOMATO_ZH.iter().find(|z| trimmed.ends_with(**z)) { return Some((trimmed[..trimmed.len() - z.len()].trim_end().to_string(), String::new())); }
+    let tomato = |w: &str| sounds_like("tomato", &[trim_punct(w)]) || TOMATO_ZH.contains(&trim_punct(w));
+    let i = (0..ws.len()).find(|&i| tomato(ws[i]) && ws.get(i + 1..).is_none_or(|r| r.first().is_none_or(|n| is_command_word(n, command) || sounds_like("attention", &[n]) || tomato(n))))?;
+    let before = &ws[..i];
+    let k = strip_trailing(&before.iter().map(|w| trim_punct(w)).collect::<Vec<_>>(), "tomato");
+    let rest: Vec<&str> = ws[i + 1..].iter().copied().skip_while(|w| tomato(w)).collect();
+    Some((before[..k].join(" "), rest.join(" ")))
+}
+
 pub fn is_command_word(w: &str, command: &str) -> bool { let n = normalize(w); !n.is_empty() && (n == command || sounds_like_word(command, &[&n])) }
 pub fn is_cancel_word(w: &str, cancel: &str) -> bool { let n = normalize(w); !n.is_empty() && (n == cancel || sounds_like_word(cancel, &[&n])) }
 /// A whole utterance that cancels: "cancel", "never mind", or only the rare cancel word.

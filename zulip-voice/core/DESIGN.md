@@ -46,6 +46,8 @@ Shells own: the microphone, recorder and speech spotter, the speech-to-text call
 - Reading starts again by itself (`settle`) whenever: autoplay on, something to read, no session, no open question, not suspended, not held by `stop`/`pause`, no sound
 - Reply text is cleaned in one place (`clean`): no start word at the head (also 二天神 and sound-alikes), no end word anywhere (also 草莓头), nothing from the command word on; a cancel word anywhere discards the reply; the same reply within 120 s is not sent twice
 
+- Lost speech (2026-12-01, `lost_speech_report.md`), ported as rules: (1) a reply that ends ends only the words it used (`closed`): the words after an end word in the same utterance are a new utterance (a command, or a second reply); (3) a piece replaced by unrelated wording keeps the old wording (`stash`), dropped again if the later wording starts with it; (4) the start word in command mode with no command is a reply. (2), the anchor of a rolling recognizer window by a repeated phrase, is the stream layer's (`stream.lua`), outside the core until playback/reading and the recognizer adapter migrate; principle kept: when unsure, keep the text
+
 ## Differences between web and nvim, resolved
 
 Rule: take the web app's behavior unless a human quote contradicts it.

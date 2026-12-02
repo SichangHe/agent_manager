@@ -95,7 +95,7 @@ const MIN_LOGPROB: f64 = -1.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode { Input, Command }
 #[derive(Clone, Debug)]
-struct Session { mode: Mode, fixed: String, pieces: BTreeMap<u64, (String, bool)>, verifying: bool, unconfirmed: bool, shown: String }
+struct Session { mode: Mode, fixed: String, stash: Vec<(u64, String)>, pieces: BTreeMap<u64, (String, bool)>, verifying: bool, unconfirmed: bool, shown: String }
 #[derive(Clone, Debug)]
 struct Choice { names: Vec<String>, confirm: bool }
 enum Job { Sound(Sound), Then(Act) }
@@ -110,6 +110,8 @@ pub struct Core {
     /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
     pending: BTreeMap<u64, u64>,
     max_utt: u64, floor_utt: u64, last_cmd_utt: u64,
+    /// The utterance whose first `.1` words were already used (a reply sent, a command run): a streaming recognizer keeps one utterance running, the words after those are new.
+    closed: Option<(u64, usize)>, cur_utt: u64, cur_ntok: usize,
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
 }
@@ -185,10 +187,11 @@ impl Core {
     fn interrupt(&mut self) { self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); } }
     fn show(&mut self) {
         let Some(s) = &self.s else { return };
-        let text = join(&s.fixed, s.pieces.values().map(|p| p.0.as_str()));
+        let text = Self::compose(s);
         if text != s.shown { self.out.push(Act::Draft(text.clone())); if let Some(s) = &mut self.s { s.shown = text; } }
     }
-    fn text(&self) -> String { self.s.as_ref().map(|s| join(&s.fixed, s.pieces.values().map(|p| p.0.as_str()))).unwrap_or_default() }
+    fn compose(s: &Session) -> String { join(&s.fixed, s.stash.iter().map(|x| x.1.as_str()).chain(s.pieces.values().map(|p| p.0.as_str()))) }
+    fn text(&self) -> String { self.s.as_ref().map(Self::compose).unwrap_or_default() }
     /// Reading resumes by itself when nothing else holds it.
     fn settle(&mut self) {
         if self.cfg.autoplay && self.on && self.content && !self.playing && self.idle() && !self.suspended && !self.user_held && !self.dictating { self.play(); }
@@ -235,7 +238,7 @@ impl Core {
         self.interrupt(); self.disarm_all();
         self.pause_msg();
         self.empty_closed_at = None;
-        self.s = Some(Session { mode: Mode::Input, fixed: String::new(), pieces: BTreeMap::new(), verifying: false, unconfirmed: false, shown: String::new() });
+        self.s = Some(Session { mode: Mode::Input, fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, unconfirmed: false, shown: String::new() });
         if !quiet { self.earcon(Earcon::Ready); }
         self.arm(Timer::Empty, EMPTY_MS);
         self.arm(Timer::Pulse, PULSE_MS);
@@ -302,16 +305,22 @@ impl Core {
     fn on_text(&mut self, utt: u64, text: String, fin: bool, q: Option<(u64, f64, f64)>) {
         self.max_utt = self.max_utt.max(utt);
         let onset = if fin { self.pending.remove(&utt) } else { None };
-        if utt <= self.floor_utt || self.dictating { if fin { self.note_transcript_end(); } return; }   // the reply this belongs to was already sent or discarded
+        let skip = self.closed.filter(|c| c.0 == utt).map_or(0, |c| c.1);
+        if (utt <= self.floor_utt && skip == 0) || self.dictating { if fin { self.note_transcript_end(); } return; }   // the reply this belongs to was already sent or discarded
         if self.suspended && self.s.is_none() { return; }
         let mut heard = self.zh_fix(&text);
         if has_han(&heard) {
-            let in_reply = self.s.as_ref().is_some_and(|s| s.mode == Mode::Input);
+            let in_reply = self.s.as_ref().is_some_and(|s| s.mode == Mode::Input) || skip > 0;
             if !self.cfg.chinese_ui && !in_reply { heard = drop_han(&heard); } else if han_filler(&heard) { heard.clear(); }
         }
         let cmd_ctx = self.in_command() || self.choice.is_some() || normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
         if cmd_ctx && has_han(&heard) { heard = zh_to_en(&heard); }
-        // dictation drowned in control words is an echo of noise
+        if skip > 0 {   // 🧑 lost speech 2026-12-01: what follows the words already used is a new utterance
+            let ws: Vec<&str> = heard.split_whitespace().collect();
+            if ws.len() <= skip { if fin { self.note_transcript_end(); } return; }
+            heard = ws[skip..].join(" ");
+        }
+        (self.cur_utt, self.cur_ntok) = (utt, heard.split_whitespace().count());
         if let Some((sp, ns, lp)) = q { if self.s.is_none() && !normalize(&heard).is_empty() && (sp < MIN_SPEECH_MS || ns > MAX_NO_SPEECH || lp < MIN_LOGPROB) { return; } }
         if normalize(&heard).is_empty() {
             if let Some(s) = &mut self.s { if s.mode == Mode::Input { s.pieces.insert(utt, (String::new(), fin)); } }
@@ -333,6 +342,14 @@ impl Core {
                 self.add_text(utt, &heard, fin);
                 return;
             }
+            // 🧑 lost speech 2026-12-01: the start word in command mode with no command is a reply, never thrown away
+            let only_unknown = parse_commands(&heard, &self.cfg.command, &self.cfg.cancel).iter().all(|c| matches!(c, Cmd::Unknown(_)));
+            if after_start(&heard, &self.cfg.start).is_some_and(|r| !r.trim().is_empty()) && only_unknown && !self.suspended {
+                if let Some(s) = &mut self.s { s.mode = Mode::Input; }
+                self.disarm(Timer::Command); self.earcon(Earcon::Ready);
+                self.add_text(utt, &heard, fin);
+                return;
+            }
             self.command_final(utt, &heard);
             return;
         }
@@ -343,28 +360,46 @@ impl Core {
     fn add_text(&mut self, utt: u64, heard: &str, fin: bool) {
         if self.s.is_none() { return; }
         let cancel = self.cfg.cancel.clone();
-        if has_cancel_word(heard, &cancel) || ends_with_cancel(heard, &cancel) { self.cancel_session(); return; }
+        if has_cancel_word(heard, &cancel) || ends_with_cancel(heard, &cancel) { self.cancel_session(); self.close_utt(self.cur_ntok); return; }
         let body = after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string());
-        let ws: Vec<&str> = body.split_whitespace().collect();
-        if let Some(at) = ws.iter().position(|w| is_command_word(w, &self.cfg.command)) {
-            // 🧑 2026-11-30 "It just ignores my command mode start word again and again": an utterance that begins with the command word is a command; mid-sentence it stays an ignored word
-            if at == 0 && fin { self.piece_set(utt, String::new(), fin); let rest = ws[1..].join(" "); self.enter_command(&rest); return; }
-            let kept = [&ws[..at], &ws[at + 1..]].concat().join(" ");
-            return self.add_text(utt, &kept, fin);
+        let (head, rest) = match split_end(&body, &self.cfg.end, &self.cfg.command) { Some((b, r)) => (b, Some(r)), None => (body, None) };
+        let mut ws: Vec<&str> = head.split_whitespace().collect();
+        // 🧑 2026-11-30 "It just ignores my command mode start word again and again": an utterance that begins with the command word is a command; mid-sentence it stays an ignored word
+        if ws.first().is_some_and(|w| is_command_word(w, &self.cfg.command)) && (fin || rest.is_some()) {
+            self.piece_set(utt, String::new(), fin);
+            self.enter_command(&ws[1..].join(" "));
+            if rest.is_some() || fin { self.close_utt(self.cur_ntok); }
+            return;
         }
+        ws.retain(|w| !is_command_word(w, &self.cfg.command));
         self.disarm(Timer::Empty);
         let verifying = self.s.as_ref().is_some_and(|s| s.verifying);
-        if let Some(before) = strip_end(&body, &self.cfg.end) {
-            self.piece_set(utt, clean(&before, &self.cfg), fin);
+        if let Some(rest) = rest {
+            self.piece_set(utt, clean(&ws.join(" "), &self.cfg), fin);
             self.send("end word");
+            self.close_utt(self.cur_ntok - rest.split_whitespace().count());
+            if fin && !rest.trim().is_empty() { self.cur_ntok = rest.split_whitespace().count(); self.standby_final(&rest, None); }
             return;
         }
         if verifying && fin { self.end_not_confirmed(); }
-        self.piece_set(utt, clean(&body, &self.cfg), fin);
+        self.piece_set(utt, clean(&ws.join(" "), &self.cfg), fin);
         self.arm_session_timer();
     }
+    /// The words of this utterance up to `consumed` (from the current start) are used up: later wording of the same utterance counts as a new one.
+    fn close_utt(&mut self, consumed: usize) { let skip = self.closed.filter(|c| c.0 == self.cur_utt).map_or(0, |c| c.1); self.closed = Some((self.cur_utt, skip + consumed)); }
+    /// 🧑 lost speech 2026-12-01 "when unsure, keep the text": a piece replaced by unrelated wording keeps the old wording; it goes again if the later wording starts with it (a dip coming back).
     fn piece_set(&mut self, utt: u64, t: String, fin: bool) {
-        if let Some(s) = &mut self.s { if s.pieces.get(&utt).is_some_and(|p| p.1) && !fin { return; } s.pieces.insert(utt, (t, fin)); }
+        if let Some(s) = &mut self.s {
+            if s.pieces.get(&utt).is_some_and(|p| p.1) && !fin { return; }
+            let new = normalize(&t);
+            s.stash.retain(|x| x.0 != utt || !new.starts_with(&normalize(&x.1)));
+            if let Some((old, _)) = s.pieces.get(&utt).filter(|p| !p.0.is_empty() && !t.is_empty()) {
+                let (o, n): (Vec<String>, Vec<String>) = (normalize(old).split(' ').map(String::from).collect(), new.split(' ').map(String::from).collect());
+                let shared = n.iter().filter(|w| o.contains(w)).count();
+                if !new.starts_with(&normalize(old)) && shared * 3 < n.len() && !s.stash.iter().any(|x| x.1 == *old) { s.stash.push((utt, old.clone())); }
+            }
+            s.pieces.insert(utt, (t, fin));
+        }
         self.show();
     }
 
@@ -378,6 +413,7 @@ impl Core {
             self.open(true);
             let r = heard.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
             self.enter_command(&r);
+            self.close_utt(self.cur_ntok);
             return;
         }
         let Some(r) = rest else { self.out.push(Act::Notify(Prompt::Ignored(heard.chars().take(60).collect()))); return };
@@ -416,6 +452,7 @@ impl Core {
         let body = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
         if strip_end(&body, &self.cfg.end).is_some() && !has_cancel_word(&body, &self.cfg.cancel) { self.leave_command(); return; }
         self.run(&body, heard);
+        self.close_utt(self.cur_ntok);
     }
 
     /// Words after the command word, executed in order. Unknown words are ignored; nothing here becomes reply text.
@@ -518,7 +555,7 @@ impl Core {
         let Some(s) = self.s.take() else { return };
         self.disarm_all();
         self.floor_utt = self.max_utt;
-        let raw = join(&s.fixed, s.pieces.values().map(|p| p.0.as_str()));
+        let raw = Self::compose(&s);
         let text = clean(&raw, &self.cfg);
         self.out.push(Act::Draft(String::new()));
         let key = normalize(&text);
