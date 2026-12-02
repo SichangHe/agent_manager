@@ -17,9 +17,14 @@ const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Cho
 pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand }
 /// Spoken prompts, rendered (language, wording) by the shell.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Prompt { NoConn, Unrecognized, NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, Nav(Nav), NowOn(String), Ignored(String), Many(Vec<Prompt>) }
+pub enum Prompt { NoConn, Unrecognized, NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Sound { Earcon(Earcon), Say(Prompt) }
+pub enum Sound {
+    Earcon(Earcon),
+    Say(Prompt),
+    /// 🧑 (Dec 2) after a voice switch the core announces the target; every shell only speaks "Now on <name>" (same in both apps).
+    Announce(String),
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tap { SendDraft, TogglePause }
 
@@ -93,6 +98,7 @@ const PULSE_MS: u64 = 5000;
 const END_QUIET_MS: u64 = 1000;
 const GRACE_MS: u64 = 3000;
 const SAME_KW_MS: u64 = 1500;
+const SWITCH_WINDOW_MS: u64 = 3000;
 const PENDING_MAX_MS: u64 = 30_000;
 const DUP_MS: u64 = 120_000;
 const MIN_SPEECH_MS: u64 = 250;
@@ -109,7 +115,7 @@ impl Default for Mode { fn default() -> Self { Mode::Standby } }
 #[derive(Default)]
 pub struct Core {
     cfg: Cfg, topics: Vec<Topic>, on: bool, dictating: bool,
-    playing: bool, content: bool, user_held: bool, suspended: bool, voice_switch: bool,
+    playing: bool, content: bool, user_held: bool, suspended: bool, voice_switch: Option<u64>,
     /// Standby exactly when `s` is None; changed only through `mode::step`.
     mode: Mode, s: Option<Session>, choice: Option<Choice>,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64,
@@ -461,8 +467,8 @@ impl Core {
         for c in cmds {
             match c {
                 Cmd::SendLog => { done += 1; self.earcon(Earcon::Tick); self.out.push(Act::UploadLog); said.push(Prompt::SendingLog); }
-                Cmd::NextAgent => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchNext); self.voice_switch = true; left = true; }
-                Cmd::SwitchBack => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchBack); self.voice_switch = true; left = true; }
+                Cmd::NextAgent => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchNext); self.voice_switch = Some(self.now); left = true; }
+                Cmd::SwitchBack => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchBack); self.voice_switch = Some(self.now); left = true; }
                 Cmd::SwitchTo(name) => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.switch_to(&name); left = true; }
                 Cmd::Cancel => { self.cancel_session(); return; }
                 Cmd::Nav(n) => { done += 1; said.push(Prompt::Nav(n.clone())); navs.push(n); }
@@ -504,7 +510,7 @@ impl Core {
         if ranked.is_empty() { self.say(Prompt::NoAgent(spoken.to_string())); return; }
         let clear = clear_winner(&ranked);
         let names: Vec<String> = if clear { vec![ranked[0].0.name.clone()] } else { ranked.iter().take(3).map(|x| x.0.name.clone()).collect() };
-        if clear && !self.cfg.switch_confirm { self.voice_switch = true; self.out.push(Act::SwitchThread(names[0].clone())); return; }
+        if clear && !self.cfg.switch_confirm { self.voice_switch = Some(self.now); self.out.push(Act::SwitchThread(names[0].clone())); return; }
         self.say(if clear { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) });
         self.choice = Some(Choice { names, confirm: clear });
         self.arm(Timer::Choice, CHOICE_MS);
@@ -514,7 +520,7 @@ impl Core {
         let w = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
         if let Some(name) = choice_answer(&w, &ch.names, ch.confirm, &self.topics) {
             self.choice = None; self.disarm(Timer::Choice); self.close_session();
-            self.voice_switch = true; self.out.push(Act::SwitchThread(name)); return true;
+            self.voice_switch = Some(self.now); self.out.push(Act::SwitchThread(name)); return true;
         }
         if negative(&w) || is_cancel(&w, &self.cfg.cancel) { self.cancel_choice(); self.close_session(); return true; }
         self.s.is_none()   // while the question is open, speech outside a session is not a start
@@ -525,10 +531,11 @@ impl Core {
         self.interrupt(); self.pause_msg();
         self.content = playable; self.user_held = false;
         if let Some(c) = self.choice.take() { let _ = c; self.disarm(Timer::Choice); }
-        let confirmed = std::mem::take(&mut self.voice_switch);
-        if !self.on || self.suspended || self.s.is_some() { return; }
-        if confirmed { self.earcon(Earcon::Command); }
-        if !(confirmed && playable) { self.say(Prompt::NowOn(name)); }
+        // a redirect (an urgent thread sending you back) is a second change within moments: the thread you land on is the one announced
+        let confirmed = self.voice_switch.is_some_and(|t| self.now.saturating_sub(t) < SWITCH_WINDOW_MS);
+        if !self.on || self.suspended || self.s.is_some() || !confirmed { return; }
+        self.earcon(Earcon::Command);
+        if confirmed { self.sound(Sound::Announce(name)); }
     }
 
     fn on_tap(&mut self, t: Tap) {

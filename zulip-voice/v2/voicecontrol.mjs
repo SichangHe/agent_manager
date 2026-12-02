@@ -131,14 +131,13 @@ export function createVoiceControl(ctx) {
       case 'playing': return tr('say.playing');
       case 'sending_log': return tr('say.sendingLog');
       case 'log_failed': return tr('say.logFailed');
-      case 'now_on': return tr('say.nowOn', {name: args[0]});
       case 'nav': return navWord({dir: Number(args[0]), count: Number(args[1]), whole: args[2] === '1', unread: args[3] === '1', restart: args[4] === '1'});
       case 'many': return args.map(promptText).join(tr('sep'));
       default: return '';
     }
   }
   /** One sound at a time (the core serializes them); the microphone ignores speech while it plays, a keyword still interrupts it. */
-  function playSound({id, earcon, say: prompt}) {
+  function playSound({id, earcon, say: prompt, announce}) {
     currentSound = id;
     const done = ms => setTimeout(() => { if (currentSound === id) { currentSound = null; vs(TAG.soundDone, '', id); } }, ms);
     if (earcon) {
@@ -146,7 +145,7 @@ export function createVoiceControl(ctx) {
       if (kind === 'pulseInput' || kind === 'pulseCommand') showModeBanner(true);
       recorder.beep(kind); done(notes.length * EARCON_NOTE_S * 1000 + 150); return;
     }
-    const text = promptText(prompt);
+    const text = announce ? tr('say.nowOn', {name: announce}) : promptText(prompt);
     if (!text) { done(0); return; }
     recorder.muteFor(2500 + text.length * 70, true);
     player.say(text).then(ms => { recorder.muteFor(ms || 0, true); done((ms || 0) + 150); }, () => done(0));
