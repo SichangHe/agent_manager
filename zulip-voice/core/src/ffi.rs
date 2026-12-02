@@ -7,6 +7,8 @@ use crate::outbox::{self, CheckOutcome, PostOutcome as Posted, Request, State};
 use crate::play::{self as pl, Player, Req as PlReq, Status as PlStatus};
 use crate::ratecap::{RateCap, Refusal};
 use crate::audio::{self, Act, Actor};
+use crate::grammar::Topic;
+use crate::voice::{self, Core, Earcon, Kw, Prompt, Tap, Timer};
 use std::cell::{Cell, RefCell};
 
 pub const ABI: u32 = 1;
@@ -19,6 +21,8 @@ thread_local! {
     static ACTS: RefCell<Vec<Act>> = const { RefCell::new(Vec::new()) };
     static OUT: Cell<(f64, u32)> = const { Cell::new((f64::NAN, 0)) };
     static PL_OUT: Cell<pl::Out> = const { Cell::new(pl::Out { pause_audio: false, interrupt: false, ended: None, started: None, req: PlReq::None }) };
+    static VOICES: RefCell<Vec<Core>> = const { RefCell::new(Vec::new()) };
+    static VS_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OB: Cell<[f64; 4]> = const { Cell::new([0.0; 4]) };
 }
 
@@ -247,3 +251,93 @@ pub extern "C" fn au_id(i: u32) -> f64 {
 /// The job playing, or NaN.
 #[no_mangle]
 pub extern "C" fn au_current(h: u32) -> f64 { ACTORS.with_borrow(|l| l.get(h as usize).and_then(|a| a.current()).map_or(f64::NAN, |x| x as f64)) }
+
+// ---- voice control (`voice.rs`) ----
+// Text crosses as pointer + length (UTF-8). A step returns the length of its output, read at `vs_out()`: actions separated by 0x1e, fields by 0x1f.
+
+#[no_mangle]
+pub extern "C" fn vs_new() -> u32 { VOICES.with(|v| add(v, Core::new())) }
+/// Memory the caller fills before a step (WASM: the page writes the text here).
+#[no_mangle]
+pub extern "C" fn vs_alloc(n: u32) -> *mut u8 { let mut v = Vec::<u8>::with_capacity(n as usize); let p = v.as_mut_ptr(); std::mem::forget(v); p }
+/// # Safety
+/// `p` and `n` come from `vs_alloc`.
+#[no_mangle]
+pub unsafe extern "C" fn vs_free(p: *mut u8, n: u32) { drop(Vec::from_raw_parts(p, 0, n as usize)); }
+#[no_mangle]
+pub extern "C" fn vs_out() -> *const u8 { VS_OUT.with_borrow(|o| o.as_ptr()) }
+/// Bits: 1 session open, 2 command mode, 4 suspended, 8 question open, 16 held by the human, 32 a sound is queued or playing.
+#[no_mangle]
+pub extern "C" fn vs_state(h: u32) -> u32 {
+    VOICES.with_borrow(|l| l.get(h as usize).map_or(0, |c| c.session_open() as u32 | (c.in_command() as u32) << 1 | (c.suspended() as u32) << 2 | (c.choice_open() as u32) << 3 | (c.held() as u32) << 4 | (c.sound_busy() as u32) << 5))
+}
+
+fn prompt_fields(p: &Prompt) -> String {
+    let join = |k: &str, xs: &[String]| std::iter::once(k.to_string()).chain(xs.iter().cloned()).collect::<Vec<_>>().join("\u{1d}");
+    match p {
+        Prompt::NoConn => "no_conn".into(), Prompt::Unrecognized => "unrecognized".into(), Prompt::Which => "which".into(), Prompt::Paused => "paused".into(), Prompt::Playing => "playing".into(), Prompt::SendingLog => "sending_log".into(),
+        Prompt::NotCommand(t) => join("not_command", &[t.clone()]), Prompt::SwitchTo(n) => join("switch_to", &[n.clone()]), Prompt::NoAgent(n) => join("no_agent", &[n.clone()]), Prompt::NowOn(n) => join("now_on", &[n.clone()]), Prompt::Ignored(t) => join("ignored", &[t.clone()]),
+        Prompt::Choices(ns) => join("choices", ns),
+        Prompt::Nav(n) => join("nav", &[n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string()]),
+        Prompt::Many(ps) => join("many", &ps.iter().map(prompt_fields).collect::<Vec<_>>()),
+    }
+}
+fn earcon_name(e: Earcon) -> &'static str {
+    match e { Earcon::Ready => "ready", Earcon::Command => "command", Earcon::Done => "done", Earcon::Cancel => "cancel", Earcon::Empty => "empty", Earcon::Tick => "tick", Earcon::PulseInput => "pulse_input", Earcon::PulseCommand => "pulse_command" }
+}
+fn act_fields(a: &voice::Act) -> Vec<String> {
+    use voice::Act::*;
+    let s = |x: &str| x.to_string();
+    match a {
+        Play => vec![s("play")], Pause => vec![s("pause")], StopSound => vec![s("stop_sound")], Flush => vec![s("flush")], UploadLog => vec![s("upload_log")], SwitchBack => vec![s("switch_back")], SwitchNext => vec![s("switch_next")],
+        Sound { id, sound: voice::Sound::Earcon(e) } => vec![s("sound"), id.to_string(), s("earcon"), s(earcon_name(*e))],
+        Sound { id, sound: voice::Sound::Say(p) } => vec![s("sound"), id.to_string(), s("say"), prompt_fields(p)],
+        Draft(t) => vec![s("draft"), t.clone()], Send(t) => vec![s("send"), t.clone()], SwitchThread(n) => vec![s("switch"), n.clone()],
+        Navigate(n) => vec![s("navigate"), n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string()],
+        Notify(p) => vec![s("notify"), prompt_fields(p)],
+        StartTimer(t, ms) => vec![s("start_timer"), (*t as u8).to_string(), ms.to_string()], CancelTimer(t) => vec![s("cancel_timer"), (*t as u8).to_string()],
+    }
+}
+fn timer_of(i: u32) -> Timer { [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse][(i as usize).min(5)] }
+
+fn parse_cfg(text: &str) -> voice::Cfg {
+    let mut c = voice::Cfg::default();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        match k {
+            "start" => c.start = v.into(), "command" => c.command = v.into(), "end" => c.end = v.into(), "cancel" => c.cancel = v.into(),
+            "zh" => c.zh = v.split(';').filter_map(|p| p.split_once(':')).map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+            "chinese_ui" => c.chinese_ui = v == "1", "autoplay" => c.autoplay = v == "1", "switch_confirm" => c.switch_confirm = v == "1",
+            "long_silence_ms" => c.long_silence_ms = v.parse().unwrap_or(c.long_silence_ms),
+            _ => {}
+        }
+    }
+    c
+}
+
+/// One event for voice core `h`; returns the output length (`vs_out`). Tags: 0 config (text `key=value` lines: start, command, end, cancel, zh `token:word;...`, chinese_ui, autoplay, switch_confirm, long_silence_ms),
+/// 1 topics (text lines `name<TAB>max_id`), 2 voice on (`a`), 3 dictating (`a`), 4 keyword (`a`: 0 attention, 1 potato, 2 tornado, 3 tomato), 5 onset (`a` utt), 6 partial (`a` utt, text),
+/// 7 final (`a` utt, text, `b` speech ms, `c` no-speech probability, `d` average logprob), 8 failed (`a` utt), 9 chunk started, 10 chunk ended (`a` more), 11 message arrived (`a` here),
+/// 12 thread changed (text name, `a` playable), 13 tap (`a`: 0 send by hand, 1 toggle pause), 14 timer fired (`a`), 15 sound done (`a` id).
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f64, b: f64, c: f64, d: f64, now: f64) -> u32 {
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    let utt = a as u64;
+    let ev = match tag {
+        0 => voice::Ev::Config(parse_cfg(&text)),
+        1 => voice::Ev::Topics(text.lines().filter_map(|l| l.split_once('\t')).map(|(n, i)| Topic { name: n.to_string(), max_id: i.parse().unwrap_or(0) }).collect()),
+        2 => voice::Ev::VoiceOn(a == 1.0), 3 => voice::Ev::Dictating(a == 1.0),
+        4 => voice::Ev::Keyword(match a as u32 { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato }),
+        5 => voice::Ev::Onset { utt }, 6 => voice::Ev::Partial { utt, text },
+        7 => voice::Ev::Final { utt, text, speech_ms: b as u64, no_speech: c, logprob: d },
+        8 => voice::Ev::Failed { utt }, 9 => voice::Ev::ChunkStarted, 10 => voice::Ev::ChunkEnded { more: a == 1.0 },
+        11 => voice::Ev::MessageArrived { here: a == 1.0 }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
+        13 => voice::Ev::Tap(if a == 0.0 { Tap::SendDraft } else { Tap::TogglePause }),
+        14 => voice::Ev::TimerFired(timer_of(a as u32)), _ => voice::Ev::SoundDone(utt),
+    };
+    let acts = VOICES.with_borrow_mut(|l| l.get_mut(h as usize).map(|c| c.step(ev, now as u64))).unwrap_or_default();
+    let out = acts.iter().map(|x| act_fields(x).join("\u{1f}")).collect::<Vec<_>>().join("\u{1e}");
+    VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}
