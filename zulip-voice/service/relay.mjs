@@ -31,6 +31,9 @@ const MAX_SEND_ITEMS = 40;
 const MAX_LOG_REQUEST_CHARS = 9500;
 const LOG_ROTATE_BYTES = 100 * 1024 * 1024;
 const LOG_MAX_AGE_MS = 14 * 86400000;
+const GUEST_MAX_INFLIGHT = 20;   // one guest cannot fill the queue of the human's requests
+const GUEST_LOG_ROTATE_BYTES = 1024 * 1024;
+const GUEST_PRIORITY_PENALTY = 0.5;   // the human's explicit requests run before a guest's, a guest's before the human's pre-rendering
 
 /** The validated request in a channel message, or null when it is not a request from the human. */
 export function parseRequest(message, humanId, streamId) {
@@ -206,31 +209,49 @@ function createPool(limit) {
   return {add(priority, fn) { waiting.push({priority, fn, seq: seq++}); pump(); }, stats: () => ({running, waiting: waiting.length})};
 }
 
-export async function createRelay({api, humanId, botId, agentBotId = botId, streamId, taskStreamId = 0, extraStreamIds = [], stateDir, workers = {stt: 'http://127.0.0.1:8771', tts: 'http://127.0.0.1:8770'}, fetchImpl = fetch, now = Date.now, ttlMs = 30 * 86400000, maxActive = 200, maxUploadBytes = 100 * 1024 * 1024, humanApi = null, orphanTtlMs = 120000}) {
+export async function createRelay({api, humanId, botId, agentBotId = botId, streamId, taskStreamId = 0, extraStreamIds = [], stateDir, workers = {stt: 'http://127.0.0.1:8771', tts: 'http://127.0.0.1:8770'}, fetchImpl = fetch, now = Date.now, ttlMs = 30 * 86400000, maxActive = 200, maxUploadBytes = 100 * 1024 * 1024, humanApi = null, orphanTtlMs = 120000, guests = []}) {
   if (!Number.isSafeInteger(streamId) || streamId <= 0) throw Error('Relay channel required');
   await mkdir(stateDir, {recursive: true, mode: 0o700});
   const statePath = resolve(stateDir, 'requests.json');
   let records = {};
   try { records = JSON.parse(await readFile(statePath, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   for (const record of Object.values(records)) if (record.status === 'working') record.status = 'done';
+  /**
+   * Tenants: the human (relay channel `streamId`, agent channel `taskStreamId`, Zulip identity `humanId`, state files unchanged) and each guest
+   * (own private relay channel, own private agent channel, own Zulip identity and key). Everything a request touches is chosen by the tenant of the
+   * relay channel it arrived in, never by a field of the request: results go to that relay channel, a guest's `send` goes to that guest's channel,
+   * uploads are fetched with that guest's key, records, logs and `ack` are per tenant, and `ping` shows a guest nothing of the human.
+   */
+  const human = {name: '', userId: humanId, relayId: streamId, channelId: taskStreamId, api: humanApi, human: true, dir: stateDir, maxInflight: maxActive + 50, logRotate: LOG_ROTATE_BYTES};
+  const tenants = [human];
+  for (const g of guests) {
+    const ids = [g.userId, g.relayId, g.channelId];
+    if (!/^[a-z0-9_-]{1,40}$/.test(g.name) || ids.some(n => !Number.isSafeInteger(n) || n <= 0) || !g.api) throw Error('Invalid guest ' + g.name);
+    if (tenants.some(t => t.name === g.name || t.userId === g.userId || t.relayId === g.relayId || t.channelId === g.relayId || t.relayId === g.channelId || (t.channelId === g.channelId && t.channelId))) throw Error('Guest overlaps another tenant: ' + g.name);
+    tenants.push({name: g.name, userId: g.userId, relayId: g.relayId, channelId: g.channelId, api: g.api, human: false, dir: resolve(stateDir, 'guests', g.name), maxInflight: GUEST_MAX_INFLIGHT, logRotate: GUEST_LOG_ROTATE_BYTES, disabled: false});
+  }
+  const keyOf = (tenant, id) => tenant.human ? id : tenant.name + ':' + id;
+  const tenantNamed = name => tenants.find(t => t.name === (name ?? '')) ?? human;
   let saving = Promise.resolve();
   const save = () => { saving = saving.catch(() => {}).then(async () => { await writeFile(statePath + '.tmp', JSON.stringify(records), {mode: 0o600}); await rename(statePath + '.tmp', statePath); }); return saving; };
   const pools = {stt: createPool(2), tts: createPool(3)};
   const startedMs = now();
   const sttSamples = [];   // transcription times (ms) since the last per-minute summary
   const bursts = new Map();   // topic -> messages arriving close together, rendered as one tail bundle
-  let lastPruneMs = 0, lastOrphanMs = 0, lastSweepMs = now(), humanCleanups = [];
+  let lastPruneMs = 0, lastOrphanMs = 0, lastSweepMs = now();
+  const cleanups = new Map();   // key-owner api -> times of its recent cleanup calls
   /** Whether a cleanup call with the human's key may go out now (rate: HUMAN_CLEANUP_PER_MIN, reserve: HUMAN_RESERVE); counts it when it may. */
   function humanMayClean(owner) {
-    if (owner !== humanApi) return true;
-    humanCleanups = humanCleanups.filter(t => t > now() - 60000);
-    if (humanCleanups.length >= HUMAN_CLEANUP_PER_MIN || (humanApi.remaining?.() ?? Infinity) < HUMAN_RESERVE) return false;
-    humanCleanups.push(now());
+    if (owner === api) return true;
+    const recent = (cleanups.get(owner) ?? []).filter(t => t > now() - 60000);
+    cleanups.set(owner, recent);
+    if (recent.length >= HUMAN_CLEANUP_PER_MIN || (owner.remaining?.() ?? Infinity) < HUMAN_RESERVE) return false;
+    recent.push(now());
     return true;
   }
 
-  async function transcribe(request, result) {
-    const audio = await api.download(request.uri);
+  async function transcribe(request, result, tenant = human) {
+    const audio = await (tenant.human ? api : tenant.api).download(request.uri);   // a guest's clip is fetched with the guest's own key: Zulip refuses any upload that guest cannot see
     const t = now();
     const sttCall = () => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.lang === 'en' || request.lang === 'zh' ? {'X-Lang': request.lang} : {}), ...(request.kws ? {'X-Kws': '1'} : {})}, signal: AbortSignal.timeout(15000)});
     const response = await sttCall().catch(() => sttCall());   // one retry: the single-threaded speech service can drop a connection under load
@@ -291,11 +312,12 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     return w.slice(leadingControlCount('attention', w)).join(' '); }
 
   /** `send`: joins the client's typed/transcribed text with the transcripts of its not-yet-transcribed clips, in order, and posts it to the topic as the human. */
-  async function sendMessage(request, result) {
-    if (!humanApi) throw Error('no human key on the server');
+  async function sendMessage(request, result, tenant = human) {
+    const poster = tenant.api;   // posts as the tenant's own Zulip identity
+    if (!poster) throw Error('no key for this user on the server');
     // Every clip starts transcribing at once. Whatever is done by the deadline is posted; a slower clip's text is added to the message by an edit.
     const texts = request.items.map(item => typeof item.text === 'string' ? item.text : null);
-    const jobs = request.items.map(async (item, i) => { if (texts[i] === null) { const piece = {}; await transcribe({uri: item.uri, prompt: request.lang === 'zh' ? DOMAIN_PROMPT_ZH : DOMAIN_PROMPT}, piece); texts[i] = piece.text ?? ''; } });
+    const jobs = request.items.map(async (item, i) => { if (texts[i] === null) { const piece = {}; await transcribe({uri: item.uri, prompt: request.lang === 'zh' ? DOMAIN_PROMPT_ZH : DOMAIN_PROMPT}, piece, tenant); texts[i] = piece.text ?? ''; } });
     const settled = Promise.allSettled(jobs);
     const timedOut = await Promise.race([settled.then(() => false), new Promise(r => setTimeout(() => r(true), SEND_DEADLINE_MS))]);
     let discarded = null;
@@ -307,22 +329,22 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     const first = compose();
     if (discarded) { result.empty = true; result.discarded = discarded; return `discarded (${discarded}), nothing posted`; }
     if (!first) { result.empty = true; return 'empty message, nothing posted'; }
-    const sent = await humanApi.call('POST', 'messages', {type: 'stream', to: [taskStreamId, ...extraStreamIds].includes(request.streamId) ? request.streamId : taskStreamId, topic: request.topic, content: first, read_by_sender: true});
+    const sent = await poster.call('POST', 'messages', {type: 'stream', to: !tenant.human ? tenant.channelId : [taskStreamId, ...extraStreamIds].includes(request.streamId) ? request.streamId : taskStreamId, topic: request.topic, content: first, read_by_sender: true});
     result.messageId = sent.id; result.text = first;
-    if (timedOut) settled.then(async () => { const full = compose(); if (full && full !== first) await humanApi.call('PATCH', 'messages/' + sent.id, {content: full}).then(() => console.log(`send ${request.id}: late clips added by edit`), error => console.log('late edit failed: ' + error.message)); });
+    if (timedOut) settled.then(async () => { const full = compose(); if (full && full !== first) await poster.call('PATCH', 'messages/' + sent.id, {content: full}).then(() => console.log(`send ${request.id}: late clips added by edit`), error => console.log('late edit failed: ' + error.message)); });
     const parts = texts;
     const textFinal = first;
     return `posted ${sent.id} (${textFinal.length} chars from ${parts.length} parts${timedOut ? ', deadline hit' : ''})`;
   }
 
   /** Does the work for an accepted request, then posts the result message; never throws. */
-  async function process(request, record, queuedMs, eventLagMs = null) {
+  async function process(request, record, queuedMs, eventLagMs = null, tenant = human) {
     const t = now();
     const result = {voice: 1, id: request.id, op: 'result', of: request.op};
     if (request.op === 'tts' && request.proactive) Object.assign(result, {proactive: true, bundle: true, messageId: request.messageId, firstIdx: request.firstIdx, ...(request.spans ? {spans: request.spans} : {})});
     let detail = '';
     try {
-      detail = request.op === 'stt' ? await transcribe(request, result) : request.op === 'send' ? await sendMessage(request, result) : await synthesize(request, result, record);
+      detail = request.op === 'stt' ? await transcribe(request, result, tenant) : request.op === 'send' ? await sendMessage(request, result, tenant) : await synthesize(request, result, record);
     } catch (error) {
       result.error = 'Speech processing failed. Try a new request.';
       detail = 'error=' + error.message;
@@ -332,7 +354,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     if (request.op === 'send') record.resultBody = JSON.stringify(result);
     await save();
     try {
-      const sent = await api.call('POST', 'messages', {type: 'stream', to: streamId, topic: request.op, content: JSON.stringify(result)});
+      const sent = await api.call('POST', 'messages', {type: 'stream', to: tenant.relayId, topic: request.op, content: JSON.stringify(result)});
       record.responseId = sent.id;
       record.status = 'sent';
     } catch (error) { detail += ' post=' + error.message; }
@@ -341,14 +363,15 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   }
 
   /** Appends a client's debug text to `client.log`; at 1 MiB the file rotates to `client.log.1` (older data is dropped), so disk use stays under 2 MiB. */
-  async function writeLog(request) {
-    const path = resolve(stateDir, 'client.log');
+  async function writeLog(request, tenant = human) {
+    await mkdir(tenant.dir, {recursive: true, mode: 0o700});
+    const path = resolve(tenant.dir, 'client.log');
     const size = await stat(path).then(s => s.size, () => 0);
-    if (size > LOG_ROTATE_BYTES) await rename(path, path + '.1');   // two files of at most 100 MiB: about 200 MiB in all
+    if (size > tenant.logRotate) await rename(path, path + '.1');   // two files of at most 100 MiB: about 200 MiB in all
     await appendFile(path, `=== ${new Date(now()).toISOString()} ${String(request.label ?? '').slice(0, 80)}\n${request.text}\n`, {mode: 0o600});
     const result = {voice: 1, id: request.id, op: 'result', of: 'log', bytes: request.text.length};
-    const sent = await api.call('POST', 'messages', {type: 'stream', to: streamId, topic: 'log', content: JSON.stringify(result)});
-    records[request.id] = {created: now(), status: 'sent', responseId: sent.id, acked: true};
+    const sent = await api.call('POST', 'messages', {type: 'stream', to: tenant.relayId, topic: 'log', content: JSON.stringify(result)});
+    records[keyOf(tenant, request.id)] = {created: now(), status: 'sent', responseId: sent.id, acked: true, tenant: tenant.name};
     await save();
     console.log(`log id=${request.id.slice(0, 24)} ${request.label} bytes=${request.text.length}`);
   }
@@ -356,8 +379,8 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   /** Drops client-log entries older than 14 days or at/before the watermark in `client.log.analyzed` (see `mark-analyzed.mjs`). */
   async function pruneLogs() {
     const mark = Date.parse(await readFile(resolve(stateDir, 'client.log.analyzed'), 'utf8').catch(() => '')) || 0;
-    for (const name of ['client.log', 'client.log.1']) {
-      const path = resolve(stateDir, name);
+    for (const [dir, name] of tenants.flatMap(t => ['client.log', 'client.log.1'].map(n => [t.dir, n]))) {
+      const path = resolve(dir, name);
       const text = await readFile(path, 'utf8').catch(() => null);
       if (!text) continue;
       const entries = text.split(/^(?==== )/m);
@@ -390,12 +413,12 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     closedCache = {at: now(), value}; return value;
   }
 
-  async function ping(request) {
+  async function ping(request, tenant = human) {
     const health = {};
     for (const [kind, base] of Object.entries(workers)) health[kind] = await fetchImpl(base + '/health', {signal: AbortSignal.timeout(2000)}).then(r => r.ok ? 'ok' : 'http ' + r.status, () => 'down');
-    const result = {voice: 1, id: request.id, op: 'result', of: 'ping', t: request.t, relayMs: now(), uptimeS: Math.round((now() - startedMs) / 1000), workers: health, queue: {stt: pools.stt.stats(), tts: pools.tts.stats()}, active: Object.values(records).filter(r => r.status !== 'done').length, priorities: Object.fromEntries(Object.entries(await priorities()).filter(([, n]) => typeof n === "number")), closed: await closedTasks()};   // unset priorities are left out: with every active task named, the reply passed Zulip's 10000-character message limit and pings went unanswered
-    const sent = await api.call('POST', 'messages', {type: 'stream', to: streamId, topic: 'ping', content: JSON.stringify(result)});
-    records[request.id] = {created: now(), status: 'sent', responseId: sent.id};
+    const result = {voice: 1, id: request.id, op: 'result', of: 'ping', t: request.t, relayMs: now(), uptimeS: Math.round((now() - startedMs) / 1000), workers: health, queue: tenant.human ? {stt: pools.stt.stats(), tts: pools.tts.stats()} : {stt: {running: 0, waiting: 0}, tts: {running: 0, waiting: 0}}, active: Object.values(records).filter(r => r.status !== 'done' && (r.tenant ?? '') === tenant.name).length, ...(!tenant.human ? {} : {priorities: Object.fromEntries(Object.entries(await priorities()).filter(([, n]) => typeof n === "number")), closed: await closedTasks()})};   // unset priorities are left out: with every active task named, the reply passed Zulip's 10000-character message limit and pings went unanswered
+    const sent = await api.call('POST', 'messages', {type: 'stream', to: tenant.relayId, topic: 'ping', content: JSON.stringify(result)});
+    records[keyOf(tenant, request.id)] = {created: now(), status: 'sent', responseId: sent.id, tenant: tenant.name};
     await save();
   }
 
@@ -430,29 +453,59 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   }
 
   return {
-    async handle(message) {
-      const request = parseRequest(message, humanId, streamId);
+    tenants: () => tenants,
+    /** The api to read a message of agent channel `id` with: the guest's own for a guest's channel, else the human's. */
+    readerFor: id => tenants.find(t => !t.human && t.channelId === id)?.api ?? humanApi,
+    /**
+     * Second line of defence behind Zulip's own channel privacy: a guest is served only while its Zulip account is a guest (role 600: cannot read public channels)
+     * and is subscribed to nothing but its own two channels. Anything else disables that guest until the next audit passes. Returns the problems found.
+     */
+    async auditGuests() {
+      const problems = [];
+      for (const t of tenants.filter(t => !t.human)) {
+        let why = null;
+        try {
+          const me = await t.api.call('GET', 'users/me');
+          const subs = (await t.api.call('GET', 'users/me/subscriptions')).subscriptions.map(x => x.stream_id);
+          if (me.user_id !== t.userId) why = 'key belongs to user ' + me.user_id;
+          else if (me.role !== 600) why = 'not a guest account (role ' + me.role + ')';
+          else if (me.is_bot && me.bot_owner_id === humanId) why = 'bot owned by the human: Zulip lets it post in every channel the human is in';
+          else if (subs.some(id => id !== t.channelId && id !== t.relayId)) why = 'subscribed to other channels: ' + subs.filter(id => id !== t.channelId && id !== t.relayId).join(',');
+          else if (!subs.includes(t.channelId) || !subs.includes(t.relayId)) why = 'missing its own channel subscription (served anyway: nothing leaks)';
+        } catch (error) { why = 'audit failed: ' + error.message; t.disabled = true; problems.push(`${t.name}: ${why}`); continue; }
+        t.disabled = !!why && !/served anyway/.test(why);
+        if (why) problems.push(`${t.name}: ${why}`);
+      }
+      return problems;
+    },
+    /** `internal`: the message was made by `prepare`, not read from Zulip (only those may be `proactive`). */
+    async handle(message, internal = false) {
+      const tenant = tenants.find(t => t.relayId === message.stream_id);   // the relay channel decides whose request it is
+      if (!tenant || tenant.disabled) return;
+      const request = parseRequest(message, tenant.userId, tenant.relayId);
       if (!request) return;
+      if (!tenant.human && !internal && (request.proactive || request.messageId !== undefined || request.messageIds !== undefined || request.spans !== undefined)) return;
+      const rid = keyOf(tenant, request.id);
       if (request.op === 'ack') {
-        const acked = (request.ids ?? [request.id]).map(id => records[id]).filter(r => r && !r.proactive && r.status !== 'done');
+        const acked = (request.ids ?? [request.id]).map(id => records[keyOf(tenant, id)]).filter(r => r && !r.proactive && r.status !== 'done' && (r.tenant ?? '') === tenant.name);
         for (const record of acked) record.acked = true;
         await save();
-        records[request.id] ??= {created: now(), status: 'done', ack: true};
+        records[rid] ??= {created: now(), status: 'done', ack: true, tenant: tenant.name};
         return;
       }
-      if (records[request.id]) {   // a retried `send` gets the stored result again instead of being posted twice
-        if (request.op === 'send' && records[request.id].resultBody) await api.call('POST', 'messages', {type: 'stream', to: streamId, topic: 'send', content: records[request.id].resultBody}).catch(() => {});
+      if (records[rid]) {   // a retried `send` gets the stored result again instead of being posted twice
+        if (request.op === 'send' && records[rid].resultBody) await api.call('POST', 'messages', {type: 'stream', to: tenant.relayId, topic: 'send', content: records[rid].resultBody}).catch(() => {});
         return;
       }
-      if (request.op === 'log') { await writeLog(request).catch(error => console.log('log failed: ' + error.message)); return; }
-      if (request.op === 'ping') { await ping(request).catch(error => console.log('ping failed: ' + error.message)); return; }
-      const inflight = Object.values(records).filter(r => r.status === 'working' || r.status === 'sending').length;
-      if (inflight >= maxActive + (request.proactive ? 0 : 50)) return;
-      const record = records[request.id] = {created: now(), status: 'working', proactive: !!request.proactive, messageId: request.messageId, ...(request.messageIds ? {messageIds: request.messageIds} : {})};
+      if (request.op === 'log') { await writeLog(request, tenant).catch(error => console.log('log failed: ' + error.message)); return; }
+      if (request.op === 'ping') { await ping(request, tenant).catch(error => console.log('ping failed: ' + error.message)); return; }
+      const inflight = Object.values(records).filter(r => (r.status === 'working' || r.status === 'sending') && (r.tenant ?? '') === tenant.name).length;
+      if (inflight >= (tenant.human ? maxActive + (request.proactive ? 0 : 50) : tenant.maxInflight)) return;
+      const record = records[rid] = {created: now(), status: 'working', tenant: tenant.name, proactive: !!request.proactive, messageId: request.messageId, ...(request.messageIds ? {messageIds: request.messageIds} : {})};
       await save();
       const enqueuedMs = now();
       const eventLagMs = message.timestamp ? Math.max(0, now() - message.timestamp * 1000) : null;
-      (pools[request.op] ?? pools.stt).add(request.proactive ? 1 : 0, () => process(request, record, now() - enqueuedMs, eventLagMs));
+      (pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant));
     },
     /**
      * Pre-renders speech for new agent messages so playback starts instantly. Policy: the first message of a burst gets a one-chunk head bundle at once
@@ -461,27 +514,29 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
      * costs 2 bundles instead of 2N (3 Zulip calls per bundle: upload, temporary URL, result post).
      */
     async prepare(message, taskStreamId) {
-      if (message.type !== 'stream' || ![taskStreamId, ...extraStreamIds].includes(message.stream_id) || message.sender_id !== agentBotId) return;
+      if (message.type !== 'stream' || message.sender_id !== agentBotId) return;
+      const tenant = tenants.find(t => !t.human && t.channelId === message.stream_id) ?? ([taskStreamId, ...extraStreamIds].includes(message.stream_id) ? human : null);   // a guest's channel is rendered for that guest only
+      if (!tenant || tenant.disabled) return;
       const pieces = speechPieces(message.content);
       if (!pieces.length) return;
       const ver = message.last_edit_timestamp ? 'e' + message.last_edit_timestamp : '';   // an edited message gets fresh ids, so clients accept the new audio
-      const topic = 'all';   // one burst across all threads: messages of different topics that arrive together share one tail bundle (spans index them)
+      const topic = 'all:' + tenant.name;   // one burst across all threads: messages of different topics that arrive together share one tail bundle (spans index them)
       let burst = bursts.get(topic);
       if (!burst && pieces.length <= SHORT_MESSAGE_CHUNKS) {   // short: one bundle, no separate head (saves 3 Zulip calls; rendering it whole is already quick)
-        await this.handle({type: 'stream', stream_id: streamId, subject: 'tts', sender_id: humanId, content: JSON.stringify({voice: 1, id: `proactive_${message.id}${ver}_0`, op: 'tts', texts: pieces, proactive: true, messageId: message.id, firstIdx: 0})});
+        await this.handle({type: 'stream', stream_id: tenant.relayId, subject: 'tts', sender_id: tenant.userId, content: JSON.stringify({voice: 1, id: `proactive_${message.id}${ver}_0`, op: 'tts', texts: pieces, proactive: true, messageId: message.id, firstIdx: 0})}, true);
         return;
       }
       if (!burst) {
-        burst = {spans: [], texts: [], firstId: message.id, ver};
+        burst = {spans: [], texts: [], firstId: message.id, ver, tenant};
         bursts.set(topic, burst);
         burst.spans.push({messageId: message.id, firstIdx: 1, n: pieces.length - 1}); burst.texts.push(...pieces.slice(1));
         burst.timer = setTimeout(() => { bursts.delete(topic); this.renderTails(burst).catch(error => console.log('tail render failed: ' + error.message)); }, COALESCE_MS);
-        await this.handle({type: 'stream', stream_id: streamId, subject: 'tts', sender_id: humanId, content: JSON.stringify({voice: 1, id: `proactive_${message.id}${ver}_0`, op: 'tts', texts: pieces.slice(0, 1), proactive: true, messageId: message.id, firstIdx: 0})});
+        await this.handle({type: 'stream', stream_id: tenant.relayId, subject: 'tts', sender_id: tenant.userId, content: JSON.stringify({voice: 1, id: `proactive_${message.id}${ver}_0`, op: 'tts', texts: pieces.slice(0, 1), proactive: true, messageId: message.id, firstIdx: 0})}, true);
       } else { burst.spans.push({messageId: message.id, firstIdx: 0, n: pieces.length}); burst.texts.push(...pieces); }
     },
     /** Renders a burst's tail as bundles of at most MAX_TAIL_BATCH chunks (normally one). */
     async renderTails(burst) {
-      const spans = burst.spans.filter(sp => sp.n > 0);
+      const tenant = burst.tenant, spans = burst.spans.filter(sp => sp.n > 0);
       let n = 0;
       // 🧑 "first it plays the first sentence, and then it lags for a very long time, and then it starts playing the rest": the whole tail was one bundle,
       // so playback waited for every chunk (7 chunks took 12 s). Bundles now grow 2, 4, 8, ... chunks: each is ready before the one before it finishes playing.
@@ -497,7 +552,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
         const flat = burst.flatTexts ??= [...burst.texts];
         const part = flat.splice(0, count);
         const single = group.length === 1 && group[0].messageId === burst.firstId;   // the first message's own tail keeps its old id
-        await this.handle({type: 'stream', stream_id: streamId, subject: 'tts', sender_id: humanId, content: JSON.stringify({voice: 1, id: `proactive_${burst.firstId}${burst.ver ?? ''}_${single ? group[0].firstIdx : 't' + n}`.slice(0, 100), op: 'tts', texts: part, proactive: true, messageId: group[0].messageId, firstIdx: group[0].firstIdx, ...(single ? {} : {spans: group}), messageIds: group.map(g => g.messageId)})});
+        await this.handle({type: 'stream', stream_id: tenant.relayId, subject: 'tts', sender_id: tenant.userId, content: JSON.stringify({voice: 1, id: `proactive_${burst.firstId}${burst.ver ?? ''}_${single ? group[0].firstIdx : 't' + n}`.slice(0, 100), op: 'tts', texts: part, proactive: true, messageId: group[0].messageId, firstIdx: group[0].firstIdx, ...(single ? {} : {spans: group}), messageIds: group.map(g => g.messageId)})}, true);
         n++;
       }
     },
@@ -506,19 +561,21 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
      * Requests and results go after `orphanTtlMs`, pre-rendered speech after `ttlMs`; each message is deleted with its sender's key.
      */
     async sweepOrphans() {
-      const recent = await api.call('GET', 'messages', {narrow: [{operator: 'stream', operand: streamId}], anchor: 'newest', num_before: 500, num_after: 0, apply_markdown: false});
-      let n = 0;
-      for (const m of recent.messages ?? []) {
-        let proactive = false;
-        try { proactive = !!JSON.parse(m.content).proactive || String(JSON.parse(m.content).id).startsWith('proactive_'); } catch { /* not JSON */ }
-        const age = now() - m.timestamp * 1000;
-        if (age < (proactive ? ttlMs : orphanTtlMs)) continue;
-        const owner = m.sender_id === botId ? api : m.sender_id === humanId ? humanApi : null;
-        if (n >= MAX_DELETES_PER_SWEEP) break;
-        if (owner && humanMayClean(owner) && await owner.call('DELETE', 'messages/' + m.id).then(() => true, () => false)) n++;
+      let n = 0, u = 0;
+      for (const tenant of tenants) {
+        if (tenant.disabled) continue;
+        const recent = await api.call('GET', 'messages', {narrow: [{operator: 'stream', operand: tenant.relayId}], anchor: 'newest', num_before: 500, num_after: 0, apply_markdown: false});
+        for (const m of recent.messages ?? []) {
+          let proactive = false;
+          try { proactive = !!JSON.parse(m.content).proactive || String(JSON.parse(m.content).id).startsWith('proactive_'); } catch { /* not JSON */ }
+          const age = now() - m.timestamp * 1000;
+          if (age < (proactive ? ttlMs : orphanTtlMs)) continue;
+          const owner = m.sender_id === botId ? api : m.sender_id === tenant.userId ? tenant.api : null;
+          if (n >= MAX_DELETES_PER_SWEEP) break;
+          if (owner && humanMayClean(owner) && await owner.call('DELETE', 'messages/' + m.id).then(() => true, () => false)) n++;
+        }
       }
-      let u = 0;
-      for (const [owner, prefix] of [[api, 'voice-'], [humanApi, 'dictation-']]) {
+      for (const [owner, prefix] of [[api, 'voice-'], ...tenants.filter(t => !t.disabled).map(t => [t.api, 'dictation-'])]) {   // each tenant's own recordings, deleted with that tenant's key
         if (!owner) continue;
         const {attachments} = await owner.call('GET', 'attachments');
         for (const a of attachments) {
@@ -545,8 +602,9 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       for (const [id, record] of Object.entries(records)) {
         if (record.status === 'done' && now() - record.created > 86400000) delete records[id];
         else if (record.status === 'sending') {
-          const recent = await api.call('GET', 'messages', {narrow: [{operator: 'stream', operand: streamId}], anchor: 'newest', num_before: 100, num_after: 0, apply_markdown: false});
-          const sent = (recent.messages || []).find(m => { try { const body = JSON.parse(m.content); return m.sender_id === botId && body.id === id && body.op === 'result'; } catch { return false; } });
+          const owner = tenantNamed(record.tenant);
+          const recent = await api.call('GET', 'messages', {narrow: [{operator: 'stream', operand: owner.relayId}], anchor: 'newest', num_before: 100, num_after: 0, apply_markdown: false});
+          const sent = (recent.messages || []).find(m => { try { const body = JSON.parse(m.content); return m.sender_id === botId && keyOf(owner, body.id) === id && body.op === 'result'; } catch { return false; } });
           if (sent) { record.responseId = sent.id; record.status = 'sent'; } else if (now() - record.created > 60000) record.status = 'done';
         }
       }
@@ -586,6 +644,30 @@ async function readHumanApi(env) {
   } catch { return null; }
 }
 
+/**
+ * The guests: one `*.zuliprc` per guest in `VOICE_GUESTS_DIR` (default ~/.config/zulip-voice/guests, outside git, mode 600), the file the guest pastes into the web app,
+ * plus a `[voice]` section with `name`, `user_id`, `channel_id` (the guest's private agent channel) and `relay_stream_id` (the guest's private relay channel).
+ */
+export async function readGuests(env) {
+  const dir = env.VOICE_GUESTS_DIR || (process.env.HOME + '/.config/zulip-voice/guests');
+  const guests = [];
+  for (const file of (await readdir(dir).catch(() => [])).filter(n => n.endsWith('.zuliprc')).sort()) {
+    try {
+      const mode = (await stat(resolve(dir, file))).mode & 0o077;
+      if (mode) throw Error('file is accessible to others (chmod 600)');
+      const ini = {}; let section = '';
+      for (const line of (await readFile(resolve(dir, file), 'utf8')).split('\n')) {
+        const h = line.match(/^\s*\[(\w+)\]\s*$/); if (h) { section = h[1]; continue; }
+        const m = line.match(/^\s*(\w+)\s*=\s*(.+?)\s*$/); if (m) ini[section + '.' + m[1]] = m[2];
+      }
+      const g = {name: ini['voice.name'], userId: Number(ini['voice.user_id']), channelId: Number(ini['voice.channel_id']), relayId: Number(ini['voice.relay_stream_id'])};
+      g.api = createAPI({site: ini['api.site'], email: ini['api.email'], key: ini['api.key'], cap: 40, lowCap: 10});
+      guests.push(g);
+    } catch (error) { console.log(`guest file ${file} ignored: ${error.message}`); }
+  }
+  return guests;
+}
+
 export async function run(env = process.env) {
   const humanId = Number(env.VOICE_HUMAN_ID);
   if (!Number.isSafeInteger(humanId) || humanId <= 0 || !env.VOICE_RELAY_STATE) throw Error('Set VOICE_HUMAN_ID and VOICE_RELAY_STATE');
@@ -599,22 +681,31 @@ export async function run(env = process.env) {
   async function refreshChannels() {
     if (env.VOICE_EXTRA_STREAM_IDS || !humanApi) return;
     const subs = await humanApi.call('GET', 'users/me/subscriptions');
-    const ids = subs.subscriptions.filter(x => !x.is_muted && x.stream_id !== taskStreamId && x.stream_id !== streamId && !/^(voice-|vtest)/i.test(x.name)).map(x => x.stream_id);
+    const ids = subs.subscriptions.filter(x => !x.is_muted && x.stream_id !== taskStreamId && x.stream_id !== streamId && !guests.some(g => g.channelId === x.stream_id || g.relayId === x.stream_id) && !/^(voice-|vtest)/i.test(x.name)).map(x => x.stream_id);   // guests' channels are rendered for the guests, not as the human's
     extraStreamIds.splice(0, extraStreamIds.length, ...ids);
     console.log(`extra channels: ${ids.join(', ') || 'none'}`);
   }
   const humanApi = await readHumanApi(env);
+  const guests = await readGuests(env);
   console.log(humanApi ? 'human key loaded: orphan sweep covers client requests and recordings' : 'NO human key: client-owned messages and uploads are not swept');
-  const relay = await createRelay({api, humanId, botId: me.user_id, agentBotId, streamId, taskStreamId, extraStreamIds, stateDir: env.VOICE_RELAY_STATE, humanApi, ttlMs: 1000 * Number(env.VOICE_PROACTIVE_TTL_S || 6 * 3600), orphanTtlMs: 1000 * Number(env.VOICE_ORPHAN_TTL_S || 120), maxUploadBytes: 1048576 * Number(env.VOICE_MAX_UPLOAD_MB || 150)});
+  const relay = await createRelay({api, humanId, botId: me.user_id, agentBotId, streamId, taskStreamId, extraStreamIds, stateDir: env.VOICE_RELAY_STATE, humanApi, guests, ttlMs: 1000 * Number(env.VOICE_PROACTIVE_TTL_S || 6 * 3600), orphanTtlMs: 1000 * Number(env.VOICE_ORPHAN_TTL_S || 120), maxUploadBytes: 1048576 * Number(env.VOICE_MAX_UPLOAD_MB || 150)});
   await refreshChannels().catch(error => console.log('channel list failed: ' + error.message));
+  const audit = async () => { for (const p of await relay.auditGuests()) console.log('guest audit: ' + p); };
+  await audit().catch(error => console.log('guest audit failed: ' + error.message));
+  setInterval(() => guard('guest audit', audit()), 10 * 60000);
+  console.log('guests served: ' + (relay.tenants().filter(t => !t.human && !t.disabled).map(t => t.name).join(', ') || 'none'));
   const stats = {events: 0, errors: 0};
   let queue = null, backoffMs = 1000;
   const guard = (what, promise) => promise.catch(error => console.log(`${what} failed: ${error.message}`));
   /** Pre-renders every unread agent message (also the backlog after a restart); one listing call. */
   async function renderUnread() {
-    if (!humanApi) return;
     await refreshChannels().catch(() => {});
     const mine = [];
+    for (const t of relay.tenants().filter(t => !t.human && !t.disabled)) {   // a guest's unread agent messages, listed with the guest's own key
+      const r = await t.api.call('GET', 'messages', {narrow: [{operator: 'stream', operand: t.channelId}, {operator: 'is', operand: 'unread'}], anchor: 'newest', num_before: 20, num_after: 0, apply_markdown: false}).catch(() => null);
+      mine.push(...(r?.messages ?? []).filter(m => m.sender_id === agentBotId));
+    }
+    if (!humanApi) { relay.syncUnread(new Set(mine.map(m => m.id))); for (const m of mine) await relay.prepare(m, taskStreamId); return; }
     for (const [i, id] of [taskStreamId, ...extraStreamIds].entries()) {   // one listing per channel; the extra channels are news-like, so only their newest 20 unread are rendered ahead
       const r = await humanApi.call('GET', 'messages', {narrow: [{operator: 'stream', operand: id}, {operator: 'is', operand: 'unread'}], anchor: 'newest', num_before: i === 0 ? 100 : 20, num_after: 0, apply_markdown: false});
       mine.push(...(r.messages ?? []).filter(m => m.sender_id === agentBotId));
@@ -632,8 +723,10 @@ export async function run(env = process.env) {
     try {
       if (!queue) {
         queue = await api.call('POST', 'register', {event_types: ['message', 'update_message_flags', 'update_message', 'delete_message'], apply_markdown: false});
-        const backlog = await api.call('GET', 'messages', {narrow: [{operator: 'stream', operand: streamId}], anchor: 'newest', num_before: 100, num_after: 0, apply_markdown: false});
-        for (const message of backlog.messages || []) if (Date.now() - message.timestamp * 1000 < 3600000) await guard('backlog', relay.handle(message));
+        for (const t of relay.tenants().filter(t => !t.disabled)) {
+          const backlog = await api.call('GET', 'messages', {narrow: [{operator: 'stream', operand: t.relayId}], anchor: 'newest', num_before: 100, num_after: 0, apply_markdown: false});
+          for (const message of backlog.messages || []) if (Date.now() - message.timestamp * 1000 < 3600000) await guard('backlog', relay.handle(message));
+        }
         console.log(`registered queue ${queue.queue_id}`);
       }
       const data = await api.call('GET', 'events', {queue_id: queue.queue_id, last_event_id: queue.last_event_id, dont_block: false});
@@ -643,7 +736,7 @@ export async function run(env = process.env) {
         if (event.type === 'delete_message') { for (const id of event.message_ids ?? [event.message_id]) guard('gone', relay.messageGone(id)); continue; }
         if (event.type === 'update_message') {   // an edit: stale audio goes, the new text is rendered again
           if (event.content === undefined) continue;
-          guard('edit', (async () => { await relay.messageGone(event.message_id); const r = await humanApi?.call('GET', 'messages/' + event.message_id, {apply_markdown: false}); if (r?.message) await relay.prepare(r.message, taskStreamId); })());
+          guard('edit', (async () => { await relay.messageGone(event.message_id); const r = await relay.readerFor(event.stream_id)?.call('GET', 'messages/' + event.message_id, {apply_markdown: false}); if (r?.message) await relay.prepare(r.message, taskStreamId); })());
           continue;
         }
         if (event.type !== 'message') continue;

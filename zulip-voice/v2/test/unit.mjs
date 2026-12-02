@@ -264,6 +264,8 @@ assert.ok(ms > 1000 && ms < 8000, 'wav duration ' + ms);
   console.log('ok ratecap');
 }
 
+await import('./guest-isolation.mjs');   // the relay's guests: isolation between users
+
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers
 
