@@ -274,7 +274,8 @@ await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, b
 // 15. The web app finds a guest's two channels by name (a guest has no AMH channel and sees nothing else).
 {
   const element = () => new Proxy(function () {}, {get: (_, k) => k === Symbol.toPrimitive ? () => '' : element(), apply: () => element(), set: () => true});
-  globalThis.document ??= {getElementById: element, createElement: element, addEventListener() {}, documentElement: element(), body: element()};   // chrome.mjs looks up DOM nodes when imported
+  const oldDocument = globalThis.document;
+  globalThis.document = {...oldDocument, getElementById: element, createElement: element, addEventListener() {}, documentElement: element(), body: element()};   // chrome.mjs looks up DOM nodes when imported
   const {completeAccount} = await import('../account.mjs');
   const stub = subs => ({call: async (m, path) => path === 'users/me/subscriptions' ? {ok: true, data: {subscriptions: subs.map(([stream_id, name]) => ({stream_id, name}))}} : {ok: true, data: {messages: [{sender_id: 3}]}}});
   const stored = {};
@@ -282,6 +283,7 @@ await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, b
   assert.equal(cfg.streamId, 112); assert.equal(cfg.relayStreamId, 111);
   const human = await completeAccount({humanId: 1}, stub([[10, 'AMH'], [11, 'voice-relay'], [12, 'urgent']]), {set() {}});
   assert.equal(human.streamId, 10); assert.equal(human.relayStreamId, 11);
+  globalThis.document = oldDocument;
 }
 
 console.log('ok guest isolation');
