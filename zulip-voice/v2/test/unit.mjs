@@ -267,10 +267,6 @@ assert.ok(ms > 1000 && ms < 8000, 'wav duration ' + ms);
 
 await import('./guest-isolation.mjs');   // the relay's guests: isolation between users
 
-console.log('unit ok');
-process.exit(0);   // the player under test keeps timers
-
-
 // The command spotter is rebuilt only when its phrases change (not when the thread list re-sorts), and late audio frames are noticed.
 {
   const a = [{tag: 'A', text: 'switch to alpha'}, {tag: 'B', text: 'switch to beta'}], b = [a[1], a[0]];
@@ -280,3 +276,6 @@ process.exit(0);   // the player under test keeps timers
   assert.equal(g.tick(1000), 0); assert.equal(g.tick(1085), 0); assert.equal(g.tick(2235), 1150, 'a 1.15 s stall is reported'); assert.equal(g.tick(2320), 0);
   console.log('ok kws rebuild key and late-frame monitor');
 }
+console.log('unit ok');
+process.exit(0);   // the player under test keeps timers
+
