@@ -59,6 +59,27 @@ pub fn sounds_like_word(word: &str, parts: &[&str]) -> bool {
 /// The server's Chinese hearings of the end word and the start word (logs 2026-11-30: 草莓头, 二天神).
 const TOMATO_ZH: [&str; 5] = ["草莓头", "番茄", "西红柿", "托马托", "偷马头"];
 pub const START_ZH: [&str; 8] = ["二天神", "二天身", "爱天神", "阿天神", "额天神", "艾天神", "阿腾神", "二腾神"];
+/// Readings of Han character `c` without tone: (main reading, every reading), from the web app's pinyin table.
+pub fn readings(c: char) -> Option<(&'static str, &'static str)> {
+    crate::zhpinyin::ZH_PINYIN.binary_search_by_key(&c, |r| r.0).ok().map(|i| (crate::zhpinyin::ZH_PINYIN[i].1, crate::zhpinyin::ZH_PINYIN[i].2))
+}
+/// Whether Han character `c` can be read as toneless syllable `syllable` (a character not in the table only matches itself, handled by the caller).
+fn reads_as(c: char, syllable: &str) -> bool { readings(c).is_some_and(|(_, all)| all.split(' ').any(|s| s == syllable)) }
+/// The server's Chinese hearing of "tomato" by sound: three Han characters read tuo/tou-ma-tuo/tou (any of their readings), however written (托马托, 头马头, 拖妈偷).
+pub fn tomato_by_sound(w: &str) -> bool {
+    let cs: Vec<char> = w.chars().collect();
+    if cs.len() != 3 || !cs.iter().all(|c| is_han(*c)) { return false; }
+    let to = |c: char| ["tuo", "tou", "duo", "dou", "to", "tu", "tao"].iter().any(|s| reads_as(c, s));
+    to(cs[0]) && ["ma", "me", "mo"].iter().any(|s| reads_as(cs[1], s)) && to(cs[2])
+}
+/// A Chinese hearing of "tomato": the known ones (草莓头 ...) or any by sound.
+fn tomato_zh(w: &str) -> bool { TOMATO_ZH.contains(&w) || tomato_by_sound(w) }
+/// The Chinese hearing of "tomato" that `text` (no trailing punctuation) ends with, as its byte length.
+fn tomato_zh_suffix(text: &str) -> Option<usize> {
+    if let Some(z) = TOMATO_ZH.iter().find(|z| text.ends_with(**z)) { return Some(z.len()); }
+    let tail: String = { let cs: Vec<char> = text.chars().collect(); if cs.len() >= 3 { cs[cs.len() - 3..].iter().collect() } else { return None } };
+    tomato_by_sound(&tail).then_some(tail.len())
+}
 const ZH_PUNCT: &[char] = &['。', '.', '!', '！', ',', '，', '、', '?', '？'];
 
 fn words(t: &str) -> Vec<&str> { t.split_whitespace().collect() }
@@ -113,8 +134,8 @@ pub fn strip_end(text: &str, phrase: &str) -> Option<String> {
     let phrase = normalize(phrase);
     if phrase == "tomato" {
         let trimmed = text.trim_end_matches(|c: char| c.is_whitespace() || ZH_PUNCT.contains(&c));
-        if let Some(z) = TOMATO_ZH.iter().find(|z| trimmed.ends_with(**z)) { return Some(trimmed[..trimmed.len() - z.len()].trim_end().to_string()); }
-        if let Some(l) = ws.last_mut() { if TOMATO_ZH.contains(&trim_punct(l)) { *l = "tomato".into(); } }
+        if let Some(n) = tomato_zh_suffix(trimmed) { return Some(trimmed[..trimmed.len() - n].trim_end().to_string()); }
+        if let Some(l) = ws.last_mut() { if tomato_zh(trim_punct(l)) { *l = "tomato".into(); } }
         let refs: Vec<&str> = ws.iter().map(|s| s.as_str()).collect();
         let kept = strip_trailing(&refs.iter().map(|w| trim_punct(w)).collect::<Vec<_>>(), "tomato");
         return if kept < ws.len() { Some(ws[..kept].join(" ")) } else { None };
@@ -129,8 +150,8 @@ pub fn split_end(text: &str, phrase: &str, command: &str) -> Option<(String, Str
     let ws = words(text);
     if normalize(phrase) != "tomato" { return strip_end(text, phrase).map(|b| (b, String::new())); }
     let trimmed = text.trim_end_matches(|c: char| c.is_whitespace() || ZH_PUNCT.contains(&c));
-    if let Some(z) = TOMATO_ZH.iter().find(|z| trimmed.ends_with(**z)) { return Some((trimmed[..trimmed.len() - z.len()].trim_end().to_string(), String::new())); }
-    let tomato = |w: &str| sounds_like("tomato", &[trim_punct(w)]) || TOMATO_ZH.contains(&trim_punct(w));
+    if let Some(n) = tomato_zh_suffix(trimmed) { return Some((trimmed[..trimmed.len() - n].trim_end().to_string(), String::new())); }
+    let tomato = |w: &str| sounds_like("tomato", &[trim_punct(w)]) || tomato_zh(trim_punct(w));
     let i = (0..ws.len()).find(|&i| tomato(ws[i]) && ws.get(i + 1..).is_none_or(|r| r.first().is_none_or(|n| is_command_word(n, command) || sounds_like("attention", &[n]) || tomato(n))))?;
     let before = &ws[..i];
     let k = strip_trailing(&before.iter().map(|w| trim_punct(w)).collect::<Vec<_>>(), "tomato");
@@ -158,12 +179,14 @@ pub fn canon_zh(text: &str, zh: &[(String, String)]) -> String {
     let mut t: Vec<char> = text.chars().collect();
     for (token, word) in zh.iter().filter(|(_, w)| has_han(w)) {
         let want: Vec<char> = word.chars().filter(|c| is_han(*c)).collect();
+        // by sound: toneless syllables of the word's characters (main reading), matched against any reading of the heard ones (the web app's `replaceZhWord`)
+        let want_sounds: Vec<Option<&str>> = want.iter().map(|c| readings(*c).map(|r| r.0)).collect();
         let mut out: Vec<char> = vec![];
         let mut i = 0;
         while i < t.len() {
             let (mut j, mut n) = (i, 0);
             while is_han(t[i]) && j < t.len() && n < want.len() {
-                if t[j] == want[n] { n += 1; j += 1; } else if n > 0 && (t[j].is_whitespace() || ZH_PUNCT.contains(&t[j])) { j += 1; } else { break; }
+                if t[j] == want[n] || (is_han(t[j]) && want_sounds[n].is_some_and(|s| reads_as(t[j], s))) { n += 1; j += 1; } else if n > 0 && (t[j].is_whitespace() || ZH_PUNCT.contains(&t[j])) { j += 1; } else { break; }
             }
             if n == want.len() && n > 0 { out.extend(format!(" {token} ").chars()); i = j; } else { out.push(t[i]); i += 1; }
         }
