@@ -96,6 +96,29 @@ scenarios.switchNextGoesToUrgentAgent = async ctx => {
   assert.equal(await app.page.evaluate(() => document.getElementById('agent-name').textContent), 'beta', 'switch next did not go to the agent with an urgent message');
 };
 
+// 🧑 2026-12-02 "the audio playing is from the agent before the switch, not the one on screen" (log 18:27): a start scheduled for the thread left (700 ms after an
+// edit of the message being read) fired after the switch and played the old thread. After a switch nothing of the thread left plays.
+scenarios.switchSilencesTheOldThread = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: fake => {
+    fake.post({topic: 'alpha', content: report('Alpha reading')});
+    fake.post({topic: 'beta', content: report('Beta here'), unread: false});
+  }});
+  await app.unlock();
+  await app.waitFor('alpha playing', () => window.__voice.player.snapshot().status === 'playing');
+  const alphaIds = await app.page.evaluate(() => window.__voice.model.messages('alpha').map(m => m.id));
+  await app.page.setViewportSize({width: 1200, height: 800});
+  await app.waitFor('sidebar listed', () => document.querySelectorAll('#picker #topics li').length >= 2);
+  const mark = await app.page.evaluate(() => window.__voice.log.text().length);
+  fake.edit(alphaIds[0], report('Alpha edited'));   // the reading restarts in 700 ms ...
+  await app.waitFor('edit seen', () => window.__voice.log.text().includes('edited while being read'));
+  await app.page.click('#picker #topics li:not([aria-current])');   // ... but the human switches first
+  await app.waitFor('switched', () => document.getElementById('agent-name').textContent === 'beta');
+  await sleep(2000);
+  const after = (await app.page.evaluate(() => window.__voice.log.text())).slice(mark).split('edited while being read').pop();
+  const started = [...after.matchAll(/audio\s+start (\d+):/g)].map(m => +m[1]);
+  assert.ok(started.every(id => !alphaIds.includes(id)), `chunks of the thread left started after the switch: ${started}`);
+};
+
 // (b) 2026-11-29 b13da3e: Zulip lists the human's own API posts as unread and omits `sender_ids`, so threads counted them unread and sorted by unread instead of by priority.
 scenarios.ownUnreadAtRegistrationIsNotUnread = async ctx => {
   const {fake, app} = await world(ctx, {seed: fake => {
