@@ -15,3 +15,7 @@ with = "A M H"
 [[clean.replace]]
 regex = "v(\\d+)\\.x"
 with = "version $1 dot x, costs $$5"
+
+[pauses]
+question_ms = 700
+paragraph_ms = 0
