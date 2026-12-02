@@ -25,7 +25,7 @@ export async function login(store, log) {
       const zulip = createZulip({site, email: values.email, key: values.key}, log);
       const me = await zulip.call('GET', 'users/me');
       if (!me.ok) return fail(me.error);
-      if (me.data.is_bot) return fail(t('login.bot'));
+      if (me.data.is_bot && me.data.role !== 600) return fail(t('login.bot'));   // a guest's voice key is a guest-role bot (see service/provision-guest.mjs)
       const next = {site, email: values.email, key: values.key, humanId: me.data.user_id};
       store.set(ACCOUNT_KEY, next);
       dialog.close();
@@ -40,8 +40,9 @@ export async function completeAccount(cfg, zulip, store) {
   const subs = await zulip.call('GET', 'users/me/subscriptions');
   if (!subs.ok) return cfg;
   const find = name => subs.data.subscriptions.find(s => s.name === name)?.stream_id;
-  cfg.streamId ||= find('AMH');
-  cfg.relayStreamId ||= find('voice-relay');
+  const named = re => subs.data.subscriptions.find(s => re.test(s.name))?.stream_id;
+  cfg.streamId ||= find('AMH') ?? named(/^guest-/);   // a guest sees only its own two channels: guest-<id> and voice-relay-guest-<id>
+  cfg.relayStreamId ||= find('voice-relay') ?? named(/^voice-relay-guest-/);
   if (!cfg.botId && cfg.streamId) {
     const recent = await zulip.call('GET', 'messages', {narrow: [{operator: 'stream', operand: cfg.streamId}], anchor: 'newest', num_before: 30, num_after: 0, apply_markdown: false});
     cfg.botId = recent.data?.messages.findLast(m => m.sender_id !== cfg.humanId)?.sender_id;
