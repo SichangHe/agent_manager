@@ -62,7 +62,7 @@ impl Env {
             Act::CancelTimer(t) => self.timers[t as usize] = None,
             Act::SwitchThread(n) => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: n.clone(), playable: true })); if self.redirect && n.starts_with("urgent") { self.later.push((self.now + SWITCH_MS + 100, Ev::ThreadChanged { name: n.replace("urgent · ", ""), playable: true })); } self.playing = false; }
             Act::SwitchBack | Act::SwitchNext => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: "other".into(), playable: true })); self.playing = false; }
-            Act::Flush | Act::Notify(_) | Act::UploadLog => {}
+            Act::Flush | Act::CaptureFrom(_) | Act::Notify(_) | Act::UploadLog => {}
         }
     }
     /// Advances to `until`, delivering due timers, finished sounds and scheduled events in time order.
@@ -84,7 +84,7 @@ impl Env {
         self.now = self.now.max(until);
     }
     fn after(&mut self, ms: u64) { self.run_to(self.now + ms); }
-    fn kw(&mut self, k: Kw) { self.ev(Ev::Keyword(k)); }
+    fn kw(&mut self, k: Kw) { self.ev(Ev::Keyword { word: k, end_ms: self.now }); }
     /// One utterance: onset, `partials` as it grows, the final transcript; speech takes `ms` in all.
     fn say(&mut self, partials: &[&str], fin: &str, ms: u64) -> u64 {
         self.utt += 1; let utt = self.utt;
@@ -421,4 +421,21 @@ fn lost_speech_start_word_in_command_mode_is_a_reply() {
     e.speak("Attention. Please look at the build log. Tomato.");
     e.after(3000);
     assert_eq!(e.sent, ["Please look at the build log."], "{}", e.acts()); e.ok();
+}
+
+/// 🧑 "Feed whatever comes right after." Log 2026-12-02 05:57:21-24: "Potato." then "switch back" was heard as `Back.` (143 ms of speech): the clip began after "switch".
+/// The core asks for the command clip to start where the command word ended; a shell that honors it delivers "Switch back."
+#[test]
+fn command_capture_starts_where_the_command_word_ends() {
+    let mut e = env(); e.start();
+    e.after(500);
+    e.ev(Ev::Keyword { word: Kw::Potato, end_ms: 777 });
+    let at = e.acts.iter().position(|(_, a)| matches!(a, Act::CaptureFrom(_))).expect("no CaptureFrom");
+    assert_eq!(e.acts[at].1, Act::CaptureFrom(777));
+    assert!(e.acts[..at].iter().all(|(_, a)| !matches!(a, Act::Sound { .. })), "the capture request comes before any sound");
+    e.speak("Switch back.");   // what the buffered audio from 777 ms yields
+    assert!(e.acts.iter().any(|(_, a)| *a == Act::SwitchBack), "{}", e.acts());
+    // the clipped hearing stays a navigation, as before
+    let mut e = env(); e.start(); e.kw(Kw::Potato); e.speak("Back."); e.after(3000);
+    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(n) if n.dir == -1)));
 }

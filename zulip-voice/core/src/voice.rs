@@ -27,7 +27,8 @@ pub enum Ev {
     /// Voice control switched on or off; `Dictating`: the human types or dictates by hand, voice control stays out.
     VoiceOn(bool), Dictating(bool),
     /// The on-device spotter heard a control word.
-    Keyword(Kw),
+    /// `end_ms`: when the spoken word ended (the shell's audio clock, ms), which can be earlier than the hit's arrival.
+    Keyword { word: Kw, end_ms: u64 },
     /// Speech began (utterance `utt`, ids rise).
     Onset { utt: u64 },
     Partial { utt: u64, text: String },
@@ -53,6 +54,8 @@ pub enum Act {
     Sound { id: u64, sound: Sound },
     /// Cut the sound playing short; its `SoundDone` still follows.
     StopSound,
+    /// 🧑 "Feed whatever comes right after.": the command clip starts at this time of the shell's audio clock, taken from buffered audio, and everything spoken after it goes to the parser (no clipped "switch").
+    CaptureFrom(u64),
     /// Cut the recording here and deliver it as a final transcript.
     Flush,
     /// The dictated text so far; the shell puts it after the draft it had when the session opened. Empty: nothing dictated.
@@ -147,7 +150,7 @@ impl Core {
             Ev::Topics(t) => self.topics = t,
             Ev::VoiceOn(on) => { self.on = on; if !on { self.close_all(); } }
             Ev::Dictating(d) => self.dictating = d,
-            Ev::Keyword(k) => self.on_keyword(k),
+            Ev::Keyword { word, end_ms } => self.on_keyword(word, end_ms),
             Ev::Onset { utt } => self.on_onset(utt),
             Ev::Partial { utt, text } => self.on_text(utt, text, false, None),
             Ev::Final { utt, text, speech_ms, no_speech, logprob } => self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))),
@@ -199,7 +202,7 @@ impl Core {
     fn close_all(&mut self) { self.s = None; self.choice = None; self.disarm_all(); self.interrupt(); }
 
     // ---- keywords ----
-    fn on_keyword(&mut self, k: Kw) {
+    fn on_keyword(&mut self, k: Kw, end_ms: u64) {
         let i = k as usize;
         if !self.on || self.dictating || self.kw_ms[i].is_some_and(|t| self.now - t < SAME_KW_MS) { return; }
         if self.suspended && k != Kw::Potato { return; }
@@ -209,8 +212,8 @@ impl Core {
         match (k, mode) {
             (Kw::Attention, None) if self.choice.is_none() && self.word_is(&self.cfg.start, "attention") => self.open(false),
             (Kw::Tornado, _) if self.word_is(&self.cfg.cancel, "tornado") => { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } }
-            (Kw::Potato, None) if self.choice.is_none() && self.word_is(&self.cfg.command, "potato") => { self.open(true); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); }
-            (Kw::Potato, Some((Mode::Input, false))) if self.word_is(&self.cfg.command, "potato") => self.enter_command(""),
+            (Kw::Potato, None) if self.choice.is_none() && self.word_is(&self.cfg.command, "potato") => { self.open(true); self.out.push(Act::CaptureFrom(end_ms)); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); }
+            (Kw::Potato, Some((Mode::Input, false))) if self.word_is(&self.cfg.command, "potato") => { self.out.push(Act::CaptureFrom(end_ms)); self.enter_command("") }
             (Kw::Tomato, Some((Mode::Command, _))) => self.leave_command(),
             (Kw::Tomato, Some((Mode::Input, false))) if self.word_is(&self.cfg.end, "tomato") => self.start_end_check(),
             _ => {}
