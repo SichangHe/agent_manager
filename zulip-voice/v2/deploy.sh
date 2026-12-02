@@ -17,7 +17,7 @@ if [ -n "$untracked" ]; then echo "deploy: untracked source files, commit or del
 W=$(mktemp -d /tmp/zv-deploy.XXXX); trap 'git -C "$R" worktree remove --force "$W/wt" 2>/dev/null; rm -rf "$W"; kill ${SRV:-} 2>/dev/null || true' EXIT
 git worktree add -q "$W/wt" "${DEPLOY_REF:-HEAD}"   # DEPLOY_REF: build another commit (tests)
 ln -s "$R/v2/node_modules" "$W/wt/zulip-voice/v2/node_modules"
-for m in "$R"/research-kws/sherpa-onnx-kws-*; do [ -e "$W/wt/zulip-voice/research-kws/$(basename "$m")" ] || ln -s "$m" "$W/wt/zulip-voice/research-kws/"; done
+for m in "$R"/research-kws/sherpa-onnx-kws-*; do [ -e "$W/wt/zulip-voice/research-kws/$(basename "$m")" ] || ln -sfn "$m" "$W/wt/zulip-voice/research-kws/"; done
 cd "$W/wt/zulip-voice/v2"
 node build.mjs "$W/build" >/dev/null   # first: it builds the Rust core that the unit tests load
 node test/unit.mjs
