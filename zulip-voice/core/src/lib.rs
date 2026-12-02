@@ -6,6 +6,7 @@ pub mod conn;
 pub mod mode;
 #[cfg(not(verus_keep_ghost))]
 pub mod grammar;
+pub mod zhpinyin;
 pub mod outbox;
 pub mod play;
 pub mod ratecap;
