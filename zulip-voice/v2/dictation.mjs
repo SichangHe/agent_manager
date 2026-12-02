@@ -116,7 +116,25 @@ export function createDictation(ctx) {
     if (finished.wasPlaying) ctx.resumeAfterPause(); else ctx.maybeAutoplay();
   }
 
+  /** For a live swap: what the next version resumes from. This version's pending transcripts are dropped (the next one redoes them from the clips). */
+  function snapshot() {
+    if (!dict) return null;
+    dict.sentAway = true;
+    const {base, parts, stopping, sendAfter, cancelled, wasPlaying} = dict;
+    return {base, parts: parts.map(p => ({state: p.state === 'pending' ? 'pending' : p.state, text: p.text, blob: p.blob, speechMs: p.speechMs})), stopping, sendAfter, cancelled, wasPlaying};
+  }
+  /** A dictation carried over a swap: the recording goes on in the same microphone, finished clips keep their text, pending ones are transcribed again. */
+  async function restore(s) {
+    if (!s || dict) return;
+    const mine = dict = {...s, sentAway: false};
+    setRecordingUi(true); $('send').disabled = false;
+    for (const p of mine.parts) if (p.state === 'pending' || p.state === 'failed') transcribe(p, mine);
+    sync();
+    if (!mine.stopping) { const r = await ctx.recorder().start(); if (!r.ok && dict === mine) { mine.stopping = true; maybeFinish(); } }
+    else maybeFinish();
+  }
+
   $('mic').onclick = () => { if (dict) stop({send: false}); else start(); };
   $('cancel-rec').onclick = () => stop({cancel: true});
-  return {onClip, stop, active: () => !!dict, relocalize: () => { setRecordingUi(!!dict); if (!dict) draft.placeholder = t('message'); }};
+  return {onClip, stop, snapshot, restore, active: () => !!dict, relocalize: () => { setRecordingUi(!!dict); if (!dict) draft.placeholder = t('message'); }};
 }

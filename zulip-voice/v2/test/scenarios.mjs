@@ -135,6 +135,35 @@ scenarios.endOfQueueResumeDoesNotReplay = async ctx => {
   assert.equal(errs, false, 'a TypeError was reported');
 };
 
+// 🧑 2026-12-02 "the live swap waits for idle and the human is never idle" (log 18:43: the phone stayed on the old build with idle=false): a newer build swaps in within seconds
+// whatever the app is doing, and carries the playback, the dictation and the voice session across.
+scenarios.swapWhilePlaying = async ctx => {
+  const {fake, app, swap} = await world(ctx, {live: true, topic: 'alpha', seed: fake => { fake.post({topic: 'alpha', content: report('Alpha reading')}); }});
+  await app.unlock();
+  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing');
+  const t0 = Date.now();
+  await swap();
+  assert.ok(Date.now() - t0 < 8000, 'the swap took too long');
+  await app.waitFor('playback carried on', () => ['playing', 'loading'].includes(window.__voice.player.snapshot().status), undefined, 8000);
+};
+scenarios.swapWhileDictating = async ctx => {
+  const {app, swap} = await world(ctx, {live: true, fakeMic: true});
+  await app.page.locator('#mic').click();
+  await app.waitFor('recording', () => document.getElementById('composer').classList.contains('rec'));
+  const t0 = Date.now();
+  await swap();
+  assert.ok(Date.now() - t0 < 8000, 'the swap took too long');
+  await app.waitFor('dictation carried on', () => document.getElementById('composer').classList.contains('rec'), undefined, 8000);
+};
+scenarios.swapWhileInInputSession = async ctx => {
+  const {app, swap} = await world(ctx, {live: true, fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
+  await app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
+  await swap();
+  await app.waitFor('session carried on', () => window.__voice.vctl.sessionOpen(), undefined, 8000);
+};
+
 // (b) 2026-11-29 b13da3e: Zulip lists the human's own API posts as unread and omits `sender_ids`, so threads counted them unread and sorted by unread instead of by priority.
 scenarios.ownUnreadAtRegistrationIsNotUnread = async ctx => {
   const {fake, app} = await world(ctx, {seed: fake => {

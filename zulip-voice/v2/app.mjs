@@ -1283,8 +1283,9 @@ document.addEventListener('pointerdown', e => { const b = e.target.closest?.('bu
 let updateShown = false, latestBuild = '', failedBuild = '', swapping = false;
 /** Nothing is going on that a swap would cut: no playback, input session, unsent message or open dialog, and the event connection is live. */
 // 🧑 2026-11-30 "the live reload could pretty much happen anywhere ... the plane flying while swapping parts in": playback no longer blocks a swap (the new version resumes the chunk); only an open input session, speech or a send in flight does
-const idle = () => !vctl.sessionOpen() && !vctl.userSpeaking() && !dictation.active()   // a draft does not block a swap: it is saved per topic and read back by the new version
-  && events.info().state === 'live' && (voice.pendingCount?.() ?? 0) === 0 && ![...locals.values()].flat().some(l => l.state === 'sending' || l.state === 'queued') && !document.querySelector('dialog[open]');
+// 🧑 2026-12-02 "the live swap waits for idle and the human is never idle" (log 18:43: still on the old build with idle=false): nothing blocks a swap any more. Playback, an input or command session,
+// a manual dictation and the draft are carried over (`stop` / the handoff below); sends in flight are saved and resent by the next version.
+const idle = () => true;
 async function checkForUpdate() {
   const mine = BUILD.replace(/^v2\.0-?/, '');
   if (!mine) return;   // unbuilt page: nothing to compare
@@ -1301,16 +1302,15 @@ async function checkForUpdate() {
 /** 🧑 "The web app should not refresh itself. It should live reload the script it's running." and "when the browser page reloads ... the pad loses its ability to get voice ... in voice control, the user does not click": swaps the app code in place (`boot.mjs`), also while voice control is on. A refused or failed swap keeps this version running. */
 async function swapWhenIdle() {
   if (!latestBuild || swapping || failedBuild === latestBuild) return;
-  if (!idle()) { clearTimeout(swapWhenIdle.t); swapWhenIdle.t = setTimeout(swapWhenIdle, 5000); return; }
   swapping = true;
   log('app', `swapping to ${latestBuild} in place`);
   const r = await host.swap();
   if (r.ok) return;   // this version is gone: touch nothing
   swapping = false;
-  if (r.busy) { swapWhenIdle.t = setTimeout(swapWhenIdle, 5000); return; }
+  if (r.busy) { swapWhenIdle.t = setTimeout(swapWhenIdle, 1000); return; }
   failedBuild = latestBuild; log('app', `swap not done, still on ${BUILD}: ${r.error}`);
 }
-setTimeout(checkForUpdate, 8000); setInterval(checkForUpdate, 60000);
+setTimeout(checkForUpdate, 8000); setInterval(checkForUpdate, 15000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 
 // ---- start ----
@@ -1330,6 +1330,8 @@ if (handoff) {
   ({pausedItem, userHold, follow, nowMsgId, nowIdx} = handoff);
   if (nowMsgId !== null) highlight();
   feed.scrollTop = handoff.scrollTop;
+  if (handoff.dict) dictation.restore(handoff.dict);
+  setTimeout(() => vctl.resume(handoff.vc), 400);
   if (handoff.wasPlaying) setTimeout(resumeAfterPause, 300);   // playback carries on from the chunk it was in
   log('app', handoff.restored ? `swap not done, still on ${BUILD}: ${handoff.restored}` : `swapped in from ${handoff.build}${pausedItem ? `; paused at ${pausedItem.msgId}:${pausedItem.idx}` : ''}`);
 }
@@ -1337,7 +1339,7 @@ window.__voice = {resumeAfterPause: () => resumeAfterPause(), model, player, eve
 /** Tears this version down for a swap and returns what the next one resumes from. Each step is isolated: a failure is logged and the rest still runs. */
 function stop() {
   const wasPlaying = ['playing', 'loading'].includes(player.position().status) && !userHold;
-  const handoff = {pausedItem, userHold, follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD, wasPlaying};
+  const handoff = {pausedItem, userHold, follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD, wasPlaying, vc: vctl.snapshot(), dict: dictation.snapshot()};
   const step = (what, fn) => { try { fn(); } catch (error) { log('app', `stop ${what}: ${error.message}`); } };
   step('events', () => events.stop());   // the next version registers a fresh queue
   step('cache', () => { clearTimeout(persist.t); store.set('voice2-cache', model.snapshot(current)); });
