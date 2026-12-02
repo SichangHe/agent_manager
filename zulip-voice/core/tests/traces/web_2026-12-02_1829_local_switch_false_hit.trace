@@ -1,0 +1,11 @@
+# web client.log 2026-12-02 18:28-18:29: in command mode the on-device spotter heard "switch to terminal viz" over every command (the phrase's only distinctive piece was an unknown glyph). The thread was already terminal_viz; the bogus switch must be a no-op that leaves the session open, and the real command ("pause"), whose clip finishes after the spotter's hit (which took the next utterance id, 3 > 2), still runs.
+topics terminal_viz|human_mgr
+0 thread terminal_viz
+1000 kw POTATO
+1100 onset 1
+1900 final 1 Potato.
+2000 onset 2
+2300 final 3 switch to terminal viz
+2900 final 2 pause
+expect noact SwitchThread
+expect act Paused

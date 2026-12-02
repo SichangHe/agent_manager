@@ -122,7 +122,7 @@ pub struct Core {
     armed: [bool; 6],
     /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
     pending: BTreeMap<u64, u64>,
-    max_utt: u64, floor_utt: u64, last_cmd_utt: u64,
+    max_utt: u64, floor_utt: u64, done_cmd: Vec<u64>, cur_thread: String,
     /// The utterance whose first `.1` words were already used (a reply sent, a command run): a streaming recognizer keeps one utterance running, the words after those are new.
     closed: Option<(u64, usize)>, cur_utt: u64, cur_ntok: usize,
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
@@ -447,8 +447,8 @@ impl Core {
     }
 
     fn command_final(&mut self, utt: u64, heard: &str) {
-        if utt <= self.last_cmd_utt { return; }
-        self.last_cmd_utt = utt;
+        if self.done_cmd.contains(&utt) { return; }   // each utterance runs once; ids need not arrive in order (an on-device hit takes the next id before the clip it overlaps finishes)
+        self.done_cmd.push(utt); if self.done_cmd.len() > 64 { self.done_cmd.remove(0); }
         let body = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
         if strip_end(&body, &self.cfg.end).is_some() && !has_cancel_word(&body, &self.cfg.cancel) { self.end_command(); return; }
         self.run(&body, heard);
@@ -469,6 +469,7 @@ impl Core {
                 Cmd::SendLog => { done += 1; self.earcon(Earcon::Tick); self.out.push(Act::UploadLog); said.push(Prompt::SendingLog); }
                 Cmd::NextAgent => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchNext); self.voice_switch = Some(self.now); left = true; }
                 Cmd::SwitchBack => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchBack); self.voice_switch = Some(self.now); left = true; }
+                Cmd::SwitchTo(name) if !name.is_empty() && normalize(&name) == normalize(&self.cur_thread) => {}   // already there (an on-device false hit): nothing happens, the session stays open for the real command
                 Cmd::SwitchTo(name) => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.switch_to(&name); left = true; }
                 Cmd::Cancel => { self.cancel_session(); return; }
                 Cmd::Nav(n) => { done += 1; said.push(Prompt::Nav(n.clone())); navs.push(n); }
@@ -528,6 +529,7 @@ impl Core {
     fn cancel_choice(&mut self) { if self.choice.take().is_some() { self.disarm(Timer::Choice); self.earcon(Earcon::Cancel); } }
     /// "Now on X" and a click after a switch; reading follows by itself (autoplay).
     fn on_thread(&mut self, name: String, playable: bool) {
+        self.cur_thread = name.clone();
         self.interrupt(); self.pause_msg();
         self.content = playable; self.user_held = false;
         if let Some(c) = self.choice.take() { let _ = c; self.disarm(Timer::Choice); }

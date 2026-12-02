@@ -311,6 +311,7 @@ fn replay(path: &str) {
             "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => e.ev(Ev::ChunkEnded { more: true }),
             "message" => e.ev(Ev::MessageArrived { here: true }),
             "tap" => e.ev(Ev::Tap(Tap::SendDraft)),
+            "thread" => e.ev(Ev::ThreadChanged { name: arg.to_string(), playable: true }),
             _ => panic!("{path}: unknown event {l}"),
         }
     }
@@ -322,6 +323,7 @@ fn replay(path: &str) {
             ("nosend", _) => assert!(e.sent.is_empty(), "{path}: sent {:?}", e.sent),
             ("sends", n) => assert_eq!(e.sent.len().to_string(), n, "{path}: sent {:?}", e.sent),
             ("act", d) => assert!(e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: no action {d}\n{}", e.acts()),
+            ("noact", d) => assert!(!e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: unexpected action {d}\n{}", e.acts()),
             ("idle", _) => assert!(e.core.idle(), "{path}: not idle"),
             _ => panic!("{path}: bad expectation {x}"),
         }
