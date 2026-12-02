@@ -119,6 +119,22 @@ scenarios.switchSilencesTheOldThread = async ctx => {
   assert.ok(started.every(id => !alphaIds.includes(id)), `chunks of the thread left started after the switch: ${started}`);
 };
 
+// 🧑 2026-12-02 "playback replayed the end of a message three times" (log 18:38:59): the core's resume, due as the queue ran out, replayed the last chunk (stale "paused item").
+scenarios.endOfQueueResumeDoesNotReplay = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: fake => { fake.post({topic: 'alpha', content: report('Alpha reading')}); }});
+  await app.page.evaluate(() => { const v = window.__voice, orig = v.vctl.playback; v.vctl.playback = s => { orig(s); if (s === 'idle') v.resumeAfterPause(); }; });
+  await app.unlock();
+  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing');
+  const {queued} = await app.player();
+  await app.waitFor('every chunk started', n => (window.__voice.log.text().match(/audio\s+start \d+:\d+/g) ?? []).length >= n, queued, 20000);
+  await app.waitFor('idle', () => window.__voice.player.snapshot().status === 'idle');
+  await sleep(2500);
+  const starts = (await app.page.evaluate(() => window.__voice.log.text().match(/audio\s+start \d+:\d+/g) ?? [])).length;
+  assert.equal(starts, queued, `chunks started ${starts} times for ${queued} chunks: the end was replayed`);
+  const errs = await app.page.evaluate(() => window.__voice.log.text().includes('PROBLEM'));
+  assert.equal(errs, false, 'a TypeError was reported');
+};
+
 // (b) 2026-11-29 b13da3e: Zulip lists the human's own API posts as unread and omits `sender_ids`, so threads counted them unread and sorted by unread instead of by priority.
 scenarios.ownUnreadAtRegistrationIsNotUnread = async ctx => {
   const {fake, app} = await world(ctx, {seed: fake => {
