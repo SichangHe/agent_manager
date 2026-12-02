@@ -141,6 +141,25 @@ scenarios.dropWhileLoadingResumesOnReconnect = async ctx => {
   await app.waitFor('second message plays after the reconnect', id => new RegExp(`audio\\s+start ${id}:0`).test(window.__voice.log.text()), second, 20000);
 };
 
+// (g) 2026-12-01: the waiting sound starts right after 150 ms of loading (not after 5 s) and stops the moment the audio plays; loads under 150 ms stay silent (by the threshold).
+scenarios.loadingSoundStartsAtOnce = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.unlock();
+  fake.post({topic: 'alpha', content: report('First')});
+  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing');
+  const ons = () => app.page.evaluate(() => (window.__voice.log.text().match(/waiting sound on/g) || []).length), before = await ons();
+  fake.holdRelay(true);
+  const second = fake.post({topic: 'alpha', content: report('Second')});
+  await app.waitFor('loading the second message', () => window.__voice.player.snapshot().status === 'loading', undefined, 15000);
+  const t0 = Date.now();
+  await app.waitFor('waiting sound on', n => (window.__voice.log.text().match(/waiting sound on/g) || []).length > n, before, 3000);
+  assert.ok(Date.now() - t0 < 3000, 'the waiting sound came late');
+  assert.ok(await app.page.evaluate(() => window.__voice.player.ambientOn()), 'the waiting sound is not playing');
+  fake.holdRelay(false);
+  await app.waitFor('second message plays', id => new RegExp(`audio\\s+start ${id}:0`).test(window.__voice.log.text()), second, 20000);
+  await app.waitFor('waiting sound off', () => !window.__voice.player.ambientOn(), undefined, 3000);
+};
+
 // (e) 2026-11-28 e4a8946: the page never starts more Zulip calls than its cap in any minute, however many user actions and events ask for them.
 scenarios.callCap = async ctx => {
   const {fake, app} = await world(ctx);
