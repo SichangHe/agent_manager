@@ -1190,7 +1190,22 @@ $('dbg-copy').onclick = async () => {
   catch { const range = document.createRange(); range.selectNodeContents($('debug-log')); getSelection().removeAllRanges(); getSelection().addRange(range); toast(t('toast.selectAll')); }
 };
 // the status block goes last: only the newest part of a long log is sent
-async function sendLog(label) { const r = await voice.sendLog(label, log.text() + '\n--- status ---\n' + debugStatus()); log('app', `log sent (${label}): ${r.ok ? 'ok' : r.error}`); return r; }
+// A log that could not be sent is kept here and goes out on the next connection (the evidence of what went wrong is the thing most worth keeping).
+async function sendLog(label) {
+  const text = log.text() + '\n--- status ---\n' + debugStatus();
+  const r = await voice.sendLog(label, text);
+  log('app', `log ${r.ok ? 'sent' : 'NOT sent, kept for the next connection'} (${label}): ${r.ok ? 'ok' : r.error}`);
+  if (!r.ok) store.set('voice2-unsent-log', {label, text: text.slice(-18000), at: Date.now()}); else store.set('voice2-unsent-log', null);
+  return r;
+}
+async function sendKeptLog() {
+  const kept = store.get('voice2-unsent-log', null);
+  if (!kept || !cfg.relayStreamId) return;
+  store.set('voice2-unsent-log', null);
+  const r = await voice.sendLog(`unsent from ${new Date(kept.at).toISOString()}: ${kept.label}`, kept.text);
+  if (!r.ok) store.set('voice2-unsent-log', kept); else log('app', 'a log kept from an earlier failure was sent');
+}
+setInterval(() => { if (events.info().state === 'live') sendKeptLog(); }, 30000);
 $('dbg-send').onclick = async () => toast((await sendLog('manual')).ok ? t('toast.sent') : t('toast.sendFailed'));
 $('dbg-clear').onclick = () => { log.clear(); renderDebug(); };
 $('dbg-kick').onclick = () => events.kick('manual');

@@ -57,7 +57,7 @@ export function createVoiceControl(ctx) {
   const timers = new Map(), blobs = new Map();   // core timer -> JS timer; utterance id -> its audio
   let failed = [], base = '', lastText = '', held = false, shown = 0;
   let lastHitAt = 0, lastLocalCommandMs = 0, localPhrases = new Map(), prebuildTimer = 0, bannerUntil = 0;
-  let startWordUploads = [], emptyRun = 0, backoffUntil = 0;
+  let lastLocalText = '', startWordUploads = [], emptyRun = 0, backoffUntil = 0;
   const serverChecks = [];
   let currentSound = null;
 
@@ -194,7 +194,7 @@ export function createVoiceControl(ctx) {
     lastHitAt = Date.now();
     const text = localPhrases.get(tag) ?? COMMAND_TAGS[tag] ?? tag.toLowerCase().replace(/_/g, ' ');
     log('vc', `on-device command: ${text}`);
-    lastLocalCommandMs = Date.now();
+    lastLocalCommandMs = Date.now(); lastLocalText = text.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
     finalText(++utteranceCount, text, 800, 0, 0);
   }
   function setCommands() { const phrases = commandPhrases(model.topics().slice(0, 40).map(t => ctx.topicOf(t.name))); localPhrases = new Map(phrases.map(p => [p.tag, p.say ?? p.text])); kwsSpotter.setCommands(phrases); }
@@ -246,7 +246,6 @@ export function createVoiceControl(ctx) {
   }
   /** Uploads one clip and gives the core its transcript; the core decides what it means. */
   async function transcribe(blob, meta, utt, final) {
-    if (!meta.piece && lastLocalCommandMs && Date.now() - lastLocalCommandMs < (meta.ms ?? 0) + 800) { log('vc', 'clip already handled on-device: not sent to the server'); vs(TAG.failed, '', utt); return; }
     const standby = !(bits() & (STATE.session | STATE.choice));
     log('vc', `clip ${Math.round(meta.ms ?? 0)}ms (${Math.round(meta.speechMs ?? 0)}ms speech) ${sessionOpen() ? 'in reply' : choiceOpen() ? 'for the question' : 'for the start word'}`);
     if (standby) {
@@ -254,7 +253,7 @@ export function createVoiceControl(ctx) {
       const playing = ['playing', 'loading'].includes(player.position().status), noHit = kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500;
       while (serverChecks.length && serverChecks[0] < Date.now() - 60000) serverChecks.shift();
       const sized = (meta.speechMs ?? 0) >= 300 && (meta.speechMs ?? 0) <= 3000;
-      if (noHit && playing && sized && serverChecks.length < 6) { serverChecks.push(Date.now()); log('vc', 'start-word clip with no local keyword during playback: checking on the server'); }
+      if (noHit && sized && serverChecks.length < 6) { serverChecks.push(Date.now()); log('vc', `start-word clip with no local keyword${playing ? ' during playback' : ''}: checking on the server`); }   // 🧑 2026-12-02 "command mode often doesn't trigger": a short clip is checked on the server also when nothing plays
       else if (noHit && !emptyGrace()) { log('vc', 'start-word clip with no local keyword: not uploaded'); vs(TAG.failed, '', utt); return; }
       startWordUploads = startWordUploads.filter(t => Date.now() - t < 60000);
       if (startWordUploads.length >= UPLOADS_PER_MIN || zulip.rateLimitedForMs() > 0) { log('vc', `dropped a clip without uploading (${startWordUploads.length} uploads this minute)`); vs(TAG.failed, '', utt); return; }
@@ -267,6 +266,10 @@ export function createVoiceControl(ctx) {
     if (r.ok && standby && (r.noSpeechProb > 0.6 || r.avgLogprob < -1.0) && Date.now() - lastHitAt < 3000) { log('vc', 'local start-word hit with low server confidence; retrying backend transcription'); const retry = await voice.stt(blob, undefined, true); if (retry.ok) r = retry; }
     if (!r.ok) { log('vc', `stt failed: ${r.error}`); if (final) { failed.push(utt); vs(TAG.failed, '', utt); } return; }   // a failed refresh is only a missed preview
     if (meta.piece && meta.piece.seq <= 1 && !final && (meta.speechMs ?? 0) < 1000 && r.text.trim().length <= 4) { log('vc', `dropped a short first preview "${r.text.trim()}"`); return; }   // noise before the words
+    // An on-device phrase only speeds a command up: the whole clip is always transcribed, and only a transcript that is just that phrase again is not run twice.
+    if (!meta.piece && lastLocalCommandMs && Date.now() - lastLocalCommandMs < (meta.ms ?? 0) + 800 && lastLocalText && r.text.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim() === lastLocalText) {
+      log('vc', `clip "${r.text}" is the on-device command ${lastLocalText} again: not run twice`); vs(TAG.failed, '', utt); return;
+    }
     log('vc', `heard "${r.text}" (speech ${Math.round(meta.speechMs ?? 0)}ms, no_speech ${r.noSpeechProb?.toFixed(2)}, logprob ${r.avgLogprob?.toFixed(2)})`);
     vs(TAG.topics, topicLines());
     const before = bits();

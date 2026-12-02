@@ -47,7 +47,9 @@ export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms
   }
 
   /** The relay's answer to a request message (`service/protocol.md`), posted as a message in the relay channel like the real service does. */
+  const relayRequests = [];   // every request message the relay answered: {op, ...}
   function relayAnswer(req) {
+    relayRequests.push(req);
     const reply = fields => post({sender: RELAY_BOT, stream: RELAY, topic: 'result', content: JSON.stringify({voice: 1, op: 'result', id: req.id, timings: {queueMs: 1, workMs: 1}, ...fields}), unread: false});
     if (req.op === 'tts') {
       const durationMs = req.texts.length * ttsMsPerChunk;
@@ -90,6 +92,7 @@ export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms
     }
     if (method === 'GET' && one) return byId(Number(one[1])) ? ok({message: byId(Number(one[1]))}) : err(404, 'BAD_REQUEST', 'No such message');
     if (method === 'POST' && path === 'messages') {
+      if (String(p.content ?? '').length > 10000) return {status: 400, body: {result: 'error', msg: 'Message length exceeds maximum', code: 'BAD_REQUEST'}};   // Zulip's limit
       const toRelay = Number(p.to) === RELAY;
       const id = post({sender: HUMAN, stream: Number(p.to), topic: p.topic, content: p.content, unread: !toRelay && p.read_by_sender !== 'true'});
       if (toRelay) { const req = JSON.parse(p.content); if (holding) held.push(req); else setTimeout(() => relayAnswer(req), 10); }
@@ -129,6 +132,7 @@ export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms
   }
 
   return {
+    relayRequests,
     handle, post, setRead, edit, remove, setFault, clearFault, replay, messages, calls, polls,
     /** While held, the relay answers no request (a slow or dead relay); `holdRelay(false)` delivers the kept answers. */
     setStt: text => { sttText = text; },
