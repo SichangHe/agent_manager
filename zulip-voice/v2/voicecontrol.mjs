@@ -292,7 +292,7 @@ export function createVoiceControl(ctx) {
   function reloadKwsForWords() { if (kwsSpotter.ready() || kwsSpotter.state().status === 'loading') { kwsSpotter.unload(); if (voiceControl && kwsEnabled()) loadKws(); } }
   async function loadKws(retry = true) {
     const r = await kwsSpotter.load(kwsConfig());
-    if (r.ok) prebuildCommands();
+    if (r.ok) setCommands();   // the only build: the phrase list is fixed (no agent names), made while the model loads
     if (!r.ok && retry && voiceControl && kwsEnabled()) { setTimeout(() => { if (voiceControl && kwsEnabled() && !kwsSpotter.ready()) loadKws(false); }, 8000); }
     if (!r.ok && voiceControl) { toast(tr('vc.kwsFailed')); setTimeout(() => $('set-kws').checked = kwsEnabled(), 0); }
   }

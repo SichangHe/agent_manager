@@ -20,7 +20,8 @@ export function pieceSchedule(msPerAudioS = 100, tight = false) {
 }
 const MIN_SPEECH_MS = 250;
 const PREROLL_MS = 300;
-const MIN_LEVEL = 0.008;     // lowered from 0.012 and the margin from 3x to 2.5x: a false trigger is harmless now (the start word gates everything)
+// 🧑 2026-12-03 (iPhone log 00:17: 1623 of 2396 near misses ended at a level of 0.004-0.008 with the noise floor at 0.000): iOS voice processing leaves speech this quiet, and a floor of 0.008 cut it off.
+const MIN_LEVEL = 0.004;     // lowered from 0.012 and the margin from 3x to 2.5x: a false trigger is harmless now (the start word gates everything)
 const NOISE_MARGIN = 2.5;
 const BACKOFF_MARGIN = 5;   // after repeated empty results the room is noisy: only clearly louder speech may start a clip
 const BARGE_MS = 180;
@@ -141,7 +142,7 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
       if (!sustainMs) earlyOnset = false; else if (!earlyOnset && sustainMs >= EARLY_ONSET_MS) { earlyOnset = true; onSpeechOnset?.(); }
       preroll.push(frame); while (preroll.length * ms > (replyMode ? REPLY_PREROLL_MS : LISTEN_PREROLL_MS)) preroll.shift();   // ring buffer: speech before the decision is kept
       if (sustainMs < (replyMode ? REPLY_BARGE_MS : backoff ? BACKOFF_BARGE_MS : BARGE_MS)) return;
-      sustainMs = 0; log('mic', `barge-in: speech sustained ${replyMode ? REPLY_BARGE_MS : BARGE_MS}ms`); onBarge?.(); onSpeechOnset?.();
+      sustainMs = 0; log('mic', `barge-in: speech sustained ${replyMode ? REPLY_BARGE_MS : BARGE_MS}ms (level ${level.toFixed(3)}, floor ${noise.toFixed(3)})`); onBarge?.(); onSpeechOnset?.();
       frames = preroll; preroll = []; clipMs = frames.length * ms; speechMs = replyMode ? REPLY_BARGE_MS : BARGE_MS; silentMs = 0;
       return;
     }
@@ -174,7 +175,7 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
       if (held) { log('mic', 'taking over the open microphone'); if (cancelled()) throw Error('cancelled'); }
       else {
         const resumed = c.resume();
-        s = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+        s = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: false, autoGainControl: true}});
         if (cancelled()) abandon();
         await Promise.race([resumed, new Promise(r => setTimeout(r, 400))]);   // stays suspended until a gesture on iOS; a later tap resumes it
         if (cancelled()) abandon();

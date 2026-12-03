@@ -71,7 +71,8 @@ assert.ok(ms > 1000 && ms < 8000, 'wav duration ' + ms);
   assert.equal(G.rankTopics(topics, 'terminal viz')[0].t.name, 'terminal_viz');
   assert.ok(G.clearWinner(G.rankTopics(topics, 'alpha')));
   assert.equal(G.spokenName('human_mgr'), 'human manager');
-  assert.ok(G.commandPhrases(['alpha', 'alpha_beta']).every(p => p.text !== 'switch to alpha'));
+  assert.deepEqual(G.commandPhrases(['alpha']).map(p => p.text), G.commandPhrases(['beta', 'gamma', 'delta']).map(p => p.text), 'the on-device phrases do not depend on the agents (no rebuild when they change)');
+  assert.ok(G.commandPhrases(['alpha']).every(p => !/^switch to/.test(p.text) && !/^skip/.test(p.text)));
   assert.ok(G.similarText('The build finished with two warnings today', 'The build finished with two warnings today!'));
 }
 { // unread threads sort above read ones; each group keeps priority, then newest

@@ -62,7 +62,7 @@ export async function openApp({srv, fake, prefs = {}, fakeMic = false, trackTime
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   if (fakeMic) await page.addInitScript(() => {   // a live silent stream (no microphone here); `window.__gum` counts the permission requests
     window.__gum = 0;
-    Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async () => { window.__gum++; const c = new AudioContext(), d = c.createMediaStreamDestination(), o = c.createOscillator(); o.connect(d); o.start(); return d.stream; }});
+    Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async (constraints) => { window.__gum++; window.__gumConstraints = constraints; const c = new AudioContext(), d = c.createMediaStreamDestination(), o = c.createOscillator(); o.connect(d); o.start(); return d.stream; }});
   });
   if (trackTimers) await page.addInitScript(() => {   // every interval the page has really running, whoever set it: `window.__intervals.size`
     const live = window.__intervals = new Set(), set = window.setInterval.bind(window), clear = window.clearInterval.bind(window);

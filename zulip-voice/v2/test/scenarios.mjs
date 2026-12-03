@@ -180,7 +180,7 @@ scenarios.commandModeDoesNotRebuildTheSpotter = async ctx => {
     await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
     await sleep(1700);   // past the repeat window
   }
-  fake.post({topic: 'beta', content: report('Newest'), unread: false});   // the thread list re-sorts: same phrases, another order
+  fake.post({topic: 'delta', content: report('A new agent appears'), unread: false});   // the agent list changes: the on-device phrases must not
   await sleep(1500);
   await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
   await sleep(800);
@@ -241,6 +241,16 @@ scenarios.commandsEndToEnd = async ctx => {
   await inCommand(app, 'Send log to server.');
   await app.waitFor('send log', () => true); await sleep(1500);
   assert.ok(fake.relayRequests.some(r => r.op === 'log'), 'send log did nothing');
+};
+
+// 🧑 2026-12-03 "can't enter command mode ... start words missed" (iPhone log 00:17, speech at 0.004-0.008 with the floor at 0): the microphone is asked for without noise suppression (iOS voice processing
+// gates quiet speech), and the speech gate sits below the levels the log shows.
+scenarios.microphoneKeepsQuietSpeech = async ctx => {
+  const {app} = await world(ctx, {fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen());
+  const c = await app.page.evaluate(() => window.__gumConstraints?.audio);
+  assert.deepEqual([c?.echoCancellation, c?.noiseSuppression, c?.autoGainControl], [true, false, true], 'microphone constraints: ' + JSON.stringify(c));
 };
 
 // (b) 2026-11-29 b13da3e: Zulip lists the human's own API posts as unread and omits `sender_ids`, so threads counted them unread and sorted by unread instead of by priority.
