@@ -174,6 +174,9 @@ impl Scanner {
         for line in crate::fallback::watch(settings, store, &found, wall_s) {
             log(&line);
         }
+        for line in crate::claude_first::pass(settings, store, wall_s) {
+            log(&line);
+        }
         for line in crate::revive::pass(settings, store, &found, wall_s) {
             log(&line);
         }
@@ -1255,14 +1258,17 @@ impl Watcher {
                     model.as_str(),
                     effort.as_str(),
                 ));
-                match crate::agents::replace(
+                omnigent::HUMAN_ORDER.with(|order| order.set(true));
+                let replaced = crate::agents::replace(
                     settings,
                     store,
                     name,
                     &decide::mail_text(mail, &stored, task.tag(), false),
                     to,
                     "on the human's order",
-                ) {
+                );
+                omnigent::HUMAN_ORDER.with(|order| order.set(false));
+                match replaced {
                     Ok(new) => {
                         log(&format!(
                             "{name}: replaced its agent with {new} on the human's order {mail}"

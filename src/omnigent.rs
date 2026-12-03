@@ -82,7 +82,16 @@ fn thread_alive(pid: &str, _: &str) -> bool {
     pid.parse().is_ok_and(|pid: libc::pid_t| unsafe { libc::kill(pid, 0) } == 0)
 }
 
+thread_local! {
+    /// Set while the human's own order (e.g. "replace this agent with Claude") starts an agent: it skips the start limit and the queue.
+    // 🧑 "Messages starting with \"Replace this agent with Claude\" do not seem to be working": bulk replacements held every slot, so the order waited 10+ min.
+    pub static HUMAN_ORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn start_slot() -> Result<(), String> {
+    if HUMAN_ORDER.with(|order| order.get()) {
+        return Ok(());
+    }
     let path = crate::settings::state_dir().join("amh-starts.json");
     // 🤖 vl_catchup.md: a burst of wakes left `amh task start` waiting 5+ min; waiters are served in arrival order.
     let queue_path = path.with_extension("queue.json");
