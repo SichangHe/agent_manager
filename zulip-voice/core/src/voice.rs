@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 pub enum Kw { Attention, Potato, Tornado, Tomato }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Timer { Empty = 0, End = 1, Command = 2, Choice = 3, Verify = 4, Pulse = 5 }
+const URGENT_POLL_MS: u64 = 1000;
 const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand }
@@ -24,6 +25,8 @@ pub enum Sound {
     Say(Prompt),
     /// 🧑 (Dec 2) after a voice switch the core announces the target; every shell only speaks "Now on <name>" (same in both apps).
     Announce(String),
+    /// An urgent message arrived in `topic`: three high beeps, then (`speak`) the topic said. Unsolicited, so the core releases it only when the human is neither speaking nor in a session.
+    Urgent(String, bool),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tap { SendDraft, TogglePause }
@@ -50,6 +53,8 @@ pub enum Ev {
     Tap(Tap),
     TimerFired(Timer),
     SoundDone(u64),
+    /// An urgent message arrived in `topic` (any thread but the one shown).
+    Urgent { topic: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,7 +104,7 @@ const END_QUIET_MS: u64 = 1000;
 const GRACE_MS: u64 = 3000;
 const SAME_KW_MS: u64 = 1500;
 const SWITCH_WINDOW_MS: u64 = 3000;
-const PENDING_MAX_MS: u64 = 30_000;
+pub const PENDING_MAX_MS: u64 = 30_000;
 const DUP_MS: u64 = 120_000;
 const MIN_SPEECH_MS: u64 = 250;
 const MAX_NO_SPEECH: f64 = 0.6;
@@ -118,7 +123,7 @@ pub struct Core {
     playing: bool, content: bool, user_held: bool, suspended: bool, voice_switch: Option<u64>,
     /// Standby exactly when `s` is None; changed only through `mode::step`.
     mode: Mode, s: Option<Session>, choice: Option<Choice>,
-    jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64,
+    jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>,
     armed: [bool; 6],
     /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
     pending: BTreeMap<u64, u64>,
@@ -149,8 +154,22 @@ impl Core {
         self.now = now;
         self.pending.retain(|_, t| now.saturating_sub(*t) < PENDING_MAX_MS);
         self.on_event(ev);
+        self.release_urgent();
         self.settle();
+        // speech whose transcript never comes expires after PENDING_MAX_MS; something must look again then
+        if !self.pending.is_empty() && self.s.is_none() && !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
         std::mem::take(&mut self.out)
+    }
+
+    /// The one rule for unsolicited sound: the system speaks only in Standby while the human is not speaking (nor typing or dictating, nor holding everything with "pause"), and never over a reading; otherwise it waits here.
+    pub fn may_speak(&self) -> bool { self.mode == Mode::Standby && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && self.pending.is_empty() && !self.playing }
+    fn release_urgent(&mut self) {
+        if self.urgent.is_empty() { return; }
+        if self.may_speak() && self.cur_sound.is_none() && self.jobs.is_empty() {
+            let topic = self.urgent.remove(0);
+            self.sound(Sound::Urgent(topic, self.on));
+            if self.urgent.is_empty() { self.disarm(Timer::Pulse); }
+        } else if !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
     }
 
     fn word_is(&self, w: &str, role: &str) -> bool { normalize(w) == role }
@@ -173,6 +192,7 @@ impl Core {
             Ev::ThreadChanged { name, playable } => self.on_thread(name, playable),
             Ev::Tap(t) => self.on_tap(t),
             Ev::TimerFired(t) => { if std::mem::take(&mut self.armed[t as usize]) { self.on_timer(t); } }
+            Ev::Urgent { topic } => { if !self.urgent.contains(&topic) { self.urgent.push(topic); } }
             Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.pump(); if self.s.is_some() { self.arm(Timer::Pulse, PULSE_MS); } } }
         }
     }
@@ -210,7 +230,7 @@ impl Core {
     fn text(&self) -> String { self.s.as_ref().map(Self::compose).unwrap_or_default() }
     /// Reading resumes by itself when nothing else holds it.
     fn settle(&mut self) {
-        if self.cfg.autoplay && self.on && self.content && !self.playing && self.idle() && !self.suspended && !self.user_held && !self.dictating { self.play(); }
+        if self.cfg.autoplay && self.on && self.content && !self.playing && self.idle() && self.pending.is_empty() && !self.suspended && !self.user_held && !self.dictating { self.play(); }
     }
     fn close_all(&mut self) { self.close_session(); self.choice = None; self.disarm_all(); self.interrupt(); }
 
@@ -309,6 +329,7 @@ impl Core {
             Timer::Choice => self.cancel_choice(),
             Timer::Verify => self.end_not_confirmed(),
             Timer::Pulse => {
+                self.release_urgent();
                 let Some(s) = &self.s else { return };
                 let quiet = self.cur_sound.is_none() && self.jobs.is_empty() && !self.playing && !self.has_pending();
                 let e = if self.mode == Mode::Command { Earcon::PulseCommand } else { Earcon::PulseInput };

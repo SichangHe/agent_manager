@@ -15,11 +15,13 @@ struct Env {
     core: Core, now: u64, timers: [Option<u64>; 6], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
     playing: bool, content: bool, sent: Vec<String>, acts: Vec<(u64, Act)>, draft: String,
     opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>, mode: voice_core::mode::Mode, opened: u64,
+    /// The human's speech as the shell reports it: utterance -> onset ms, until its transcript (or failure) arrives; and typing/dictating by hand.
+    heard: std::collections::BTreeMap<u64, u64>, typing: bool,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0 };
+        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64 }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -27,6 +29,7 @@ impl Env {
     }
     fn err(&mut self, m: String) { self.errs.push(format!("t={} {m}", self.now)); }
     fn ev(&mut self, ev: Ev) {
+        match &ev { Ev::Onset { utt } => { if !self.typing && !(self.core.suspended() && !self.core.session_open()) { self.heard.insert(*utt, self.now); } } Ev::Final { utt, .. } | Ev::Failed { utt } => { self.heard.remove(utt); } Ev::Dictating(d) => self.typing = *d, _ => {} }
         let mut q = vec![ev];
         while let Some(ev) = q.pop() {
             let acts = self.core.step(ev, self.now);
@@ -53,6 +56,11 @@ impl Env {
             Act::Navigate(_) => { if self.content { if self.sound.is_some() { self.err("navigation started reading over a sound".into()); } if !self.playing { q.push(Ev::ChunkStarted); } self.playing = true; } }
             Act::Pause => self.playing = false,
             Act::Sound { id, ref sound } => {
+                // the one rule for unsolicited sound: never while the human speaks (an onset younger than the core's stale limit) or types, never in a session
+                if matches!(sound, Sound::Urgent(..)) {
+                    let speaking = self.heard.values().any(|t| self.now.saturating_sub(*t) < voice_core::voice::PENDING_MAX_MS);
+                    if self.core.session_open() || self.typing || speaking { self.err(format!("unsolicited sound while the human speaks or in a session ({a:?}; session {}, typing {}, speaking {speaking})", self.core.session_open(), self.typing)); }
+                }
                 if self.sound.is_some() { self.err(format!("two sounds at once ({a:?})")); }
                 if self.playing { self.err(format!("sound over reading ({a:?})")); }
                 self.sound = Some((id, self.now + if matches!(sound, Sound::Earcon(_)) { EARCON_MS } else { SAY_MS }));
@@ -308,8 +316,10 @@ fn replay(path: &str) {
             "onset" => e.ev(Ev::Onset { utt: num(arg) }),
             "partial" => e.ev(Ev::Partial { utt: num(arg), text: text() }),
             "final" => e.ev(Ev::Final { utt: num(arg), text: text(), speech_ms: 800, no_speech: 0.0, logprob: -0.1 }),
-            "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => e.ev(Ev::ChunkEnded { more: true }),
+            "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => { e.playing = false; e.ev(Ev::ChunkEnded { more: true }) }
             "message" => e.ev(Ev::MessageArrived { here: true }),
+            "urgent" => e.ev(Ev::Urgent { topic: arg.to_string() }),
+            "typing" => e.ev(Ev::Dictating(arg == "1")),
             "tap" => e.ev(Ev::Tap(Tap::SendDraft)),
             "thread" => e.ev(Ev::ThreadChanged { name: arg.to_string(), playable: true }),
             _ => panic!("{path}: unknown event {l}"),
@@ -323,6 +333,8 @@ fn replay(path: &str) {
             ("nosend", _) => assert!(e.sent.is_empty(), "{path}: sent {:?}", e.sent),
             ("sends", n) => assert_eq!(e.sent.len().to_string(), n, "{path}: sent {:?}", e.sent),
             ("act", d) => assert!(e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: no action {d}\n{}", e.acts()),
+            ("actafter", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(e.acts.iter().any(|(t, a)| *t >= ms && format!("{a:?}").contains(d)), "{path}: no action {d} at or after {ms}\n{}", e.acts()); }
+            ("noactbefore", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(!e.acts.iter().any(|(t, a)| *t < ms && format!("{a:?}").contains(d)), "{path}: action {d} before {ms}\n{}", e.acts()); }
             ("noact", d) => assert!(!e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: unexpected action {d}\n{}", e.acts()),
             ("idle", _) => assert!(e.core.idle(), "{path}: not idle"),
             _ => panic!("{path}: bad expectation {x}"),
@@ -351,7 +363,7 @@ fn fuzz(seed: u64) {
     let mut e = env(); e.redirect = r.below(2) == 0; e.start();
     for _ in 0..120 {
         e.run_to(e.now + 1 + r.below(2500));
-        match r.below(14) {
+        match r.below(16) {
             0 => e.kw(match r.below(4) { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato }),
             1 | 2 | 3 | 4 | 5 => {
                 let text: Vec<&str> = (0..1 + r.below(7)).map(|_| r.pick(&WORDS)).collect();
@@ -366,6 +378,7 @@ fn fuzz(seed: u64) {
             7 => e.ev(Ev::MessageArrived { here: r.below(2) == 0 }),
             8 => e.ev(Ev::Tap(if r.below(2) == 0 { Tap::SendDraft } else { Tap::TogglePause })),
             9 => e.ev(Ev::Dictating(r.below(3) == 0)),
+            10 | 11 => e.ev(Ev::Urgent { topic: r.pick(&["paper_writeup", "terminal_viz"]).to_string() }),
             _ => {}
         }
         assert!(e.sent.len() as u64 <= e.core.sessions_opened(), "seed {seed}: more sends than sessions");

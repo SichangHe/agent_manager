@@ -1,0 +1,8 @@
+# Dec 2 the same notice while the human types or dictates by hand: held until they stop.
+topics human_mgr|terminal_viz
+50 typing 1
+100 chunk-end
+300 urgent terminal_viz
+5000 typing 0
+expect noactbefore 5000 Urgent
+expect actafter 5000 Urgent
