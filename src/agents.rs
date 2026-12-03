@@ -223,6 +223,10 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
     if start.tool == "codex" && is_manager {
         return Err(format!("amh: {} is a manager: managers never run on Codex; start it on Claude", start.name));
     }
+    // 🧑 "I want to never talk to Codex unless we are otherwise out of quota"
+    if start.tool == "codex" && crate::claude_first::claude_available(&store.state_dir) {
+        return Err(format!("amh: {}: Claude has quota, and Codex is only for when Claude is out of quota; start it on Claude", start.name));
+    }
     let address = omnigent::launch(
         settings,
         start.tool,
