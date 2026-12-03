@@ -21,6 +21,9 @@ const PROMPT_WAIT: Duration = Duration::from_secs(90);
 type Settings = BTreeMap<String, String>;
 
 /// An agent to start on the task file `name`: `fields` and `record` go into the task file, `request` ends its first prompt.
+/// Task field: the human or a manager asked for Codex by name, so amh neither refuses it while Claude has quota nor moves it back to Claude.
+pub const CODEX_ASKED: &str = "codex_asked";
+
 pub struct Start<'a> {
     pub name: &'a str,
     pub fields: &'a [(String, String)],
@@ -224,7 +227,10 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
         return Err(format!("amh: {} is a manager: managers never run on Codex; start it on Claude", start.name));
     }
     // 🧑 "I want to never talk to Codex unless we are otherwise out of quota"
-    if start.tool == "codex" && crate::claude_first::claude_available(&store.state_dir) {
+    // 🧑 "Complain to amh agent. We should be able to use Codex workers": a worker whose start or replacement named Codex (`--tool codex`) runs on Codex anyway.
+    let asked = start.fields.iter().any(|(k, v)| k == CODEX_ASKED && v == "true")
+        || store.load(start.name).is_ok_and(|task| task.field(CODEX_ASKED) == Some("true"));
+    if start.tool == "codex" && !asked && crate::claude_first::claude_available(&store.state_dir) {
         return Err(format!("amh: {}: Claude has quota, and Codex is only for when Claude is out of quota; start it on Claude", start.name));
     }
     let address = omnigent::launch(
@@ -246,6 +252,9 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
         };
         let old = task.address().to_owned();
         work::record_start(&mut task, start.fields, &address, start.tool, start.record);
+        if start.tool != "codex" {
+            task.fields.retain(|(key, _)| key != CODEX_ASKED);
+        }
         // 🧑 "change the task metadata to include which machine it runs on"
         if let Some(machine) = crate::remote::machine(settings) {
             task.fields.retain(|(key, _)| key != "machine");
@@ -465,12 +474,17 @@ pub fn replace(
         guides = work::handover(name, &old, &root, true).0;
     }
     let record = format!("(agent replaced {why}: {old} handed over to a fresh agent)\n");
+    let asked: Vec<(String, String)> = to
+        .is_some_and(|to| to.0 == "codex")
+        .then(|| (CODEX_ASKED.to_owned(), "true".to_owned()))
+        .into_iter()
+        .collect();
     let started = start_agent(
         settings,
         store,
         &Start {
             name,
-            fields: &[],
+            fields: &asked,
             tool: &tool,
             model: &model,
             effort: &effort,
@@ -574,6 +588,10 @@ pub fn start_task(settings: &Settings, store: &Store, new: &NewTask) -> Result<S
                 }
             }
         }
+    }
+    if given(new.tool) == Some("codex") {
+        fields.retain(|(key, _)| key != CODEX_ASKED);
+        fields.push((CODEX_ASKED.to_owned(), "true".to_owned()));
     }
     let tool = given(new.tool).unwrap_or_else(|| {
         let tool = work::default_tool(new.as_manager);

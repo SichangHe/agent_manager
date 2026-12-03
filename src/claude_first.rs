@@ -43,6 +43,7 @@ pub fn pass(settings: &Settings, store: &Store, now_s: i64) -> Vec<String> {
     let Some(task) = tasks.iter().find(|task| {
         task.status() != "done"
             && task.field("tool") == Some("codex")
+            && task.field(crate::agents::CODEX_ASKED) != Some("true")
             && task.address().starts_with(crate::omnigent::PREFIX)
             && crate::omnigent::status(settings, task.address()).0 == "ready"
     }) else {
