@@ -574,6 +574,55 @@ scenarios.commandModeBareAgentNameSwitches = async ctx => {
 };
 
 /** Runs the scenarios named in `names` (default all); returns `[{name, error}]` for the failures. */
+// 🧑 2026-12-02 "the urgent-message voice notice plays over my own speech" (came back, because the rule lived in the shell): the core releases the notice only in standby while the human is silent.
+async function spyUrgentSay(app) {
+  await app.page.evaluate(() => { const p = window.__voice.player; window.__urgentSaid = 0; const o = p.say; p.say = (...a) => { if (/urgent/i.test(String(a[0]))) window.__urgentSaid++; return o.apply(p, a); }; });
+}
+const urgentSaid = app => app.page.evaluate(() => window.__urgentSaid);
+scenarios.urgentNoticeWaitsForInputSession = async ctx => {
+  const {fake, app} = await world(ctx, {prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
+  await app.waitFor('input session', () => window.__voice.vctl.sessionOpen());
+  await spyUrgentSay(app);
+  fake.post({topic: 'urgent · beta', content: 'urgent thing', unread: true});
+  await app.waitFor('urgent pop-up', () => !document.getElementById('urgent').hidden, undefined, 10000);
+  await sleep(2500);
+  assert.equal(await urgentSaid(app), 0, 'the urgent notice was spoken during an input session');
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TORNADO'));
+  await app.waitFor('session closed', () => !window.__voice.vctl.sessionOpen());
+  await app.waitFor('the notice after the session', () => window.__urgentSaid === 1, undefined, 8000);
+};
+scenarios.urgentNoticeWaitsForSpeechInStandby = async ctx => {
+  const {fake, app} = await world(ctx, {prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.onset(901); });   // the human starts to speak: no transcript yet
+  await spyUrgentSay(app);
+  fake.post({topic: 'urgent · beta', content: 'urgent thing', unread: true});
+  await app.waitFor('urgent pop-up', () => !document.getElementById('urgent').hidden, undefined, 10000);
+  await sleep(2500);
+  assert.equal(await urgentSaid(app), 0, 'the urgent notice was spoken over the human\'s speech');
+  await app.page.evaluate(() => window.__voice.vctl.hear.failed(901));   // the utterance is over
+  await app.waitFor('the notice after the speech', () => window.__urgentSaid === 1, undefined, 8000);
+};
+scenarios.urgentNoticeWaitsForDictation = async ctx => {
+  const {fake, app} = await world(ctx, {live: true, fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.page.evaluate(() => window.__voice.vctl.hear.on());
+  await app.page.locator('#mic').click();
+  await app.waitFor('recording', () => document.getElementById('composer').classList.contains('rec'));
+  await app.waitFor('dictation mic ready', () => /dictation mic ready/.test(window.__voice.log.text()));
+  await sleep(500);
+  await spyUrgentSay(app);
+  fake.post({topic: 'urgent · beta', content: 'urgent thing', unread: true});
+  await app.waitFor('urgent pop-up', () => !document.getElementById('urgent').hidden, undefined, 10000);
+  await sleep(2500);
+  assert.equal(await urgentSaid(app), 0, 'the urgent notice was spoken during dictation');
+  await app.page.locator('#mic').click();
+  await app.waitFor('dictation over', () => !document.getElementById('composer').classList.contains('rec'));
+  await app.waitFor('the notice after dictation', () => window.__urgentSaid === 1, undefined, 8000);
+};
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];
