@@ -7,9 +7,12 @@ const MAX_TTS_CHARS = 1800;
 export const PARAGRAPH_END = '\u2029';
 const MAX_CHUNKS_PER_MESSAGE = 20;
 
+/** The sentences of `text`, each with its trailing spaces. "63.7", "v2.0" and "vs. " are not sentence ends. */
 export function splitSentences(text) {
-  if (typeof Intl.Segmenter === 'function') return [...new Intl.Segmenter(undefined, {granularity: 'sentence'}).segment(text)].map(part => part.segment);
-  return text.match(/[^.!?]+[.!?]*(?:\s+|$)|[.!?]+/g) || [text];
+  const parts = typeof Intl.Segmenter === 'function'
+    ? [...new Intl.Segmenter(undefined, {granularity: 'sentence'}).segment(text)].map(part => part.segment)
+    : text.match(/[\s\S]*?[.!?]+(?:\s+|$)|[\s\S]+$/g) || [text];
+  return parts.reduce((out, part) => { /\bvs\.\s*$/.test(out.at(-1) ?? '') ? out[out.length - 1] += part : out.push(part); return out; }, []);
 }
 
 /**

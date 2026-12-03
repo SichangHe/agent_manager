@@ -11,7 +11,7 @@ Rules, applied in this order by `clean`:
 - ellipses (`…`, `⋯`, 2+ dots outside words, numbers, paths): dropped beside other punctuation ("Really…?" is "Really?"); `ellipsis_han` after Han; `ellipsis_end` at the end; else `ellipsis`.
 - `[clean.symbols]`: arrows `→` `->` `=>` are ` to `, `←` is ` from `, `↔` is ` and `.
 - slash: beside Han it is `、`; alone it is `, `; inside a word or path each `/` is ` slash ` and `\\` is ` backslash `, a URL scheme is dropped, and `.` inside a path is ` dot ` (not between digits, not a final period).
-- numbers: `spoken_numbers.spell`.
+- numbers: `spoken_numbers.spell`: a decimal ("63.7" is "sixty-three point seven"), a percent and a number with a `[clean.units]` unit after it ("68.4 FPS") are spelled as words; plain integers stay digits.
 - `quotes` are dropped (apostrophes inside words stay) and whitespace is collapsed."""
 import os
 import pathlib
@@ -45,7 +45,7 @@ _cache: tuple = (None, None)
 
 def build_config(docs: list[dict]) -> dict:
     """The default config overlaid with each of `docs` (parsed TOML): strings replaced, symbols merged by key, replace rules appended."""
-    cfg: dict = {"symbols": {}, "replace": []}
+    cfg: dict = {"symbols": {}, "units": {}, "replace": []}
     for doc in docs:
         for key in ("question_ms", "paragraph_ms"):
             v = doc.get("pauses", {}).get(key)
@@ -54,6 +54,7 @@ def build_config(docs: list[dict]) -> dict:
         clean_ = doc.get("clean", {})
         cfg.update({k: clean_[k] for k in STRINGS if isinstance(clean_.get(k), str)})
         cfg["symbols"].update({k: v for k, v in clean_.get("symbols", {}).items() if isinstance(v, str)})
+        cfg["units"].update({k: v for k, v in clean_.get("units", {}).items() if isinstance(v, str)})
         for r in clean_.get("replace", []):
             if not isinstance(r.get("with"), str):
                 print("wtts config: [[clean.replace]] needs `with`; skipped", file=sys.stderr)
@@ -158,4 +159,4 @@ def clean(text: str, cfg: dict | None = None) -> str:
     text = re.sub(f"\\s*{ELLIPSIS}+\\s*", lambda m: cfg["ellipsis"], text)
     for symbol, word in cfg["symbols"]:
         text = re.sub(r"\s*" + re.escape(symbol) + r"\s*", lambda m: word, text)
-    return strip_quotes(spoken_numbers.spell(spell_slashes(text)), cfg)
+    return strip_quotes(spoken_numbers.spell(spell_slashes(text), cfg["units"]), cfg)

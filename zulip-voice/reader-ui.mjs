@@ -1,7 +1,7 @@
 // 🧑 "Sync reading and scrolling and give a good experience like we did for adiob"
 export function splitSentences(text) {
   if (typeof Intl.Segmenter === 'function') return [...new Intl.Segmenter(undefined, {granularity:'sentence'}).segment(text)].map(part=>part.segment);
-  return text.match(/[^.!?]+[.!?]*(?:\s+|$)|[.!?]+/g) || [text];
+  return text.match(/[\s\S]*?[.!?]+(?:\s+|$)|[\s\S]+$/g) || [text];
 }
 
 export function createReader({container,onSeek}) {
