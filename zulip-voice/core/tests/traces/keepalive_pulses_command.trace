@@ -1,0 +1,3 @@
+topics human_mgr|terminal_viz
+1000 kw POTATO
+expect act Earcon(PulseCommand)

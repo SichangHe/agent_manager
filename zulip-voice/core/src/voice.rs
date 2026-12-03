@@ -193,7 +193,7 @@ impl Core {
             Ev::Tap(t) => self.on_tap(t),
             Ev::TimerFired(t) => { if std::mem::take(&mut self.armed[t as usize]) { self.on_timer(t); } }
             Ev::Urgent { topic } => { if !self.urgent.contains(&topic) { self.urgent.push(topic); } }
-            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.pump(); if self.s.is_some() { self.arm(Timer::Pulse, PULSE_MS); } } }
+            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.pump(); } }
         }
     }
 
@@ -310,7 +310,7 @@ impl Core {
         self.last_speech_ms = self.now;
         if self.dictating || (self.suspended && self.s.is_none()) { return; }
         self.pending.insert(utt, self.now);
-        if self.s.is_some() { self.arm_session_timer(); self.arm(Timer::Pulse, PULSE_MS); }
+        if self.s.is_some() { self.arm_session_timer(); }
     }
 
     fn on_timer(&mut self, t: Timer) {
@@ -332,7 +332,8 @@ impl Core {
             Timer::Pulse => {
                 self.release_urgent();
                 let Some(s) = &self.s else { return };
-                let quiet = self.cur_sound.is_none() && self.jobs.is_empty() && !self.playing && !self.has_pending();
+                // 🧑 "play the indicator sounds of the input and command regardless of whether the user is still speaking, so they know they are in the correct mode": only our own sounds and the reading hold the beat back
+                let quiet = self.cur_sound.is_none() && self.jobs.is_empty() && !self.playing;
                 let e = if self.mode == Mode::Command { Earcon::PulseCommand } else { Earcon::PulseInput };
                 if quiet && !self.suspended && !s.verifying { self.earcon(e); }
                 self.arm(Timer::Pulse, PULSE_MS);

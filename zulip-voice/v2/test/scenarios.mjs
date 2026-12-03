@@ -653,6 +653,15 @@ scenarios.parityCommands = async ctx => {
   writeFileSync(process.env.PARITY_OUT, JSON.stringify(out, null, 1));
 };
 
+// 🧑 2026-12-03 "keep-alive sounds are gone": the session's beat plays every 5 s of the session, also while the human is still speaking (the core suppressed it during speech).
+scenarios.keepAliveBeatsWhileSpeaking = async ctx => {
+  const {app} = await world(ctx, {prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.page.evaluate(() => { const p = window.__voice.player; window.__beats = 0; const o = p.earcon; p.earcon = (notes, ...a) => { if (notes?.[0] === 220) window.__beats++; return o.call(p, notes, ...a); }; window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
+  await app.waitFor('input session', () => window.__voice.vctl.sessionOpen());
+  await app.page.evaluate(() => window.__voice.vctl.hear.onset(55));   // the human starts speaking and goes on
+  await app.waitFor('a keep-alive beat while speaking', () => window.__beats >= 1, undefined, 9000);
+};
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];

@@ -1,0 +1,6 @@
+# the keep-alive beat continues while the human talks for a long time (old JS: every 5 s of the session, speech or not); the first beat is at 5 s after opening
+topics human_mgr|terminal_viz
+1000 kw ATTENTION
+1200 onset 1
+8000 partial 1 this is a long reply that keeps going
+expect actbefore 7000 Earcon(PulseInput)
