@@ -1999,7 +1999,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 &store,
                 &name,
                 message,
-                None,
+                text("tool").map(|tool| (tool, "", "")),
                 "on the human's order",
             )?;
             if human_started(false) {

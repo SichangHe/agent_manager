@@ -217,6 +217,15 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
         .collect::<Result<_, _>>()?;
     let prompt = work::first_prompt(start.name, &guides, start.request);
     let title = start.name.strip_suffix(".md").unwrap_or(start.name);
+    // 🧑 "Claude should do everything now. Codex for uiclient experiments only"; 🧑 "I thought we banned Codex for manager roles? Switch everything to Claude ASAP!!"
+    // Every launch (start, replace, rotate, fallback) passes here. `launch.codex_tasks`: task files allowed on Codex, `prefix*` allowed; default `uiclient*`.
+    if start.tool == "codex" && !codex_allowed(settings, start.name) {
+        return Err(format!(
+            "amh: {} may not run on Codex: only {} may (setting launch.codex_tasks); start it on Claude",
+            start.name,
+            codex_tasks(settings)
+        ));
+    }
     let address = omnigent::launch(
         settings,
         start.tool,
@@ -377,17 +386,9 @@ pub fn rotate(
     let path = format!("/v1/sessions/{id}?include_items=false");
     let session = omnigent::api(settings, "GET", &path, None).map_err(agent)?;
     let is_main = old == settings::get(settings, "main_manager");
-    // 🧑 (via the main manager) "make main-manager rotation start the main manager on Codex Astra, so I (Claude) can rotate out"
-    let (tool, model, effort) = if is_main && tool.is_none() && model.is_none() {
-        (
-            Some("codex"),
-            Some(settings::get(settings, "launch.codex.manager_model")).filter(|m| !m.is_empty()),
-            effort.or(Some(settings::get(settings, "launch.codex.manager_effort"))
-                .filter(|e| !e.is_empty())),
-        )
-    } else {
-        (tool, model, effort)
-    };
+    // 🧑 "I thought we banned Codex for manager roles? Switch everything to Claude ASAP!!": a rotated manager restarts on Claude unless told otherwise.
+    let (tool, model) = if tool.is_none() && model.is_none() { (Some("claude"), Some(settings::get(settings, "launch.claude.model")).filter(|m| !m.is_empty())) } else { (tool, model) };
+    let effort = effort.or(Some(settings::get(settings, "launch.claude.effort")).filter(|e| !e.is_empty()));
     let [tool, model, effort, workdir] = work::relaunch(&session, tool, model, effort)?;
     let root = store.root.display().to_string();
     let (guides, request, record) = work::handover(name, &old, &root, is_main);
@@ -651,4 +652,19 @@ mod account_tests {
         assert_eq!(pinned_model(None, "vendor/m"), "vendor/m");
         assert_eq!(pinned_model(Some("None"), "burner/m"), "m");
     }
+}
+
+fn codex_tasks(settings: &Settings) -> String {
+    match settings::get(settings, "launch.codex_tasks") {
+        listed if listed.trim().is_empty() => "uiclient*".to_owned(),
+        listed => listed.to_owned(),
+    }
+}
+
+/// Whether `task` may run on Codex: it matches `launch.codex_tasks` (task files, `prefix*` allowed).
+pub fn codex_allowed(settings: &Settings, task: &str) -> bool {
+    codex_tasks(settings).split(',').map(str::trim).any(|rule| match rule.strip_suffix('*') {
+        Some(prefix) => !prefix.is_empty() && task.starts_with(prefix),
+        None => !rule.is_empty() && task == rule,
+    })
 }
