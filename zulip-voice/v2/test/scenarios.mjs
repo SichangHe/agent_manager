@@ -456,6 +456,7 @@ scenarios.pauseSuspendsEverythingUntilCommandResume = async ctx => {
   await v(() => { window.__voice.vctl.hear.commands('pause'); });
   await app.waitFor('suspended', () => window.__voice.vctl.suspended());
   assert.equal(await v(() => window.__voice.player.snapshot().status), 'paused');
+  await sleep(2500);   // the spoken confirmation of the pause command itself ('paused') is not a sound made while suspended
   await v(() => { const p = window.__voice.player; window.__sounds = 0; for (const k of ['earcon', 'say']) { const o = p[k]; p[k] = (...a) => { window.__sounds++; return o.apply(p, a); }; } });
   fake.post({topic: 'alpha', content: report('Second')});
   fake.post({topic: 'urgent · beta', content: 'urgent thing', unread: true});
