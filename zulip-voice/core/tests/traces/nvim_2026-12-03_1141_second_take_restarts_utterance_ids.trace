@@ -1,0 +1,19 @@
+# nvim client.log 2026-12-03 10:49 and 11:41: the first voice-control run numbered utterances up to 6, then voice control went off and on again; the stream's utterance ids restart at 1, and the core still ignored them as already handled (floor 6): "empty session timed out", the dictation lost, twice.
+topics human_mgr|terminal_viz
+0 kw ATTENTION
+10 onset 5
+500 partial 5 Attention. First reply.
+900 final 5 Attention. First reply. Tomato.
+5000 kw TOMATO
+20000 voice 0
+20100 voice 1
+30000 kw ATTENTION
+30010 onset 1
+30020 partial 1 Attention.
+32000 partial 1 Attention! I did not.
+37000 partial 1 Attention. I did not read any of your previous responses. Give me a new summary of.
+40000 partial 1 Attention. I did not read any of your previous responses. Give me a new summary of the whole plan.
+42000 final 1 Attention. I did not read any of your previous responses. Give me a new summary of the whole plan.
+44000 kw TOMATO
+expect noact empty session
+expect send I did not read any of your previous responses. Give me a new summary of the whole plan.
