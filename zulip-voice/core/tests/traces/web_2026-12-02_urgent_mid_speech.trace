@@ -1,0 +1,9 @@
+# Dec 2 "the urgent-message voice notice plays over my own speech": the notice arrives while the human speaks in standby (onset, no transcript yet); it is held until the transcript is in and the reading is between chunks.
+topics human_mgr|terminal_viz
+100 onset 1
+200 chunk-end
+300 urgent terminal_viz
+900 partial 1 hello there
+1500 final 1 hello there
+expect noactbefore 1500 Urgent
+expect actafter 1500 Urgent
