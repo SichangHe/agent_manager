@@ -5,7 +5,7 @@
 const RS = '\x1e', US = '\x1f', GS = '\x1d';
 const enc = new TextEncoder(), dec = new TextDecoder();
 
-export const TAG = {config: 0, topics: 1, voiceOn: 2, dictating: 3, keyword: 4, onset: 5, partial: 6, final: 7, failed: 8, chunkStarted: 9, chunkEnded: 10, message: 11, thread: 12, tap: 13, timer: 14, soundDone: 15};
+export const TAG = {config: 0, topics: 1, voiceOn: 2, dictating: 3, keyword: 4, onset: 5, partial: 6, final: 7, failed: 8, chunkStarted: 9, chunkEnded: 10, message: 11, thread: 12, tap: 13, timer: 14, soundDone: 15, urgent: 16};
 export const KW = {ATTENTION: 0, POTATO: 1, TORNADO: 2, TOMATO: 3};
 export const TIMERS = ['empty', 'end', 'command', 'choice', 'verify', 'pulse'];
 export const STATE = {session: 1, command: 2, suspended: 4, choice: 8, held: 16, sound: 32};
@@ -28,7 +28,7 @@ export function createVoiceCore(core) {
       return out.split(RS).map(rec => {
         const f = rec.split(US);
         switch (f[0]) {
-          case 'sound': return {kind: 'sound', id: Number(f[1]), earcon: f[2] === 'earcon' ? f[3] : null, say: f[2] === 'say' ? prompt(f[3]) : null, announce: f[2] === 'announce' ? f[3] : null};
+          case 'sound': return {kind: 'sound', id: Number(f[1]), earcon: f[2] === 'earcon' ? f[3] : null, say: f[2] === 'say' ? prompt(f[3]) : null, announce: f[2] === 'announce' ? f[3] : null, urgent: f[2] === 'urgent' ? {topic: f[3], speak: f[4] === '1'} : null};
           case 'draft': case 'send': case 'switch': case 'log': return {kind: f[0], text: f[1]};
           case 'navigate': return {kind: 'navigate', nav: {dir: Number(f[1]), count: Number(f[2]), whole: f[3] === '1', unread: f[4] === '1', restart: f[5] === '1'}};
           case 'notify': return {kind: 'notify', prompt: prompt(f[1])};
