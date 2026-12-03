@@ -217,14 +217,11 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
         .collect::<Result<_, _>>()?;
     let prompt = work::first_prompt(start.name, &guides, start.request);
     let title = start.name.strip_suffix(".md").unwrap_or(start.name);
-    // 🧑 "Claude should do everything now. Codex for uiclient experiments only"; 🧑 "I thought we banned Codex for manager roles? Switch everything to Claude ASAP!!"
-    // Every launch (start, replace, rotate, fallback) passes here. `launch.codex_tasks`: task files allowed on Codex, `prefix*` allowed; default `uiclient*`.
-    if start.tool == "codex" && !codex_allowed(settings, start.name) {
-        return Err(format!(
-            "amh: {} may not run on Codex: only {} may (setting launch.codex_tasks); start it on Claude",
-            start.name,
-            codex_tasks(settings)
-        ));
+    // 🧑 "I thought we banned Codex for manager roles? Switch everything to Claude ASAP!!" / "Manager only" / "Codex was only for playing the games": managers never start on Codex.
+    let is_manager = start.fields.iter().any(|(k, v)| k == "is_manager" && v == "true")
+        || store.load(start.name).is_ok_and(|task| task.field("is_manager") == Some("true"));
+    if start.tool == "codex" && is_manager {
+        return Err(format!("amh: {} is a manager: managers never run on Codex; start it on Claude", start.name));
     }
     let address = omnigent::launch(
         settings,
@@ -654,17 +651,3 @@ mod account_tests {
     }
 }
 
-fn codex_tasks(settings: &Settings) -> String {
-    match settings::get(settings, "launch.codex_tasks") {
-        listed if listed.trim().is_empty() => "uiclient*".to_owned(),
-        listed => listed.to_owned(),
-    }
-}
-
-/// Whether `task` may run on Codex: it matches `launch.codex_tasks` (task files, `prefix*` allowed).
-pub fn codex_allowed(settings: &Settings, task: &str) -> bool {
-    codex_tasks(settings).split(',').map(str::trim).any(|rule| match rule.strip_suffix('*') {
-        Some(prefix) => !prefix.is_empty() && task.starts_with(prefix),
-        None => !rule.is_empty() && task == rule,
-    })
-}
