@@ -17,11 +17,13 @@ struct Env {
     opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>, mode: voice_core::mode::Mode, opened: u64,
     /// The human's speech as the shell reports it: utterance -> onset ms, until its transcript (or failure) arrives; and typing/dictating by hand.
     heard: std::collections::BTreeMap<u64, u64>, typing: bool,
+    /// Speech the session could count: the time of the latest partial of plain words (no control word) since the last session ended, and the utterance ids already used up.
+    spoke_ms: Option<u64>, used_utt: u64,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false };
+        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0 };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64 }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -29,6 +31,12 @@ impl Env {
     }
     fn err(&mut self, m: String) { self.errs.push(format!("t={} {m}", self.now)); }
     fn ev(&mut self, ev: Ev) {
+        if let Ev::Partial { utt, text } = &ev {
+            let plain = |w: &str| !(sounds_like("tomato", &[w]) || sounds_like("attention", &[w]) || is_command_word(w, "potato") || has_cancel_word(w, "tornado"));
+            let words: Vec<&str> = text.split_whitespace().collect();
+            if *utt > self.used_utt && self.core.session_open() && !self.core.in_command() && !words.is_empty() && words.iter().all(|w| plain(w)) && !self.typing { self.spoke_ms = Some(self.now); }
+        }
+        if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); }
         match &ev { Ev::Onset { utt } => { if !self.typing && !(self.core.suspended() && !self.core.session_open()) { self.heard.insert(*utt, self.now); } } Ev::Final { utt, .. } | Ev::Failed { utt } => { self.heard.remove(utt); } Ev::Dictating(d) => self.typing = *d, _ => {} }
         let mut q = vec![ev];
         while let Some(ev) = q.pop() {
@@ -36,7 +44,7 @@ impl Env {
             for a in acts { self.apply(a, &mut q); }
             let open = self.core.session_open();
             if open && !self.was_open { self.opens += 1; }
-            if !open && self.was_open { self.ends += 1; }
+            if !open && self.was_open { self.ends += 1; self.used_utt = self.utt; }
             self.was_open = open;
             let m = self.core.mode();
             let reopened = self.core.sessions_opened() != self.opened;
@@ -66,6 +74,9 @@ impl Env {
                 self.sound = Some((id, self.now + if matches!(sound, Sound::Earcon(_)) { EARCON_MS } else { SAY_MS }));
             }
             Act::StopSound => { if let Some((id, _)) = self.sound { self.sound = Some((id, self.now)); } }
+            Act::Log(ref m) if m == "empty session timed out" => {
+                if let Some(t) = self.spoke_ms { if self.now.saturating_sub(t) < voice_core::voice::EMPTY_HOLD_MS { self.err(format!("a session timed out as empty {} ms after a partial of plain words", self.now - t)); } }
+            }
             Act::Draft(t) => self.draft = t,
             Act::Send(t) => {
                 if after_start(&t, "attention").is_some() { self.err(format!("start word in the sent text: {t:?}")); }
@@ -318,6 +329,7 @@ fn replay(path: &str) {
             "final" => e.ev(Ev::Final { utt: num(arg), text: text(), speech_ms: 800, no_speech: 0.0, logprob: -0.1 }),
             "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => { e.playing = false; e.ev(Ev::ChunkEnded { more: true }) }
             "message" => e.ev(Ev::MessageArrived { here: true }),
+            "voice" => e.ev(Ev::VoiceOn(arg == "1")),
             "urgent" => e.ev(Ev::Urgent { topic: arg.to_string() }),
             "typing" => e.ev(Ev::Dictating(arg == "1")),
             "tap" => e.ev(Ev::Tap(Tap::SendDraft)),
@@ -364,7 +376,7 @@ fn fuzz(seed: u64) {
     let mut e = env(); e.redirect = r.below(2) == 0; e.start();
     for _ in 0..120 {
         e.run_to(e.now + 1 + r.below(2500));
-        match r.below(16) {
+        match r.below(17) {
             0 => e.kw(match r.below(4) { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato }),
             1 | 2 | 3 | 4 | 5 => {
                 let text: Vec<&str> = (0..1 + r.below(7)).map(|_| r.pick(&WORDS)).collect();
@@ -379,6 +391,7 @@ fn fuzz(seed: u64) {
             7 => e.ev(Ev::MessageArrived { here: r.below(2) == 0 }),
             8 => e.ev(Ev::Tap(if r.below(2) == 0 { Tap::SendDraft } else { Tap::TogglePause })),
             9 => e.ev(Ev::Dictating(r.below(3) == 0)),
+            12 => { e.ev(Ev::VoiceOn(false)); e.ev(Ev::VoiceOn(true)); }   // a new take: utterance ids restart
             10 | 11 => e.ev(Ev::Urgent { topic: r.pick(&["paper_writeup", "terminal_viz"]).to_string() }),
             _ => {}
         }
@@ -487,4 +500,31 @@ fn voice_switch_announces_the_target() {
     let mut e = env(); e.redirect = true; e.start();   // redirect: the thread you land on is announced, once per change
     e.kw(Kw::Potato); e.speak("switch to urgent paper writeup"); e.after(5000);
     assert!(!announced(&e).is_empty()); e.ok();
+}
+
+/// Utterance ids restart with every take of the recorder: whatever was numbered in an earlier take must not make the session of the next one deaf (2026-12-03, nvim).
+#[test]
+fn takes_restart_utterance_ids() {
+    let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+    for seed in 1..=runs {
+        let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+        let mut e = env();
+        for _take in 0..1 + r.below(3) {
+            // a finished reply with utterance ids up to n, or a cancelled one
+            e.kw(Kw::Attention); e.after(100);
+            for _ in 0..1 + r.below(8) { e.speak("some words for the reply"); e.after(300); }
+            if r.below(2) == 0 { e.kw(Kw::Tomato); } else { e.kw(Kw::Tornado); }
+            e.run_to(e.now + 30_000);
+            e.ev(Ev::VoiceOn(false)); e.ev(Ev::VoiceOn(true));
+            // the next take: the start word, then one long utterance with growing partials
+            e.kw(Kw::Attention);
+            e.utt += 1; let u = e.utt; e.ev(Ev::Onset { utt: u });
+            for k in 1..=(3 + r.below(6)) { e.after(1500 + r.below(1500)); e.ev(Ev::Partial { utt: u, text: format!("Attention. {}", ["hello world"; 12][..k as usize].join(" ")) }); }
+            e.ev(Ev::Final { utt: u, text: "Attention. hello world".into(), speech_ms: 5000, no_speech: 0.0, logprob: -0.1 });
+            e.kw(Kw::Tomato);
+            e.run_to(e.now + 30_000);
+        }
+        assert!(e.errs.is_empty(), "seed {seed}: {:#?}\n{}", e.errs, e.acts());
+        assert!(!e.sent.is_empty(), "seed {seed}: nothing was sent\n{}", e.acts());
+    }
 }

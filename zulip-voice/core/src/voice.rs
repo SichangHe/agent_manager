@@ -94,7 +94,7 @@ impl Default for Cfg {
 }
 
 const EMPTY_MS: u64 = 8000;
-const EMPTY_HOLD_MS: u64 = 3000;
+pub const EMPTY_HOLD_MS: u64 = 3000;
 const EMPTY_RETRY_MS: u64 = 2000;
 const COMMAND_MS: u64 = 8000;
 const CHOICE_MS: u64 = 20_000;
@@ -179,7 +179,8 @@ impl Core {
         match ev {
             Ev::Config(c) => self.cfg = c,
             Ev::Topics(t) => self.topics = t,
-            Ev::VoiceOn(on) => { self.on = on; if !on { self.close_all(); } }
+            // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
+            Ev::VoiceOn(on) => { self.on = on; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.cur_utt = 0; self.cur_ntok = 0; }
             Ev::Dictating(d) => self.dictating = d,
             Ev::Keyword { word, end_ms } => self.on_keyword(word, end_ms),
             Ev::Onset { utt } => self.on_onset(utt),

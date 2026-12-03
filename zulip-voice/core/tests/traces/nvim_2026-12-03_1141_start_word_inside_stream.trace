@@ -1,0 +1,15 @@
+# nvim client.log 2026-12-03 19:42 (nvim_zulip 7/17...): the wstt stream is one continuous utterance: the on-device ATTENTION fires, then the stream's utterance 1 starts with the partial "Attention." and grows for 12 s. The session must take that speech as its own (the empty timer at 8 s must not close it) and send it at the end word.
+topics human_mgr|terminal_viz
+0 kw ATTENTION
+10 onset 1
+20 partial 1 Attention.
+2000 partial 1 Attention! I did not.
+3000 partial 1 Attention! I did not read any of your previous.
+5000 partial 1 Attention. I did not read any of your previous responses. Give me.
+7000 partial 1 Attention. I did not read any of your previous responses. Give me a new summary of.
+9000 partial 1 Attention. I did not read any of your previous responses. Give me a new summary of the whole plan.
+10000 partial 1 Attention. I did not read any of your previous responses. Give me a new summary of the whole plan, of what we do.
+12000 final 1 Attention. I did not read any of your previous responses. Give me a new summary of the whole plan, of what we do.
+14000 kw TOMATO
+expect noact empty session
+expect send I did not read any of your previous responses. Give me a new summary of the whole plan, of what we do.
