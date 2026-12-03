@@ -1,0 +1,4 @@
+# the session's keep-alive beats (input: low then higher, command: two equal low beats) every 5 s of silence, in both modes, while the reading is paused by the session
+topics human_mgr|terminal_viz
+1000 kw ATTENTION
+expect act Earcon(PulseInput)

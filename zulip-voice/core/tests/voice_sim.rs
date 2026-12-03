@@ -334,6 +334,7 @@ fn replay(path: &str) {
             ("sends", n) => assert_eq!(e.sent.len().to_string(), n, "{path}: sent {:?}", e.sent),
             ("act", d) => assert!(e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: no action {d}\n{}", e.acts()),
             ("actafter", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(e.acts.iter().any(|(t, a)| *t >= ms && format!("{a:?}").contains(d)), "{path}: no action {d} at or after {ms}\n{}", e.acts()); }
+            ("actbefore", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(e.acts.iter().any(|(t, a)| *t < ms && format!("{a:?}").contains(d)), "{path}: no action {d} before {ms}\n{}", e.acts()); }
             ("noactbefore", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(!e.acts.iter().any(|(t, a)| *t < ms && format!("{a:?}").contains(d)), "{path}: action {d} before {ms}\n{}", e.acts()); }
             ("noact", d) => assert!(!e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: unexpected action {d}\n{}", e.acts()),
             ("idle", _) => assert!(e.core.idle(), "{path}: not idle"),
