@@ -325,7 +325,8 @@ impl Core {
                 self.earcon(Earcon::Empty);
             }
             Timer::End => { if self.s.is_none() { return; } if self.has_pending() { self.arm(Timer::End, 1500); } else { self.send("end timer"); } }
-            Timer::Command => self.end_command(),
+            // 🧑 2026-12-03 "command mode is practically unusable": the window never closes on someone still speaking (the clip of a slow command arrives after the 8 s)
+            Timer::Command => { if self.s.is_some() && !self.pending.is_empty() { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
             Timer::Choice => self.cancel_choice(),
             Timer::Verify => self.end_not_confirmed(),
             Timer::Pulse => {

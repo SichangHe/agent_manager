@@ -1,0 +1,8 @@
+# web client.log 2026-12-03 01:14:44-01:14:56: POTATO on device, "Potato." transcribed, then "Switch to held out." (4.5 s of speech, clip delivered 9.4 s after the word): nothing switched because the 8 s window had run out before the clip.
+topics held_out_cases|paper_writeup
+0 kw POTATO
+0 onset 1
+762 final 1 Potato.
+1409 onset 2
+11408 final 2 Switch to held out.
+expect act SwitchThread("held_out_cases")
