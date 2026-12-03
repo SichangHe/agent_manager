@@ -56,7 +56,9 @@ export function commandPhrases(topics) {
   // no on-device 'stop': it fired on 'stock' in 'switch to stock loss swap' (🧑 2026-11-30); stop/pause come from the transcript
   const fixed = [['CANCEL', 'cancel'], ['POSITIVE', 'positive'], ['NEGATIVE', 'negative'], ['NUMBER_ONE', 'number one'], ['NUMBER_TWO', 'number two'], ['NUMBER_THREE', 'number three']];
   return [...fixed.map(([tag, text]) => ({tag, text, threshold: LOCAL_CMD_THRESHOLD})),
-    ...unique.map(n => ({tag: 'SWITCH_TO_' + n.toUpperCase().replace(/[^A-Z0-9]+/g, '_'), text: 'switch to ' + n, threshold: LOCAL_CMD_THRESHOLD, say: 'switch to ' + n}))];
+    // 🧑 2026-12-03 (log 00:17: a 1.2 s rebuild blocked the page right after the command word): the on-device phrase list never depends on the agent names, so the spotter is built once, at load,
+    // and never again while voice control listens. "Switch to NAME" is read from the transcript.
+    ...[].map(n => ({tag: 'SWITCH_TO_' + n.toUpperCase().replace(/[^A-Z0-9]+/g, '_'), text: 'switch to ' + n, threshold: LOCAL_CMD_THRESHOLD, say: 'switch to ' + n}))];
 }
 
 /** Near-identical texts (word-set Jaccard >= 0.8 over words longer than 2 letters). */
