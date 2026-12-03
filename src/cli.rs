@@ -257,6 +257,7 @@ pub fn command() -> Command {
             )
             .subcommand(Command::new("replace").about("Replace a task's agent with a fresh one that gets the original request, a replacement note, MESSAGE, and the open items; the old one is stopped.")
                 .arg(Arg::new("who").required(true).value_name("TASK").help("the task file name"))
+                .arg(Arg::new("tool").long("tool").value_name("TOOL").help("start the fresh agent on this tool (claude, codex, ...), with that tool's default model and effort"))
                 .arg(Arg::new("message").value_name("MESSAGE").help("why it is replaced, given to the new agent"))
                 .arg(Arg::new("account").long("account").value_name("NAME").help("use only the proxy accounts tagged NAME (e.g. burner), kept on restart and replace; `none` unpins. Untagged sessions never use tagged accounts"))
             )
