@@ -1,0 +1,7 @@
+# web client.log 2026-12-03 01:14:17-01:14:26: no on-device hit; the server heard "Potato." (command mode must open on the transcript alone), then 7 s of speech whose clip arrives after the 8 s window.
+topics held_out_cases|paper_writeup
+0 onset 1
+500 final 1 Potato.
+1400 onset 2
+9100 final 2 Switch to held out.
+expect act SwitchThread("held_out_cases")

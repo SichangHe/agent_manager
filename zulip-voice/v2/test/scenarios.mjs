@@ -634,6 +634,25 @@ scenarios.urgentNoticeWaitsForDictation = async ctx => {
   await app.waitFor('the notice after dictation', () => window.__urgentSaid === 1, undefined, 8000);
 };
 
+// Parity probe (not a regression scenario: runs only when PARITY_IN is set): every phrase is spoken in command mode of a fresh app; what changed is written to PARITY_OUT as JSON, so two builds can be diffed.
+scenarios.parityCommands = async ctx => {
+  if (!process.env.PARITY_IN) return;
+  const phrases = readFileSync(process.env.PARITY_IN, 'utf8').split('\n').filter(Boolean), out = {};
+  const names = ['alpha', 'terminal_viz', 'paper_writeup', 'human_mgr', 'ui_client_steer', 'ai_bubble', 'main_manager', 'amh_multi_machine', 'pp_news', 'held_out_cases'];
+  for (const phrase of phrases) {
+    const {fake, app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, seed: fake => { for (const n of names) for (let i = 0; i < 3; i++) fake.post({topic: n, content: report('Msg ' + i), unread: i > 0}); }});
+    await app.unlock();
+    await sleep(600);
+    await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('POTATO'); });
+    await sleep(300);
+    await app.page.evaluate(p => window.__voice.vctl.hear.commands(p), phrase);
+    await sleep(Number(process.env.PARITY_WAIT) || 1800);
+    out[phrase] = await app.page.evaluate(() => ({topic: window.__voice.current(), status: window.__voice.player.snapshot().status, suspended: window.__voice.vctl.suspended(), session: window.__voice.vctl.sessionOpen()}));
+    await app.close();
+  }
+  writeFileSync(process.env.PARITY_OUT, JSON.stringify(out, null, 1));
+};
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];

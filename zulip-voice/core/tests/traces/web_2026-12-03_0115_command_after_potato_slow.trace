@@ -1,0 +1,8 @@
+# web client.log 2026-12-03 01:15:03 (voice command part 1/3): the on-device POTATO hit, the word's own clip "Potato." transcribed 2 s later (which re-armed the 8 s command window), then the human speaks a long command whose clip (7 s of speech) arrives after the window ran out ("Send log to server." heard at +11.9 s). The window must stay open while speech is pending.
+topics held_out_cases|paper_writeup
+0 kw POTATO
+0 onset 1
+1419 onset 2
+2060 final 1 Potato.
+11883 final 2 Send log to server.
+expect act UploadLog
