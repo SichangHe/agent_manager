@@ -51,7 +51,7 @@
   },
   {
    "in": "Ｒ２Ｄ２ ６．０％",
-   "out": "R2D2 6 point zero percent"
+   "out": "R2D2 six point zero percent"
   },
   {
    "in": "降到 6.0% 了",
@@ -59,7 +59,7 @@
   },
   {
    "in": "6.0% and 3.14 and 1,234",
-   "out": "6 point zero percent and 3 point one four and 1,234"
+   "out": "six point zero percent and three point one four and 1,234"
   },
   {
    "in": "see src/main.rs.",
@@ -107,7 +107,7 @@
   },
   {
    "in": "1.5/2",
-   "out": "1 point five slash 2"
+   "out": "one point five slash 2"
   },
   {
    "in": "《红楼梦》很好",
@@ -123,7 +123,7 @@
   },
   {
    "in": "1,000.5 seconds",
-   "out": "1,000 point five seconds"
+   "out": "one thousand point five seconds"
   },
   {
    "in": "v1.2.3 at 10:30",
@@ -155,11 +155,11 @@
   },
   {
    "in": "Dr. Smith said 50% of 7 items.",
-   "out": "Dr. Smith said 50 percent of 7 items."
+   "out": "Dr. Smith said fifty percent of 7 items."
   },
   {
    "in": "-3.5 degrees",
-   "out": "minus 3 point five degrees"
+   "out": "minus three point five degrees"
   },
   {
    "in": "−2.5 度",
@@ -247,7 +247,7 @@
   },
   {
    "in": "1.5 and v1..2",
-   "out": "1 point five and v1..2"
+   "out": "one point five and v1..2"
   },
   {
    "in": "Read development.md and negotiation.md.",
@@ -255,7 +255,43 @@
   },
   {
    "in": "Edit Cargo.toml, src/main.rs, and run.sh; e.g. 1.5 stays.",
-   "out": "Edit Cargo dot toml, src slash main dot R S, and run dot S H; e.g. 1 point five stays."
+   "out": "Edit Cargo dot toml, src slash main dot R S, and run dot S H; e.g. one point five stays."
+  },
+  {
+   "in": "63.7 vs 68.4 FPS",
+   "out": "sixty-three point seven versus sixty-eight point four frames per second"
+  },
+  {
+   "in": "63.75",
+   "out": "sixty-three point seven five"
+  },
+  {
+   "in": "Mac vs. Linux, A vs B.",
+   "out": "Mac versus Linux, A versus B."
+  },
+  {
+   "in": "took 12 ms, 1 ms, 0.5s, 5s and 1s",
+   "out": "took twelve milliseconds, one millisecond, zero point five seconds, five seconds and one second"
+  },
+  {
+   "in": "16GB RAM, 512 MB, 3KB, 2TB, 1 GB",
+   "out": "sixteen gigabytes RAM, five hundred twelve megabytes, three kilobytes, two terabytes, one gigabyte"
+  },
+  {
+   "in": "2x faster, 60 fps, 99.5%",
+   "out": "two times faster, sixty frames per second, ninety-nine point five percent"
+  },
+  {
+   "in": "v2.0 and 0.12.1 on 192.168.1.1 at 10:30 on 2026-12-01",
+   "out": "v2.0 and 0.12.1 on 192.168.1.1 at 10:30 on 2026-12-01"
+  },
+  {
+   "in": "the 80s and 1990s, 0x1F, 3x3, 1x1",
+   "out": "the 80s and 1990s, 0x1F, 3x3, 1x1"
+  },
+  {
+   "in": "vsync, versus, fps_counter, ms_per_frame, 5 seconds, x3, 7 sixes",
+   "out": "vsync, versus, fps_counter, ms_per_frame, 5 seconds, x3, 7 sixes"
   }
  ]
 }

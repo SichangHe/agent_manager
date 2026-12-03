@@ -1,5 +1,6 @@
 /** Pure-logic checks (text chunking, message parsing, relay request validation, WAV duration). Prints only failures. */
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {parseAgentMessage, messageChunks, speechPieces, speechText, splitSentences} from '../text.mjs';
 import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
@@ -31,6 +32,9 @@ assert.deepEqual(speechPieces('[t] x\n\nIs it? Yes.\n\n- one\n- two?'), ['Is it?
 assert.deepEqual(speechPieces(real), spoken.map(c => c.speech).slice(0, 20), 'relay pieces equal client chunks');
 assert.equal(speechText('call terminal_viz now'), 'call terminal viz now');
 assert.equal(splitSentences('One. Two! Three?').length, 3);
+assert.deepEqual(splitSentences('Mac vs. Linux is 63.7 vs. 68.4 FPS on v2.0 at 0.12.1. Ok?'), ['Mac vs. Linux is 63.7 vs. 68.4 FPS on v2.0 at 0.12.1. ', 'Ok?'], '"vs. ", decimals and versions are not sentence ends');
+// the shared cleanup vectors (works-tts tests/clean-vectors.json, with "63.7 vs 68.4 FPS" and the units/versions cases) through the speech engine's speech_clean.py; throws with the failures
+execFileSync('python3', ['speech-clean-test.py'], {cwd: new URL('../../', import.meta.url).pathname, stdio: ['ignore', 'pipe', 'pipe']});
 
 const long = Array.from({length: 400}, (_, i) => `Sentence number ${i} is here.`).join(' ');
 const longChunks = messageChunks(long).chunks;
