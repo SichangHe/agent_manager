@@ -38,6 +38,26 @@ ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
 "↔" = " and "
 "⇔" = " and "
 
+# Units written right after a number (a space may separate them, except the one-letter units): "68.4 FPS" is read
+# "sixty-eight point four frames per second". Words after "|" are the plural; the singular is used for exactly 1.
+# Only a number followed by the unit counts, so ordinary words stay. 1990s and "the 80s" are decades, not seconds.
+[clean.units]
+FPS = "frames per second"
+fps = "frames per second"
+ms = "millisecond|milliseconds"
+s = "second|seconds"
+KB = "kilobyte|kilobytes"
+kB = "kilobyte|kilobytes"
+MB = "megabyte|megabytes"
+GB = "gigabyte|gigabytes"
+TB = "terabyte|terabytes"
+x = "times"
+
+# "A vs. B" is "A versus B" (the abbreviation's period is not a sentence end).
+[[clean.replace]]
+regex = '\bvs\b\.?'
+with = "versus"
+
 # File names: "development.md" is read "development dot M D", not "M'd".
 [[clean.replace]]
 regex = '(?<=[A-Za-z0-9_])\.md\b'
