@@ -73,9 +73,41 @@ def number_regex(units: tuple[str, ...]) -> re.Pattern:
                       rf"(?:(%)|[ ]?({spaced})|({glued}))?(?![A-Za-z0-9_%]|[.:][0-9])")
 
 
+def words(num: str) -> str:
+    """English words of the digits `num` (commas allowed, optional fraction): "63.75" is "sixty-three point seven five"."""
+    whole, _, frac = num.replace(",", "").partition(".")
+    return en_int(int(whole)) + (" point " + " ".join(EN[int(c)] for c in frac) if frac else "")
+
+
+ORDINALS = {"st", "nd", "rd", "th"}
+NUM = r"[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?"
+
+
+def split_glued(text: str, units: dict[str, str]) -> str:
+    """Dimensions ("14x14px", "3 × 3") read "N by M unit"; a number glued to letters that are no unit ("16abc") gets a space, so the engine never reads a digit-letter blob.
+    Left alone: units, ordinals (1st), hex (0x1F), and letters followed by a digit (2026-12-01T10:00)."""
+    plural = lambda u: units[u].split("|")[-1]
+    spaced = "|".join(re.escape(k) for k in sorted(units, key=lambda k: (-len(k), k)) if len(k) > 1) or "(?!)"
+
+    def dim(m: re.Match) -> str:
+        a, b, unit = m.groups()
+        if m.group(0).startswith("0x"):
+            return m.group(0)
+        return words(a) + " by " + words(b) + (" " + plural(unit) if unit else "")
+    text = re.sub(rf"(?<![A-Za-z0-9_.:/])({NUM})[ ]?[x×X][ ]?({NUM})(?:[ ]?({spaced}))?(?![A-Za-z0-9_])", dim, text)
+
+    def glue(m: re.Match) -> str:
+        num, letters = m.groups()
+        if letters in units or letters.lower() in ORDINALS or (num == "0" and letters[0] in "xX"):
+            return m.group(0)
+        return num + " " + letters
+    return re.sub(r"(?<![A-Za-z0-9_.:/])([0-9]+(?:[.,][0-9]+)*)([A-Za-z]+)(?![A-Za-z0-9_])", glue, text)
+
+
 def spell(text: str, units: dict[str, str]) -> str:
     """`units` maps a unit written after a number ("FPS", "ms") to its words, "singular|plural" when they differ ("millisecond|milliseconds")."""
     number = number_regex(tuple(units))
+    text = split_glued(text, units)
 
     def repl(m: re.Match) -> str:
         sign, whole, frac, pct, spaced, glued = m.groups()

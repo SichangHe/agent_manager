@@ -40,7 +40,8 @@ ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
 
 # Units written right after a number (a space may separate them, except the one-letter units): "68.4 FPS" is read
 # "sixty-eight point four frames per second". Words after "|" are the plural; the singular is used for exactly 1.
-# Only a number followed by the unit counts, so ordinary words stay. 1990s and "the 80s" are decades, not seconds.
+# Only a number followed by the unit counts, so ordinary words stay. A dimension "14x14px", "14×14 px", "3 X 3" is read "fourteen by fourteen pixels";
+# a number glued to other letters ("16abc") gets a space; ordinals (1st) and hex (0x1F) stay. 1990s and "the 80s" are decades, not seconds.
 [clean.units]
 FPS = "frames per second"
 fps = "frames per second"
@@ -52,6 +53,10 @@ MB = "megabyte|megabytes"
 GB = "gigabyte|gigabytes"
 TB = "terabyte|terabytes"
 x = "times"
+px = "pixel|pixels"
+pt = "point|points"
+em = "em"
+rem = "rem"
 
 # "A vs. B" is "A versus B" (the abbreviation's period is not a sentence end).
 [[clean.replace]]
