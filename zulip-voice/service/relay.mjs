@@ -234,7 +234,9 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   const tenantNamed = name => tenants.find(t => t.name === (name ?? '')) ?? human;
   let saving = Promise.resolve();
   const save = () => { saving = saving.catch(() => {}).then(async () => { await writeFile(statePath + '.tmp', JSON.stringify(records), {mode: 0o600}); await rename(statePath + '.tmp', statePath); }); return saving; };
-  const pools = {stt: createPool(2), tts: createPool(3)};
+  const pools = {stt: createPool(2), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3))};   // 1 on the M1: its CPU TTS worker runs one job at a time
+  /** Resolves once no STT job runs or waits: proactive TTS yields to dictation (on the M1 both share the CPU). */
+  const sttIdle = async () => { while (pools.stt.stats().running + pools.stt.stats().waiting > 0) await new Promise(r => setTimeout(r, 50)); };
   const startedMs = now();
   const sttSamples = [];   // transcription times (ms) since the last per-minute summary
   const bursts = new Map();   // topic -> messages arriving close together, rendered as one tail bundle
@@ -274,7 +276,8 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     const texts = request.texts ?? [request.text];
     const wavs = [];
     for (const text of texts) {
-      const response = await fetchImpl(workers.tts + '/tts', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text}), signal: AbortSignal.timeout(15000)});
+      if (request.proactive) await sttIdle();
+      const response = await fetchImpl(workers.tts + '/tts', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text}), signal: AbortSignal.timeout(Number(globalThis.process.env.VOICE_TTS_TIMEOUT_MS || 15000))});
       wavs.push(await limitedBytes(response));
     }
     const gpuMs = now() - t;
