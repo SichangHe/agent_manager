@@ -61,6 +61,16 @@ class Stt:
         self.kws = None
         self.load_kws()
         self.transcribe_file(None)  # warm the models
+        threading.Thread(target=self.keep_warm, daemon=True).start()
+
+    def keep_warm(self) -> None:
+        """`wstt serve` exits after 10 min idle and the next clip then waits for a cold model load: touch it every 4 min."""
+        while True:
+            time.sleep(240)
+            try:
+                self.transcribe_file(None)
+            except Exception as e:
+                print(f"keep_warm: {type(e).__name__}", file=sys.stderr, flush=True)
 
     def load_kws(self) -> None:
         """Keyword spotter as in audio-service.py: on only when `"kws": true` is in ~/.config/zulip-voice/settings.json."""
