@@ -50,7 +50,7 @@ class Speech:
             raise ValueError("VOICE_AUDIO_KIND must be tts or stt")
         # 🧑 "Is the voice thing that is AMH broken?" (2026-11-25): GPU 0 failed ("GPU requires reset") and no new process could start CUDA, so the service
         # refused to start. Without CUDA it now runs on the CPU, slower, instead of not at all; VOICE_REQUIRE_CUDA=1 restores the old refusal.
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = os.environ.get("VOICE_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")  # VOICE_DEVICE=mps on Apple Silicon
         if self.device == "cpu":
             if os.environ.get("VOICE_REQUIRE_CUDA") == "1":
                 raise RuntimeError("CUDA is required for speech")

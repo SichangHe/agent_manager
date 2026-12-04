@@ -5,7 +5,7 @@
 Usage: mac-speech.py tts|stt  (port: $VOICE_AUDIO_PORT, default 8770 for tts, 8771 for stt). Stdlib only.
 """
 from __future__ import annotations
-import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
+import json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -104,7 +104,7 @@ class Stt:
             out = subprocess.run(args, capture_output=True, text=True, timeout=120)
         if out.returncode:
             raise RuntimeError(out.stderr[-500:])
-        return out.stdout.strip()
+        return re.sub(r"^\s*language\s+[A-Za-z]+\s*<asr_text>", "", out.stdout).strip()  # as audio-service.py 516ee04: drop a leaked language prefix
 
     def transcribe(self, data: bytes, prompt: str = "", kws: bool = False, language: str | None = None):
         with tempfile.TemporaryDirectory(prefix="mac-speech-stt-") as d:
