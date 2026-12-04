@@ -1617,6 +1617,22 @@ pub fn run(values: &Value) -> Result<u8, String> {
                     Ok(caller.address().to_owned())
                 })?,
             };
+            // 🧑 "We need abilities to regularly spawn agents on different machines" / "Not --machine HOST maybe pass in an existing agent on that machine instead"
+            if let Some(beside) = text("beside")
+                && let Some(topic) = crate::remote::topic_for(&settings, &store, &work::task_name(beside))?
+            {
+                let request = serde_json::json!({
+                    "task": need("task"), "dir": need("dir"), "goal": goal, "manager": manager,
+                    "tool": text("tool"), "model": text("model"), "effort": text("effort"),
+                    "account": text("account"), "as_manager": flag("as_manager"),
+                });
+                let id = crate::remote::request_start(&settings, &topic, &request)?;
+                say(&format!(
+                    "{beside} is on another machine: asked it to start {} there (zulip:{id}); its address comes to {manager} as a message\n",
+                    need("task")
+                ));
+                return Ok(0);
+            }
             let new = NewTask {
                 name: need("task"),
                 workdir: need("dir"),
