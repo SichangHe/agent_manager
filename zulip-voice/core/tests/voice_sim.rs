@@ -20,12 +20,12 @@ struct Env {
     /// Speech the session could count: the time of the latest partial of plain words (no control word) since the last session ended, and the utterance ids already used up.
     spoke_ms: Option<u64>, used_utt: u64,
     /// The latest text of each utterance, and a snapshot of it taken when a reply was sent: no session may open from text a send already used.
-    texts: std::collections::BTreeMap<u64, String>, used: std::collections::BTreeMap<u64, String>, touched: std::collections::BTreeSet<u64>, opened_by: std::collections::BTreeMap<(u64, String), u64>, evn: u64,
+    texts: std::collections::BTreeMap<u64, String>, used: std::collections::BTreeMap<u64, String>, touched: std::collections::BTreeSet<u64>, opened_by: std::collections::BTreeMap<(u64, String), u64>, evn: u64, last_sent: Option<(String, u64)>,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0 };
+        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64 }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -91,6 +91,14 @@ impl Env {
             Act::Send(t) => {
                 if after_start(&t, "attention").is_some() { self.err(format!("start word in the sent text: {t:?}")); }
                 if t.split_whitespace().any(|w| sounds_like("tomato", &[w]) || sounds_like("attention", &[w]) || is_command_word(w, "potato")) || has_cancel_word(&t, "tornado") { self.err(format!("control word in the sent text: {t:?}")); }
+                // a reply never starts with the last words of the reply before it (the stream's window), 3 or more words, within a minute
+                if let Some((prev, at)) = &self.last_sent {
+                    if self.now.saturating_sub(*at) <= 60_000 {
+                        let (p, n): (Vec<String>, Vec<String>) = (voice_core::grammar::normalize(prev).split(' ').map(String::from).collect(), voice_core::grammar::normalize(&t).split(' ').map(String::from).collect());
+                        for k in 3..=p.len().min(n.len()) { if n[..k] == p[p.len() - k..] { self.err(format!("a reply starts with the tail of the one before it ({k} words): {t:?} after {prev:?}")); break; } }
+                    }
+                }
+                self.last_sent = Some((t.clone(), self.now));
                 self.used = self.texts.iter().filter(|(u, _)| self.touched.contains(u)).map(|(u, t)| (*u, t.clone())).collect();
                 self.sent.push(t);
             }

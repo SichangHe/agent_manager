@@ -405,7 +405,7 @@ impl Core {
         if self.s.is_none() { return; }
         let cancel = self.cfg.cancel.clone();
         if has_cancel_word(heard, &cancel) || ends_with_cancel(heard, &cancel) { self.cancel_session(); self.close_utt(self.cur_ntok); return; }
-        let body = after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string());
+        let body = self.new_words(heard);
         let (head, rest) = match split_end(&body, &self.cfg.end, &self.cfg.command) { Some((b, r)) => (b, Some(r)), None => (body, None) };
         let mut ws: Vec<&str> = head.split_whitespace().collect();
         // 🧑 standing rule: input mode and command mode never switch into each other: the command word in dictation is dropped, never a command, never text
@@ -425,6 +425,33 @@ impl Core {
     }
     /// A final transcript arrived while the end sound is being checked: wait a moment for what follows it, then send.
     fn after_final_while_verifying(&mut self) { if self.s.as_ref().is_some_and(|s| s.verifying) { self.arm(Timer::Verify, VERIFY_GRACE_MS); } }
+    /// 🧑 2026-12-04 a reply holds only words spoken after the start word that opened its session: what the stream's window carries from before it, or what an earlier send already used, never goes out again.
+    fn new_words(&self, heard: &str) -> String {
+        if let Some(r) = after_start(heard, &self.cfg.start) { return self.without_sent_tail(&r); }
+        let ws: Vec<&str> = heard.split_whitespace().collect();
+        let last: Vec<&str> = self.last_reply.0.split(' ').filter(|w| !w.is_empty()).collect();
+        for i in 1..ws.len() {
+            if let Some(r) = after_start(&ws[i..].join(" "), &self.cfg.start) {
+                let pre: Vec<String> = normalize(&ws[..i].join(" ")).split(' ').filter(|w| !w.is_empty()).map(String::from).collect();
+                // the words before the start word are the tail of what was already sent
+                if !pre.is_empty() && pre.len() <= last.len() && last[last.len() - pre.len()..].iter().zip(&pre).all(|(a, b)| a == b) { return self.without_sent_tail(&r); }
+                break;
+            }
+        }
+        self.without_sent_tail(heard)
+    }
+    /// Words at the start of `t` that are the end of the last sent reply (3 or more of them, within a minute of that send) are the stream's window, not new speech.
+    fn without_sent_tail(&self, t: &str) -> String {
+        if self.now.saturating_sub(self.last_reply.1) > 60_000 { return t.to_string(); }
+        let last: Vec<&str> = self.last_reply.0.split(' ').filter(|w| !w.is_empty()).collect();
+        let ws: Vec<&str> = t.split_whitespace().collect();
+        let norm: Vec<String> = ws.iter().map(|w| normalize(w)).collect();
+        for k in (3..=ws.len().min(last.len())).rev() {
+            let tail = &last[last.len() - k..];
+            if norm[..k].iter().zip(tail).all(|(a, b)| a == b) { return ws[k..].join(" "); }
+        }
+        t.to_string()
+    }
     /// The words of this utterance up to `consumed` (from the current start) are used up: later wording of the same utterance counts as a new one.
     fn close_utt(&mut self, consumed: usize) { let skip = self.closed.filter(|c| c.0 == self.cur_utt).map_or(0, |c| c.1); self.closed = Some((self.cur_utt, skip + consumed)); }
     /// 🧑 lost speech 2026-12-01 "when unsure, keep the text": a piece replaced by unrelated wording keeps the old wording; it goes again if the later wording starts with it (a dip coming back).
