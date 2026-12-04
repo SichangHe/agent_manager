@@ -10,6 +10,8 @@
 		<string>tts</string>
 		<key>VOICE_AUDIO_PORT</key>
 		<string>8770</string>
+		<key>VOICE_CPU_THREADS</key>
+		<string>4</string>
 		<key>VOICE_DEVICE</key>
 		<string>cpu</string>
 	</dict>
@@ -17,6 +19,8 @@
 	<true/>
 	<key>Label</key>
 	<string>io.github.sichanghe.zulip-voice-tts</string>
+	<key>Nice</key>
+	<integer>10</integer>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/Users/sichanghe/.local/share/zulip-voice/tts-venv/bin/python</string>
