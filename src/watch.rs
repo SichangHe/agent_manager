@@ -167,8 +167,11 @@ impl Scanner {
             self.stalls_loaded = true;
         }
         let found = agents::problems(settings, store)?;
-        for line in crate::quota_observer::watcher_pass(settings, store) {
-            log(&line);
+        // The quota observer, its notices' owner (quota_support.md) and the human's manager live on the main machine only (nslm1 logged a failure each pass).
+        if crate::remote::is_main(settings) {
+            for line in crate::quota_observer::watcher_pass(settings, store) {
+                log(&line);
+            }
         }
         let wall_s = chrono::Utc::now().timestamp();
         for line in crate::fallback::watch(settings, store, &found, wall_s) {
@@ -2286,7 +2289,8 @@ pub fn run() -> u8 {
         if crate::daemon::stopping() {
             return 0;
         }
-        if last_compress.is_none_or(|last| last.elapsed() > COMPRESS_EVERY) {
+        // The status consolidation's owner (`compress.task`, human_mgr.md) runs on the main machine only.
+        if crate::remote::is_main(&settings) && last_compress.is_none_or(|last| last.elapsed() > COMPRESS_EVERY) {
             let phase = Instant::now();
             last_compress = Some(Instant::now());
             if let Err(error) = notify_consolidation(&settings, &store) {
