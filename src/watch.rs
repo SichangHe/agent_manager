@@ -2199,6 +2199,7 @@ pub fn run() -> u8 {
                 return 1;
             }
         };
+        crate::log::cap_own_log(&settings);
         let store = Store::new(&settings);
         let phase = Instant::now();
         let request_effects = store

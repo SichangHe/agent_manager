@@ -86,3 +86,48 @@ pub fn record(parsed: &str, outcome: &str) {
         let _ = writeln!(log, "{now} {} {outcome} {parsed}", caller());
     }
 }
+
+/// The file standard output is redirected to (by systemd, launchd or a shell), when it is a regular file.
+fn stdout_file() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    let path = std::fs::read_link("/proc/self/fd/1").ok();
+    #[cfg(target_os = "macos")]
+    let path = {
+        let mut buf = vec![0u8; libc::PATH_MAX as usize];
+        // SAFETY: F_GETPATH writes at most PATH_MAX bytes into `buf`.
+        let got = unsafe { libc::fcntl(1, libc::F_GETPATH, buf.as_mut_ptr()) };
+        (got != -1).then(|| {
+            let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+            std::path::PathBuf::from(String::from_utf8_lossy(&buf[..end]).into_owned())
+        })
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let path: Option<std::path::PathBuf> = None;
+    path.filter(|path| path.metadata().is_ok_and(|meta| meta.is_file()))
+}
+
+/// Keep amh's own log (its standard output and error) under `log.max_mb` (default 64): past it, the file moves to `NAME.1` (replacing the older one) and a fresh file takes its place.
+// 🤖 (lab hosts) "the Mac's amhd log reached 15.5 GB (238.7M lines) ... lab watchers now append ... with no rotation"
+pub fn cap_own_log(settings: &std::collections::BTreeMap<String, String>) {
+    let max_mb: u64 = crate::settings::get(settings, "log.max_mb").parse().unwrap_or(64);
+    let Some(path) = stdout_file() else { return };
+    if path.metadata().map_or(0, |meta| meta.len()) < max_mb * 1024 * 1024 {
+        return;
+    }
+    let mut old = path.clone().into_os_string();
+    old.push(".1");
+    if std::fs::rename(&path, &old).is_err() {
+        return;
+    }
+    let Ok(fresh) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
+    use std::os::fd::AsRawFd;
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    // SAFETY: dup2 onto the process's own standard output and error, with a descriptor that stays open for the call.
+    unsafe {
+        libc::dup2(fresh.as_raw_fd(), 1);
+        libc::dup2(fresh.as_raw_fd(), 2);
+    }
+    println!("amh: log passed {max_mb} MB: the earlier part is in {}", std::path::Path::new(&old).display());
+}
