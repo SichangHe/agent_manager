@@ -1186,7 +1186,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 match crate::zulip::unread_earlier(&settings, task.tag(), &replaces) {
                     Ok(left) if !left.is_empty() => {
                         return Err(format!(
-                            "amh: nothing sent, no item changed: the human has not read your earlier update(s), shown below. Send ONE message holding only what is still current and needed from them and from this one, with --replaces for each of their IDs. Drop what is outdated; do not copy old text verbatim.\n{}",
+                            "amh: nothing sent, no item changed: the human has not read your earlier update(s), shown below (each starts with its ID, then its text quoted with >). Send ONE message holding only what is still current and needed from them and from this one, with --replaces zulip:ID for each of them. Drop what is outdated; do not copy old text verbatim.\n{}",
                             left.join("\n")
                         ));
                     }
@@ -2062,7 +2062,18 @@ pub fn run(values: &Value) -> Result<u8, String> {
         }
         ("mail", "unread") => {
             let task = store.own(text("task_file"))?;
-            if crate::zulip::enabled(&settings) {
+            // 🧑 via disk_watch.md: "'amh tell human' prints my old 11-29 message back ... 'amh mail unread' is empty": the stream-wide scan sees only the newest 150 updates,
+            // so an old unread one was missed here while `tell human` (which asks the task's own topic) refused for it. Its own topic is asked the same way here.
+            if crate::zulip::enabled(&settings) && !flag("all") {
+                let earlier = crate::zulip::unread_earlier(&settings, task.tag(), &[]).map_err(failed)?;
+                earlier
+                    .iter()
+                    .map(|entry| {
+                        let (id, body) = entry.split_once(":\n").unwrap_or((entry, ""));
+                        format!("== {id} topic {}\n{body}\n", task.tag())
+                    })
+                    .collect()
+            } else if crate::zulip::enabled(&settings) {
                 let waiting = crate::zulip::unread(&settings, &store.state_dir).map_err(failed)?;
                 let shown = waiting
                     .iter()
