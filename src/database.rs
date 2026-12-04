@@ -796,6 +796,21 @@ impl Database {
             }
         };
         if now || due || waiting >= 100 {
+            // A machine whose work logs have no TODO.md (lab hosts) has no list to fold into: the moves are dropped, not retried each pass.
+            let has_todo: bool = self
+                .0
+                .query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE name = 'TODO.md')", [], |row| row.get(0))
+                .map_err(error)?;
+            if !has_todo {
+                let sql = "DELETE FROM todo_moves";
+                match one(sql, vec![]) {
+                    Some(done) => done?,
+                    None => {
+                        self.0.execute(sql, []).map_err(error)?;
+                    }
+                }
+                return self.drop_fold_due();
+            }
             self.todo_change(Ok)?;
             self.drop_fold_due()?;
         }
