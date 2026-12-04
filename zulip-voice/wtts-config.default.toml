@@ -58,6 +58,21 @@ pt = "point|points"
 em = "em"
 rem = "rem"
 
+# Quoted text is read "quote ... unquote", a Markdown block quote line "quote: ... unquote", so the listener knows what is quoted.
+# Quotes are only pairs of "...", “...” or ‘...’ that open after a non-letter and close before a non-letter: apostrophes (don't, it’s) and inch marks (12" wide) are not quotes.
+[[clean.replace]]
+regex = '^>\s?(.*)$'
+with = "quote: $1 unquote"
+[[clean.replace]]
+regex = '(?<![A-Za-z0-9])"([^"\n]+)"(?![A-Za-z0-9])'
+with = "quote $1 unquote"
+[[clean.replace]]
+regex = '“([^”\n]+)”'
+with = "quote $1 unquote"
+[[clean.replace]]
+regex = '(?<![A-Za-z0-9])‘(.+?)’(?![A-Za-z])'
+with = "quote $1 unquote"
+
 # "A vs. B" is "A versus B" (the abbreviation's period is not a sentence end).
 [[clean.replace]]
 regex = '\bvs\b\.?'

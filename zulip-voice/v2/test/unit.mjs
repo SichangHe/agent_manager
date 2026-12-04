@@ -31,6 +31,7 @@ assert.ok(!spoken.some(c => /\*\*|`|https?:/.test(c.speech)), 'markdown is clean
 assert.deepEqual(speechPieces('[t] x\n\nIs it? Yes.\n\n- one\n- two?'), ['Is it? Yes.' + '\u2029', 'one\u2029', 'two?\u2029'], 'a paragraph or bullet ends with U+2029 (a pause in the speech engine)');
 assert.deepEqual(speechPieces(real), spoken.map(c => c.speech).slice(0, 20), 'relay pieces equal client chunks');
 assert.equal(speechText('call terminal_viz now'), 'call terminal viz now');
+assert.equal(speechText('> Be careful here.'), 'quote: Be careful here. unquote', 'a block quote is read quote: ... unquote');
 assert.equal(splitSentences('One. Two! Three?').length, 3);
 assert.deepEqual(splitSentences('Mac vs. Linux is 63.7 vs. 68.4 FPS on v2.0 at 0.12.1. Ok?'), ['Mac vs. Linux is 63.7 vs. 68.4 FPS on v2.0 at 0.12.1. ', 'Ok?'], '"vs. ", decimals and versions are not sentence ends');
 // the shared cleanup vectors (works-tts tests/clean-vectors.json, with "63.7 vs 68.4 FPS" and the units/versions cases) through the speech engine's speech_clean.py; throws with the failures
