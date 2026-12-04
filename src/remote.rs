@@ -58,6 +58,68 @@ fn no_omnigent_here(lookup_error: &str) -> bool {
     lower.contains("connection refused") || lower.contains("os error 111") || lower.contains("os error 61")
 }
 
+/// How a request to start a task on another machine begins in the agents' channel; JSON follows.
+pub const START_MARK: &str = "amh start request\n";
+
+/// Post a request to start a task on the machine that runs task `beside`; that machine's watcher starts it.
+// 🧑 "We need abilities to regularly spawn agents on different machines" / "Not --machine HOST maybe pass in an existing agent on that machine instead"
+pub fn request_start(settings: &Settings, beside_topic: &str, request: &serde_json::Value) -> Result<u64, String> {
+    post(settings, beside_topic, &format!("{START_MARK}{request}"))
+}
+
+/// Start the task a request from another machine asks for, with this machine's own `amh task start`;
+/// returns what to tell the requester: the new agent's address, or the error.
+pub fn start_requested(request: &str) -> String {
+    let parsed: serde_json::Value = match serde_json::from_str(request.trim()) {
+        Ok(value) => value,
+        Err(error) => return format!("amh: bad start request: {error}"),
+    };
+    let field = |key: &str| parsed[key].as_str().unwrap_or_default().to_owned();
+    let task = field("task");
+    let dir = std::env::temp_dir().join(format!("amh-start-{}", std::process::id()));
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return format!("amh: cannot make a folder for the prompt: {error}");
+    }
+    let prompt = dir.join(format!("{}.prompt", task.trim_end_matches(".md")));
+    if let Err(error) = std::fs::write(&prompt, field("goal")) {
+        return format!("amh: cannot write the prompt: {error}");
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| "amh".into());
+    let mut command = std::process::Command::new(exe);
+    command.args(["task", "start", &task, "--dir", &field("dir"), "--manager", &field("manager")]);
+    command.arg("--prompt").arg(&prompt);
+    for key in ["tool", "model", "effort", "account"] {
+        let value = field(key);
+        if !value.is_empty() {
+            command.arg(format!("--{key}")).arg(value);
+        }
+    }
+    if parsed["as_manager"] == true {
+        command.arg("--as-manager");
+    }
+    let answer = match command.output() {
+        Ok(output) => {
+            let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            match output.status.success() {
+                true => format!("started {task} on {}: {}", machine_name(), said.trim()),
+                false => format!("could not start {task} on {}: {}", machine_name(), said.trim()),
+            }
+        }
+        Err(error) => format!("could not start {task} on {}: {error}", machine_name()),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    answer
+}
+
+fn machine_name() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_else(|| "another machine".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

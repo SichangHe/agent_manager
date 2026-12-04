@@ -1928,6 +1928,24 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
         if cursor.is_some() && post["sender_email"].as_str() != Some(&own) {
             let topic = post["subject"].as_str().unwrap_or_default();
             let text = post["content"].as_str().unwrap_or_default();
+            // A request to start a task beside one of this machine's tasks: start it here and answer its manager.
+            if let Some(request) = text.strip_prefix(crate::remote::START_MARK) {
+                if store.contains(&format!("{topic}.md"))? {
+                    let manager = serde_json::from_str::<serde_json::Value>(request.trim())
+                        .ok()
+                        .and_then(|value| value["manager"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let answer = crate::remote::start_requested(request);
+                    log(&format!("Zulip agent post {id}: start request beside {topic}: {answer}"));
+                    if !manager.is_empty()
+                        && let Err(error) = omnigent::send(settings, &manager, &crate::work::envelope("amh", &answer))
+                    {
+                        log(&format!("start request {id}: cannot answer {manager}: {error}"));
+                    }
+                }
+                store.set_record(CURSOR, &id.to_string())?;
+                continue;
+            }
             // The human's words forwarded by the main machine are routed here as the main machine routes them:
             // "for manager" reaches the task's manager, a closed task's thread resumes its agent.
             // (via uiclient_steer.md) the human's replies in the thread of a closed sapphire2 task never reached anyone.

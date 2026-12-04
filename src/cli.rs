@@ -163,6 +163,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("account").long("account").value_name("NAME").help("use only the proxy accounts tagged NAME (e.g. burner), kept on restart and replace; `none` unpins. Untagged sessions never use tagged accounts"))
                 .arg(Arg::new("manager").long("manager").value_name("ADDRESS").help("who the agent reports to; default: you"))
                 .arg(Arg::new("as_manager").long("as-manager").action(ArgAction::SetTrue).help("the new agent is itself a manager"))
+                .arg(Arg::new("beside").long("beside").value_name("TASK.md").help("start the agent on the machine where this existing task runs; on another machine, the start is asked through the agents' Zulip channel and the new address comes back to the manager as a message"))
                 .arg(Arg::new("email").long("email").value_name("FILE").help("stored human email that caused this task; needs --lines"))
                 .arg(Arg::new("lines").long("lines").value_name("START-END").help("the relevant lines of --email"))
             )
