@@ -286,12 +286,40 @@
    "out": "v2.0 and 0.12.1 on 192.168.1.1 at 10:30 on 2026-12-01"
   },
   {
-   "in": "the 80s and 1990s, 0x1F, 3x3, 1x1",
-   "out": "the 80s and 1990s, 0x1F, 3x3, 1x1"
+   "in": "the 80s and 1990s, 0x1F, 1st, 2026-12-01T10:00",
+   "out": "the 80s and 1990s, 0x1F, 1st, 2026-12-01T10:00"
   },
   {
    "in": "vsync, versus, fps_counter, ms_per_frame, 5 seconds, x3, 7 sixes",
    "out": "vsync, versus, fps_counter, ms_per_frame, 5 seconds, x3, 7 sixes"
+  },
+  {
+   "in": "14x14px",
+   "out": "fourteen by fourteen pixels"
+  },
+  {
+   "in": "14×14 px and 14 X 14",
+   "out": "fourteen by fourteen pixels and fourteen by fourteen"
+  },
+  {
+   "in": "a 16px icon, 1px border, 12pt, 2em, 1.5rem",
+   "out": "a sixteen pixels icon, one pixel border, twelve points, two em, one point five rem"
+  },
+  {
+   "in": "1920x1080",
+   "out": "one thousand nine hundred twenty by one thousand eighty"
+  },
+  {
+   "in": "3×3 grid, 3 x 4",
+   "out": "three by three grid, three by four"
+  },
+  {
+   "in": "2x faster, 10x, 0x10",
+   "out": "two times faster, ten times, 0x10"
+  },
+  {
+   "in": "16abc, 3.5mm, 3D, 4K",
+   "out": "16 abc, three point five mm, 3 D, 4 K"
   }
  ]
 }
