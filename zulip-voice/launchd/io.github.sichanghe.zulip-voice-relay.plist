@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>io.github.sichanghe.zulip-voice-relay</string>
+<key>ProgramArguments</key><array><string>/usr/bin/env</string><string>sh</string><string>-c</string><string>set -a; . $HOME/.config/zulip-voice/relay-bot.env; exec /opt/homebrew/bin/node /Users/sichanghe/src/agent_manager/zulip-voice/service/relay.mjs</string></array>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/Users/sichanghe/.local/bin:/usr/bin:/bin</string><key>VOICE_HUMAN_ID</key><string>1212497</string><key>VOICE_RELAY_STREAM_ID</key><string>652749</string><key>VOICE_TASK_STREAM_ID</key><string>642517</string><key>VOICE_AGENT_BOT_ID</key><string>1212502</string><key>VOICE_RELAY_STATE</key><string>/Users/sichanghe/.local/state/zulip-voice/relay</string><key>AMH_BIN</key><string>/Users/sichanghe/.local/bin/amh</string><key>AMH_WORK_LOGS</key><string>/Users/sichanghe/amh_work_logs</string><key>HOME</key><string>/Users/sichanghe</string></dict>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer>
+<key>Umask</key><integer>63</integer>
+<key>StandardOutPath</key><string>/Users/sichanghe/.local/state/zulip-voice/relay/relay.log</string><key>StandardErrorPath</key><string>/Users/sichanghe/.local/state/zulip-voice/relay/relay.log</string>
+</dict></plist>
