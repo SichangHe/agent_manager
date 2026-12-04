@@ -1,0 +1,13 @@
+# nvim client.log 2026-12-04 08:07Z: a reply was sent; the stream's next utterance text began with the tail of that reply ("...and the plan. Attention. new words") because the stream keeps a window of earlier speech. A reply holds only words spoken after the start word that opened its session.
+topics human_mgr|terminal_viz
+0 kw ATTENTION
+10 onset 1
+500 partial 1 Attention. Please check the build and the plan.
+900 final 1 Attention. Please check the build and the plan. Tomato.
+3000 kw ATTENTION
+3010 onset 2
+3500 partial 2 Please check the build and the plan. Attention. Now the second one.
+4000 final 2 Please check the build and the plan. Attention. Now the second one. Tomato.
+expect sends 2
+expect send Please check the build and the plan.
+expect send Now the second one.
