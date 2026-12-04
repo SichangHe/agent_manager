@@ -19,11 +19,13 @@ struct Env {
     heard: std::collections::BTreeMap<u64, u64>, typing: bool,
     /// Speech the session could count: the time of the latest partial of plain words (no control word) since the last session ended, and the utterance ids already used up.
     spoke_ms: Option<u64>, used_utt: u64,
+    /// The latest text of each utterance, and a snapshot of it taken when a reply was sent: no session may open from text a send already used.
+    texts: std::collections::BTreeMap<u64, String>, used: std::collections::BTreeMap<u64, String>, touched: std::collections::BTreeSet<u64>, opened_by: std::collections::BTreeMap<(u64, String), u64>, evn: u64,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0 };
+        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0 };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64 }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -36,14 +38,22 @@ impl Env {
             let words: Vec<&str> = text.split_whitespace().collect();
             if *utt > self.used_utt && self.core.session_open() && !self.core.in_command() && !words.is_empty() && words.iter().all(|w| plain(w)) && !self.typing { self.spoke_ms = Some(self.now); }
         }
-        if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); }
+        if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); self.texts.clear(); self.used.clear(); self.opened_by.clear(); }
         match &ev { Ev::Onset { utt } => { if !self.typing && !(self.core.suspended() && !self.core.session_open()) { self.heard.insert(*utt, self.now); } } Ev::Final { utt, .. } | Ev::Failed { utt } => { self.heard.remove(utt); } Ev::Dictating(d) => self.typing = *d, _ => {} }
         let mut q = vec![ev];
+        self.evn += 1;
         while let Some(ev) = q.pop() {
+            let trigger = match &ev { Ev::Partial { utt, text } | Ev::Final { utt, text, .. } => { let t = voice_core::grammar::normalize(text); self.texts.insert(*utt, t.clone()); if self.core.session_open() { self.touched.insert(*utt); } Some((*utt, t)) } _ => None };
             let acts = self.core.step(ev, self.now);
             for a in acts { self.apply(a, &mut q); }
             let open = self.core.session_open();
-            if open && !self.was_open { self.opens += 1; }
+            if open && !self.was_open { self.opens += 1; if let Some((u, t)) = &trigger { if !self.core.in_command() && self.used.get(u) == Some(t) {
+                    // text a send already used opens nothing, unless it has a start word after its last end word (the tail is new speech)
+                    let ws: Vec<&str> = t.split(' ').collect();
+                    let last_end = ws.iter().rposition(|w| sounds_like("tomato", &[*w]) || w.contains("草莓"));
+                    let tail_starts = last_end.is_some_and(|i| ws[i + 1..].iter().any(|w| sounds_like("attention", &[*w]) || is_command_word(w, "potato")));
+                    if !tail_starts { self.err(format!("a session opened from utterance {u}, whose text a send already used: {t:?}")); }
+                } } }
             if !open && self.was_open { self.ends += 1; self.used_utt = self.utt; }
             self.was_open = open;
             let m = self.core.mode();
@@ -81,6 +91,7 @@ impl Env {
             Act::Send(t) => {
                 if after_start(&t, "attention").is_some() { self.err(format!("start word in the sent text: {t:?}")); }
                 if t.split_whitespace().any(|w| sounds_like("tomato", &[w]) || sounds_like("attention", &[w]) || is_command_word(w, "potato")) || has_cancel_word(&t, "tornado") { self.err(format!("control word in the sent text: {t:?}")); }
+                self.used = self.texts.iter().filter(|(u, _)| self.touched.contains(u)).map(|(u, t)| (*u, t.clone())).collect();
                 self.sent.push(t);
             }
             Act::StartTimer(t, ms) => self.timers[t as usize] = Some(self.now + ms),
@@ -347,6 +358,8 @@ fn replay(path: &str) {
             ("act", d) => assert!(e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: no action {d}\n{}", e.acts()),
             ("actafter", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(e.acts.iter().any(|(t, a)| *t >= ms && format!("{a:?}").contains(d)), "{path}: no action {d} at or after {ms}\n{}", e.acts()); }
             ("actbefore", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(e.acts.iter().any(|(t, a)| *t < ms && format!("{a:?}").contains(d)), "{path}: no action {d} before {ms}\n{}", e.acts()); }
+            ("actexact", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(e.acts.iter().any(|(t, a)| *t >= ms && format!("{a:?}") == d), "{path}: no action exactly {d} at or after {ms}\n{}", e.acts()); }
+            ("noactafter", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(!e.acts.iter().any(|(t, a)| *t >= ms && format!("{a:?}").contains(d)), "{path}: action {d} at or after {ms}\n{}", e.acts()); }
             ("noactbefore", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(!e.acts.iter().any(|(t, a)| *t < ms && format!("{a:?}").contains(d)), "{path}: action {d} before {ms}\n{}", e.acts()); }
             ("noact", d) => assert!(!e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: unexpected action {d}\n{}", e.acts()),
             ("idle", _) => assert!(e.core.idle(), "{path}: not idle"),

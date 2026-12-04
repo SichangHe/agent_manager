@@ -99,6 +99,7 @@ const EMPTY_RETRY_MS: u64 = 2000;
 const COMMAND_MS: u64 = 8000;
 const CHOICE_MS: u64 = 20_000;
 const VERIFY_MS: u64 = 8000;
+const VERIFY_GRACE_MS: u64 = 1500;   // after the end sound: a transcript without the end word may be followed by the utterance that holds the last words
 const PULSE_MS: u64 = 5000;
 const END_QUIET_MS: u64 = 1000;
 const GRACE_MS: u64 = 3000;
@@ -120,7 +121,7 @@ impl Default for Mode { fn default() -> Self { Mode::Standby } }
 #[derive(Default)]
 pub struct Core {
     cfg: Cfg, topics: Vec<Topic>, on: bool, dictating: bool,
-    playing: bool, content: bool, user_held: bool, suspended: bool, voice_switch: Option<u64>,
+    playing: bool, content: bool, resume_pending: bool, user_held: bool, suspended: bool, voice_switch: Option<u64>,
     /// Standby exactly when `s` is None; changed only through `mode::step`.
     mode: Mode, s: Option<Session>, choice: Option<Choice>,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>,
@@ -204,7 +205,7 @@ impl Core {
     fn disarm(&mut self, t: Timer) { if std::mem::take(&mut self.armed[t as usize]) { self.out.push(Act::CancelTimer(t)); } }
     fn disarm_all(&mut self) { for t in TIMERS { self.disarm(t); } }
     fn pause_msg(&mut self) { if self.playing { self.playing = false; self.out.push(Act::Pause); } }
-    fn play(&mut self) { self.playing = true; self.out.push(Act::Play); }
+    fn play(&mut self) { self.playing = true; self.resume_pending = false; self.out.push(Act::Play); }
     /// Queue a sound; the line plays one at a time, and reading is paused first.
     fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) { return; } self.jobs.push_back(Job::Sound(s)); self.pump(); }
     fn earcon(&mut self, e: Earcon) { self.sound(Sound::Earcon(e)); }
@@ -221,7 +222,7 @@ impl Core {
         }
     }
     /// Drops every queued sound and stops the one playing.
-    fn interrupt(&mut self) { self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); } }
+    fn interrupt(&mut self) { if self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); } }
     fn show(&mut self) {
         let Some(s) = &self.s else { return };
         let text = Self::compose(s);
@@ -231,7 +232,7 @@ impl Core {
     fn text(&self) -> String { self.s.as_ref().map(Self::compose).unwrap_or_default() }
     /// Reading resumes by itself when nothing else holds it.
     fn settle(&mut self) {
-        if self.cfg.autoplay && self.on && self.content && !self.playing && self.idle() && self.pending.is_empty() && !self.suspended && !self.user_held && !self.dictating { self.play(); }
+        if (self.cfg.autoplay || self.resume_pending) && self.on && self.content && !self.playing && self.idle() && self.pending.is_empty() && !self.suspended && !self.user_held && !self.dictating { self.play(); }
     }
     fn close_all(&mut self) { self.close_session(); self.choice = None; self.disarm_all(); self.interrupt(); }
 
@@ -260,13 +261,13 @@ impl Core {
         self.earcon(Earcon::Done);
         self.arm(Timer::Verify, VERIFY_MS);
     }
-    fn end_not_confirmed(&mut self) {
-        let Some(s) = &mut self.s else { return };
-        if !std::mem::take(&mut s.verifying) { return; }
-        self.disarm(Timer::Verify);
-        self.log("end word not confirmed: input mode again, text kept");
-        self.earcon(Earcon::Ready);
-        self.arm_session_timer();
+    /// 🧑 2026-12-04 the end sound means the session is over: it never reopens. Transcripts that arrive meanwhile (the same utterance, or the next one holding its last words) join the reply;
+    /// when the last one is in (or the grace is up) the reply goes. What arrives after the send is dropped by the floor.
+    fn end_check_done(&mut self) {
+        let Some(s) = &self.s else { return };
+        if !s.verifying { return; }
+        if self.has_pending() { self.arm(Timer::Verify, VERIFY_GRACE_MS); return; }
+        self.send("end word (heard on device)");
     }
 
     // ---- session ----
@@ -276,6 +277,8 @@ impl Core {
         self.mode = mode::step(self.mode, if kind == Mode::Command { Move::OpenCommand } else { Move::OpenInput });
         let quiet = kind == Mode::Command;
         self.interrupt(); self.disarm_all();
+        // reading that was going on, or held by a switch, comes back when the session ends
+        self.resume_pending = self.resume_pending || self.playing || (self.content && !self.user_held);
         self.pause_msg();
         self.empty_closed_at = None;
         self.s = Some(Session { fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, unconfirmed: false, shown: String::new() });
@@ -329,7 +332,7 @@ impl Core {
             // 🧑 2026-12-03 "command mode is practically unusable": the window never closes on someone still speaking (the clip of a slow command arrives after the 8 s)
             Timer::Command => { if self.s.is_some() && !self.pending.is_empty() { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
             Timer::Choice => self.cancel_choice(),
-            Timer::Verify => self.end_not_confirmed(),
+            Timer::Verify => self.end_check_done(),
             Timer::Pulse => {
                 self.release_urgent();
                 let Some(s) = &self.s else { return };
@@ -369,7 +372,7 @@ impl Core {
         if let Some((sp, ns, lp)) = q { if self.s.is_none() && !normalize(&heard).is_empty() && (sp < MIN_SPEECH_MS || ns > MAX_NO_SPEECH || lp < MIN_LOGPROB) { return; } }
         if normalize(&heard).is_empty() {
             if let (Some(s), Mode::Input) = (&mut self.s, self.mode) { s.pieces.insert(utt, (String::new(), fin)); }
-            if fin { self.end_not_confirmed(); self.note_transcript_end(); }
+            if fin { self.after_final_while_verifying(); self.note_transcript_end(); }
             self.show();
             return;
         }
@@ -414,10 +417,12 @@ impl Core {
             if fin && !rest.trim().is_empty() { self.cur_ntok = rest.split_whitespace().count(); self.standby_final(&rest, None); }
             return;
         }
-        if verifying && fin { self.end_not_confirmed(); }
         self.piece_set(utt, clean(&ws.join(" "), &self.cfg), fin);
+        if verifying { if fin { self.after_final_while_verifying(); } return; }
         self.arm_session_timer();
     }
+    /// A final transcript arrived while the end sound is being checked: wait a moment for what follows it, then send.
+    fn after_final_while_verifying(&mut self) { if self.s.as_ref().is_some_and(|s| s.verifying) { self.arm(Timer::Verify, VERIFY_GRACE_MS); } }
     /// The words of this utterance up to `consumed` (from the current start) are used up: later wording of the same utterance counts as a new one.
     fn close_utt(&mut self, consumed: usize) { let skip = self.closed.filter(|c| c.0 == self.cur_utt).map_or(0, |c| c.1); self.closed = Some((self.cur_utt, skip + consumed)); }
     /// 🧑 lost speech 2026-12-01 "when unsure, keep the text": a piece replaced by unrelated wording keeps the old wording; it goes again if the later wording starts with it (a dip coming back).

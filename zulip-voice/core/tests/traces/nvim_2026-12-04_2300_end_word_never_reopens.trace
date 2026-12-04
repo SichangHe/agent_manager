@@ -1,0 +1,14 @@
+# nvim client.log 2026-12-04 07:00 (23:00:12 local): the on-device TOMATO plays the end sound; the final of utterance 31 arrives WITHOUT the end word ("...for a new whim."), and utterance 32 "neovim, tomato." follows 2 s later. The end sound means the session is over: it must not reopen input ("end word not confirmed"), and the words of utterance 32 join the reply that is still pending.
+topics human_mgr|terminal_viz
+0 kw ATTENTION
+10 onset 31
+20 partial 31 Attention. It's doing this annoying thing.
+8000 partial 31 Attention. It's doing this annoying thing. And it does this repeatedly, for a new whim.
+12000 kw TOMATO
+12100 final 31 Attention. It's doing this annoying thing. And it does this repeatedly, for a new whim.
+12900 onset 32
+13200 final 32 neovim, tomato.
+expect noact end word not confirmed
+expect noactafter 12000 Earcon(Ready)
+expect sends 1
+expect send It's doing this annoying thing. And it does this repeatedly, for a new whim. neovim,

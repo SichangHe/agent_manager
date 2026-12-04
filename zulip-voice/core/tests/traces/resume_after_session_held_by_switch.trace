@@ -1,0 +1,10 @@
+# reading held by a switch (autoplay is the shell's, off here) -> ATTENTION -> reply -> TOMATO: the session's end releases the hold, reading resumes
+cfg autoplay=0
+topics human_mgr|terminal_viz
+0 thread terminal_viz
+1000 kw ATTENTION
+1100 onset 1
+1500 final 1 Attention. hello there
+2500 kw TOMATO
+expect send hello there
+expect actexact 2500 Play
