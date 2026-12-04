@@ -7,7 +7,7 @@
   },
   {
    "in": "It’s “fine”, don’t panic.",
-   "out": "It's fine, don't panic."
+   "out": "It's quote fine unquote, don't panic."
   },
   {
    "in": "wait — what? yes – no",
@@ -135,7 +135,7 @@
   },
   {
    "in": "“quoted”",
-   "out": "quoted"
+   "out": "quote quoted unquote"
   },
   {
    "in": "pause，then、go；done：ok！好？",
@@ -215,7 +215,7 @@
   },
   {
    "in": "She said “maybe…”",
-   "out": "She said maybe."
+   "out": "She said quote maybe, unquote"
   },
   {
    "in": "Done… (really…)",
@@ -320,6 +320,30 @@
   {
    "in": "16abc, 3.5mm, 3D, 4K",
    "out": "16 abc, three point five mm, 3 D, 4 K"
+  },
+  {
+   "in": "He said \"go now\" and left.",
+   "out": "He said quote go now unquote and left."
+  },
+  {
+   "in": "She wrote ‘stay here’, it’s fine.",
+   "out": "She wrote quote stay here unquote, it's fine."
+  },
+  {
+   "in": "don't, it's, rock 'n' roll, the dogs’ bone, ‘tis",
+   "out": "don't, it's, rock n roll, the dogs bone, tis"
+  },
+  {
+   "in": "a 12\" screen and a 3\" gap, 5'10\"",
+   "out": "a 12 screen and a 3 gap, 510"
+  },
+  {
+   "in": "> Be careful here.",
+   "out": "quote: Be careful here. unquote"
+  },
+  {
+   "in": "Use `code` and \"a `b` c\"",
+   "out": "Use code and quote a b c unquote"
   }
  ]
 }

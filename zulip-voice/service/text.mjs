@@ -117,7 +117,7 @@ export function speechText(text) {
     .replace(/`([^`]*)`/g, '$1')
     .replace(/(\*\*|__|\*|~~)/g, '')
     .replace(/(\w)_(?=\w)/g, '$1 ')
-    .replace(/^>\s?/, ''))
+    .replace(/^>\s?([\s\S]*)$/, 'quote: $1 unquote'))
     .replace(/\s+/g, ' ')
     .trim();
 }
