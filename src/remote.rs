@@ -111,12 +111,14 @@ pub fn start_requested(request: &str) -> String {
     answer
 }
 
+/// This machine's name: its Zulip machine name when cross-machine messaging is on, else the host name (Linux and macOS).
 fn machine_name() -> String {
-    std::fs::read_to_string("/etc/hostname")
+    std::process::Command::new("hostname")
+        .arg("-s")
+        .output()
         .ok()
-        .map(|name| name.trim().to_owned())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .filter(|name| !name.is_empty())
-        .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| "another machine".to_owned())
 }
 
