@@ -42,8 +42,11 @@ class Tts:
             while line := self.proc.stdout.readline():
                 if line.strip().endswith(".wav"):
                     path = Path(line.strip())
-                    data = path.read_bytes()
+                    out = subprocess.run([FFMPEG, "-v", "error", "-i", str(path), "-ac", "1", "-c:a", "pcm_s16le", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact", "-y", str(path) + ".s16.wav"], capture_output=True, timeout=30)
                     path.unlink(missing_ok=True)
+                    s16 = Path(str(path) + ".s16.wav")
+                    data = s16.read_bytes() if s16.exists() else b""
+                    s16.unlink(missing_ok=True)  # 16-bit PCM with a plain 44-byte header, as audio-service.py gives and the relay's bundleWavs expects (wtts writes float32 with a JUNK chunk)
                     return data if len(data) > 44 else "No speech produced for this text."
             self.proc.kill()
             raise RuntimeError("wtts exited")
