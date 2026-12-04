@@ -4,7 +4,6 @@ import {execFileSync} from 'node:child_process';
 import {parseAgentMessage, messageChunks, speechPieces, speechText, splitSentences} from '../text.mjs';
 import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
-import {speechWav} from './lib.mjs';
 import {commandKey, createGapMonitor} from '../kws.mjs';
 
 const real = '[terminal_viz] Zulip voice: Claude agent now steering\n\nGot these three.\n"Why does autoplay turn off by itself?" The code switches it off.\n\n- first point, e.g. this one\n- second `code` point with **bold**\n\n```js\nconst x = 1;\n```\nSee [docs](https://example.com/a/b) now.\n[switch: other_task.md]';
@@ -64,9 +63,12 @@ assert.equal(parseRequest(req({id: 'short'}), 1, 5), null, 'bad id');
 assert.ok(parseRequest(req({ids: ['a', 'b']}, 'ack'), 1, 5));
 assert.equal(parseRequest(req({ids: [1]}, 'ack'), 1, 5), null);
 
-const wav = await speechWav('Duration check for the synthesized speech.');
+// a generated 3 s, 24 kHz, 16-bit mono WAV: the unit test needs no live TTS worker
+const pcmBytes = 24000 * 2 * 3, wav = Buffer.alloc(44 + pcmBytes);
+wav.write('RIFF', 0); wav.writeUInt32LE(36 + pcmBytes, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+wav.writeUInt32LE(24000, 24); wav.writeUInt32LE(48000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(pcmBytes, 40);
 const ms = wavDurationMs(wav);
-assert.ok(ms > 1000 && ms < 8000, 'wav duration ' + ms);
+assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
 
 // voice-command grammar
 {
