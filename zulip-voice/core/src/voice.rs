@@ -112,7 +112,7 @@ const MAX_NO_SPEECH: f64 = 0.6;
 const MIN_LOGPROB: f64 = -1.0;
 
 #[derive(Clone, Debug)]
-struct Session { fixed: String, stash: Vec<(u64, String)>, pieces: BTreeMap<u64, (String, bool)>, verifying: bool, unconfirmed: bool, shown: String }
+struct Session { fixed: String, stash: Vec<(u64, String)>, pieces: BTreeMap<u64, (String, bool)>, verifying: bool, verify_at: u64, unconfirmed: bool, shown: String }
 #[derive(Clone, Debug)]
 struct Choice { names: Vec<String>, confirm: bool }
 enum Job { Sound(Sound), Then(Act) }
@@ -256,17 +256,19 @@ impl Core {
     /// 🧑 "cut immediately when the end word is detected ... if the server thinks that's not the end word, we would send that message information back to the client"
     fn start_end_check(&mut self) {
         self.disarm(Timer::End); self.disarm(Timer::Empty);
-        if let Some(s) = &mut self.s { s.verifying = true; }
+        let now = self.now;
+        if let Some(s) = &mut self.s { s.verifying = true; s.verify_at = now; }
         self.out.push(Act::Flush);
         self.earcon(Earcon::Done);
-        self.arm(Timer::Verify, VERIFY_MS);
+        self.arm(Timer::Verify, if self.has_pending() { VERIFY_MS } else { VERIFY_GRACE_MS });   // nothing being transcribed: only a moment for a follow-on utterance
     }
     /// 🧑 2026-12-04 the end sound means the session is over: it never reopens. Transcripts that arrive meanwhile (the same utterance, or the next one holding its last words) join the reply;
     /// when the last one is in (or the grace is up) the reply goes. What arrives after the send is dropped by the floor.
     fn end_check_done(&mut self) {
         let Some(s) = &self.s else { return };
         if !s.verifying { return; }
-        if self.has_pending() { self.arm(Timer::Verify, VERIFY_GRACE_MS); return; }
+        // speech that goes on for ever (a noisy room) cannot hold the reply back: after VERIFY_MS it goes
+        if self.has_pending() && self.now.saturating_sub(s.verify_at) < VERIFY_MS { self.arm(Timer::Verify, VERIFY_GRACE_MS); return; }
         self.send("end word (heard on device)");
     }
 
@@ -281,7 +283,7 @@ impl Core {
         self.resume_pending = self.resume_pending || self.playing || (self.content && !self.user_held);
         self.pause_msg();
         self.empty_closed_at = None;
-        self.s = Some(Session { fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, unconfirmed: false, shown: String::new() });
+        self.s = Some(Session { fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, verify_at: 0, unconfirmed: false, shown: String::new() });
         if !quiet { self.earcon(Earcon::Ready); }
         self.arm(Timer::Empty, EMPTY_MS);
         self.arm(Timer::Pulse, PULSE_MS);

@@ -338,7 +338,7 @@ scenarios.rateLimitClosesGate = async ctx => {
   await sleep(4000);
   const during = fake.calls.length - before;
   assert.ok(during <= 2, `${during} calls reached Zulip while rate limited (expected the first one only)`);
-  await app.waitFor('calls resume after the rate limit', async () => (await window.__voice.zulip.call('GET', 'users/me')).ok, undefined, 25000);
+  await app.waitFor('calls resume after the rate limit', async () => (await window.__voice.zulip.call('GET', 'users/me')).ok, undefined, 15000);
 };
 
 // (f) 2026-11-28 170fe2c: offline, server-only buttons answer a tap with ✕ and do nothing; sending keeps the draft.
@@ -493,20 +493,22 @@ scenarios.endWordOnDeviceSendsAtOnce = async ctx => {
   const {fake, app} = await endWordWorld(ctx, 'please fix the build tomato');
   const t0 = Date.now();
   await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
+  await app.page.evaluate(() => { for (let u = 1; u < 400; u++) window.__voice.vctl.hear.failed(u); });   // the fake microphone talks without end: nothing else is being transcribed
   await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 6000);
   assert.ok(Date.now() - t0 < 4000, 'the reply waited for silence');
   assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), false);
   await sleep(500);
   assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /build/.test(m.content)), 'the reply was not posted');
 };
-scenarios.falseEndWordReopensInputMode = async ctx => {
+// 🧑 2026-12-04 "the end sound means the session is over": a transcript without the end word never reopens input; the reply goes (it replaces falseEndWordReopensInputMode)
+scenarios.endSoundEndsTheSessionForGood = async ctx => {
   const {fake, app} = await endWordWorld(ctx, 'the weather is nice today');
   await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
-  await app.waitLog(/end word not confirmed/);
-  assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), true, 'the session closed');
-  assert.match(await app.page.evaluate(() => document.getElementById('draft').value), /weather is nice/, 'the text was lost');
+  await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 25000).catch(async e => { throw new Error(e.message + '\n' + (await app.page.evaluate(() => window.__voice.log.text())).split('\n').slice(-14).join('\n')); });
   await sleep(500);
-  assert.ok(!fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha'), 'something was posted');
+  assert.ok(!/end word not confirmed/.test(await app.page.evaluate(() => window.__voice.log.text())), 'input mode was reopened');
+  assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), false, 'the session stayed open');
+  assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /weather is nice/.test(m.content)), 'the reply was not posted');
 };
 
 // 🧑 2026-12-02 STANDING RULE "input mode and command mode must never switch into each other mid-session": "POTATO said during dictation must not enter command mode, and must not appear in the sent text either".
