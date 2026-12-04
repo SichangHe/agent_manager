@@ -2073,6 +2073,81 @@ fn replies_once(settings: &Settings, store: &Store) -> Duration {
 }
 
 /// Loop forever; the service manager restarts the process if it dies. Returns the exit status when the settings cannot be read.
+/// When this machine started (seconds since 1970): Linux `btime` in /proc/stat, macOS `kern.boottime`.
+fn boot_time() -> Option<u64> {
+    if let Ok(stat) = fs::read_to_string("/proc/stat") {
+        return stat.lines().find_map(|line| line.strip_prefix("btime ")).and_then(|n| n.trim().parse().ok());
+    }
+    let output = std::process::Command::new("sysctl").args(["-n", "kern.boottime"]).output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.split("sec = ").nth(1)?.split(',').next()?.trim().parse().ok()
+}
+
+/// Whether a recorded boot time differs from the current one by more than clock jitter.
+fn rebooted(recorded: Option<u64>, now: u64) -> bool {
+    recorded.is_some_and(|before| before.abs_diff(now) > 60)
+}
+
+/// After the machine restarted, tell its main manager (setting `main_manager`, an address or a task file here),
+/// so it brings back the agents the restart stopped; retried until it is delivered.
+// 🧑 "amh should detect reboot and tell the main manager of the machine"
+fn tell_reboot() {
+    let Some(now) = boot_time() else { return };
+    let record = settings::state_dir().join("amh-boot-time.txt");
+    let recorded = fs::read_to_string(&record).ok().and_then(|text| text.trim().parse::<u64>().ok());
+    if !rebooted(recorded, now) {
+        let _ = fs::write(&record, now.to_string());
+        return;
+    }
+    let started = chrono::DateTime::from_timestamp(now as i64, 0)
+        .map(|time| time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M %Z").to_string())
+        .unwrap_or_default();
+    for attempt in 0..60u64 {
+        let delivered = settings::load().and_then(|settings| {
+            let store = Store::new(&settings);
+            let named = settings::get(&settings, "main_manager").to_owned();
+            let address = match named.ends_with(".md") {
+                true => store.load(&named)?.address().to_owned(),
+                false => named,
+            };
+            if address.is_empty() {
+                return Err("no main_manager is set".to_owned());
+            }
+            let text = format!(
+                "This machine restarted at {started}. Agents that ran here lost their running processes; \
+                 check your tasks with `amh task show` and restart or nudge the ones that should still be working."
+            );
+            omnigent::send(&settings, &address, &crate::work::envelope("amh", &text))
+        });
+        match delivered {
+            Ok(()) => {
+                log(&format!("told the main manager that this machine restarted at {started}"));
+                let _ = fs::write(&record, now.to_string());
+                return;
+            }
+            Err(error) => {
+                log(&format!("restart notice not delivered yet (try {}): {error}", attempt + 1));
+                thread::sleep(Duration::from_secs(30 + attempt * 30));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod reboot_tests {
+    #[test]
+    fn a_reboot_is_a_boot_time_change_beyond_jitter() {
+        assert!(!super::rebooted(None, 1000));
+        assert!(!super::rebooted(Some(1000), 1030));
+        assert!(super::rebooted(Some(1000), 5000));
+    }
+
+    #[test]
+    fn boot_time_is_known_here() {
+        assert!(super::boot_time().is_some_and(|time| time > 1_600_000_000));
+    }
+}
+
 pub fn run() -> u8 {
     let mut watcher = Watcher {
         failed_at: BTreeMap::new(),
@@ -2103,6 +2178,7 @@ pub fn run() -> u8 {
     };
     omnigent::NO_WAIT.store(true, std::sync::atomic::Ordering::Relaxed);
     log("watcher started");
+    std::thread::spawn(tell_reboot);
     std::thread::spawn(scan_agents);
     std::thread::spawn(poll_mail);
     let (zulip_wake, zulip_woken) = std::sync::mpsc::channel();
