@@ -1,0 +1,13 @@
+# nvim client.log 2026-12-03 22:59 "Potato. Resume." gave the 'resumed' prompt but no playback: the next POTATO came while the prompt was still playing, and interrupting it dropped the Play queued behind it
+cfg autoplay=0
+topics human_mgr|terminal_viz
+0 kw POTATO
+100 onset 1
+800 final 1 Potato. Pause.
+2500 kw POTATO
+2600 onset 2
+3000 final 2 Potato. Resume.
+3100 kw POTATO
+3200 onset 3
+3600 final 3 Potato. Switch back.
+expect actexact 3100 Play
