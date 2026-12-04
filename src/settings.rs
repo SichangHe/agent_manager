@@ -73,7 +73,27 @@ pub fn load() -> Result<BTreeMap<String, String>, String> {
             Err(_) => {}
         }
     }
+    resolve_main_manager(&mut values);
     Ok(values)
+}
+
+/// `main_manager` may name a task file (`x_manager.md`), which survives restarts; every user of the setting needs the agent's address, read from that task's `runat`.
+/// The name stays in `main_manager_task`. An unreadable task leaves the name, so callers report it as before.
+fn resolve_main_manager(values: &mut BTreeMap<String, String>) {
+    let named = get(values, "main_manager").to_owned();
+    if !named.ends_with(".md") {
+        return;
+    }
+    let path = work_logs(values).join(&named);
+    let address = fs::read_to_string(&path).ok().and_then(|text| {
+        text.lines()
+            .take_while(|line| !line.is_empty())
+            .find_map(|line| line.strip_prefix("runat:").map(|at| at.trim().to_owned()))
+    });
+    if let Some(address) = address.filter(|at| at.starts_with("omnigent://")) {
+        values.insert("main_manager_task".to_owned(), named);
+        values.insert("main_manager".to_owned(), address);
+    }
 }
 
 /// One setting by its dotted key, e.g. `mail.agent_address`; empty when it is not set.
