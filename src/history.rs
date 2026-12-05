@@ -144,6 +144,12 @@ pub fn commit_and_push<L>(
         .map_err(|_| {
             "amh: HEAD is not on a branch (rebase in progress?); retrying later".to_owned()
         })?;
+    // A freshly initialized work-log repo (a new machine's `machine-NAME`) has an unborn branch: give it an empty root commit, so the usual path builds on it.
+    if shared.text(&["rev-parse", "-q", "--verify", "HEAD"]).is_err() {
+        let empty = shared.text(&["mktree"]).or_else(|_| shared.text(&["hash-object", "-t", "tree", "-w", "/dev/null"]))?;
+        let root_commit = String::from_utf8_lossy(&shared.out(&["commit-tree", &empty, "-m", "amh: start of this machine's work logs"], Some(b""))?).trim().to_owned();
+        shared.out(&["update-ref", &format!("refs/heads/{branch}"), &root_commit, ""], None)?;
+    }
     let head = shared.text(&["rev-parse", "HEAD"])?;
     let git_dir = PathBuf::from(shared.text(&["rev-parse", "--absolute-git-dir"])?);
     let private = shared.with_index(git_dir.join("amh.index"));
@@ -883,5 +889,22 @@ mod tests {
             "commit is kept locally"
         );
         fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn unborn_branch_gets_a_first_commit() {
+        let dir = std::env::temp_dir().join(format!("amh-unborn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+        git(&["init", "-q", "-b", "machine-x"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::write(dir.join("a.md"), "hi\n").unwrap();
+        let out = commit_and_push(&dir, || Ok(()));
+        let log = String::from_utf8_lossy(&git(&["log", "--format=%s", "machine-x"]).stdout).into_owned();
+        assert!(log.contains("start of this machine"), "{out:?} {log}");
+        assert!(String::from_utf8_lossy(&git(&["show", "machine-x:a.md"]).stdout).contains("hi"), "{out:?} {log}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
