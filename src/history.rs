@@ -134,7 +134,12 @@ pub fn commit_and_push<L>(
         index: None,
     };
     // Only a work-log folder that is itself a repository's root is committed: one inside another repository (a lab host's ~/amh_work_logs in the human's home repo) is not ours to commit.
-    let top = shared.text(&["rev-parse", "--show-toplevel"]).ok().map(PathBuf::from);
+    // Only "not a git repository" is a quiet skip; any other failure (git missing from a launchd PATH, a broken repo) is reported, never swallowed.
+    let top = match shared.text(&["rev-parse", "--show-toplevel"]) {
+        Ok(top) => Some(PathBuf::from(top)),
+        Err(error) if error.contains("not a git repository") => None,
+        Err(error) => return Err(error),
+    };
     let same = |a: &Path, b: &Path| a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b);
     if !top.as_deref().is_some_and(|top| same(top, root)) {
         return Ok(Outcome::default());
