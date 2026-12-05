@@ -345,7 +345,7 @@ fn replay(path: &str) {
             "kw" => e.kw(match arg { "ATTENTION" => Kw::Attention, "POTATO" => Kw::Potato, "TORNADO" => Kw::Tornado, _ => Kw::Tomato }),
             "onset" => e.ev(Ev::Onset { utt: num(arg) }),
             "partial" => e.ev(Ev::Partial { utt: num(arg), text: text() }),
-            "final" => { let t = text(); let (t, low) = t.strip_prefix("~ ").map_or((t.clone(), false), |x| (x.to_string(), true)); e.ev(Ev::Final { utt: num(arg), text: t, speech_ms: 800, no_speech: if low { 0.9 } else { 0.0 }, logprob: if low { -2.0 } else { -0.1 } }) }   // `~ ` before the text: the recognizer rates it as non-speech
+            "final" => e.ev(Ev::Final { utt: num(arg), text: text(), speech_ms: 800, no_speech: 0.0, logprob: -0.1 }),
             "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => { e.playing = false; e.ev(Ev::ChunkEnded { more: true }) }
             "message" => e.ev(Ev::MessageArrived { here: true }),
             "voice" => e.ev(Ev::VoiceOn(arg == "1")),
