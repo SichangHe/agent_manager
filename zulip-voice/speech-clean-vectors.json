@@ -360,6 +360,14 @@
   {
    "in": "10^-5",
    "out": "10 to the minus 5"
+  },
+  {
+   "in": "ΔE00 is 2.3",
+   "out": "delta E 2000 is two point three"
+  },
+  {
+   "in": "α and Δt",
+   "out": "alpha and delta t"
   }
  ]
 }

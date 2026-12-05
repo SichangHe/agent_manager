@@ -23,6 +23,23 @@ ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
 
 # Symbols read as words: each becomes the word, spaces around it dropped.
 [clean.symbols]
+"Δ" = " delta "
+"δ" = " delta "
+"α" = " alpha "
+"β" = " beta "
+"γ" = " gamma "
+"Γ" = " gamma "
+"ε" = " epsilon "
+"θ" = " theta "
+"λ" = " lambda "
+"μ" = " mu "
+"π" = " pi "
+"σ" = " sigma "
+"Σ" = " sigma "
+"τ" = " tau "
+"φ" = " phi "
+"ω" = " omega "
+"Ω" = " omega "
 "→" = " to "
 "⇒" = " to "
 "➜" = " to "
@@ -89,6 +106,11 @@ with = " to the "
 [[clean.replace]]
 regex = '(?<=\d)[eE][-−](?=\d+\b)'
 with = " times ten to the minus "
+
+# The color difference ΔE00 (CIEDE2000) is "delta E 2000"; other Greek letters are read by name ([clean.symbols]).
+[[clean.replace]]
+regex = 'ΔE00\b'
+with = "delta E 2000"
 
 # "A vs. B" is "A versus B" (the abbreviation's period is not a sentence end).
 [[clean.replace]]
