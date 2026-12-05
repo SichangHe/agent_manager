@@ -11,7 +11,10 @@ const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfA
 const AHEAD = 2;
 const URL_FRESH_MS = 25000;
 const PRERENDER_WAIT_MS = 2500;
-const BATCH_CHUNKS = 12, BATCH_CHUNKS_TIGHT = 20;   // 🧑 "you should dynamically adjust. And. Produce larger pieces as suitable": chunks per on-demand request; the most the service accepts when the request budget is tight
+const BATCH_CHUNKS = 12, BATCH_CHUNKS_TIGHT = 20;
+// 🧑 log 2026-12-05 "it gets stuck when playing ... for a particular thread": 12 long chunks (~110 s of audio) took the M1's CPU speech 29 s + queue, past the 25 s
+// request timeout, so the same batch was asked for again and again. A batch also stops at this much text (~10 s of rendering), whatever its chunk count.
+const BATCH_CHARS = 900, BATCH_CHARS_TIGHT = 1800;   // 🧑 "you should dynamically adjust. And. Produce larger pieces as suitable": chunks per on-demand request; the most the service accepts when the request budget is tight
 const N_SLOTS = 6;      // audio elements, each holding one downloaded bundle: the client's audio cache (bytes themselves cannot be read cross-origin)
 const WARM_AHEAD = 3;
 const HEARD_FRACTION = 0.8;
@@ -91,8 +94,9 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     if (bundleOf(first) || list !== items) return null;
     const flying = batches.find(b => b.msgId === first.msgId && first.idx >= b.from && first.idx <= b.to);   // prefetching the next chunks must not post a request of its own: the batch in flight covers them
     if (flying) return flying.done;
-    const group = [], max = budgetTight() ? BATCH_CHUNKS_TIGHT : BATCH_CHUNKS;
-    for (let j = i; j < list.length && group.length < max && list[j].msgId === first.msgId && list[j].idx === first.idx + group.length && !bundleOf(list[j]); j++) group.push(list[j]);
+    const group = [], max = budgetTight() ? BATCH_CHUNKS_TIGHT : BATCH_CHUNKS, maxChars = budgetTight() ? BATCH_CHARS_TIGHT : BATCH_CHARS;
+    let chars = 0;
+    for (let j = i; j < list.length && group.length < max && (group.length === 0 || chars + list[j].text.length <= maxChars) && list[j].msgId === first.msgId && list[j].idx === first.idx + group.length && !bundleOf(list[j]); j++) { group.push(list[j]); chars += list[j].text.length; }
     const batch = {msgId: first.msgId, from: first.idx, to: first.idx + group.length - 1};
     batch.done = (async () => {
       const r = await voice.ttsBatch(group.map(g => g.text));
