@@ -5,7 +5,10 @@
 # Docs: docs/machine-setup.md.
 set -eu
 repo=SichangHe/agent_manager
-case "$(uname -s)-$(uname -m)" in
+arch=$(uname -m)
+# A shell under Rosetta reports x86_64 on an Apple chip; the chip itself says whether arm64 runs natively.
+[ "$(uname -s)" = Darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && arch=arm64
+case "$(uname -s)-$arch" in
     Darwin-arm64) target=aarch64-apple-darwin ;;
     Darwin-x86_64) target=x86_64-apple-darwin ;;
     Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
