@@ -4,7 +4,7 @@
  */
 import {mkdir, readFile, writeFile, rename, appendFile, stat, readdir} from 'node:fs/promises';
 import {resolve} from 'node:path';
-import {spawn, execFile} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {unlink} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
@@ -392,29 +392,22 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     }
   }
 
-  /** Task priorities from `amh task priorities --json` (tag = Zulip topic -> number or null), cached 30 s; {} if amh fails. */
-  let prioCache = {at: 0, value: {}};
-  async function priorities() {
-    if (now() - prioCache.at < 30000) return prioCache.value;
-    const value = await new Promise(res => execFile(globalThis.process.env.AMH_BIN || '/home/sichangheagent/.config/bin/amh', ['task', 'priorities', '--json'], {timeout: 3000}, (e, out) => { try { res(e ? {} : JSON.parse(out)); } catch { res({}); } }));
-    prioCache = {at: now(), value}; return value;
+  /** Task priorities (topic -> number) and closed task topics, which amhd keeps current in one message of the relay channel, topic `amh-state`
+   * (JSON {priorities, closed}). 🧑 "threads keep disappearing" (2026-12-05): the relay ran `amh task priorities` and read the work logs, which exist only on the
+   * main machine; on the M1 both came back empty, so quiet open tasks fell out of the clients' thread lists. Cached 30 s; the last good value is kept on failure. */
+  let amhState = {at: 0, value: {priorities: {}, closed: []}};
+  async function readAmhState() {
+    if (now() - amhState.at < 30000) return amhState.value;
+    amhState.at = now();
+    const r = await api.call('GET', 'messages', {narrow: [{operator: 'stream', operand: streamId}, {operator: 'topic', operand: 'amh-state'}], anchor: 'newest', num_before: 1, num_after: 0, apply_markdown: false}).catch(() => null);
+    try {
+      const v = JSON.parse(r.messages.at(-1).content);
+      amhState.value = {priorities: v.priorities && typeof v.priorities === 'object' ? v.priorities : {}, closed: Array.isArray(v.closed) ? v.closed : []};
+    } catch {}
+    return amhState.value;
   }
-  /** 🧑 "I'm still seeing old threads on the web interface, and agent switching also gives them as options": topics of the task channel whose task was closed, i.e. its file
-   * was archived into a month folder (`WORK_LOGS/YYYYMM/NAME.md`) and `amh task priorities` no longer lists it. Only topics that exist are named, so the reply stays small
-   * (a ping is one Zulip message, at most 10000 characters). Clients hide those topics. Cached 60 s; [] when unknown (nothing is hidden then). */
-  let closedCache = {at: 0, value: []};
-  async function closedTasks() {
-    if (now() - closedCache.at < 60000) return closedCache.value;
-    const active = await priorities();
-    if (!Object.keys(active).length || !taskStreamId) return [];
-    const root = globalThis.process.env.AMH_WORK_LOGS || '/shagent/work_logs', archived = new Set();
-    for (const month of (await readdir(root).catch(() => [])).filter(n => /^20\d{4}$/.test(n)))
-      for (const n of await readdir(resolve(root, month)).catch(() => [])) if (n.endsWith('.md')) archived.add(n.slice(0, -3));
-    const topics = await api.call('GET', `users/me/${taskStreamId}/topics`).then(r => r.topics.map(t => t.name), () => null);
-    if (!topics) return closedCache.value;
-    const value = topics.filter(n => archived.has(n) && !(n in active));
-    closedCache = {at: now(), value}; return value;
-  }
+  const priorities = async () => (await readAmhState()).priorities;
+  const closedTasks = async () => (await readAmhState()).closed;
 
   async function ping(request, tenant = human) {
     const health = {};

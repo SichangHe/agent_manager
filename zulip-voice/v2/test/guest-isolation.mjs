@@ -66,7 +66,8 @@ function fakeZulip() {
     if (method === 'GET' && path === 'messages') {
       const narrow = JSON.parse(p.narrow ?? '[]'), stream = num(narrow.find(n => n.operator === 'stream')?.operand);
       if (stream && !subs[who].has(stream)) return ok({messages: []});   // Zulip: a channel one cannot access has no messages for you
-      return ok({messages: messages.filter(m => subs[who].has(m.stream_id) && (!stream || m.stream_id === stream))});
+      const topic = narrow.find(n => n.operator === 'topic')?.operand;
+      return ok({messages: messages.filter(m => subs[who].has(m.stream_id) && (!stream || m.stream_id === stream) && (topic === undefined || m.subject === topic))});
     }
     if (method === 'PATCH' && path.startsWith('messages/')) { const m = messages.find(x => x.id === Number(path.split('/')[1])); if (!m || m.sender_id !== who) return bad('no'); m.content = p.content; return ok(); }
     if (method === 'DELETE' && path.startsWith('messages/')) { const i = messages.findIndex(x => x.id === Number(path.split('/')[1]) && x.sender_id === who); if (i < 0) return bad('Invalid message(s)'); messages.splice(i, 1); return ok(); }
@@ -84,11 +85,9 @@ function fakeZulip() {
 }
 
 const dir = mkdtempSync(tmpdir() + '/zv-guest-');
-const logs = resolve(dir, 'work_logs'); mkdirSync(resolve(logs, '202611'), {recursive: true}); writeFileSync(resolve(logs, '202611', 'done-topic.md'), 'x');
-const amh = resolve(dir, 'amh'); writeFileSync(amh, '#!/bin/sh\necho \'{"human-secret-topic": 1, "live-topic": 2}\'\n'); chmodSync(amh, 0o755);
-process.env.AMH_BIN = amh; process.env.AMH_WORK_LOGS = logs;
-
 const z = fakeZulip();
+// amhd keeps the task state in the human's relay channel, topic amh-state
+await z.post(ID.RELAY_BOT, ID.HR, 'amh-state', JSON.stringify({priorities: {'human-secret-topic': 1, 'live-topic': 2}, closed: ['done-topic']}));
 const state = resolve(dir, 'state');
 const guests = [
   {name: 'guest-a', userId: ID.A, relayId: ID.AR, channelId: ID.ACH, api: z.api(ID.A)},
