@@ -381,7 +381,8 @@ impl Core {
         if self.choice.is_some() && fin && self.answer_choice(&heard) { return; }
         if self.s.is_none() { if fin { self.standby_final(&heard, onset); } return; }
         let (mode, unconfirmed) = (self.mode, self.s.as_ref().is_some_and(|s| s.unconfirmed));
-        if fin && mode == Mode::Command { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
+        let speechlike = q.is_some_and(|(sp, ns, lp)| sp >= MIN_SPEECH_MS && ns <= MAX_NO_SPEECH && lp >= MIN_LOGPROB);
+        if fin && (mode == Mode::Command || speechlike) { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
         if mode == Mode::Command {
             if !fin { return; }   // a command line runs once, from its final transcript
             let first_is_cmd = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
@@ -407,7 +408,7 @@ impl Core {
         if has_cancel_word(heard, &cancel) || ends_with_cancel(heard, &cancel) { self.cancel_session(); self.close_utt(self.cur_ntok); return; }
         let body = self.new_words(heard);
         let (head, rest) = match split_end(&body, &self.cfg.end, &self.cfg.command) { Some((b, r)) => (b, Some(r)), None => (body, None) };
-        // 🧑 "a spotter false alarm must never send a message": the spotter alone opened this session; a transcript hearing the start word or the end word confirms it.
+        // 🧑 "a spotter false alarm must never send a message": the spotter alone opened this session; a transcript hearing the start word or the end word confirms it, and so does a final the recognizer rates as speech (the same quality gate that drops noise in standby).
         if rest.is_some() || after_start(heard, &self.cfg.start).is_some() { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
         let mut ws: Vec<&str> = head.split_whitespace().collect();
         // 🧑 standing rule: input mode and command mode never switch into each other: the command word in dictation is dropped, never a command, never text
@@ -620,7 +621,7 @@ impl Core {
         let text = clean(&raw, &self.cfg);
         let key = normalize(&text);
         if s.unconfirmed && !key.is_empty() {   // the text stays in the draft: nothing is lost, nothing goes out
-            self.log("spotter false alarm: no transcript heard the start or end word, reply kept as draft, not sent");
+            self.log("spotter false alarm: nothing confirmed it (no start or end word, no speech-like final), reply kept as draft, not sent");
             self.out.push(Act::Draft(text)); self.earcon(Earcon::Cancel); return;
         }
         self.out.push(Act::Draft(String::new()));
