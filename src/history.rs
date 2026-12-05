@@ -149,7 +149,11 @@ pub fn commit_and_push<L>(
         Err(error) if error.contains("not a git repository") => None,
         Err(error) => return Err(error),
     };
-    let same = |a: &Path, b: &Path| a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    // The same folder by identity (device and inode), so letter case on a case-insensitive Mac disk or a symlinked path never makes it look like another repo.
+    let same = |a: &Path, b: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        a.metadata().ok().zip(b.metadata().ok()).is_some_and(|(a, b)| (a.dev(), a.ino()) == (b.dev(), b.ino()))
+    };
     if !top.as_deref().is_some_and(|top| same(top, root)) {
         return Ok(Outcome::default());
     }
