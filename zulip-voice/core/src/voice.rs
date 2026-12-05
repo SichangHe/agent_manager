@@ -371,7 +371,9 @@ impl Core {
             heard = ws[skip..].join(" ");
         }
         (self.cur_utt, self.cur_ntok) = (utt, heard.split_whitespace().count());
-        if let Some((sp, ns, lp)) = q { if self.s.is_none() && !normalize(&heard).is_empty() && (sp < MIN_SPEECH_MS || ns > MAX_NO_SPEECH || lp < MIN_LOGPROB) { return; } }
+        // A transcript that starts with the command word or the start word is not noise whatever its confidence ("Potato." alone scores low): the keyword spotter may have missed it, and this is the fallback.
+        let control_first = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command)) || after_start(&heard, &self.cfg.start).is_some();
+        if let Some((sp, ns, lp)) = q { if self.s.is_none() && !control_first && !normalize(&heard).is_empty() && (sp < MIN_SPEECH_MS || ns > MAX_NO_SPEECH || lp < MIN_LOGPROB) { return; } }
         if normalize(&heard).is_empty() {
             if let (Some(s), Mode::Input) = (&mut self.s, self.mode) { s.pieces.insert(utt, (String::new(), fin)); }
             if fin { self.after_final_while_verifying(); self.note_transcript_end(); }
