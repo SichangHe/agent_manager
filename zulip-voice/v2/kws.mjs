@@ -87,6 +87,8 @@ function pump(k, stream, samples) {
 
 /** Identity of a command phrase list: the same phrases in another order (the thread list re-sorts all the time) are the same spotter. */
 export const commandKey = phrases => JSON.stringify(phrases.map(p => [p.tag, p.text, p.threshold ?? 0]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
+/** Seconds of history a restarted stream is primed with: the wanted preroll, but never less than the audio the stream it replaces had already heard (a restart must not drop audio; the ring keeps 1 s). */
+export function restartPreroll(prerollS, oldAgeMs = 0) { return Math.min(RING_SAMPLES / 16000, Math.max(prerollS, oldAgeMs / 1000 + 0.1)); }
 /** Notices audio frames that arrive late (the page was busy): `tick(now)` returns the gap in ms when it exceeds `limitMs` since the previous frame, else 0. Audio frames come every ~85 ms. */
 export function createGapMonitor(limitMs = 400) { let last = 0; return {tick(now) { const gap = last ? now - last : 0; last = now; return gap > limitMs ? Math.round(gap) : 0; }}; }
 
@@ -94,7 +96,7 @@ export function createKeywordSpotter({log, kept}) {
   const gaps = createGapMonitor(); let building = null;   // `building`: what the page was busy with (a spotter rebuild), named in the late-frame log
   const agcState = {peak: 0};
   let lastX = null;   // the gain-adjusted samples of the latest `feed`, which the command spotter shares
-  let kws = null, stream = null, loading = null, status = 'off', detail = '', wasm = null, bpe = null, cmd = null, cmdStream = null, cmdKey = '', ring = new Float32Array(0), peak = 0, alt = null, altUntil = 0, cmdAlt = null, cmdAltUntil = 0;   // status: off | loading | ready | failed
+  let kws = null, stream = null, loading = null, status = 'off', detail = '', wasm = null, bpe = null, cmd = null, cmdStream = null, cmdKey = '', ring = new Float32Array(0), peak = 0, alt = null, altUntil = 0, cmdAlt = null, cmdAltUntil = 0, altStart = 0, cmdAltStart = 0;   // status: off | loading | ready | failed
   let config = {lang: 'en', words: null};
   async function load() {
     const t0 = performance.now(), base = new URL(KWS_BASE, import.meta.url).href, pre = config.lang === 'zh' ? 'zh-' : '';
@@ -177,15 +179,17 @@ export function createKeywordSpotter({log, kept}) {
      */
     restart(prerollS = 0.6) {
       if (!kws) return [];
+      const age = alt ? performance.now() - altStart : 0; prerollS = restartPreroll(prerollS, age);
       try { alt?.free(); } catch { /* freed */ }
-      alt = kws.createStream(); altUntil = performance.now() + 4000;   // runs beside the continuous stream for 4 s: the continuous one answers sooner, this one catches what it misses
+      alt = kws.createStream(); altStart = performance.now(); altUntil = altStart + 4000;   // runs beside the continuous stream for 4 s: the continuous one answers sooner, this one catches what it misses
       const tail = ring.subarray(Math.max(0, ring.length - Math.round(prerollS * 16000)));
       return tail.length ? pump(kws, alt, tail) : [];
     },
     restartCommands(prerollS = 0.6) {
       if (!cmd) return [];
+      const age = cmdAlt ? performance.now() - cmdAltStart : 0; prerollS = restartPreroll(prerollS, age);
       try { cmdAlt?.free(); } catch { /* freed */ }
-      cmdAlt = cmd.createStream(); cmdAltUntil = performance.now() + 4000;
+      cmdAlt = cmd.createStream(); cmdAltStart = performance.now(); cmdAltUntil = cmdAltStart + 4000;
       const tail = ring.subarray(Math.max(0, ring.length - Math.round(prerollS * 16000)));
       return tail.length ? pump(cmd, cmdAlt, tail) : [];
     },
