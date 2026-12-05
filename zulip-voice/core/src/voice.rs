@@ -245,7 +245,7 @@ impl Core {
         if self.cur_sound.is_some() && k != Kw::Tomato { self.interrupt(); }
         let mode = self.s.as_ref().map(|s| (self.mode, s.verifying));
         match (k, mode) {
-            (Kw::Attention, None) if self.choice.is_none() && self.word_is(&self.cfg.start, "attention") => { self.open(Mode::Input); if let Some(s) = &mut self.s { s.unconfirmed = true; } }
+            (Kw::Attention, None) if self.choice.is_none() && self.word_is(&self.cfg.start, "attention") => self.open(Mode::Input),
             (Kw::Tornado, _) if self.word_is(&self.cfg.cancel, "tornado") => { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } }
             (Kw::Potato, None) if self.choice.is_none() && self.word_is(&self.cfg.command, "potato") => { self.open(Mode::Command); self.out.push(Act::CaptureFrom(end_ms)); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); }
             (Kw::Tomato, Some((Mode::Command, _))) => self.end_command(),
@@ -381,7 +381,7 @@ impl Core {
         if self.choice.is_some() && fin && self.answer_choice(&heard) { return; }
         if self.s.is_none() { if fin { self.standby_final(&heard, onset); } return; }
         let (mode, unconfirmed) = (self.mode, self.s.as_ref().is_some_and(|s| s.unconfirmed));
-        if fin && mode == Mode::Command { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
+        if fin { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
         if mode == Mode::Command {
             if !fin { return; }   // a command line runs once, from its final transcript
             let first_is_cmd = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
@@ -407,8 +407,6 @@ impl Core {
         if has_cancel_word(heard, &cancel) || ends_with_cancel(heard, &cancel) { self.cancel_session(); self.close_utt(self.cur_ntok); return; }
         let body = self.new_words(heard);
         let (head, rest) = match split_end(&body, &self.cfg.end, &self.cfg.command) { Some((b, r)) => (b, Some(r)), None => (body, None) };
-        // 🧑 "a spotter false alarm must never send a message": the spotter alone opened this session; a transcript hearing the start word or the end word confirms it.
-        if rest.is_some() || after_start(heard, &self.cfg.start).is_some() { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
         let mut ws: Vec<&str> = head.split_whitespace().collect();
         // 🧑 standing rule: input mode and command mode never switch into each other: the command word in dictation is dropped, never a command, never text
         ws.retain(|w| !is_command_word(w, &self.cfg.command));
@@ -609,7 +607,7 @@ impl Core {
     }
 
     // ---- sending ----
-    /// The one place a reply leaves: once per session, never with control words in it, never from a session only the spotter confirmed (it stays a draft).
+    /// The one place a reply leaves: once per session, never with control words in it.
     fn send(&mut self, why: &str) {
         let Some(s) = self.s.take() else { return };
         self.log(&format!("{why}: sending now"));
@@ -618,12 +616,8 @@ impl Core {
         self.floor_utt = self.max_utt;
         let raw = Self::compose(&s);
         let text = clean(&raw, &self.cfg);
-        let key = normalize(&text);
-        if s.unconfirmed && !key.is_empty() {   // the text stays in the draft: nothing is lost, nothing goes out
-            self.log("spotter false alarm: no transcript heard the start or end word, reply kept as draft, not sent");
-            self.out.push(Act::Draft(text)); self.earcon(Earcon::Cancel); return;
-        }
         self.out.push(Act::Draft(String::new()));
+        let key = normalize(&text);
         if key.is_empty() || has_cancel_word(&raw, &self.cfg.cancel) { self.earcon(Earcon::Cancel); return; }
         if self.last_reply.0 == key && self.now.saturating_sub(self.last_reply.1) < DUP_MS { self.earcon(Earcon::Empty); return; }
         self.last_reply = (key, self.now);
