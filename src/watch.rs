@@ -128,6 +128,9 @@ fn hour_minute(epoch_s: f64) -> String {
 }
 
 /// The text of a record of the watcher; empty when there is none yet or it cannot be read.
+/// The ID of the amh-state message (zulip::publish_state).
+const STATE_MESSAGE: &str = "zulip-state-message";
+
 fn record(store: &Store, name: &str) -> String {
     store.record(name).unwrap_or_else(|error| {
         log(&format!("cannot read the record {name}: {error}"));
@@ -2162,6 +2165,8 @@ pub fn run() -> u8 {
     let mut last_maintain: Option<Instant> = None;
     let mut last_zulip_cleanup: Option<Instant> = None;
     let mut last_state_profile: Option<Instant> = None;
+    let mut last_state_post: Option<Instant> = None;
+    let mut state_post: (Option<u64>, String) = (None, String::new());
     // Only one watcher may run: request notifications are read and sent without the amh lock, so a second watcher would send them twice.
     let _single = match watcher_lock(&settings::state_dir()) {
         Ok(lock) => lock,
@@ -2322,6 +2327,30 @@ pub fn run() -> u8 {
             if crate::daemon::stopping() {
                 return 0;
             }
+        }
+        // The task list for voice clients whose relay has no amh nearby (zulip::publish_state), once a minute, on the main machine.
+        if crate::remote::is_main(&settings)
+            && crate::zulip::enabled(&settings)
+            && last_state_post.is_none_or(|last| last.elapsed() > Duration::from_secs(60))
+        {
+            let phase = Instant::now();
+            last_state_post = Some(Instant::now());
+            if state_post.0.is_none() {
+                state_post.0 = record(&store, STATE_MESSAGE).trim().parse().ok();
+            }
+            match crate::zulip::publish_state(&settings, &store, state_post.0, &state_post.1) {
+                Ok((id, content)) => {
+                    if id != state_post.0
+                        && let Some(id) = id
+                        && let Err(error) = store.set_record(STATE_MESSAGE, &id.to_string())
+                    {
+                        log(&format!("cannot keep the amh-state message ID: {error}"));
+                    }
+                    state_post = (id, content);
+                }
+                Err(error) => log(&format!("amh-state message not updated: {error}")),
+            }
+            log_elapsed("amh-state message", phase);
         }
         let phase = Instant::now();
         // Scheduled jobs and standing agents in the shared config run only on the main machine.

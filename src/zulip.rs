@@ -1553,3 +1553,54 @@ mod tests {
         assert!(crate::decide::for_manager(&own_text(text)));
     }
 }
+
+/// Keep one message current with the task list the voice clients need, so a relay with no amh nearby can read it.
+// 🤖 terminal_viz.md: "threads keep disappearing from the nvim Zulip sidebar ... the relay moved to the human's M1 Mac ... there is no amh there"
+/// In channel `zulip.state_stream` (default `voice-relay`), topic `amh-state`: `{"priorities": {topic: number}, "closed": [topic]}`, edited in place only when it changes.
+/// `closed`: topics of the task channel whose task file was archived (`YYYYMM/NAME.md`) and that are not active. Returns the message ID.
+pub fn publish_state(settings: &Settings, store: &crate::store::Store, known: Option<u64>, last: &str) -> Result<(Option<u64>, String), String> {
+    let active = store.active()?;
+    let ranked = crate::tasks::by_priority(active.clone(), &crate::urgent::tags(store));
+    let priorities: serde_json::Map<String, Value> = ranked
+        .iter()
+        .filter_map(|(tag, priority)| priority.map(|n| (tag.clone(), Value::from(n))))
+        .collect();
+    let open: std::collections::HashSet<String> = active.iter().map(|task| task.tag().to_owned()).collect();
+    let stream = settings::get(settings, "zulip.stream_id");
+    let topics = api(settings, "GET", &format!("users/me/{stream}/topics"), &[])?;
+    let months: Vec<std::path::PathBuf> = std::fs::read_dir(&store.root)
+        .map_err(|e| format!("cannot read {}: {e}", store.root.display()))?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_str().is_some_and(|n| n.len() == 6 && n.starts_with("20") && n.bytes().all(|b| b.is_ascii_digit())))
+        .map(|entry| entry.path())
+        .collect();
+    let mut closed: Vec<String> = topics["topics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|topic| topic["name"].as_str())
+        .filter(|name| !open.contains(*name) && !name.contains('/') && months.iter().any(|month| month.join(format!("{name}.md")).exists()))
+        .map(str::to_owned)
+        .collect();
+    closed.sort();
+    // One Zulip message holds at most 10000 characters: closed topics past that are left out (the clients then show them, as before).
+    let mut content = serde_json::json!({"priorities": priorities, "closed": closed}).to_string();
+    while content.chars().count() > 9900 && !closed.is_empty() {
+        closed.pop();
+        content = serde_json::json!({"priorities": priorities, "closed": closed}).to_string();
+    }
+    if content == last && known.is_some() {
+        return Ok((known, content));
+    }
+    let state_stream = match settings::get(settings, "zulip.state_stream") {
+        "" => "voice-relay",
+        named => named,
+    };
+    if let Some(id) = known
+        && api(settings, "PATCH", &format!("messages/{id}"), &[("content", content.clone())]).is_ok()
+    {
+        return Ok((Some(id), content));
+    }
+    let id = post(settings, state_stream, "amh-state", &content)?;
+    Ok((Some(id), content))
+}
