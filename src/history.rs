@@ -35,11 +35,20 @@ struct Repo {
 
 impl Repo {
     fn run(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output, String> {
-        let mut command = Command::new("timeout");
-        command
-            .args(["300s", "git", "-C"])
-            .arg(&self.root)
-            .args(args);
+        // `timeout` (coreutils) bounds a hung git; macOS has none on launchd's PATH (nslm1: "git: No such file or directory"), so git runs bare there.
+        static HAS_TIMEOUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let bounded = *HAS_TIMEOUT.get_or_init(|| {
+            Command::new("timeout").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
+        });
+        let mut command = match bounded {
+            true => {
+                let mut command = Command::new("timeout");
+                command.args(["300s", "git"]);
+                command
+            }
+            false => Command::new("git"),
+        };
+        command.arg("-C").arg(&self.root).args(args);
         if let Some(index) = &self.index {
             command.env("GIT_INDEX_FILE", index);
         }
