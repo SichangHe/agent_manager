@@ -16,6 +16,10 @@
         env_file = "/ABSOLUTE/PATH/.local/state/amh/zulip.env"
         # to run agents here too: [omnigent] url, token; and main_manager
         ```
+- state sync (🧑 "I think I said yes now get those stage synchronized"): each machine's work-log folder is a git repo on its own branch `machine-NAME` of the private `SichangHe/work_logs`, so only that machine writes it and nothing conflicts; the main machine stays on `main`
+    - setup, in the folder `work_logs` names in `env.toml`: `git init -b machine-NAME` (an existing repo: `git branch -m machine-NAME`), then `git remote add origin git@github.com:SichangHe/work_logs.git`; the watcher's commit job then commits and pushes it every few minutes
+    - needs push access to that repo: `ssh -T git@github.com` must greet the human's account; otherwise add the host's public key as a write deploy key (`gh repo deploy-key add KEY.pub -R SichangHe/work_logs -w -t NAME` on the main machine)
+    - read another machine's state: `git -C WORK_LOGS fetch origin machine-NAME && git -C WORK_LOGS show origin/machine-NAME:TASK.md`
 - install: `curl -fsSL https://github.com/SichangHe/agent_manager/releases/download/latest/install.sh | ZULIP_BOT_EMAIL=... ZULIP_BOT_API_KEY=... sh`
     - downloads the binary built from `main` (`.github/workflows/binaries.yml`: Mac Apple chip and Intel, Linux x86-64) to `~/.local/bin`, then writes `zulip.env` and `env.toml` if missing; rerunning updates only the binary
     - other platforms: `cargo build --release`
