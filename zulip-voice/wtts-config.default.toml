@@ -73,6 +73,23 @@ with = "quote $1 unquote"
 regex = '(?<![A-Za-z0-9])‘(.+?)’(?![A-Za-z])'
 with = "quote $1 unquote"
 
+# Powers and scientific notation: "1×10^-5", "1x10^-5", "1e-5" are read "1 times ten to the minus 5"; "2^10" is "2 to the 10".
+[[clean.replace]]
+regex = '(?<=\d)\s*[x×*]\s*(?=10\s*\^)'
+with = " times "
+
+[[clean.replace]]
+regex = '\^\s*[-−](?=\d)'
+with = " to the minus "
+
+[[clean.replace]]
+regex = '\^\s*\+?(?=\d)'
+with = " to the "
+
+[[clean.replace]]
+regex = '(?<=\d)[eE][-−](?=\d+\b)'
+with = " times ten to the minus "
+
 # "A vs. B" is "A versus B" (the abbreviation's period is not a sentence end).
 [[clean.replace]]
 regex = '\bvs\b\.?'

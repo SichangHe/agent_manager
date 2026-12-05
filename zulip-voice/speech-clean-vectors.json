@@ -344,6 +344,22 @@
   {
    "in": "Use `code` and \"a `b` c\"",
    "out": "Use code and quote a b c unquote"
+  },
+  {
+   "in": "a tolerance of 1×10^-5",
+   "out": "a tolerance of 1 times 10 to the minus 5"
+  },
+  {
+   "in": "lr 1x10^-5 or 1e-5",
+   "out": "lr 1 times 10 to the minus 5 or 1 times ten to the minus 5"
+  },
+  {
+   "in": "2^10 = 1024",
+   "out": "2 to the 10 = 1024"
+  },
+  {
+   "in": "10^-5",
+   "out": "10 to the minus 5"
   }
  ]
 }
