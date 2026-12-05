@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {parseAgentMessage, messageChunks, speechPieces, speechText, splitSentences} from '../text.mjs';
 import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
-import {commandKey, createGapMonitor} from '../kws.mjs';
+import {commandKey, createGapMonitor, restartPreroll} from '../kws.mjs';
 
 const real = '[terminal_viz] Zulip voice: Claude agent now steering\n\nGot these three.\n"Why does autoplay turn off by itself?" The code switches it off.\n\n- first point, e.g. this one\n- second `code` point with **bold**\n\n```js\nconst x = 1;\n```\nSee [docs](https://example.com/a/b) now.\n[switch: other_task.md]';
 const p = parseAgentMessage(real);
@@ -282,6 +282,8 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   assert.notEqual(commandKey(a), commandKey([a[0]]), 'a changed list is a new spotter');
   const g = createGapMonitor(400);
   assert.equal(g.tick(1000), 0); assert.equal(g.tick(1085), 0); assert.equal(g.tick(2235), 1150, 'a 1.15 s stall is reported'); assert.equal(g.tick(2320), 0);
+  assert.equal(restartPreroll(0.6, 0), 0.6); assert.equal(restartPreroll(0.6, 2000), 1); assert.ok(Math.abs(restartPreroll(0.6, 900) - 1) < 1e-9);   // a restart replays at least what the replaced stream heard, up to the 1 s ring
+  assert.ok(restartPreroll(0.6, 100) >= 0.6);
   console.log('ok kws rebuild key and late-frame monitor');
 }
 console.log('unit ok');
