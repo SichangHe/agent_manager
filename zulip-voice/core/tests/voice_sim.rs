@@ -549,3 +549,23 @@ fn takes_restart_utterance_ids() {
         assert!(!e.sent.is_empty(), "seed {seed}: nothing was sent\n{}", e.acts());
     }
 }
+
+/// 🧑 2026-12-05 20:32 "right after a command session ends, 'potato' is ignored": the spotter missed it and the server heard just "Potato." with low confidence, which the noise filter dropped. A transcript that starts with the command or start word is the fallback and must act as the keyword.
+#[test]
+fn low_confidence_control_word_final_opens_the_session_after_a_command() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.after(500);
+    e.say(&[], "Switch back.", 1200); e.after(3000);
+    e.kw(Kw::Tomato); e.after(2500);
+    assert!(!e.core.session_open(), "command session over");
+    e.utt += 1; let u = e.utt;
+    e.ev(Ev::Onset { utt: u }); e.after(400);
+    e.ev(Ev::Final { utt: u, text: "Potato.".into(), speech_ms: 300, no_speech: 0.7, logprob: -1.4 });
+    assert!(e.core.in_command(), "a low-confidence 'Potato.' opens command mode");
+    e.kw(Kw::Tomato); e.after(2500);
+    e.utt += 1; let u = e.utt;
+    e.ev(Ev::Onset { utt: u }); e.after(400);
+    e.ev(Ev::Final { utt: u, text: "Attention. Hello there.".into(), speech_ms: 300, no_speech: 0.7, logprob: -1.4 });
+    assert!(e.core.session_open() && !e.core.in_command(), "a low-confidence start word opens input");
+    e.ok();
+}
