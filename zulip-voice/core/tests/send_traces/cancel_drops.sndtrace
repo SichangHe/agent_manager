@@ -1,0 +1,8 @@
+# the human discards a waiting message: it is gone and not persisted
+submit 0 m1 a/t 0 0 never
+> state m1 queued
+> persist 1
+cancel 10 m1
+> state m1 cancelled
+> persist 0
+online 10

@@ -2,7 +2,7 @@
 (authored by agents unless marked 🧑)
 
 Status (2026-12-05): on `main`; there is no old code beside it. Decision by the human: everything but platform I/O moves into the core, in whatever order minimizes risk, with no shadow mode.
-Done: voice control (`voice.rs`), the hold policy of nvim's player (`hold.rs`), the audio actor, the play machine, the outbox, the connection, the rate cap and utterance tracking of a streaming recognizer (`stream.rs`). Not yet moved (still in shells): nvim `conversation.lua` thread selection and its send/outbox copies, web `player.mjs`, `dictation.mjs` and `app.mjs` policy, the web relay's `service/relay.mjs`.
+Done: voice control (`voice.rs`), the hold policy of nvim's player (`hold.rs`), the audio actor, the play machine, the outbox, the connection, the rate cap and utterance tracking of a streaming recognizer (`stream.rs`). The outgoing queue (`send.rs`, 2026-12-05) is one machine: draft, send, posted or refused or offline-retry, deduplicated by local id, one retry timer, order per thread, what survives a restart. Not yet moved (still in shells): nvim `conversation.lua` thread selection, web `player.mjs`, `dictation.mjs` and `app.mjs` policy, the web relay's `service/relay.mjs`.
 
 ## What the human asked
 
@@ -120,3 +120,13 @@ nvim's `wstt record` reports the whole take so far again and again; the core say
 - An utterance ends on a repeated partial or after `STALL_MS` (4 s) with no change; the shell owns the 250 ms tick.
 - Without segments the new words are the take aligned to the last 80 words of the previous take by longest common subsequence (an anchor of one word far from the end, or one after which the take is mostly new, is not an anchor); with segments, by word position (committed segments are never searched).
 - `tests/stream_traces/*.strace` are goldens recorded from the Lua tracker before the move, including 🧑 2026-12-04 "it ate my input and repeated my previous one" and 🧑 2026-12-04 "restart should not break the current session"; `tests/stream_golden.rs` replays them through the C ABI.
+
+## The outgoing queue (`send.rs`, 2026-12-05)
+
+Shells POST and report; they never retry, order, dedupe or time anything. Events and wire format: header of `send.rs` (`snd_step`). Per message the Verus-checked `outbox::step` decides; around it the core adds:
+- dedupe by local id; with the guard flag (nvim's compose box) the same text to the same thread within 120 s is refused (🧑 2026-12-01 "the message got stuck in the input box ..."); a failed message is forgotten by the guard
+- a later message of a thread never passes an earlier one that waits; other threads do not wait
+- a post with no answer is checked before it is posted again (🧑 2026-12-04 "old messages are re-posted again and again"); the core matches the fetched newest messages (own, same text, written at most 60 s before sending)
+- a refusal for good (HTTP 4xx but not 429) fails at once and only the human's retry moves it; a rate limit backs off 1.5 s doubling to 15 s; eight attempts without an answer fail, and the connection coming back retries them
+- one timer: the action `timer` says when to send a tick; `persist` carries the records a shell keeps, `restore` takes them back (typed messages are checked first, voice replies are deduped by the relay)
+Policy changes from unifying: the web's rejected messages (4xx) no longer retry eight times; the web's voice replies give up after eight attempts instead of twelve; nvim retries a message with no answer by backoff (1.5 to 15 s) instead of every 15 s.

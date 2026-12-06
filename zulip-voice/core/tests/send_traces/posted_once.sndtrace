@@ -1,0 +1,8 @@
+# a typed message: one post, then sent; nothing waits afterwards
+submit 0 m1 a/t 0 1 hello there
+> post m1
+> state m1 sending
+> persist 1
+posted 120 m1 delivered 77
+> state m1 sent
+> persist 0

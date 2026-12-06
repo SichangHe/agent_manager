@@ -1,0 +1,12 @@
+# 🧑 2026-12-04 "old messages are re-posted again and again": a timeout may have posted the message, so it is looked for (own, same text, not older than a minute before sending) before any new post
+submit 0 m1 a/t 0 1 ship it
+> post m1
+> state m1 sending
+posted 8000 m1 unknown
+> state m1 queued
+> timer 1500
+tick 1500 1
+> check m1
+> state m1 sending
+checked 100 m1 answered 5,1,1000,ship it
+> state m1 sent

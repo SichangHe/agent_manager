@@ -43,3 +43,17 @@ export function createVoiceCore(core) {
     state: () => core.vs_state(h),
   };
 }
+
+/** The outgoing queue (`../core/src/send.rs`): `step(tag, fields, a, b)` -> `[{kind, id, ...}]`. Tags and actions are documented there. */
+export function createSender(core) {
+  const h = core.snd_new();
+  return (tag, fields = [], a = 0, b = 0, now = Date.now()) => {
+    const bytes = enc.encode(fields.join(US));
+    let ptr = 0;
+    if (bytes.length) { ptr = core.vs_alloc(bytes.length); new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes); }
+    const n = core.snd_step(h, tag, ptr, bytes.length, a, b, now);
+    if (bytes.length) core.vs_free(ptr, bytes.length);
+    if (!n) return [];
+    return dec.decode(new Uint8Array(core.memory.buffer, core.snd_out(), n)).split(RS).map(rec => { const [kind, ...f] = rec.split(US); return {kind, f}; });
+  };
+}

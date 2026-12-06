@@ -1,0 +1,16 @@
+# 🧑 2026-12-01 compose box pressed twice: the same text to the same thread within 120 s is refused; another thread or text, or a later time, is fine
+submit 0 m1 a/t 2 1 same
+> post m1
+> state m1 sending
+posted 10 m1 delivered 1
+> state m1 sent
+submit 1000 m2 a/t 2 1 same
+> state m2 refused-duplicate
+submit 10 m3 b/t 2 1 same
+> post m3
+> state m3 sending
+submit 10 m4 a/t 2 1 other
+> post m4
+> state m4 sending
+submit 130000 m5 a/t 2 1 same
+> state m5 queued

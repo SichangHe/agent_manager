@@ -3,6 +3,7 @@ import {createLog} from './log.mjs';
 import {createLatency} from './latency.mjs';
 import {createZulip, createEvents, loadCore} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
+import {createSender} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
 import {EARCON_NOTES, EARCON_NOTE_S} from './recorder.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
@@ -37,7 +38,8 @@ addEventListener('unhandledrejection', e => log('err', `unhandled: ${e.reason?.m
 let cfg = store.get(ACCOUNT_KEY, null) ?? await login(store, log);
 if (new URL(cfg.site).protocol !== 'https:') throw Error('Zulip must use HTTPS');
 const zulip = createZulip(cfg, log);
-const core = await loadCore();   // the Rust core (WASM): connection, outbox and playback decisions
+const core = await loadCore();
+const snd = createSender(core);   // the Rust core (WASM): connection, outbox and playback decisions
 $('app').hidden = false;
 cfg = await completeAccount(cfg, zulip, store);
 
@@ -155,7 +157,7 @@ function appendMessage(m) {
   els.set(m.id, node);
   if (model.isMine(m)) {   // the server copy replaces the local bubble in the same tick: never two copies on screen
     const local = (locals.get(m.subject) ?? []).find(l => l.localId === m.local_message_id || (l.text === m.content && l.state !== 'failed'));
-    if (local) { clearTimeout(local.timer); if (!local.items) obStep(local, 7, m.id); lat.finish('send:' + local.localId, 'echo-visible'); local.node?.replaceWith(node); locals.set(m.subject, locals.get(m.subject).filter(x => x !== local)); return; }
+    if (local) { if (!local.items) sendStep(4, [local.localId], m.id); lat.finish('send:' + local.localId, 'echo-visible'); local.node?.replaceWith(node); locals.set(m.subject, locals.get(m.subject).filter(x => x !== local)); return; }
   }
   // keep message order by id even when older messages arrive late (history or reconnect), so nothing looks re-sent
   const later = [...feed.querySelectorAll('.msg[data-id]')].find(n => +n.dataset.id > m.id);
@@ -163,7 +165,7 @@ function appendMessage(m) {
 }
 
 function localEl(l) {
-  const node = mineEl(l.text, l.state, {retry: () => deliver(l), discard: () => { if (!l.items) { clearTimeout(l.timer); obStep(l, 9); } locals.set(current, locals.get(current).filter(x => x !== l)); renderFeed(); }});
+  const node = mineEl(l.text, l.state, {retry: () => sendStep(l.state === 'failed' ? 5 : 7, [l.localId]), discard: () => { sendStep(6, [l.localId]); locals.set(current, locals.get(current).filter(x => x !== l)); renderFeed(); }});
   node.dataset.local = l.localId;
   l.node = node;
   return node;
@@ -910,7 +912,7 @@ function enqueue(local) {
   feed.querySelector('#empty')?.remove();
   feed.append(localEl(local));
   feed.scrollTop = feed.scrollHeight;
-  deliver(local);
+  sendStep(0, [local.localId, local.topic, local.text], local.items ? 1 : 0, Number(zulip.isOnline()));
   return local;
 }
 function sendLocal(text, items) { return enqueue(newLocal(text, items)); }
@@ -943,10 +945,10 @@ async function restoreOutbox() {
   for (const e of store.get(OUTBOX_KEY, [])) {
     const items = e.items?.map(i => i.b64 ? {blob: b64ToBlob(i.b64), uri: i.uri} : {text: i.text});
     const l = {localId: e.localId, sendId: e.sendId ?? undefined, topic: e.topic, text: e.text, items, state: 'queued', sentAtMs: e.sentAtMs};
-    if (!l.items) { delete l.items; l.uncertain = true; }   // an earlier session may have posted it: check first
+    if (!l.items) delete l.items;
     locals.set(e.topic, [...(locals.get(e.topic) ?? []), l]);
     log('send', `restored unsent ${e.sendId ?? e.localId} from the previous session`);
-    deliver(l);
+    sendStep(8, [l.localId, l.topic, l.items ? 1 : 0, l.sentAtMs, 0, l.text]);   // the core checks a typed message first: an earlier session may have posted it
   }
   if (current) renderFeed();
 }
@@ -962,53 +964,53 @@ function sendBusy(d) {
   clearTimeout(sendBusyTimer);
   if (sending > 0) sendBusyTimer = setTimeout(() => $('send').classList.remove('busy'), 20000);
 }
-/** Steps text message `l`'s state in the Rust core's outbox (`outbox.rs`, Verus-checked); `l.ob` is `[tag, attempt, notBefore, x]`. Returns the request: 0 none, 1 post, 2 check. */
-function obStep(l, ev, a = 0) {
-  const s = l.ob ?? [0, 0, 0, l.uncertain ? 1 : 0];
-  const req = core.outbox_step(...s, ev, a, Date.now());
-  l.ob = [0, 1, 2, 3].map(i => core.ob_out(i));
-  return req;
+const findLocal = id => [...locals.values()].flat().find(l => l.localId === id);
+let sendTimer = 0;
+/** One event for the Rust core's outgoing queue (`send.rs`): it decides post, check, wait, retry, order and dedupe; this does the I/O it asks for. */
+function sendStep(tag, fields, a, b) {
+  for (const {kind, f} of snd(tag, fields, a, b)) {
+    if (kind === 'post') postLocal(findLocal(f[0]));
+    else if (kind === 'check') checkLocal(findLocal(f[0]));
+    else if (kind === 'state') localState(findLocal(f[0]), f[1]);
+    else if (kind === 'timer') { clearTimeout(sendTimer); sendTimer = setTimeout(() => sendStep(1, [], Number(zulip.isOnline())), Number(f[0])); }
+    else if (kind === 'persist') saveOutbox();
+  }
 }
-/** Delivers a typed message: the core decides post, check (after an unknown outcome) or wait; this does the I/O. `ev`: 0 tick, 8 retry, 10 connection back. */
-async function deliverText(l, ev = 0) {
-  if (l.inflight) return;
-  const req = obStep(l, ev, ev === 0 ? Number(zulip.isOnline()) : 0);
-  if (req === 0) {
-    if (l.ob[0] === 0) { l.state = 'queued'; refreshLocal(l); clearTimeout(l.timer); if (zulip.isOnline()) l.timer = setTimeout(() => deliverText(l), Math.max(0, l.ob[2] - Date.now())); }
-    else if (l.ob[0] === 4 && l.state !== 'failed') { l.state = 'failed'; refreshLocal(l); cue('error'); toast(l.error ?? t('offline.skip')); }
+function localState(l, name) {
+  if (!l || ['duplicate', 'refused-duplicate', 'cancelled'].includes(name)) return;
+  if (name === 'sent') {
+    if (l.found) { log('send', 'uncertain send was delivered'); removeLocal(l); for (const m of l.found) if (model.add(m) && l.topic === current) appendMessage(m); return; }
+    if (l.items) { lat.finish('send:' + l.localId, 'server-posted'); l.state = 'sent'; removeLocal(l); return; }
+    lat.stage('send:' + l.localId, 'post'); l.state = 'sent'; saveOutbox(); setTimeout(() => { if ((locals.get(l.topic) ?? []).includes(l)) removeLocal(l); }, 4000); l.node?.querySelector('.state')?.replaceChildren(); l.node?.classList.remove('sending');
     return;
   }
-  l.inflight = true; l.state = 'sending'; refreshLocal(l); saveOutbox(); sendBusy(+1);
-  let outcome, found = null;
-  try {
-    if (req === 2) {
-      const r = await zulip.call('GET', 'messages', {narrow: topicQuery(l.topic), anchor: 'newest', num_before: 5, num_after: 0, apply_markdown: false});
-      found = r.ok ? r.data.messages : null;
-      const m = found?.find(m => m.sender_id === cfg.humanId && m.content === l.text && m.timestamp * 1000 > l.sentAtMs - 5000);
-      outcome = !found ? [6] : m ? [4, m.id] : [5];
-    } else {
-      const r = await zulip.call('POST', 'messages', {type: 'stream', to: streamOf(l.topic), topic: topicOf(l.topic), content: l.text, read_by_sender: true, queue_id: events.queueId() ?? '', local_id: l.localId});
-      outcome = r.ok ? [1, r.data.id] : r.uncertain ? [3] : [2];
-      l.error = r.error;
-    }
-  } finally { l.inflight = false; sendBusy(-1); }
-  obStep(l, ...outcome);
-  if (l.ob[0] !== 3) { saveOutbox(); deliverText(l); return; }
-  if (found) { log('send', 'uncertain send was delivered'); removeLocal(l); for (const m of found) if (model.add(m) && l.topic === current) appendMessage(m); return; }
-  lat.stage('send:' + l.localId, 'post'); l.state = 'sent'; l.sentId = l.ob[3]; saveOutbox(); setTimeout(() => { if ((locals.get(l.topic) ?? []).includes(l)) removeLocal(l); }, 4000); l.node?.querySelector('.state')?.replaceChildren(); l.node?.classList.remove('sending');
+  l.state = name; refreshLocal(l);
+  if (name === 'failed') { cue('error'); toast(l.error ?? t('offline.skip')); }
 }
-/** Sends `l`: typed messages through `deliverText`; voice replies through the relay, requeued with backoff so they never need a manual retry unless 12 attempts failed. */
-async function deliver(l) {
-  if (!l.items) return deliverText(l, l.state === 'failed' ? 8 : 0);
-  if (l.inflight) return;
-  l.inflight = true; l.state = 'sending'; refreshLocal(l); saveOutbox();
-  try {
+/** Posts `l` and reports the outcome: 0 delivered, 1 refused but worth retrying (rate limit), 2 refused for good, 3 no answer (it may have arrived). A voice reply goes through the relay, which dedupes by its send id. */
+async function postLocal(l) {
+  if (!l) return;
+  l.found = null;
+  if (l.items) {
     const v = await voice.sendVoice({sendId: l.sendId, topic: topicOf(l.topic), streamId: streamOf(l.topic), items: l.items, cancelWord: vctl.cancelWord(), commandWord: vctl.commandWord(), zhWords: vctl.zhWords(), lang: getLang()});
-    if (v.ok) { lat.finish('send:' + l.localId, 'server-posted'); l.state = 'sent'; removeLocal(l); saveOutbox(); if (v.empty) { cue('empty'); toast(v.discarded ? t('toast.cancelled') : t('toast.nothingRecognised')); } return; }
-    l.attempts = (l.attempts ?? 0) + 1;
-    if (l.attempts <= 12) { l.state = 'queued'; refreshLocal(l); setTimeout(() => { if (l.state === 'queued') deliver(l); }, Math.min(1500 * 2 ** l.attempts, 15000)); }
-    else { l.state = 'failed'; refreshLocal(l); cue('error'); toast(v.error); }
-  } finally { l.inflight = false; }
+    if (v.ok && v.empty) { cue('empty'); toast(v.discarded ? t('toast.cancelled') : t('toast.nothingRecognised')); }
+    l.error = v.error;
+    return sendStep(2, [l.localId], v.ok ? 0 : 1);
+  }
+  sendBusy(+1);
+  let r;
+  try { r = await zulip.call('POST', 'messages', {type: 'stream', to: streamOf(l.topic), topic: topicOf(l.topic), content: l.text, read_by_sender: true, queue_id: events.queueId() ?? '', local_id: l.localId}); }
+  finally { sendBusy(-1); }
+  l.error = r.error;
+  sendStep(2, [l.localId], r.ok ? 0 : r.uncertain || r.kind === 'offline' ? 3 : r.status === 429 ? 1 : 2, r.ok ? r.data.id : 0);
+}
+/** Fetches the thread's newest messages for the core to look for `l` in. */
+async function checkLocal(l) {
+  if (!l) return;
+  if (l.items) return sendStep(3, [l.localId], 0);   // the relay dedupes voice replies: nothing to look for
+  const r = await zulip.call('GET', 'messages', {narrow: topicQuery(l.topic), anchor: 'newest', num_before: 50, num_after: 0, apply_markdown: false});
+  l.found = r.ok ? r.data.messages : null;
+  sendStep(3, [l.localId + '\x1e' + (l.found ?? []).map(m => [m.id, m.sender_id === cfg.humanId ? 1 : 0, m.timestamp, m.content].join('\x1f')).join('\x1e')], r.ok ? 0 : 1);
 }
 
 // ---- controls ----
@@ -1143,7 +1145,7 @@ function renderConn(info) {
   wasDown = down;
   $('net').hidden = !down && !zulip.rateLimitedForMs();
   $('net').textContent = zulip.rateLimitedForMs() ? t('net.limited', {s: Math.ceil(zulip.rateLimitedForMs() / 1000)}) : t('net.off');
-  if (info.state === 'live') for (const list of locals.values()) for (const l of list) if (l.state === 'queued' || l.state === 'failed') { l.attempts = 0; if (l.items) deliver(l); else deliverText(l, l.state === 'failed' ? 8 : 10); }
+  if (info.state === 'live') sendStep(7, []);
   $('conn').dataset.state = info.state;
   $('conn-text').textContent = info.state === 'live' ? '' : info.state === 'offline' ? t('conn.offline') : t('conn.reconnecting');
   if (document.querySelector('#debug-sheet[open]')) renderDebug();

@@ -3,7 +3,6 @@
 //! `NaN` means "none". A step's extra results are read with the getters right after it.
 //! Bump `ABI` on any change to these signatures: nvim_zulip downloads the release built for its `ABI`.
 use crate::conn::{self, Action, Conn, Event, Phase, PollOutcome, Status};
-use crate::outbox::{self, CheckOutcome, PostOutcome as Posted, Request, State};
 use crate::play::{self as pl, Player, Req as PlReq, Status as PlStatus};
 use crate::ratecap::{RateCap, Refusal};
 use crate::stream::{Out as StOut, Tracker};
@@ -28,7 +27,6 @@ thread_local! {
     static VS_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static STREAMS: RefCell<Vec<Tracker>> = const { RefCell::new(Vec::new()) };
     static ST_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static OB: Cell<[f64; 4]> = const { Cell::new([0.0; 4]) };
 }
 
 #[no_mangle]
@@ -116,51 +114,6 @@ pub extern "C" fn rate_take(h: u32, now: f64, low: u32) -> f64 {
 /// Another user of the key caused a 429: cap `h` starts nothing before `until` (ms).
 #[no_mangle]
 pub extern "C" fn rate_pause(h: u32, until: f64) { RATES.with_borrow_mut(|l| if let Some(r) = l.get_mut(h as usize) { r.pause(until as u64) }) }
-
-// ---- one outgoing message (`outbox.rs`): the caller keeps the state ----
-
-/// One outgoing message's step. The state crosses as `(tag, attempt, not_before, x)`:
-/// tags 0 queued (`x`: unsure), 1 posting, 2 checking, 3 delivered (`x`: server id), 4 failed, 5 cancelled.
-/// Event tags: 0 tick (`a`: online), 1 posted ok (`a`: id), 2 refused, 3 post unknown, 4 found (`a`: id), 5 absent, 6 check unknown, 7 echo (`a`: id), 8 retry, 9 cancel, 10 wake.
-/// Returns the request: 0 none, 1 post, 2 check; the new state is read with `ob_out(0..4)`.
-#[no_mangle]
-pub extern "C" fn outbox_step(tag: u32, attempt: f64, not_before: f64, x: f64, ev: u32, a: f64, now: f64) -> u32 {
-    let attempt = attempt as u64;
-    let s = match tag {
-        0 => State::Queued { attempt, not_before: not_before as u64, unsure: x == 1.0 },
-        1 => State::Posting { attempt },
-        2 => State::Checking { attempt },
-        3 => State::Delivered { server_id: x as u64 },
-        4 => State::Failed,
-        _ => State::Cancelled,
-    };
-    let id = a as u64;
-    let e = match ev {
-        0 => outbox::Event::Tick { now: now as u64, online: a == 1.0 },
-        1 => outbox::Event::Posted(Posted::Ok { server_id: id }),
-        2 => outbox::Event::Posted(Posted::Refused),
-        3 => outbox::Event::Posted(Posted::Unknown),
-        4 => outbox::Event::Checked(CheckOutcome::Found { server_id: id }),
-        5 => outbox::Event::Checked(CheckOutcome::Absent),
-        6 => outbox::Event::Checked(CheckOutcome::Unknown),
-        7 => outbox::Event::Echo { server_id: id },
-        8 => outbox::Event::Retry,
-        9 => outbox::Event::Cancel,
-        _ => outbox::Event::Wake,
-    };
-    let (next, req) = outbox::step(s, e, now as u64);
-    OB.set(match next {
-        State::Queued { attempt, not_before, unsure } => [0.0, attempt as f64, not_before as f64, unsure as u32 as f64],
-        State::Posting { attempt } => [1.0, attempt as f64, 0.0, 0.0],
-        State::Checking { attempt } => [2.0, attempt as f64, 0.0, 0.0],
-        State::Delivered { server_id } => [3.0, 0.0, 0.0, server_id as f64],
-        State::Failed => [4.0, 0.0, 0.0, 0.0],
-        State::Cancelled => [5.0, 0.0, 0.0, 0.0],
-    });
-    match req { Request::None => 0, Request::Post => 1, Request::Check => 2 }
-}
-#[no_mangle]
-pub extern "C" fn ob_out(i: u32) -> f64 { OB.get()[(i as usize).min(3)] }
 
 // ---- playback (`play.rs`) ----
 
@@ -420,4 +373,27 @@ pub extern "C" fn hold_step(h: u32, tag: u32, a: f64, b: f64, now: f64) -> u32 {
 #[no_mangle]
 pub extern "C" fn hold_state(h: u32) -> u32 {
     HOLDS.with_borrow(|l| l.get(h as usize).map_or(0, |x| x.held() as u32 | ((x.paused as u32) << 1)))
+}
+
+// ---- the outgoing queue (`send.rs`) ----
+
+thread_local! {
+    static SENDERS: RefCell<Vec<crate::send::Sender>> = const { RefCell::new(Vec::new()) };
+    static SND_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+#[no_mangle]
+pub extern "C" fn snd_new() -> u32 { SENDERS.with(|s| add(s, crate::send::Sender::new())) }
+#[no_mangle]
+pub extern "C" fn snd_out() -> *const u8 { SND_OUT.with_borrow(|o| o.as_ptr()) }
+/// How many messages the queue still holds (not delivered, not cancelled).
+#[no_mangle]
+pub extern "C" fn snd_waiting(h: u32) -> u32 { SENDERS.with_borrow(|l| l.get(h as usize).map_or(0, |s| s.waiting() as u32)) }
+/// One event for queue `h` (tags and the wire format: `send.rs`); `now` is the wall clock in ms. Returns the output length (`snd_out`).
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn snd_step(h: u32, tag: u32, p: *const u8, len: u32, a: f64, b: f64, now: f64) -> u32 {
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    let out = SENDERS.with_borrow_mut(|l| l.get_mut(h as usize).map(|s| s.step(tag, &text, a, b, now as u64))).unwrap_or_default();
+    SND_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
 }
