@@ -275,8 +275,8 @@ pub extern "C" fn vs_state(h: u32) -> u32 {
 fn prompt_fields(p: &Prompt) -> String {
     let join = |k: &str, xs: &[String]| std::iter::once(k.to_string()).chain(xs.iter().cloned()).collect::<Vec<_>>().join("\u{1d}");
     match p {
-        Prompt::NoConn => "no_conn".into(), Prompt::Unrecognized => "unrecognized".into(), Prompt::Which => "which".into(), Prompt::Paused => "paused".into(), Prompt::Playing => "playing".into(), Prompt::SendingLog => "sending_log".into(),
-        Prompt::NotCommand(t) => join("not_command", &[t.clone()]), Prompt::SwitchTo(n) => join("switch_to", &[spoken_name(n)]), Prompt::NoAgent(n) => join("no_agent", &[n.clone()]), Prompt::Ignored(t) => join("ignored", &[t.clone()]),
+        Prompt::NoConn => "no_conn".into(), Prompt::Which => "which".into(), Prompt::Paused => "paused".into(), Prompt::Playing => "playing".into(), Prompt::SendingLog => "sending_log".into(),
+        Prompt::NotCommand(t) => join("not_command", &[t.clone()]), Prompt::Unrecognized(t) => join("unrecognized", &[t.clone()]), Prompt::DidYouMean(t) => join("did_you_mean", &[t.clone()]), Prompt::TryHelp => "try_help".into(), Prompt::Help(t) => join("help", &[t.clone()]), Prompt::SwitchTo(n) => join("switch_to", &[spoken_name(n)]), Prompt::NoAgent(n) => join("no_agent", &[n.clone()]), Prompt::Ignored(t) => join("ignored", &[t.clone()]),
         Prompt::Choices(ns) => join("choices", &ns.iter().map(|n| spoken_name(n)).collect::<Vec<_>>()),
         Prompt::Nav(n) => join("nav", &[n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string(), (n.end as u8).to_string()]),
         Prompt::Many(ps) => join("many", &[ps.iter().map(prompt_fields).collect::<Vec<_>>().join("\u{1c}")]),

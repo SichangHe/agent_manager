@@ -23,7 +23,7 @@ fn secs(ms: u64) -> String { format!("{:>6}.{:03}", ms / 1000, ms % 1000) }
 fn spoken(n: &str) -> String { n.rsplit(" > ").next().unwrap_or(n).to_string() }
 fn prompt(p: &Prompt) -> String {
     match p {
-        Prompt::NoConn => "No connection.".into(), Prompt::Unrecognized => "Sorry, I did not get that.".into(), Prompt::NotCommand(t) => format!("That was not a command: {t}"), Prompt::Which => "Which agent?".into(),
+        Prompt::NoConn => "No connection.".into(), Prompt::Unrecognized(t) => format!("(shown: not a command: {t})"), Prompt::DidYouMean(c) => format!("Did you mean {c}?"), Prompt::TryHelp => "Say help for commands.".into(), Prompt::Help(t) => t.clone(), Prompt::NotCommand(t) => format!("That was not a command: {t}"), Prompt::Which => "Which agent?".into(),
         Prompt::SwitchTo(n) => format!("Switch to {}? (yes/no)", spoken(n)), Prompt::Choices(ns) => format!("Which one: {}?", ns.iter().enumerate().map(|(i, n)| format!("{}) {}", i + 1, spoken(n))).collect::<Vec<_>>().join(", ")),
         Prompt::NoAgent(n) => format!("No agent called {n}."), Prompt::Paused => "Paused.".into(), Prompt::Playing => "Playing.".into(), Prompt::SendingLog => "Sending the log.".into(),
         Prompt::Nav(n) => format!("(navigate {n:?})"), Prompt::Ignored(t) => format!("(ignored: {t})"), Prompt::Many(ps) => ps.iter().map(prompt).collect::<Vec<_>>().join(" "),

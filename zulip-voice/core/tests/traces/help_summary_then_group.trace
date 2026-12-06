@@ -1,0 +1,9 @@
+# "help" speaks the grouped summary and the command window stays open for "help agents".
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+900 final 1 help
+12000 onset 2
+12800 final 2 help agents
+expect act Help("Reading: play, stop, next, back, latest message.
+expect act Help("Agents: next agent, switch to a name, switch back, send log.
