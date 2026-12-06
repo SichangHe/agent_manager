@@ -65,13 +65,17 @@ function resampleToWav(frames, fromHz) {
   view.setUint16(20, 7, true); view.setUint16(22, 1, true); view.setUint32(24, TARGET_HZ, true); view.setUint32(28, TARGET_HZ, true);
   view.setUint16(32, 1, true); view.setUint16(34, 8, true); view.setUint16(36, 0, true); ascii(38, 'data'); view.setUint32(42, outLen, true);
   const ratio = fromHz / TARGET_HZ;
+  // 🧑 2026-12-06 a quiet start word (level 0.008-0.011 on the phone) reached the server as 'Oh.': quiet clips are brought up to a level the recognizer is used to (at most 8x)
+  let peak = 0; for (let i = 0; i < total; i++) { const a = Math.abs(flat[i]); if (a > peak) peak = a; }
+  const gain = peak > 0 ? Math.min(8, Math.max(1, 0.3 / peak)) : 1;
   for (let i = 0; i < outLen; i++) {
     const from = Math.floor(i * ratio), to = Math.min(total, Math.max(from + 1, Math.floor((i + 1) * ratio)));
     let sum = 0;
     for (let j = from; j < to; j++) sum += flat[j];
-    view.setUint8(46 + i, mulaw(Math.max(-1, Math.min(1, sum / (to - from)))));
+    view.setUint8(46 + i, mulaw(Math.max(-1, Math.min(1, gain * sum / (to - from)))));
   }
-  return new Blob([view], {type: 'audio/wav'});
+  const blob = new Blob([view], {type: 'audio/wav'}); blob.peak = peak * gain;   // for the log
+  return blob;
 }
 
 /** `start()` resolves to `{ok: true}` or `{ok: false, error}`. `onClip(blob, {ms})` per clip, `onLevel(0..1)` ~23 times a second. */
@@ -104,7 +108,7 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
     if (speechMs >= (replyMode ? REPLY_MIN_SPEECH_MS : MIN_SPEECH_MS)) {
       const blob = resampleToWav(frames, ctx.sampleRate);
       clipsOut++;
-      log('mic', `clip ${clipsOut}: ${Math.round(clipMs)}ms audio, ${Math.round(speechMs)}ms speech, ${blob.size}B${final ? ' (final)' : ''}`);
+      log('mic', `clip ${clipsOut}: ${Math.round(clipMs)}ms audio, ${Math.round(speechMs)}ms speech, peak ${blob.peak.toFixed(2)}, ${blob.size}B${final ? ' (final)' : ''}`);
       (capturing ? onClip : onCommandClip)(blob, {ms: clipMs, speechMs});
     }
     frames = []; speechMs = 0; silentMs = 0; clipMs = 0;

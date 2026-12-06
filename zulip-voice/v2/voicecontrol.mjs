@@ -226,7 +226,7 @@ export function createVoiceControl(ctx) {
   function onBarge() {
     if (ctx.dictating() || (suspended() && !sessionOpen())) return;
     lastOnsetUtt = ++utteranceCount;
-    log('vc', `speech detected while ${player.position().status}${sessionOpen() ? ' (session open)' : ''}`);
+    log('vc', `speech detected while ${player.position().status}${sessionOpen() ? ' (session open)' : ''}; on-device spotter ${kwsSpotter.ready() ? 'ready' : kwsSpotter.state().status}`);
     utterancePending = true; clearTimeout(utteranceTimer); utteranceTimer = setTimeout(utteranceDone, 6000);
     vs(TAG.onset, '', lastOnsetUtt);
   }
