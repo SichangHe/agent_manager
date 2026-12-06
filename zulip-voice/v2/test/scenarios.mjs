@@ -665,6 +665,22 @@ scenarios.keepAliveBeatsWhileSpeaking = async ctx => {
   await app.page.evaluate(() => window.__voice.vctl.hear.onset(55));   // the human starts speaking and goes on
   await app.waitFor('a keep-alive beat while speaking', () => window.__beats >= 1, undefined, 9000);
 };
+/** Longest stretch the page's main thread was unavailable, from a 10 ms heartbeat (Firefox has no long-task API); the page keeps `window.__gaps`. */
+const watchBlocking = page => page.evaluate(() => { window.__gaps = {max: 0, last: performance.now()}; setInterval(() => { const n = performance.now(); window.__gaps.max = Math.max(window.__gaps.max, n - window.__gaps.last - 10); window.__gaps.last = n; }, 10); });
+// 2026-12-05 Firefox froze ~4.5 s rebuilding the on-device spotter on the main thread (startup took 5 s): the spotter lives in a Web Worker, so a rebuild never blocks the page.
+scenarios.spotterRebuildNeverBlocksThePage = async ctx => {
+  const {app} = await world(ctx, {prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true});
+  await app.page.evaluate(() => window.__voiceStart = performance.now());
+  await watchBlocking(app.page);
+  await app.waitFor('spotter ready', () => window.__voice.log.text().includes('kws    ready in'), undefined, 40000);
+  const load = await app.page.evaluate(() => Math.round(window.__gaps.max));
+  await app.page.evaluate(() => { window.__gaps.max = 0; });
+  const ms = await app.page.evaluate(async () => { const k = window.__voice.vctl.kws, t = performance.now(); await k.setCommands([{tag: 'ALPHA_X', text: 'alpha x'}, {tag: 'BETA_X', text: 'beta x'}, {tag: 'GAMMA_X', text: 'gamma x'}]); await new Promise(r => setTimeout(r, 300)); return Math.round(performance.now() - t); });
+  const rebuild = await app.page.evaluate(() => Math.round(window.__gaps.max));
+  if (process.env.KWS_REPORT) console.log(`${process.env.BROWSER || 'chromium'}: load blocked ${load} ms, rebuild blocked ${rebuild} ms (rebuild took ${ms} ms)`);
+  assert.ok(rebuild <= 200, `a spotter rebuild blocked the page for ${rebuild} ms`);
+  assert.ok(load <= 200, `loading the spotter blocked the page for ${load} ms`);
+};
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];

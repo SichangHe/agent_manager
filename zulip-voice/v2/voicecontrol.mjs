@@ -32,7 +32,7 @@ const COMMAND_TAGS = {POSITIVE: 'positive', NEGATIVE: 'negative', NUMBER_ONE: 'n
  */
 export function createVoiceControl(ctx) {
   const {store, log, player, zulip, voice, model, draft} = ctx;
-  const kwsSpotter = createKeywordSpotter({log, kept: ctx.kept});
+  const kwsSpotter = createKeywordSpotter({log, onHits: ({words, tags}) => { for (const w of words) onKwsHit(w); for (const tag of tags) if (bits() & (STATE.command | STATE.choice)) onCommandHit(tag); }});
   const vcore = createVoiceCore(ctx.core);
 
   // ---- settings: one word per role; blank means the current language's default (🧑 "One keyword setting per role, not separate English/Chinese configs") ----
@@ -190,8 +190,8 @@ export function createVoiceControl(ctx) {
     kept: ctx.kept,
     pieceMsPerAudioS: () => voice.sttMsPerAudioS(),
     log, pieceTight: () => zulip.lowBudget() || zulip.callsLastMinute() > PIECE_TIGHT_CALLS_PER_MIN, partialReady: () => !pieceBusy && !zulip.rateLimitedForMs() && !zulip.lowBudget() && zulip.callsLastMinute() < PIECE_MAX_CALLS_PER_MIN, onClip: ctx.onClip, onLevel: ctx.onLevel, onBarge, onCommandClip,
-    onSpeechOnset: () => { if (!kwsSpotter.ready()) return; for (const w of kwsSpotter.restart(0.6)) onKwsHit(w); if (bits() & (STATE.command | STATE.choice)) for (const tag of kwsSpotter.restartCommands(0.6)) onCommandHit(tag); },
-    onKwsAudio: (samples, ownSound) => { for (const w of kwsSpotter.feed(samples, ownSound)) onKwsHit(w); if (bits() & (STATE.command | STATE.choice)) for (const tag of kwsSpotter.feedCommands(samples)) onCommandHit(tag); },
+    onSpeechOnset: () => { if (!kwsSpotter.ready()) return; kwsSpotter.restart(0.6); if (bits() & (STATE.command | STATE.choice)) kwsSpotter.restartCommands(0.6); },
+    onKwsAudio: (samples, ownSound) => { kwsSpotter.feed(samples, ownSound, !!(bits() & (STATE.command | STATE.choice))); },
     onEarcon: kind => { if (suspended() && kind !== 'command' && kind !== 'tick') return; player.earcon(EARCON_NOTES[kind], EARCON_NOTE_S, EARCON_GAIN[kind] ?? 0.45); try { navigator.vibrate?.(kind === 'cancel' ? [60, 40, 60] : 0); } catch { /* unsupported (iOS) */ } if (lastHitAt && Date.now() - lastHitAt < 1500) log('lat', `local hit -> ${kind} sound started in ${Date.now() - lastHitAt}ms`); },
   });
 
@@ -210,8 +210,8 @@ export function createVoiceControl(ctx) {
     finalText(++utteranceCount, text, 800, 0, 0);
   }
   function setCommands() { const phrases = commandPhrases(model.topics().slice(0, 40).map(t => ctx.topicOf(t.name))); localPhrases = new Map(phrases.map(p => [p.tag, p.say ?? p.text])); kwsSpotter.setCommands(phrases); }
-  /** Rebuilds the command spotter ahead of time (about 0.7 s of work) whenever the agent list changes, so opening command mode never waits for it. */
-  // The rebuild blocks the page for ~1 s, so it waits for a quiet moment (nobody speaking, no session or command mode) and only runs when the phrase list changed.
+  /** Rebuilds the command spotter ahead of time (in the spotter worker) whenever the agent list changes, so opening command mode never waits for it. */
+  // The rebuild runs in the worker (the page is not blocked) but delays the audio behind it, so it waits for a quiet moment (nobody speaking, no session or command mode) and only runs when the phrase list changed.
   function prebuildCommands() {
     clearTimeout(prebuildTimer);
     prebuildTimer = setTimeout(function again() {
@@ -332,7 +332,7 @@ export function createVoiceControl(ctx) {
   $('listen').onclick = e => { e.stopPropagation(); setVoiceControl(!voiceControl); toast(voiceControl ? tr('vc.on') : tr('vc.offToast')); };
 
   return {
-    recorder, userSpeaking, prebuildCommands, cancelWord, commandWord, zhWords, shownWord,
+    recorder, kws: kwsSpotter, userSpeaking, prebuildCommands, cancelWord, commandWord, zhWords, shownWord,
     /** A switch happened (any way): the core clicks or says "Now on X", then reading follows. */
     announceSwitch(topic) { vs(TAG.thread, topic, model.unreadAgentMessages(topic).some(m => itemsOf(m).length) ? 1 : 0); },
     /** The player's status changed: reading progress for the core. */

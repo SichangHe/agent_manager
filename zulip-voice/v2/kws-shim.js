@@ -10,5 +10,5 @@
   const relative = (from, to) => { const f = resolve(from).split('/').filter(Boolean), t = resolve(to).split('/').filter(Boolean); let i = 0; while (i < f.length && i < t.length && f[i] === t[i]) i++; return [...f.slice(i).map(() => '..'), ...t.slice(i)].join('/'); };
   const path = {isAbsolute, normalize, join, resolve, dirname, basename, relative, extname: p => { const b = basename(p), i = b.lastIndexOf('.'); return i > 0 ? b.slice(i) : ''; }, sep: '/'};
   path.posix = path;
-  window.require = name => { if (name === 'path') return path; throw Error('require(' + name + ') is not available in the browser'); };
+  globalThis.require = name => { if (name === 'path') return path; throw Error('require(' + name + ') is not available in the browser'); };
 })();
