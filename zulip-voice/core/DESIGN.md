@@ -104,7 +104,7 @@ A shell turns the world into events and carries out actions. It decides nothing 
 
 The human's speech wins at once, nothing is lost, nothing talks over them (`playtest/matrix`, `matrix_*` traces):
 - every control word cuts every sound and prompt; a start or command word closes an open "Which agent?" and opens its session; the end word with nothing to end drops the question
-- speech cuts spoken prompts and announces (not an urgent notice, which only a control word cuts, and which then plays again when the human is quiet); reading, navigation and the announce wait while the human speaks, except in a noisy room (two transcripts in a row without words), where only speech that began in the last 2 s counts
+- speech cuts spoken prompts and announces (not an urgent notice, which only a control word cuts, and which then plays again when the human is quiet); reading and the announce wait while the human speaks, except in a noisy room (two transcripts in a row without words), where only speech that began in the last 2 s counts
 - a pause tap holds reading past any sound or session; the next tap lifts it
 - the end word on an empty reply plays Cancel only
 - a start or command word right after the end word sends the reply and opens its own session; speech that began after the end word does not join the reply (unless it carries the end word itself) and is heard as a new utterance

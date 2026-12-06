@@ -111,6 +111,8 @@ const END_QUIET_MS: u64 = 1000;
 const END_WORD_MS: u64 = 700;
 const GRACE_MS: u64 = 3000;
 const NOISY_SPEAKING_MS: u64 = 2000;
+/// Longest a queued announce or resume waits for the human to stop speaking: a room that never goes quiet must not freeze the queue.
+const GATE_MAX_MS: u64 = 3000;
 const SAME_KW_MS: u64 = 1500;
 const SWITCH_WINDOW_MS: u64 = 3000;
 pub const PENDING_MAX_MS: u64 = 30_000;
@@ -148,7 +150,7 @@ pub struct Core {
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
-    cur_urgent: Option<String>, cur_spoken: bool,
+    cur_urgent: Option<String>, cur_spoken: bool, gate_since: Option<u64>,
     arrived: bool, last_why: Option<&'static str>,
     /// Consecutive transcripts with no words: a noisy room, whose onsets must not hold reading for ever.
     empty_run: u32,
@@ -239,15 +241,16 @@ impl Core {
     fn pump(&mut self) {
         while self.cur_sound.is_none() {
             match self.jobs.pop_front() {
-                // 🧑 2026-12-05 "nothing talks over me": reading, a navigation or the announce of a switch waits for the human to stop speaking
-                Some(j) if self.speaking() && matches!(j, Job::Then(Act::Play | Act::Navigate(_)) | Job::Sound(Sound::Announce(_))) => { self.jobs.push_front(j); break; }
+                // 🧑 2026-12-05 "nothing talks over me": reading or the announce of a switch waits for the human to stop speaking
+                Some(j) if self.speaking() && matches!(j, Job::Then(Act::Play) | Job::Sound(Sound::Announce(_))) && self.gate_since.get_or_insert(self.now).saturating_add(GATE_MAX_MS) > self.now => { self.jobs.push_front(j); break; }
                 Some(Job::Sound(sound)) => {
-                    self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id);
+                    self.gate_since = None; self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id);
                     self.cur_urgent = if let Sound::Urgent(t, _) = &sound { Some(t.clone()) } else { None };
                     self.cur_spoken = matches!(sound, Sound::Say(_) | Sound::Announce(_));
                     self.out.push(Act::Sound { id, sound });
                 }
-                Some(Job::Then(a)) => { if matches!(a, Act::Navigate(_) | Act::Play) { self.playing = true; self.user_held = false; } self.out.push(a); }
+                Some(Job::Then(a)) => {
+                    self.gate_since = None; if matches!(a, Act::Navigate(_) | Act::Play) { self.playing = true; self.user_held = false; } self.out.push(a); }
                 None => break,
             }
         }
@@ -390,7 +393,8 @@ impl Core {
         self.pending.insert(utt, self.now);
         // 🧑 the human's speech wins at once: whatever the app is saying stops
         // (not an urgent notice: a noisy room would cut it for ever; a control word still does)
-        if (self.cur_sound.is_some() && self.cur_urgent.is_none()) || (!self.jobs.is_empty() && self.cur_sound.is_none()) { self.interrupt(); }
+        if self.cur_sound.is_some() && self.cur_urgent.is_none() { self.out.push(Act::StopSound); }
+        self.jobs.retain(|j| matches!(j, Job::Then(_)));   // the sounds go, what they were announcing (a navigation, reading) still happens
         if let Some(s) = &mut self.s { if s.verifying { s.after.push(utt); } }
         if self.s.is_some() { self.arm_session_timer(); }
     }
