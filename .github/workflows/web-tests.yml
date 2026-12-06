@@ -1,0 +1,60 @@
+# Regression gate for the web app (zulip-voice/v2): unit tests and the browser scenarios in Chromium, WebKit and Firefox.
+# Everything runs against a fake Zulip, fake STT/TTS and fake mics: no secrets, no real accounts. Logs here are public.
+# deploy.sh (v2) refuses to publish a commit whose run of this workflow has not passed in all three browsers.
+name: web-tests
+on:
+  push:
+    paths: [zulip-voice/**, .github/workflows/web-tests.yml]
+  pull_request:
+    paths: [zulip-voice/**, .github/workflows/web-tests.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: web-tests-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PLAYWRIGHT_VERSION: 1.57.0
+jobs:
+  unit:
+    name: unit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/web-setup
+      - run: node build.mjs "$RUNNER_TEMP/build" >/dev/null   # builds the Rust core (wasm) that the unit tests load
+        working-directory: zulip-voice/v2
+      - run: node test/unit.mjs 2>&1 | tee "$RUNNER_TEMP/unit.log"
+        working-directory: zulip-voice/v2
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: unit-log, path: "${{ runner.temp }}/unit.log", retention-days: 7}
+  scenarios:
+    name: scenarios (${{ matrix.browser }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/web-setup
+      - uses: actions/cache@v4
+        id: pwcache
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ env.PLAYWRIGHT_VERSION }}-${{ matrix.browser }}-ubuntu-24.04
+      - run: node "$RUNNER_TEMP/pw/node_modules/playwright/cli.js" install ${{ matrix.browser }}
+      - run: sudo "$(command -v node)" "$RUNNER_TEMP/pw/node_modules/playwright/cli.js" install-deps ${{ matrix.browser }}
+      - run: node build.mjs "$RUNNER_TEMP/build" >/dev/null
+        working-directory: zulip-voice/v2
+      - run: node test/scenarios.mjs 2>&1 | tee "$RUNNER_TEMP/scenarios-${{ matrix.browser }}.log"
+        working-directory: zulip-voice/v2
+        env:
+          BROWSER: ${{ matrix.browser }}
+          DIST: ${{ runner.temp }}/build
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright/index.js
+          SCENARIO_TIMES: "1"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: "scenarios-${{ matrix.browser }}-log", path: "${{ runner.temp }}/scenarios-${{ matrix.browser }}.log", retention-days: 7}

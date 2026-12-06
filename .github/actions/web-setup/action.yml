@@ -1,0 +1,27 @@
+name: web-setup
+description: Node, Rust (wasm32), npm deps, KWS models, Playwright module for the web tests
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: zulip-voice/v2/package-lock.json
+    - run: npm ci
+      shell: bash
+      working-directory: zulip-voice/v2
+    - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      shell: bash
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: zulip-voice/core
+        key: wasm
+    - uses: actions/cache@v4
+      with:
+        path: zulip-voice/research-kws/sherpa-onnx-kws-*
+        key: kws-models-${{ hashFiles('zulip-voice/research-kws/fetch-models.sh') }}
+    - run: zulip-voice/research-kws/fetch-models.sh
+      shell: bash
+    - run: mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm install --no-audit --no-fund playwright@1.57.0
+      shell: bash
