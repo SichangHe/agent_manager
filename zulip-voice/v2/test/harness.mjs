@@ -53,13 +53,19 @@ async function answer(fake, route) {
 }
 
 /** Opens the page on `dist` (served by `srv`) as the human against `fake`. `prefs` seeds localStorage. Returns helpers; `close()` ends the browser. */
-export async function openApp({srv, fake, prefs = {}, fakeMic = false, trackTimers = false, browserName = process.env.BROWSER || 'chromium'}) {
-  const browser = await pw[browserName].launch({headless: true, args: browserName === 'chromium' ? ['--autoplay-policy=no-user-gesture-required'] : []});
-  const context = await browser.newContext(browserName === 'webkit' ? pw.devices['iPhone 14'] : {viewport: {width: 390, height: 844}});
+/** Firefox on the desktop: autoplay allowed, a fake microphone with no permission prompt. */
+export const FIREFOX_PREFS = {'media.autoplay.default': 0, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true};
+
+export async function openApp({srv, fake, prefs = {}, fakeMic = false, phone = false, trackTimers = false, browserName = process.env.BROWSER || 'chromium'}) {
+  const browser = await pw[browserName].launch({headless: true, args: browserName === 'chromium' ? ['--autoplay-policy=no-user-gesture-required'] : [], ...(browserName === 'firefox' ? {firefoxUserPrefs: FIREFOX_PREFS} : {})});
+  const context = await browser.newContext(browserName === 'webkit' ? pw.devices['iPhone 14'] : browserName === 'firefox' ? {viewport: phone ? {width: 390, height: 844} : {width: 1280, height: 800}} : {viewport: {width: 390, height: 844}});
   await context.route(SITE + '/**', route => answer(fake, route).catch(() => {}));   // a page closed mid-request makes fulfil throw
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  if (!fakeMic && browserName === 'firefox') await page.addInitScript(() => {   // Firefox's fake device beeps without end, which the page hears as speech: a stream of silence instead
+    Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async () => { const c = new AudioContext(), d = c.createMediaStreamDestination(), o = c.createOscillator(), g = c.createGain(); g.gain.value = 0; o.connect(g).connect(d); o.start(); return d.stream; }});
+  });
   if (fakeMic) await page.addInitScript(() => {   // a live silent stream (no microphone here); `window.__gum` counts the permission requests
     window.__gum = 0;
     Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async (constraints) => { window.__gum++; window.__gumConstraints = constraints; const c = new AudioContext(), d = c.createMediaStreamDestination(), o = c.createOscillator(); o.connect(d); o.start(); return d.stream; }});

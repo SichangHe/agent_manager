@@ -1,0 +1,11 @@
+# matrix sent/start: the start word after the end word was swallowed; now the reply goes and the word opens its own session
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 final 1 Attention. buy milk
+4000 kw TOMATO
+4100 kw ATTENTION
+expect send buy milk
+expect actafter 4100 Earcon(Ready)

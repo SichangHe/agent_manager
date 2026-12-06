@@ -292,14 +292,14 @@ fn cancel_and_duplicates() {
 }
 #[test]
 fn end_word_by_device_needs_the_transcript() {
+    // 🧑 2026-12-05 the matrix: speech that begins after the end word never joins the reply that goes (it used to reopen input)
     let mut e = env(); e.start();
     e.kw(Kw::Attention); e.speak("A false alarm so far");
     e.kw(Kw::Tomato);   // spotter fired: flush, last piece checked
-    e.speak("and more words");   // no end word in it: input again, nothing sent
-    assert!(e.sent.is_empty() && e.core.session_open());
-    e.kw(Kw::Tomato); e.speak("the end. Tomato.");
-    e.after(2000);
-    assert_eq!(e.sent, ["A false alarm so far and more words the end."], "{}", e.acts());
+    e.speak("and more words");   // began after the end word, no end word in it: not part of the reply
+    e.after(3000);
+    assert_eq!(e.sent, ["A false alarm so far"], "{}", e.acts());
+    assert!(!e.core.session_open());
 }
 #[test]
 fn suspended_by_pause_until_resume() {
@@ -354,7 +354,7 @@ fn replay(path: &str) {
             "voice" => e.ev(Ev::VoiceOn(arg == "1")),
             "urgent" => e.ev(Ev::Urgent { topic: arg.to_string() }),
             "typing" => e.ev(Ev::Dictating(arg == "1")),
-            "tap" => e.ev(Ev::Tap(Tap::SendDraft)),
+            "tap" => e.ev(Ev::Tap(if arg == "pause" { Tap::TogglePause } else { Tap::SendDraft })),
             "thread" => e.ev(Ev::ThreadChanged { name: arg.to_string(), playable: true }),
             _ => panic!("{path}: unknown event {l}"),
         }

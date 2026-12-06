@@ -1,7 +1,8 @@
 # voice-core design: one pure core, thin shells
 (authored by agents unless marked 🧑)
 
-Status: step 1 of the migration (voice control first, then playback/reading, then the thread list). Branch `core-rewrite`; `main` keeps the old code and its bug fixes.
+Status (2026-12-05): on `main`; there is no old code beside it. Decision by the human: everything but platform I/O moves into the core, in whatever order minimizes risk, with no shadow mode.
+Done: voice control (`voice.rs`), the hold policy of nvim's player (`hold.rs`), the audio actor, the play machine, the outbox, the connection and the rate cap. Not yet moved (still in shells): stream utterance tracking in `stream.lua`, nvim `conversation.lua` thread selection and its send/outbox copies, web `player.mjs`, `dictation.mjs` and `app.mjs` policy, the web relay's `service/relay.mjs`.
 
 ## What the human asked
 
@@ -89,3 +90,24 @@ Events (`hold_step` tags): `Hold(who)`, `Release(who)`, `Toggle` (the human's pa
 Actions, packed in one number: kill audio processes, save or clear the position, pause and silence, resume (go on, or play from the position moved to), start or cancel the 250 ms debounce, "nothing is playing" notice, holders released as stale.
 The shell passes `!held` as `may_play` to `play.rs`, kills processes, and owns the debounce timer it is asked for; it decides nothing.
 Rules: the last release resumes unless the human paused; a hold made with no reading waits for the next one, which inherits it; a stopped reading forgets its holds; a hold whose reason is gone for 2 s is released (🧑 2026-12-04 "switching agents makes playback pause").
+
+## Boundary: what shells may do (2026-12-05)
+
+A shell turns the world into events and carries out actions. It decides nothing about what happens next.
+- Events in (`vs_step` tags): config 0, topics 1, voice on 2, dictating 3, keyword 4 (word, end time on the audio clock), onset 5, partial 6, final 7, failed 8, chunk started 9, chunk ended 10, message 11, thread 12, tap 13, timer 14, sound done 15, urgent 16, segment 17 (a committed recognizer segment with its start time on the audio clock). Hold events: see above. Play events: `play_step`.
+- Actions out: play, pause, sound (earcon, prompt, announce, urgent), stop sound, capture from, log, flush, draft, send, switch thread/back/next, navigate, notify, upload log, start/cancel timer.
+- A shell may: own the microphone, the keyword spotter and the recognizer (and number utterances), render prompts in its language, play audio, call Zulip, draw, run the timers the core asks for, and kill/start processes when told.
+- A shell may not: keep its own copy of hold, pause, resume, autoplay, send-once or urgent-gating state; delay or reorder core actions; retry a send on its own.
+- Known leftovers: see Status.
+
+## Interruptions (matrix, 2026-12-05)
+
+The human's speech wins at once, nothing is lost, nothing talks over them (`playtest/matrix`, `matrix_*` traces):
+- every control word cuts every sound and prompt; a start or command word closes an open "Which agent?" and opens its session; the end word with nothing to end drops the question
+- speech cuts spoken prompts and announces (not an urgent notice, which only a control word cuts, and which then plays again when the human is quiet); reading, navigation and the announce wait while the human speaks, except in a noisy room (two transcripts in a row without words), where only speech that began in the last 2 s counts
+- a pause tap holds reading past any sound or session; the next tap lifts it
+- the end word on an empty reply plays Cancel only
+- a start or command word right after the end word sends the reply and opens its own session; speech that began after the end word does not join the reply (unless it carries the end word itself) and is heard as a new utterance
+- the spotter's end word cuts the reply by audio time (`Segment` events) and drops a short foreign-script tail of an English reply
+- a sentence heard in command mode becomes the start of a reply (input mode opens through Standby); a command with a side effect runs once per line
+- after arriving on a thread the core logs why it reads or not (`autoplay: ...`)

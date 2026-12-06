@@ -110,6 +110,7 @@ const END_QUIET_MS: u64 = 1000;
 /// How long the spoken end word lasts: its audio began this long before the spotter's end time.
 const END_WORD_MS: u64 = 700;
 const GRACE_MS: u64 = 3000;
+const NOISY_SPEAKING_MS: u64 = 2000;
 const SAME_KW_MS: u64 = 1500;
 const SWITCH_WINDOW_MS: u64 = 3000;
 pub const PENDING_MAX_MS: u64 = 30_000;
@@ -121,7 +122,9 @@ const MIN_LOGPROB: f64 = -1.0;
 #[derive(Clone, Debug)]
 struct Session { fixed: String, stash: Vec<(u64, String)>, pieces: BTreeMap<u64, (String, bool)>, verifying: bool, verify_at: u64, unconfirmed: bool, shown: String,
     /// Committed segments (start, text) and where the spotter's end word began: speech from there on is not the reply.
-    segs: Vec<(u64, String)>, cut: Option<u64> }
+    segs: Vec<(u64, String)>, cut: Option<u64>, opened: u64, done_played: bool,
+    /// Utterances whose speech began after the end word.
+    after: Vec<u64> }
 #[derive(Clone, Debug)]
 struct Choice { names: Vec<String>, confirm: bool }
 enum Job { Sound(Sound), Then(Act) }
@@ -145,7 +148,12 @@ pub struct Core {
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
+    cur_urgent: Option<String>, cur_spoken: bool,
     arrived: bool, last_why: Option<&'static str>,
+    /// Consecutive transcripts with no words: a noisy room, whose onsets must not hold reading for ever.
+    empty_run: u32,
+    /// Transcripts of speech that began after the end word, held until the reply has gone.
+    held_late: Vec<(u64, String, bool, Option<(u64, f64, f64)>)>,
 }
 
 impl Core {
@@ -169,9 +177,10 @@ impl Core {
         self.pending.retain(|_, t| now.saturating_sub(*t) < PENDING_MAX_MS);
         self.on_event(ev);
         self.release_urgent();
+        self.pump();
         self.settle();
         // speech whose transcript never comes expires after PENDING_MAX_MS; something must look again then
-        if !self.pending.is_empty() && self.s.is_none() && !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
+        if (!self.pending.is_empty() || !self.jobs.is_empty()) && self.s.is_none() && !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
         std::mem::take(&mut self.out)
     }
 
@@ -203,14 +212,14 @@ impl Core {
             Ev::Failed { utt } => { self.pending.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => { self.playing = true; self.content = true; }
             // the shell's poll also reports a reading dropped while nothing played (a switch): that says nothing about the thread's unread messages
-            Ev::ChunkEnded { more } => { if self.playing || more { self.content = more; } self.playing = false; }
+            Ev::ChunkEnded { more } => { if self.playing || more || !self.arrived { self.content = more; } self.playing = false; }
             Ev::MessageArrived { here } => { if here { self.content = true; } }
             Ev::ThreadChanged { name, playable } => self.on_thread(name, playable),
             Ev::Tap(t) => self.on_tap(t),
             Ev::TimerFired(t) => { if std::mem::take(&mut self.armed[t as usize]) { self.on_timer(t); } }
             Ev::Segment { start_ms, text } => { if let Some(s) = &mut self.s { s.segs.push((start_ms, text)); } }
             Ev::Urgent { topic } => { if !self.urgent.contains(&topic) { self.urgent.push(topic); } }
-            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.pump(); } }
+            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.cur_urgent = None; self.cur_spoken = false; self.pump(); } }
         }
     }
 
@@ -230,14 +239,23 @@ impl Core {
     fn pump(&mut self) {
         while self.cur_sound.is_none() {
             match self.jobs.pop_front() {
-                Some(Job::Sound(sound)) => { self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id); self.out.push(Act::Sound { id, sound }); }
+                // 🧑 2026-12-05 "nothing talks over me": reading, a navigation or the announce of a switch waits for the human to stop speaking
+                Some(j) if self.speaking() && matches!(j, Job::Then(Act::Play | Act::Navigate(_)) | Job::Sound(Sound::Announce(_))) => { self.jobs.push_front(j); break; }
+                Some(Job::Sound(sound)) => {
+                    self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id);
+                    self.cur_urgent = if let Sound::Urgent(t, _) = &sound { Some(t.clone()) } else { None };
+                    self.cur_spoken = matches!(sound, Sound::Say(_) | Sound::Announce(_));
+                    self.out.push(Act::Sound { id, sound });
+                }
                 Some(Job::Then(a)) => { if matches!(a, Act::Navigate(_) | Act::Play) { self.playing = true; self.user_held = false; } self.out.push(a); }
                 None => break,
             }
         }
     }
     /// Drops every queued sound and stops the one playing.
-    fn interrupt(&mut self) { if self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); } }
+    fn interrupt(&mut self) {
+        // an urgent notice cut by the human is not lost: it comes again when they are quiet
+        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { self.urgent.insert(0, t); } } if self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); } }
     fn show(&mut self) {
         let Some(s) = &self.s else { return };
         let text = Self::compose(s);
@@ -263,7 +281,7 @@ impl Core {
     /// Reading resumes by itself when nothing else holds it.
     fn settle(&mut self) {
         let why = if !self.on { Some("voice control is off") } else if !(self.cfg.autoplay || self.resume_pending) { Some("autoplay is off") } else if !self.content { Some("nothing to read") }
-            else if self.playing { Some("already reading") } else if !self.idle() { Some("a sound or session is open") } else if !self.pending.is_empty() { Some("the human is speaking") }
+            else if self.playing { Some("already reading") } else if !self.idle() { Some("a sound or session is open") } else if self.speaking() { Some("the human is speaking") }
             else if self.suspended { Some("paused by voice") } else if self.user_held { Some("the human paused") } else if self.dictating { Some("the human is typing") } else { None };
         // 🧑 2026-12-05 19:33:05 reading did not start after "Switch back" and the log said nothing: after arriving on a thread the core says why it reads or not (once per reason)
         if self.arrived && self.last_why != why { self.last_why = why; self.log(&match why { None => format!("autoplay: reading {}", self.cur_thread), Some(w) => format!("autoplay: not reading {}: {w}", self.cur_thread) }); }
@@ -274,13 +292,23 @@ impl Core {
     // ---- keywords ----
     fn on_keyword(&mut self, k: Kw, end_ms: u64) {
         let i = k as usize;
-        if !self.on || self.dictating || self.kw_ms[i].is_some_and(|t| self.now - t < SAME_KW_MS) { return; }
+        if !self.on || self.dictating { return; }
+        if self.kw_ms[i].is_some_and(|t| self.now - t < SAME_KW_MS) {   // the same word again: a spoken prompt still stops, our own earcon for the first hit does not
+            if self.cur_urgent.is_some() || self.cur_spoken { self.interrupt(); }
+            return;
+        }
         if self.suspended && k != Kw::Potato { return; }
         self.kw_ms[i] = Some(self.now);
-        if self.cur_sound.is_some() && k != Kw::Tomato { self.interrupt(); }
+        // 🧑 a control word cuts every sound and prompt at once
+        if self.cur_sound.is_some() || !self.jobs.is_empty() { self.interrupt(); }
+        // a start or command word right after the end word: the reply goes now and the word opens its own session, never swallowed
+        if matches!(k, Kw::Attention | Kw::Potato) && self.s.as_ref().is_some_and(|s| s.verifying) { self.send("a control word after the end word"); }
+        // a question ("Which agent?") that the start or command word answers by opening its session
+        if matches!(k, Kw::Attention | Kw::Potato) && self.choice.is_some() { self.choice = None; self.disarm(Timer::Choice); }
         let mode = self.s.as_ref().map(|s| (self.mode, s.verifying));
         match (k, mode) {
             (Kw::Attention, None) if self.choice.is_none() && self.word_is(&self.cfg.start, "attention") => self.open(Mode::Input),
+            (Kw::Tomato, None) if self.choice.is_some() => self.cancel_choice(),   // nothing to end: the open question is dropped
             (Kw::Tornado, _) if self.word_is(&self.cfg.cancel, "tornado") => { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } }
             (Kw::Potato, None) if self.choice.is_none() && self.word_is(&self.cfg.command, "potato") => { self.open(Mode::Command); self.out.push(Act::CaptureFrom(end_ms)); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); }
             (Kw::Tomato, Some((Mode::Command, _))) => self.end_command(),
@@ -290,11 +318,14 @@ impl Core {
     }
     /// 🧑 "cut immediately when the end word is detected ... if the server thinks that's not the end word, we would send that message information back to the client"
     fn start_end_check(&mut self) {
+        // 🧑 the end word on an empty reply: Cancel only, never Done
         self.disarm(Timer::End); self.disarm(Timer::Empty);
         let now = self.now;
         if let Some(s) = &mut self.s { s.verifying = true; s.verify_at = now; }
         self.out.push(Act::Flush);
-        self.earcon(Earcon::Done);
+        // 🧑 the end word on an empty reply plays Cancel only, never Done: when nothing was heard (the recorder may still hold speech: the flush brings it) the Done waits for the reply, and the send decides
+        let likely = !normalize(&self.text()).is_empty() || self.has_pending() || self.s.as_ref().is_some_and(|s| self.last_speech_ms >= s.opened);
+        if likely { self.earcon(Earcon::Done); if let Some(s) = &mut self.s { s.done_played = true; } }
         self.arm(Timer::Verify, if self.has_pending() { VERIFY_MS } else { VERIFY_GRACE_MS });   // nothing being transcribed: only a moment for a follow-on utterance
     }
     /// 🧑 2026-12-04 the end sound means the session is over: it never reopens. Transcripts that arrive meanwhile (the same utterance, or the next one holding its last words) join the reply;
@@ -318,7 +349,7 @@ impl Core {
         self.resume_pending = self.resume_pending || self.playing || (self.content && !self.user_held);
         self.pause_msg();
         self.empty_closed_at = None;
-        self.s = Some(Session { fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, verify_at: 0, unconfirmed: false, shown: String::new(), segs: vec![], cut: None });
+        self.s = Some(Session { fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, verify_at: 0, unconfirmed: false, shown: String::new(), segs: vec![], cut: None, opened: self.now, done_played: false, after: vec![] });
         if !quiet { self.earcon(Earcon::Ready); }
         self.arm(Timer::Empty, EMPTY_MS);
         self.arm(Timer::Pulse, PULSE_MS);
@@ -327,6 +358,7 @@ impl Core {
     fn cancel_session(&mut self) {
         self.log("cancel: reply discarded");
         self.close_session();
+        self.held_late.clear();
         self.floor_utt = self.max_utt;
         self.out.push(Act::Draft(String::new()));
         self.earcon(Earcon::Cancel);
@@ -343,7 +375,12 @@ impl Core {
             if ms > 0 { self.arm(Timer::End, ms); }
         } else { self.arm(Timer::Empty, EMPTY_MS); }
     }
-    fn has_pending(&self) -> bool { self.pending.keys().any(|u| *u > self.floor_utt) }
+    /// The human is speaking: speech began and its transcript is not back. In a noisy room (two transcripts in a row without words) only speech that began moments ago counts.
+    fn speaking(&self) -> bool {
+        if self.empty_run >= 2 { return self.pending.values().any(|t| self.now.saturating_sub(*t) < NOISY_SPEAKING_MS); }
+        !self.pending.is_empty()
+    }
+    fn has_pending(&self) -> bool { self.pending.keys().any(|u| *u > self.floor_utt && !self.s.as_ref().is_some_and(|s| s.after.contains(u))) }
     fn note_transcript_end(&mut self) { if self.s.is_some() && !self.has_pending() { self.arm_session_timer(); } }
 
     fn on_onset(&mut self, utt: u64) {
@@ -351,6 +388,10 @@ impl Core {
         self.last_speech_ms = self.now;
         if self.dictating || (self.suspended && self.s.is_none()) { return; }
         self.pending.insert(utt, self.now);
+        // 🧑 the human's speech wins at once: whatever the app is saying stops
+        // (not an urgent notice: a noisy room would cut it for ever; a control word still does)
+        if (self.cur_sound.is_some() && self.cur_urgent.is_none()) || (!self.jobs.is_empty() && self.cur_sound.is_none()) { self.interrupt(); }
+        if let Some(s) = &mut self.s { if s.verifying { s.after.push(utt); } }
         if self.s.is_some() { self.arm_session_timer(); }
     }
 
@@ -389,6 +430,9 @@ impl Core {
     }
     fn on_text(&mut self, utt: u64, text: String, fin: bool, q: Option<(u64, f64, f64)>) {
         self.max_utt = self.max_utt.max(utt);
+        // speech that began after the end word is not the reply: held until the reply has gone, then heard as a new utterance
+        // (a later utterance that carries the end word itself is the reply's tail: 🧑 2026-12-04 "neovim, tomato.")
+        if self.s.as_ref().is_some_and(|s| s.verifying && s.after.contains(&utt)) && !(fin && strip_end(&text, &self.cfg.end).is_some()) { self.held_late.push((utt, text, fin, q)); return; }
         let onset = if fin { self.pending.remove(&utt) } else { None };
         let skip = self.closed.filter(|c| c.0 == utt).map_or(0, |c| c.1);
         if (utt <= self.floor_utt && skip == 0) || self.dictating { if fin { self.note_transcript_end(); } return; }   // the reply this belongs to was already sent or discarded
@@ -409,6 +453,7 @@ impl Core {
         // A transcript that starts with the command word or the start word is not noise whatever its confidence ("Potato." alone scores low): the keyword spotter may have missed it, and this is the fallback.
         let control_first = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command)) || after_start(&heard, &self.cfg.start).is_some();
         if let Some((sp, ns, lp)) = q { if self.s.is_none() && !control_first && !normalize(&heard).is_empty() && (sp < MIN_SPEECH_MS || ns > MAX_NO_SPEECH || lp < MIN_LOGPROB) { return; } }
+        if fin { if normalize(&heard).is_empty() { self.empty_run += 1; } else { self.empty_run = 0; } }
         if normalize(&heard).is_empty() {
             if let (Some(s), Mode::Input) = (&mut self.s, self.mode) { s.pieces.insert(utt, (String::new(), fin)); }
             if fin { self.after_final_while_verifying(); self.note_transcript_end(); }
@@ -604,7 +649,15 @@ impl Core {
         // 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away": at least 3 words (or 6 Han characters) join the reply
         let kept0 = clean(&after_start(raw, &self.cfg.start).unwrap_or_else(|| raw.to_string()), &self.cfg);
         let sentence = |t: &str| t.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() >= 3 || t.chars().filter(|c| is_han(*c)).count() >= 6;
-        if sentence(&kept0) { self.earcon(Earcon::Empty); self.say(Prompt::NotCommand(kept0)); } else {
+        if sentence(&kept0) && self.cur_utt > self.floor_utt && self.closed.is_none_or(|c| c.0 != self.cur_utt) {
+            // 🧑 2026-12-05 (matrix) "Kept in your reply" must be true: a sentence heard in command mode becomes the start of a reply (command mode ends, input mode opens through Standby)
+            let kept0 = self.without_sent_tail(&kept0);   // what an earlier reply already used is not kept again
+            self.log(&format!("not a command, kept as a reply: {kept0:?}"));
+            self.close_session(); self.open(Mode::Input);
+            if let Some(s) = &mut self.s { s.fixed = kept0; }
+            self.show(); self.arm_session_timer();
+            return true;
+        } else {
             // 🧑 2026-12-05 "The 'command not recognized' hint is very bad": what was heard is shown, never spoken; the closest command is offered, else a short earcon and "say help" once
             self.out.push(Act::Notify(Prompt::Unrecognized(heard.clone()))); self.log(&format!("not a command: {heard:?}"));
             let zh = self.cfg.chinese_ui;
@@ -662,19 +715,31 @@ impl Core {
     fn on_tap(&mut self, t: Tap) {
         match t {
             Tap::SendDraft => { if self.s.is_some() { self.close_session(); } }   // the draft was sent by hand: a later timer must not send it again
-            Tap::TogglePause if self.s.is_some() => {}   // nothing plays inside a session
-            Tap::TogglePause => if self.playing { self.pause_msg(); self.user_held = true; } else { self.user_held = false; if self.content { self.then(Act::Play); } },
+            // 🧑 a pause tap is a hold that outlives any sound or session: nothing resumes by itself after it; a second tap lifts it
+            Tap::TogglePause => {
+                let intent = !self.user_held && (self.playing || self.resume_pending || self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) || (self.cfg.autoplay && self.content));
+                if intent {
+                    self.user_held = true; self.resume_pending = false; self.pause_msg();
+                    self.jobs.retain(|j| !matches!(j, Job::Then(Act::Play)));
+                } else if self.s.is_some() { self.user_held = false; self.resume_pending = true; }
+                else { self.user_held = false; if self.content { self.then(Act::Play); } }
+            }
         }
     }
 
     // ---- sending ----
     /// The one place a reply leaves: once per session, never with control words in it.
     fn send(&mut self, why: &str) {
+        if self.s.is_none() { return; }
+        self.send_reply(why);
+        for (utt, text, fin, q) in std::mem::take(&mut self.held_late) { self.on_text(utt, text, fin, q); }
+    }
+    fn send_reply(&mut self, why: &str) {
         let Some(s) = self.s.take() else { return };
         self.log(&format!("{why}: sending now"));
         self.mode = mode::step(self.mode, Move::Close);
         self.disarm_all();
-        self.floor_utt = self.max_utt;
+        self.floor_utt = s.after.iter().min().map_or(self.max_utt, |u| u - 1);   // speech that began after the end word is a new utterance
         let raw = Self::cut_end_word(&s, Self::compose(&s));
         let text = clean(&raw, &self.cfg);
         self.out.push(Act::Draft(String::new()));
@@ -682,7 +747,7 @@ impl Core {
         if key.is_empty() || has_cancel_word(&raw, &self.cfg.cancel) { self.earcon(Earcon::Cancel); return; }
         if self.last_reply.0 == key && self.now.saturating_sub(self.last_reply.1) < DUP_MS { self.earcon(Earcon::Empty); return; }
         self.last_reply = (key, self.now);
-        if !s.verifying { self.earcon(Earcon::Done); }
+        if !s.done_played { self.earcon(Earcon::Done); }
         self.out.push(Act::Send(text));
     }
 }

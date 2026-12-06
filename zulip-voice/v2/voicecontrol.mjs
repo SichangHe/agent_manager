@@ -73,7 +73,7 @@ export function createVoiceControl(ctx) {
   let dictatingSent = false;
   function vs(tag, text = '', a = 0, b = 0, c = 0, d = 0) {
     // the core learns of typing or dictation by hand before any other event: an urgent notice arriving between two polls was spoken over it (WebKit, full run)
-    if (tag !== TAG.dictating && ctx.dictating() !== dictatingSent) { dictatingSent = ctx.dictating(); vs(TAG.dictating, '', dictatingSent ? 1 : 0); }
+    if (tag !== TAG.dictating) { let d = dictatingSent; try { d = !!ctx.dictating(); } catch { /* the app is still starting */ } if (d !== dictatingSent) { dictatingSent = d; vs(TAG.dictating, '', d ? 1 : 0); } }
     const before = bits();
     if (!(before & STATE.session)) base = draft.value;
     for (const act of vcore.step(tag, text, a, b, c, d)) perform(act);

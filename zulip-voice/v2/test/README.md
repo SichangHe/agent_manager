@@ -1,8 +1,8 @@
 # Tests
 
 - `unit.mjs`: node unit tests (run by `deploy.sh`)
-- `scenarios.mjs`: regression scenarios, the built page in headless Chromium/WebKit against `fake-zulip.mjs` (run by `deploy.sh`; a failure stops the deploy)
-    - `DIST=<build dir> node test/scenarios.mjs [name...]`; without `DIST` it builds into a temp dir; `BROWSER=webkit` for WebKit; `SCENARIO_TIMES=1` prints times
+- `scenarios.mjs`: regression scenarios, the built page in headless Chromium, WebKit and Firefox against `fake-zulip.mjs` (run by `deploy.sh`; a failure stops the deploy)
+    - `DIST=<build dir> node test/scenarios.mjs [name...]`; without `DIST` it builds into a temp dir; `BROWSER=webkit|firefox` for the others; `SCENARIO_TIMES=1` prints times
     - no real Zulip, relay or microphone; about 15 s per browser
     - `test/scenarios-at.sh REF [name...]` runs the current scenarios against the app as of `REF`
 - `e2e.mjs`, `lib.mjs`: slow, real Zulip, real relay and GPU (uses the human's rate limit; not part of the deploy gate)

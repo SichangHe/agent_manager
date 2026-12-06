@@ -3,7 +3,7 @@
 # 1. refuses if any tracked file the bundle reads has uncommitted changes (v2/ and service/text.mjs, which v2/text.mjs links to)
 # 2. builds from a clean worktree of HEAD, runs the unit tests there (after the build: they load the Rust core it compiles),
 #    then the regression scenarios (test/scenarios.mjs: the built page in Chromium and WebKit against a fake Zulip); any failure stops here
-# 3. loads the bundle locally in Chromium and WebKit: any page error or a missing sign-in screen stops here
+# 3. loads the bundle locally in Chromium, WebKit and Firefox: any page error or a missing sign-in screen stops here
 # 4. publishes to the Pages repo, waits until version.txt serves the new hash, checks the live page the same way
 # DEPLOY_DRY=1 stops after step 3
 # 5. if the live check fails, reverts the Pages repo to the previous commit and exits 1
@@ -21,7 +21,7 @@ for m in "$R"/research-kws/sherpa-onnx-kws-*; do [ -e "$W/wt/zulip-voice/researc
 cd "$W/wt/zulip-voice/v2"
 node build.mjs "$W/build" >/dev/null   # first: it builds the Rust core that the unit tests load
 node test/unit.mjs
-for B in chromium webkit; do BROWSER=$B DIST="$W/build" node "$W/wt/zulip-voice/v2/test/scenarios.mjs" || { echo "deploy: a regression scenario fails in $B; nothing published"; exit 1; }; done
+for B in chromium webkit firefox; do BROWSER=$B DIST="$W/build" node "$W/wt/zulip-voice/v2/test/scenarios.mjs" || { echo "deploy: a regression scenario fails in $B; nothing published"; exit 1; }; done
 V=$(cat "$W/build/version.txt")
 PORT=$((20000 + RANDOM % 20000))
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$W/build" >/dev/null 2>&1 & SRV=$!
