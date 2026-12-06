@@ -19,7 +19,7 @@ const version = createHash('sha1').update(files.map(n => sources[n]).join('\0'))
 // The npm wasm build targets Node: the two patches below let it run in a browser with the in-memory file system.
 const kwsModel = new URL('../research-kws/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/', import.meta.url);
 const kwsModelZh = new URL('../research-kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/', import.meta.url);   // Chinese keywords (research-kws/zh/candidates.md)
-const kwsFiles = [['kws-shim.js', 'shim.js', here('kws-shim.js')], ['sherpa-onnx-wasm-nodejs.wasm', 'sherpa-onnx-wasm.wasm', nm('sherpa-onnx/sherpa-onnx-wasm-nodejs.wasm')], ['sherpa-onnx-kws.js', 'sherpa-onnx-kws.js', nm('sherpa-onnx/sherpa-onnx-kws.js')],
+const kwsFiles = [['kws-shim.js', 'shim.js', here('kws-shim.js')], ['kws-worker.js', 'worker.js', here('kws-worker.js')], ['sherpa-onnx-wasm-nodejs.wasm', 'sherpa-onnx-wasm.wasm', nm('sherpa-onnx/sherpa-onnx-wasm-nodejs.wasm')], ['sherpa-onnx-kws.js', 'sherpa-onnx-kws.js', nm('sherpa-onnx/sherpa-onnx-kws.js')],
   ...['encoder', 'decoder', 'joiner'].map(n => [n, n + '.int8.onnx', new URL(`${n}-epoch-12-avg-2-chunk-16-left-64.int8.onnx`, kwsModel)]),
   ...['encoder', 'decoder', 'joiner'].map(n => ['zh-' + n, 'zh-' + n + '.int8.onnx', new URL(`${n}-epoch-12-avg-2-chunk-16-left-64.int8.onnx`, kwsModelZh)]), ['zh-tokens', 'zh-tokens.txt', new URL('tokens.txt', kwsModelZh)], ['tokens', 'tokens.txt', new URL('tokens.txt', kwsModel)], ['bpe', 'bpe.model', new URL('bpe.model', kwsModel)]];
 let wasmJs = await readFile(nm('sherpa-onnx/sherpa-onnx-wasm-nodejs.js'), 'utf8');
