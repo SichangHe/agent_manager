@@ -1,0 +1,14 @@
+A script is lines. Header lines are given to you. Event lines: "<absolute ms> <event>", sorted by time. Events:
+  kw ATTENTION | kw POTATO | kw TOMATO | kw TORNADO   the on-device keyword spotter hears a control word
+      ATTENTION = start word: opens an input session (a reply you dictate). TOMATO = end word: ends and sends the reply.
+      POTATO = command word: opens a command session (about 8 s window) for commands such as "switch to NAME", "next agent", "switch back", "pause", "resume"/"play", "next", "back", "stop".
+      TORNADO = cancel word: discards the reply or closes a question.
+      The spotter hit and the speech are separate events; a real human saying "potato switch to beta" produces `kw POTATO` and then, ~300 ms later, `say`.
+  say <duration_ms> <text>    the human speaks one utterance (onset now, final transcript after duration). Include control words in the text as the recognizer would transcribe them, e.g. "Attention. Hello there. Tomato."
+  silence <ms>                the human is quiet for this long (time only moves on; you may also just use later timestamps)
+  message [thread]            a new agent message arrives (current thread when no name)
+  urgent <thread>             an urgent notice arrives for that thread
+  tap pause                   the human taps the pause/play toggle
+  click <thread>              the human clicks a thread in the UI
+  voice 0|1                   voice control off/on
+Underscore is not used in thread names inside events; write names with spaces. The driver reads text after the first space.

@@ -43,7 +43,7 @@ pub fn sounds_like(name: &str, parts: &[&str]) -> bool {
     let raw = letters(&parts.concat());
     let k = sound_key(&raw);
     let (key, max, multi, ok) = match name {
-        "tomato" => (sound_key("tomato"), 1, 0, k.starts_with('t') && k.contains('m') && !k.ends_with('s') && k.len() >= 5),
+        "tomato" => (sound_key("tomato"), 1, 0, k.starts_with('t') && k.contains('m') && k.ends_with('a') && k.len() >= 5),
         "attention" => (sound_key("attention"), 1, 1, raw.starts_with('a') && k.starts_with('a') && k.contains('t') && k.contains('n') && k.len() >= 6),
         _ => return false,
     };

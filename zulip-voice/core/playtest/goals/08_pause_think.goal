@@ -1,0 +1,6 @@
+persona: someone who needs time to think, pauses reading for a long while
+goal: pause the reading, stay silent about 20 seconds, then resume and listen to the end; then switch to beta.
+header:
+topics alpha|beta
+unread alpha=3 beta=2
+current alpha

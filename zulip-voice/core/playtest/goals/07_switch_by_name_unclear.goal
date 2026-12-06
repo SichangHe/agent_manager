@@ -1,0 +1,6 @@
+persona: a person who says agent names loosely, in a hurry
+goal: switch to "terminal viz" by saying only part of its name, then switch back to the previous agent, then pause and resume reading.
+header:
+topics human_mgr|terminal_viz|terminal_notes|paper_writeup
+unread human_mgr=2 terminal_viz=3 terminal_notes=0 paper_writeup=1
+current human_mgr

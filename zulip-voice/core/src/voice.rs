@@ -593,7 +593,8 @@ impl Core {
     fn on_thread(&mut self, name: String, playable: bool) {
         self.cur_thread = name.clone();
         self.interrupt(); self.pause_msg();
-        self.content = playable; self.user_held = false;
+        // 🧑 2026-12-05 "after switching agents, it tends to stop playing for reasons I don't understand": a switch (any way) ends the spoken "pause" like it ends the hold: the new thread plays and voice commands work again
+        self.content = playable; self.user_held = false; self.suspended = false;
         if let Some(c) = self.choice.take() { let _ = c; self.disarm(Timer::Choice); }
         // a redirect (an urgent thread sending you back) is a second change within moments: the thread you land on is the one announced
         let confirmed = self.voice_switch.is_some_and(|t| self.now.saturating_sub(t) < SWITCH_WINDOW_MS);

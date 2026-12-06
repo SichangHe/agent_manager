@@ -1,0 +1,7 @@
+topics alpha|beta
+unread alpha=3 beta=2
+current alpha
+1000 kw POTATO
+1300 say 1000 pause
+6000 kw POTATO
+6300 say 1500 switch to beta

@@ -1,0 +1,6 @@
+persona: a manager skimming, wants to triage fast, says very short commands
+goal: switch to the next agent three times in a row, listening to a bit of each one, then go back once.
+header:
+topics alpha|beta|gamma|delta
+unread alpha=3 beta=2 gamma=0 delta=4
+current alpha

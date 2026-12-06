@@ -1,0 +1,6 @@
+persona: a developer at a desk, calm, speaks clearly, a little impatient
+goal: switch to the agent "beta" and dictate a reply to it ("looks good, ship it"), then end the reply.
+header:
+topics alpha|beta|gamma
+unread alpha=0 beta=2 gamma=1
+current alpha
