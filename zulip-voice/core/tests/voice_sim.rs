@@ -85,6 +85,7 @@ impl Env {
         // Guarantee: a final delivered twice changes nothing (idempotent commands: one send per session, a command runs once per line)
         if self.dup && matches!(a, Act::Send(_) | Act::SwitchThread(_) | Act::SwitchBack | Act::SwitchNext(_) | Act::Navigate(_) | Act::UploadLog) { self.err(format!("a repeated final repeated an effect ({a:?})")); }
         if matches!(a, Act::SwitchThread(_) | Act::SwitchBack | Act::SwitchNext(_)) { self.switched = true; }
+        if matches!(a, Act::CaptureFrom(_)) { self.switched = false; }   // the command word opens a new session after the switch it set free (seed 10307): its earcon is that session's own
         // Guarantee: a switch never plays the command earcon (the announce is the cue)
         if let Act::Sound { sound: Sound::Earcon(voice_core::voice::Earcon::Command), .. } = &a { if self.switched { self.err("a switch played the command earcon".into()); } }
         // Guarantee: one urgent notice per burst
@@ -176,7 +177,7 @@ impl Env {
     }
     fn speak(&mut self, text: &str) { self.say(&[], text, 1200); }
     fn start(&mut self) { self.content = true; self.ev(Ev::MessageArrived { here: true }); self.after(10); }
-    fn ok(&self) { assert!(self.errs.is_empty(), "{:#?}", self.errs); }
+    fn ok(&self) { assert!(self.errs.is_empty(), "{:#?}\n{}", self.errs, self.acts()); }
     fn acts(&self) -> String { self.acts.iter().map(|(t, a)| format!("{t} {a:?}")).collect::<Vec<_>>().join("\n") }
 }
 fn env() -> Env { Env::new(Cfg::default(), &["human_mgr", "terminal_viz", "paper_writeup", "urgent · paper_writeup"]) }
@@ -486,7 +487,8 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
 fn fuzz_swap_changes_nothing() {
     let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
     let quiet = |t: String| t.lines().filter(|l| !l.contains("Log(\"autoplay:")).collect::<Vec<_>>().join("\n");   // the log of why reading waits is told again after a swap (the last reason is not kept)
-    for seed in 1..=runs { let (plain, swapped) = (quiet(fuzz_run(seed, false)), quiet(fuzz_run(seed, true))); assert!(plain == swapped, "seed {seed}: a swap changed what the core did\n{}", plain.lines().zip(swapped.lines()).find(|(a, b)| a != b).map_or("(lengths differ)".to_string(), |(a, b)| format!("{a}\n  vs\n{b}"))); }
+    let seeds: Vec<u64> = match std::env::var("SIM_SEED").ok().and_then(|v| v.parse().ok()) { Some(s) => vec![s], None => (1..=runs).collect() };
+    for seed in seeds { let (plain, swapped) = (quiet(fuzz_run(seed, false)), quiet(fuzz_run(seed, true))); assert!(plain == swapped, "seed {seed}: a swap changed what the core did\n{}", plain.lines().zip(swapped.lines()).find(|(a, b)| a != b).map_or("(lengths differ)".to_string(), |(a, b)| format!("{a}\n  vs\n{b}"))); }
 }
 #[test]
 fn fuzz_invariants() {

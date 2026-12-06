@@ -235,7 +235,7 @@ impl Core {
             Ev::Topics(t) => { self.topics = t; self.all_threads.clear(); }
             Ev::Threads(t) => { self.all_threads = t; self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
-            Ev::VoiceOn(on) => { self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.cur_utt = 0; self.cur_ntok = 0; }
+            Ev::VoiceOn(on) => { self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.held_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; }
             Ev::Dictating(d) => self.dictating = d,
             Ev::Keyword { word, end_ms } => { self.last_final = None; self.on_keyword(word, end_ms) }
             Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }

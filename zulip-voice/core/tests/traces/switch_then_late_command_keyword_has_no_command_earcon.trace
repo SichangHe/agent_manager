@@ -1,0 +1,10 @@
+# fuzz seed 10307 (guarantee: a switch never plays the command earcon), shrunk. The command word came while the end word's verify wait held a reply with `switchback`: the send ran the switch, then the same word opened its own command session. Its Ready/Command earcon is that session's, not the switch's: the sim was wrong to flag it (the check now ends at CaptureFrom).
+topics human_mgr|terminal_viz|paper_writeup
+134058 onset 13
+141223 final 15 attention 二天神。 Attention.
+145347 kw TOMATO
+146556 onset 16
+148020 final 16 potato viz Tomato. one Tomato. switchback the
+150881 kw POTATO
+expect act SwitchBack
+expectcount Earcon(Command) 1

@@ -1,0 +1,15 @@
+# fuzz seed 13627 (sim: "unsolicited sound while the human speaks"), shrunk. Core bug, not the sim's: speech held after an end word (waiting for the send) survived a voice off/on; utterance ids restart, so the old take's final of utt 8 cleared the new take's utt 8 from the speaking set and an urgent notice played over the human. Fix: VoiceOn clears the held speech.
+topics human_mgr|terminal_viz|paper_writeup
+4431 tap pause
+42766 onset 3
+64740 kw ATTENTION
+65823 kw TOMATO
+67709 onset 8
+68824 final 8 terminal hello Tomato. Potato,
+69204 voice 0
+69204 voice 1
+91790 final 6 Attention. yes
+96343 kw TOMATO
+96359 onset 8
+105004 urgent paper_writeup
+expect noactbefore 126000 Urgent

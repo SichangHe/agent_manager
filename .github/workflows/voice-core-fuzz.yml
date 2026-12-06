@@ -1,0 +1,32 @@
+# Long fuzz of the voice core's simulation (zulip-voice/core/tests/voice_sim.rs): the push build runs 300 seeds, rare guarantee violations need tens of thousands.
+# The sim is synthetic (seeded random events, fixed words); it reads no secrets and no private logs, and prints only the seed and the sim's own actions.
+name: voice-core-fuzz
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "SIM_RUNS (seeds 1..N)"
+        default: "30000"
+permissions:
+  contents: read
+concurrency:
+  group: voice-core-fuzz
+  cancel-in-progress: true
+jobs:
+  fuzz:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: zulip-voice/core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zulip-voice/core
+      - run: cargo test --release --test voice_sim
+        env:
+          SIM_RUNS: ${{ inputs.runs || '30000' }}
