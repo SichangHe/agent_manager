@@ -20,12 +20,13 @@ if [ -z "$LOCAL" ]; then
   echo "deploy: waiting for the web-tests run of $SHA on GitHub (--local-tests skips this)"
   for _ in $(seq 120); do
     runs=$(gh run list -R SichangHe/agent_manager -w web-tests --commit "$SHA" --json status,conclusion,databaseId --jq '.[] | "\(.status) \(.conclusion) \(.databaseId)"') || { echo "deploy: gh run list failed"; exit 1; }
-    [ -z "$runs" ] && { echo "deploy: no web-tests run for $SHA: push the commit (a commit touching nothing under zulip-voice/ has no run: `gh workflow run web-tests --ref main`), or use --local-tests"; exit 1; }
-    grep -q '^completed' <<<"$runs" && break
+    [ -z "$runs" ] && { echo "deploy: no web-tests run for $SHA: push the commit (a commit touching nothing under zulip-voice/ has no run: 'gh workflow run web-tests --ref main'), or use --local-tests"; exit 1; }
+    grep -q '^completed success' <<<"$runs" && break
+    grep -qv '^completed' <<<"$runs" || break   # all finished, none passed
     sleep 15
   done
-  id=$(grep '^completed' <<<"$runs" | head -1 | awk '{print $3}')
-  [ -n "$id" ] && [ "$(grep '^completed' <<<"$runs" | head -1 | awk '{print $2}')" = success ] || { echo "deploy: web-tests did not pass for $SHA (still running or failed):"; echo "$runs"; exit 1; }
+  id=$(grep '^completed success' <<<"$runs" | head -1 | awk '{print $3}')
+  [ -n "$id" ] || { echo "deploy: web-tests did not pass for $SHA (still running or failed):"; echo "$runs"; exit 1; }
   # the workflow's jobs: unit plus one scenarios job per browser, all must have succeeded
   jobs=$(gh run view "$id" -R SichangHe/agent_manager --json jobs --jq '.jobs[] | "\(.name) \(.conclusion)"')
   for j in unit "scenarios (chromium)" "scenarios (webkit)" "scenarios (firefox)"; do

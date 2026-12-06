@@ -11,8 +11,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: web-tests-${{ github.ref }}
-  cancel-in-progress: true
+  group: web-tests-${{ github.sha }}   # per commit: a newer push must not cancel the run deploy.sh waits for
+  cancel-in-progress: false
 env:
   PLAYWRIGHT_VERSION: 1.57.0
 jobs:
