@@ -79,7 +79,12 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
 
   /** `{part, startMs, endMs}`: the bundle holding item `it` (from the service's pre-render or an on-demand batch) and its time range. */
   function bundleOf(it) {
-    const part = voice.bundleFor(it.msgId, it.idx, it.text) ?? [...localParts.values()].find(p => p.messageId === it.msgId && it.idx >= p.firstIdx && it.idx < p.firstIdx + p.texts.length);
+    const fits = p => { const k = p ? voice.chunkIndex(p, it.msgId, it.idx) : -1; return k >= 0 && p.texts[k] === it.text; };
+    const svc = voice.bundleFor(it.msgId, it.idx, it.text), local = [...localParts.values()].find(p => p.messageId === it.msgId && it.idx >= p.firstIdx && it.idx < p.firstIdx + p.texts.length);
+    const held = p => slots.some(s => s.ready && s.bundleId === variantId(p));
+    // 🧑 2026-12-06 05:29 log: the service's own bundle arrived while the on-demand one played; the next chunk then belonged to a bundle the slot did not hold, had no end, and played to the end of the audio (17.5 s, 11.7 s, 4.2 s of one 22.6 s bundle):
+    // a bundle that is loaded and holds the chunk keeps it.
+    const part = svc && fits(local) && local !== svc && !held(svc) && held(local) ? local : svc ?? local;
     const k = part ? voice.chunkIndex(part, it.msgId, it.idx) : -1;
     if (k < 0 || part.texts[k] !== it.text) return null;
     return {part, startMs: part.offsetsMs[k], endMs: part.offsetsMs[k + 1] ?? part.durationMs};
