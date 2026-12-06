@@ -107,7 +107,7 @@ export function createVoiceControl(ctx) {
       case 'switch_next': ctx.switchNextUnread(); break;
       case 'navigate': ctx.navigate(act.nav); break;
       case 'upload_log': ctx.sendLog('voice command').then(r => { if (!r?.ok) say(promptText({key: 'log_failed', args: []})); }); break;
-      case 'notify': { const t = act.prompt.key === 'ignored' ? tr('vc.ignored', {heard: act.prompt.args[0]}) : act.prompt.key === 'no_conn' ? tr('vc.noConnToast') : ''; if (t) toast(t); break; }
+      case 'notify': { const t = act.prompt.key === 'ignored' ? tr('vc.ignored', {heard: act.prompt.args[0]}) : act.prompt.key === 'unrecognized' ? tr('vc.unrecognizedToast', {heard: act.prompt.args[0]}) : act.prompt.key === 'no_conn' ? tr('vc.noConnToast') : ''; if (t) toast(t); break; }
       case 'start_timer': clearTimeout(timers.get(act.timer)); timers.set(act.timer, setTimeout(() => vs(TAG.timer, '', act.timer), act.ms)); break;
       case 'cancel_timer': clearTimeout(timers.get(act.timer)); break;
       case 'log': log('vc', act.text); if (act.text === 'empty session timed out') emptyClosedAt = Date.now(); break;
@@ -121,7 +121,9 @@ export function createVoiceControl(ctx) {
   function promptText({key, args}) {
     switch (key) {
       case 'no_conn': return tr('say.noConnCmd');
-      case 'unrecognized': return tr('say.unrecognized');
+      case 'did_you_mean': return tr('say.didYouMean', {cmd: readable(args[0])});
+      case 'try_help': return tr('say.tryHelp');
+      case 'help': return args[0];   // the core's text, generated from its command table in the interface language
       case 'not_command': return tr('say.notCommand');
       case 'which': return tr('say.which');
       case 'switch_to': return tr('say.switchTo', {name: readable(args[0])});

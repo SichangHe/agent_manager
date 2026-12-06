@@ -16,9 +16,9 @@ const URGENT_POLL_MS: u64 = 1000;
 const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand }
-/// Spoken prompts, rendered (language, wording) by the shell.
+/// Spoken prompts, rendered (language, wording) by the shell. `Unrecognized` is only shown (toast and log), never spoken; `Help` carries its text, from the core's command table in the interface language.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Prompt { NoConn, Unrecognized, NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
+pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sound {
     Earcon(Earcon),
@@ -97,6 +97,9 @@ const EMPTY_MS: u64 = 8000;
 pub const EMPTY_HOLD_MS: u64 = 3000;
 const EMPTY_RETRY_MS: u64 = 2000;
 const COMMAND_MS: u64 = 8000;
+const SPEECH_MS_PER_CHAR: u64 = 70;
+/// The best agent name must score this to be offered as "did you mean switch to NAME".
+const SUGGEST_MIN: f64 = 0.6;
 const CHOICE_MS: u64 = 20_000;
 const VERIFY_MS: u64 = 8000;
 const VERIFY_GRACE_MS: u64 = 1500;   // after the end sound: a transcript without the end word may be followed by the utterance that holds the last words
@@ -124,6 +127,8 @@ pub struct Core {
     playing: bool, content: bool, resume_pending: bool, user_held: bool, suspended: bool, voice_switch: Option<u64>,
     /// Standby exactly when `s` is None; changed only through `mode::step`.
     mode: Mode, s: Option<Session>, choice: Option<Choice>,
+    /// The command offered by "did you mean ...?", run when the next utterance agrees; and whether "say help" was already said since voice control went on.
+    suggest: Option<String>, hinted: bool,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>,
     armed: [bool; 6],
     /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
@@ -181,7 +186,7 @@ impl Core {
             Ev::Config(c) => self.cfg = c,
             Ev::Topics(t) => self.topics = t,
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
-            Ev::VoiceOn(on) => { self.on = on; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.cur_utt = 0; self.cur_ntok = 0; }
+            Ev::VoiceOn(on) => { self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.cur_utt = 0; self.cur_ntok = 0; }
             Ev::Dictating(d) => self.dictating = d,
             Ev::Keyword { word, end_ms } => self.on_keyword(word, end_ms),
             Ev::Onset { utt } => self.on_onset(utt),
@@ -288,7 +293,7 @@ impl Core {
         self.arm(Timer::Empty, EMPTY_MS);
         self.arm(Timer::Pulse, PULSE_MS);
     }
-    fn close_session(&mut self) { self.s = None; self.mode = mode::step(self.mode, Move::Close); self.disarm_all(); }
+    fn close_session(&mut self) { self.s = None; self.suggest = None; self.mode = mode::step(self.mode, Move::Close); self.disarm_all(); }
     fn cancel_session(&mut self) {
         self.log("cancel: reply discarded");
         self.close_session();
@@ -510,6 +515,11 @@ impl Core {
         if self.done_cmd.contains(&utt) { return; }   // each utterance runs once; ids need not arrive in order (an on-device hit takes the next id before the clip it overlaps finishes)
         self.done_cmd.push(utt); if self.done_cmd.len() > 64 { self.done_cmd.remove(0); }
         let body = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
+        // 🧑 2026-12-05 "Did you mean <command>?" ... a yes runs it, and anything else continues command mode as usual
+        if let Some(cmd) = self.suggest.take() {
+            if positive(&body) { self.run(&cmd, ""); self.close_utt(self.cur_ntok); return; }
+            if matches!(body.as_str(), "no" | "nope" | "negative") { self.arm(Timer::Command, COMMAND_MS); self.close_utt(self.cur_ntok); return; }
+        }
         if strip_end(&body, &self.cfg.end).is_some() && !has_cancel_word(&body, &self.cfg.cancel) { self.end_command(); return; }
         self.run(&body, heard);
         self.close_utt(self.cur_ntok);
@@ -522,7 +532,7 @@ impl Core {
             if !cmds.contains(&Cmd::Play) { self.arm(Timer::Command, COMMAND_MS); return; }
             cmds = vec![Cmd::Play];
         }
-        let (mut said, mut navs, mut ignored, mut done, mut pausing, mut forced) = (vec![], vec![], vec![], 0, false, false);
+        let (mut said, mut navs, mut ignored, mut done, mut pausing, mut forced, mut wait_ms) = (vec![], vec![], vec![], 0, false, false, COMMAND_MS);
         let mut left = false;
         for c in cmds {
             match c {
@@ -535,6 +545,8 @@ impl Core {
                 Cmd::Nav(n) => { done += 1; said.push(Prompt::Nav(n.clone())); navs.push(n); }
                 Cmd::Pause | Cmd::Stop => { done += 1; self.pause_msg(); self.user_held = true; if c == Cmd::Stop { self.earcon(Earcon::Tick); } said.push(Prompt::Paused); pausing |= c == Cmd::Pause; }
                 Cmd::Play => { done += 1; if self.suspended { self.suspended = false; } self.user_held = false; self.earcon(Earcon::Tick); said.push(Prompt::Playing); forced = true; }
+                // 🧑 2026-12-05 "in voice mode, if I don't remember a command, I can never know it": help speaks the command list and the command window stays open for "help <group>"
+                Cmd::Help(g) => { let t = help_text(g, self.cfg.chinese_ui, [&self.shown(&self.cfg.start), &self.shown(&self.cfg.end), &self.shown(&self.cfg.cancel)]); wait_ms += t.len() as u64 * SPEECH_MS_PER_CHAR; self.hinted = true; said.push(Prompt::Help(t)); }
                 Cmd::Unknown(w) => ignored.push(w),
             }
             if left { break; }
@@ -545,18 +557,29 @@ impl Core {
         if forced { self.then(Act::Play); }
         if done > 0 && !left { self.close_session(); left = true; }   // 🧑 "we should exit that mode after commands are issued"
         if pausing { self.suspended = true; self.choice = None; self.disarm(Timer::Choice); }
-        if !left && self.s.is_some() { self.arm(Timer::Command, COMMAND_MS); }
+        if !left && self.s.is_some() { self.arm(Timer::Command, wait_ms); }
     }
+    /// A control word as the human says it: its Chinese word in a Chinese interface.
+    fn shown(&self, token: &str) -> String { self.cfg.zh.iter().find(|(t, _)| self.cfg.chinese_ui && t == token).map_or_else(|| token.to_string(), |x| x.1.clone()) }
     /// Nothing understood: a bare agent name switches; a real sentence joins the reply; else say so. Returns true when the command line is fully handled.
     fn unknown(&mut self, ignored: &[String], raw: &str) -> bool {
         let spoken = ignored.join(" ");
+        let heard = spoken.clone();
         let name = ["to ", "a ", "an ", "the ", "agent "].iter().fold(spoken, |n, p| n.strip_prefix(p).map(str::to_string).unwrap_or(n));
         let ranked = if name.is_empty() { vec![] } else { rank_topics(&self.topics, &name) };
         if clear_winner(&ranked) { self.earcon(Earcon::Tick); self.close_session(); let n = ranked[0].0.name.clone(); self.switch_to(&n); return true; }
         // 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away": at least 3 words (or 6 Han characters) join the reply
         let kept0 = clean(&after_start(raw, &self.cfg.start).unwrap_or_else(|| raw.to_string()), &self.cfg);
         let sentence = |t: &str| t.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() >= 3 || t.chars().filter(|c| is_han(*c)).count() >= 6;
-        if sentence(&kept0) { self.earcon(Earcon::Empty); self.say(Prompt::NotCommand(kept0)); } else { self.earcon(Earcon::Empty); self.say(Prompt::Unrecognized); }
+        if sentence(&kept0) { self.earcon(Earcon::Empty); self.say(Prompt::NotCommand(kept0)); } else {
+            // 🧑 2026-12-05 "The 'command not recognized' hint is very bad": what was heard is shown, never spoken; the closest command is offered, else a short earcon and "say help" once
+            self.out.push(Act::Notify(Prompt::Unrecognized(heard.clone()))); self.log(&format!("not a command: {heard:?}"));
+            let zh = self.cfg.chinese_ui;
+            let guess = closest_command(&heard).map(|d| (d.en.to_string(), d.phrase(zh).to_string()))
+                .or_else(|| ranked.first().filter(|r| r.1 >= SUGGEST_MIN).map(|r| (format!("switch to {}", r.0.name), format!("{} {}", if zh { "切换到" } else { "switch to" }, r.0.name))));
+            if let Some((run, shown)) = guess { self.suggest = Some(run); self.say(Prompt::DidYouMean(shown)); }
+            else { self.earcon(Earcon::Empty); if !std::mem::replace(&mut self.hinted, true) { self.say(Prompt::TryHelp); } }
+        }
         self.arm(Timer::Command, COMMAND_MS);
         true
     }

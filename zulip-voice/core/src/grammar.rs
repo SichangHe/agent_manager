@@ -204,7 +204,7 @@ pub fn han_filler(t: &str) -> bool {
 }
 
 // ---- Chinese commands -> the English grammar ----
-const ZH_CMD: [(&str, &str); 37] = [
+const ZH_CMD: [(&str, &str); 43] = [
     ("发送日志", " send log "), ("上传日志", " send log "), ("发日志", " send log "),
     ("下一个智能体", " next agent "), ("下一个代理", " next agent "), ("下一个未读", " next agent "), ("下一个线程", " next agent "), ("下一个对话", " next agent "),
     ("切回去", " switch back "), ("切换回去", " switch back "), ("返回上一个智能体", " switch back "), ("回到上一个智能体", " switch back "),
@@ -213,6 +213,7 @@ const ZH_CMD: [(&str, &str); 37] = [
     ("下一条消息", " next message "), ("上一条消息", " previous message "), ("快进", " skip forward "), ("后退", " skip backward "), ("快退", " skip backward "), ("回退", " skip backward "), ("跳回", " skip backward "), ("往回跳", " skip backward "), ("往前跳", " skip forward "), ("跳前", " skip forward "),
     ("最新消息", " latest message "), ("最后一条消息", " latest message "), ("最新一条消息", " latest message "), ("底部", " bottom "),
     ("再说一遍", " again "), ("暂停", " pause "), ("继续播放", " play "),
+    ("帮助阅读", " help reading "), ("帮助智能体", " help agents "), ("帮助回复", " help replies "), ("我能说什么", " help "), ("有哪些命令", " help "), ("帮助", " help "),
 ];
 const ZH_CMD2: [(&str, &str); 14] = [
     ("下一句", " next "), ("下一个", " next "), ("下一条", " next "), ("上一句", " back "), ("上一个", " back "), ("上一条", " back "),
@@ -259,7 +260,64 @@ pub fn zh_to_en(text: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nav { pub dir: i32, pub whole: bool, pub count: u32, pub unread: bool, pub restart: bool, pub end: bool }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Cmd { SendLog, NextAgent, SwitchBack, SwitchTo(String), Cancel, Nav(Nav), Pause, Stop, Play, Unknown(String) }
+pub enum Cmd { SendLog, NextAgent, SwitchBack, SwitchTo(String), Cancel, Nav(Nav), Pause, Stop, Play, Help(Option<Group>), Unknown(String) }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Group { Reading, Agents, Replies }
+impl Group {
+    fn parse(w: &str) -> Option<Group> {
+        Some(match w { "reading" | "read" | "playback" => Group::Reading, "agents" | "agent" | "switching" => Group::Agents, "replies" | "reply" | "replying" | "dictation" | "dictate" => Group::Replies, _ => return None })
+    }
+    fn name(self, zh: bool) -> &'static str { match (self, zh) { (Group::Reading, false) => "reading", (Group::Agents, false) => "agents", (Group::Replies, false) => "replies", (Group::Reading, true) => "阅读", (Group::Agents, true) => "智能体", (Group::Replies, true) => "回复" } }
+}
+/// One spoken command: the phrase in English and Chinese (`NAME` stands for an agent name) and whether the short help lists it.
+pub struct Doc { pub group: Group, pub en: &'static str, pub zh: &'static str, pub brief: bool }
+const fn doc(group: Group, en: &'static str, zh: &'static str, brief: bool) -> Doc { Doc { group, en, zh, brief } }
+/// Every command the grammar parses, defined once: help is generated from it, "did you mean" matches against it, and a test parses each phrase so it cannot drift from `parse_commands`.
+pub const COMMANDS: [Doc; 16] = [
+    doc(Group::Reading, "play", "继续", true), doc(Group::Reading, "stop", "暂停", true), doc(Group::Reading, "pause", "暂停", false), doc(Group::Reading, "next", "下一个", true), doc(Group::Reading, "back", "上一个", true),
+    doc(Group::Reading, "latest message", "最新消息", true), doc(Group::Reading, "next message", "下一条消息", false), doc(Group::Reading, "previous message", "上一条消息", false),
+    doc(Group::Reading, "first unread", "第一条未读", false), doc(Group::Reading, "restart", "从头开始", false), doc(Group::Reading, "again", "重复", false),
+    doc(Group::Agents, "next agent", "下一个智能体", true), doc(Group::Agents, "switch to NAME", "切换到NAME", true), doc(Group::Agents, "switch back", "切回去", true), doc(Group::Agents, "send log", "发送日志", false),
+    doc(Group::Replies, "cancel", "取消", false),
+];
+impl Doc {
+    pub fn phrase(&self, zh: bool) -> &'static str { if zh { self.zh } else { self.en } }
+    pub fn takes_name(&self) -> bool { self.en.contains("NAME") }
+}
+/// The command closest to the misheard `heard`: at most one edit per three letters of the phrase (two for `latest message`), compared flat in both languages.
+pub fn closest_command(heard: &str) -> Option<&'static Doc> {
+    let h = normalize(heard).replace(' ', "");
+    if h.chars().count() < 2 { return None; }
+    COMMANDS.iter().filter(|d| !d.takes_name()).filter_map(|d| {
+        let dist = [d.en, d.zh].iter().map(|p| { let f = p.replace(' ', ""); (edit_distance(&h, &f), f.chars().count()) }).filter(|(e, n)| *e > 0 && e * 3 <= *n).map(|x| x.0).min()?;
+        Some((dist, d))
+    }).min_by_key(|x| x.0).map(|x| x.1)
+}
+/// The spoken help: the grouped summary, or `group` in full. `words` are the start, end and cancel words as the human says them.
+pub fn help_text(group: Option<Group>, zh: bool, words: [&str; 3]) -> String {
+    let [start, end, cancel] = words;
+    let list = |g: Group, all: bool| {
+        let mut ps: Vec<String> = vec![];
+        for d in COMMANDS.iter().filter(|d| d.group == g && (all || d.brief)) {
+            let p = d.phrase(zh).replace("NAME", if zh { "某个名字" } else { "a name" });
+            if !ps.contains(&p) { ps.push(p); }
+        }
+        ps.join(if zh { "、" } else { ", " })
+    };
+    let replies = |long: bool| match (zh, long) {
+        (false, false) => format!("say {start} to dictate, {end} to send, {cancel} to cancel"),
+        (false, true) => format!("say {start}, then your reply. Say {end} to send it, or {cancel} to throw it away. Inside command mode, say cancel to leave"),
+        (true, false) => format!("说{start}开始口述，{end}发送，{cancel}取消"),
+        (true, true) => format!("说{start}，然后说出回复。说{end}发送，说{cancel}丢弃。在命令模式里说取消退出"),
+    };
+    let more = if zh { "。说帮助阅读、帮助智能体或帮助回复了解更多。" } else { ". Say help reading, help agents or help replies for more." };
+    let one = |g: Group, long: bool| { let body = match (g, long) { (Group::Replies, l) => replies(l), (g, l) => list(g, l) }; format!("{}{}{}", if zh { g.name(zh).to_string() } else { g.name(zh).replace("reading", "Reading").replace("agents", "Agents").replace("replies", "Replies") }, if zh { "：" } else { ": " }, body) };
+    match group {
+        Some(g) => format!("{}{}", one(g, true), match (g, zh) { (Group::Reading, false) => ". Add a number to move further, like next 3 or back 2.", (Group::Reading, true) => "。加数字可以多跳几条，比如下三条或上两条。", (Group::Agents, false) => ". For example, switch to human manager.", (Group::Agents, true) => "。比如，切换到某个智能体的名字。", _ => if zh { "。" } else { "." } }),
+        None => [Group::Reading, Group::Agents, Group::Replies].iter().map(|g| one(*g, false)).collect::<Vec<_>>().join(if zh { "。" } else { ". " }) + more,
+    }
+}
 
 fn number(w: &str) -> Option<u32> {
     if !w.is_empty() && w.len() <= 4 && w.bytes().all(|b| b.is_ascii_digit()) { return w.parse().ok().filter(|n| *n > 0); }
@@ -291,7 +349,7 @@ pub fn nav_command(phrase: &str) -> Option<Nav> {
     // "latest message", "last message", "final message", "newest message", "bottom": the newest message (so "last" here is not "back")
     let enders = ["latest", "last", "final", "newest"];
     if tokens.iter().all(|t| enders.contains(t) || ["message", "messages", "bottom", "go", "to", "the", "jump", "skip"].contains(t))
-        && (tokens.contains(&"bottom") || (tokens.iter().any(|t| enders.contains(t)) && tokens.iter().any(|t| t.starts_with("message")))) {
+        && (tokens.contains(&"bottom") || matches!(tokens.as_slice(), ["latest"] | ["newest"]) || (tokens.iter().any(|t| enders.contains(t)) && tokens.iter().any(|t| t.starts_with("message")))) {
         return Some(Nav { dir: 1, whole: true, count: 1, unread: false, restart: false, end: true });
     }
     let whole = tokens.iter().any(|t| *t == "message" || *t == "messages");
@@ -373,6 +431,14 @@ pub fn parse_commands(text: &str, command: &str, cancel: &str) -> Vec<Cmd> {
             out.push(Cmd::SwitchTo(ts[skip.min(ts.len())..].join(" ")));
             break;
         }
+        if matches!(ts[0], "help" | "commands") || ts.starts_with(&["what", "can", "i", "say"]) {
+            let n = if ts[0] == "what" { 4 } else { 1 };
+            ts.drain(..n);
+            let g = ts.first().and_then(|w| Group::parse(w));
+            if g.is_some() { ts.remove(0); }
+            out.push(Cmd::Help(g));
+            continue;
+        }
         if is_cancel(&ts[..ts.len().min(2)].join(" "), cancel) || is_cancel_word(ts[0], cancel) || ts[0] == "cancel" { out.push(Cmd::Cancel); break; }
         if let Some(take) = (1..=ts.len().min(5)).rev().find(|n| nav_command(&ts[..*n].join(" ")).is_some()) {
             let nav = nav_command(&ts[..take].join(" ")).unwrap_or_else(|| unreachable!());
@@ -386,7 +452,7 @@ pub fn parse_commands(text: &str, command: &str, cancel: &str) -> Vec<Cmd> {
     out
 }
 
-pub fn positive(w: &str) -> bool { matches!(w, "positive" | "yes" | "yeah" | "yep" | "sure" | "ok" | "okay" | "correct") }
+pub fn positive(w: &str) -> bool { matches!(w, "positive" | "yes" | "yeah" | "yep" | "sure" | "ok" | "okay" | "correct" | "do it" | "对" | "是" | "对的" | "好的") }
 pub fn negative(w: &str) -> bool { matches!(w, "negative" | "no" | "nope" | "cancel" | "cancel that" | "none" | "never mind" | "scratch that" | "stop") }
 
 // ---- agent names ----

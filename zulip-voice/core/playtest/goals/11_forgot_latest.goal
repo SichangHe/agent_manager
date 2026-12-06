@@ -1,0 +1,6 @@
+persona: a person who used voice control last week and forgot most commands
+goal: you forgot how to skip to the newest message. Try guesses in command mode, ask for help if the system does not tell you, then get to the newest message.
+header:
+topics human_mgr|terminal_viz|paper_writeup
+unread human_mgr=0 terminal_viz=5 paper_writeup=0
+current terminal_viz

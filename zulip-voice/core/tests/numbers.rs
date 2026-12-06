@@ -76,3 +76,62 @@ fn chinese_big_counts() {
     assert_eq!(nav_command(&zh_to_en("下十五条消息")), whole(1, 15));
     assert_eq!(nav_command(&zh_to_en("上二十三条消息")), whole(-1, 23));
 }
+
+#[test]
+fn every_documented_command_parses() {
+    use voice_core::grammar::{parse_commands, zh_to_en, Cmd, COMMANDS};
+    for d in COMMANDS.iter() {
+        for (zh, p) in [(false, d.en), (true, d.zh)] {
+            let t = zh_to_en(&p.replace("NAME", "x"));
+            let t = if zh { t } else { p.replace("NAME", "x") };
+            let cmds = parse_commands(&t, "potato", "tornado");
+            assert!(!cmds.is_empty() && !cmds.iter().any(|c| matches!(c, Cmd::Unknown(_))), "{p:?} ({t:?}) parses as {cmds:?}");
+        }
+    }
+}
+
+#[test]
+fn help_commands() {
+    use voice_core::grammar::{parse_commands, Cmd, Group};
+    let p = |t: &str| parse_commands(t, "potato", "tornado");
+    for t in ["help", "commands", "what can I say", "帮助"] { assert_eq!(p(&voice_core::grammar::zh_to_en(t)), vec![Cmd::Help(None)], "{t}"); }
+    assert_eq!(p("help reading"), vec![Cmd::Help(Some(Group::Reading))]);
+    assert_eq!(p("help agents"), vec![Cmd::Help(Some(Group::Agents))]);
+    assert_eq!(p("help replies"), vec![Cmd::Help(Some(Group::Replies))]);
+    assert_eq!(p(&voice_core::grammar::zh_to_en("帮助回复")), vec![Cmd::Help(Some(Group::Replies))]);
+}
+
+#[test]
+fn help_text_summary_and_group() {
+    use voice_core::grammar::{help_text, Group};
+    let w = ["attention", "tomato", "tornado"];
+    assert_eq!(help_text(None, false, w), "Reading: play, stop, next, back, latest message. Agents: next agent, switch to a name, switch back. Replies: say attention to dictate, tomato to send, tornado to cancel. Say help reading, help agents or help replies for more.");
+    let r = help_text(Some(Group::Reading), false, w);
+    assert!(r.starts_with("Reading: play, stop, pause, next, back, latest message, next message, previous message, first unread, restart, again."), "{r}");
+    assert!(help_text(None, true, w).starts_with("阅读：继续、暂停、下一个、上一个、最新消息。"));
+}
+
+#[test]
+fn closest_command_is_close_or_none() {
+    use voice_core::grammar::closest_command;
+    let c = |h: &str| closest_command(h).map(|d| d.en);
+    assert_eq!(c("nest"), Some("next"));
+    assert_eq!(c("latest massage"), Some("latest message"));
+    assert_eq!(c("previus message"), Some("previous message"));
+    assert_eq!(c("下一各"), Some("next"));
+    assert_eq!(c("banana smoothie"), None);
+    assert_eq!(c("x"), None);
+}
+
+#[test]
+fn yes_in_both_languages() {
+    use voice_core::grammar::positive;
+    for w in ["yes", "yeah", "do it", "对", "是"] { assert!(positive(w), "{w}"); }
+    assert!(!positive("no"));
+}
+
+#[test]
+fn lone_latest_or_newest_is_the_newest_message() {
+    use voice_core::grammar::{parse_commands, Cmd};
+    for w in ["latest", "newest"] { assert!(matches!(parse_commands(w, "potato", "tornado").as_slice(), [Cmd::Nav(n)] if n.end), "{w}"); }
+}

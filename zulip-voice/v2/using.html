@@ -80,7 +80,8 @@
   <li><code>send log</code> (sends the debug log to the server)</li>
   <li><code>tomato</code> leaves command mode; <code>tornado</code> cancels</li>
 </ul>
-<p>If none of your words is a command, the app says "Command not recognized" and shows the list. Command mode ends after 8 seconds of silence.</p>
+<p><b>Forgot a command?</b> Say <code>help</code> (or <code>what can I say</code>, <code>commands</code>) in command mode: the app speaks the commands in three groups. <code>help reading</code>, <code>help agents</code> and <code>help replies</code> give one group in full. The list comes from the same table the app parses, so it is always current.</p>
+<p>If none of your words is a command, the app shows what it heard (never speaks it). If something is close, it asks "Did you mean next?": say <code>yes</code> (or <code>yeah</code>, <code>do it</code>) to run it; anything else continues as usual. If nothing is close, you hear a short beep, and the first time only, "Say help for commands". Command mode ends after 8 seconds of silence.</p>
 
 <h2>What the sounds mean</h2>
 <ul>
@@ -155,7 +156,8 @@
   <li><code>send log</code>（把调试日志发送到服务器）</li>
   <li><code>tomato</code> 退出命令模式；<code>tornado</code> 取消</li>
 </ul>
-<p>如果你说的词都不是命令，应用会说“没有识别到命令”并显示列表。命令模式在安静 8 秒后结束。</p>
+<p><b>忘了命令？</b>在命令模式中说 <code>帮助</code>（或 <code>我能说什么</code>）：应用会分三组念出命令。<code>帮助阅读</code>、<code>帮助智能体</code>、<code>帮助回复</code> 会完整念出某一组。列表与应用解析命令用的是同一张表，不会过时。</p>
+<p>如果你说的词都不是命令，应用只在提示中显示听到的内容，不会念出来。如果有接近的命令，会问“你是想说 next 吗？”：说 <code>是</code>、<code>对</code> 或 <code>yes</code> 就执行；说别的则照常继续。如果没有接近的，会发出一声短促的提示音，仅第一次还会说“说帮助查看命令”。命令模式在安静 8 秒后结束。</p>
 
 <h2>声音的含义</h2>
 <ul>
