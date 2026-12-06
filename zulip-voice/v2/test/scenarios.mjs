@@ -599,7 +599,7 @@ scenarios.messageWaitsForAppSpeech = async ctx => {
   await app.page.evaluate(() => { window.__voice.player.say('Now on alpha'); });   // the prompt is being made while the message arrives
   await app.waitFor('the message plays', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
   await sleep(1500);
-  assert.ok(await app.page.evaluate(() => window.__spoke) > 3, 'the prompt was never sampled');
+  assert.ok(await app.page.evaluate(() => window.__spoke) > 3, 'the prompt was never sampled\n' + (await app.page.evaluate(() => window.__voice.log.text())).split('\n').slice(-25).join('\n'));
   assert.equal(await app.page.evaluate(() => window.__overlap), 0, 'a message played while the app was speaking');
 };
 
