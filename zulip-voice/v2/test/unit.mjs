@@ -31,6 +31,12 @@ assert.deepEqual(speechPieces('[t] x\n\nIs it? Yes.\n\n- one\n- two?'), ['Is it?
 assert.deepEqual(speechPieces(real), spoken.map(c => c.speech).slice(0, 20), 'relay pieces equal client chunks');
 assert.equal(speechText('call terminal_viz now'), 'call terminal viz now');
 assert.equal(speechText('> Be careful here.'), 'quote: Be careful here. unquote', 'a block quote is read quote: ... unquote');
+const said = body => speechPieces('[t] x\n\n' + body).map(x => x.replace(/\u2029/g, ''));
+assert.deepEqual(said('> ```\n> const x = 1;\n> y > 2\n> ```\nAfter it.'), ['After it.'], 'quoted code is skipped');
+assert.deepEqual(said('> First line\n> second line.'), ['quote: First line second line. unquote'], 'a quoted paragraph is one quote');
+assert.deepEqual(said('> a\n> > b\n> >c'), ['quote: a b c unquote'], 'nested markers are stripped');
+assert.deepEqual(said('> - item one\n> # Head'), ['quote: item one unquote', 'quote: Head unquote'], 'list and heading inside a quote');
+assert.ok(!said('> a\n>> b\n> > ```\n> > x\n> > ```').some(x => x.includes('>')), 'no > reaches speech');
 assert.equal(splitSentences('One. Two! Three?').length, 3);
 assert.deepEqual(splitSentences('Mac vs. Linux is 63.7 vs. 68.4 FPS on v2.0 at 0.12.1. Ok?'), ['Mac vs. Linux is 63.7 vs. 68.4 FPS on v2.0 at 0.12.1. ', 'Ok?'], '"vs. ", decimals and versions are not sentence ends');
 // the shared cleanup vectors (works-tts tests/clean-vectors.json, with "63.7 vs 68.4 FPS" and the units/versions cases) through the speech engine's speech_clean.py; throws with the failures
