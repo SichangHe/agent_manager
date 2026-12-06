@@ -117,6 +117,58 @@ with = "delta E 2000"
 regex = '\bvs\b\.?'
 with = "versus"
 
+# Dotted abbreviations: the G2P reads "PhD" as "fat"-like nonsense and splits "Ph.D" at its dot. A period that may end the sentence stays when a capital or the end follows.
+# "Ph.D." / "PhD" are read "P H D".
+[[clean.replace]]
+regex = '\bPh\.?D\.(?=\s*$|\s+[A-Z])'
+with = "P H D."
+[[clean.replace]]
+regex = '\bPh\.?Ds\b'
+with = "P H D's"
+[[clean.replace]]
+regex = '\bPh\.?D\b\.?'
+with = "P H D"
+
+# "e.g." is "for example", "i.e." is "that is", "etc." is "et cetera", "a.m." and "p.m." are "A M" and "P M".
+[[clean.replace]]
+regex = '\b[Ee]\.\s?g\.?(?=\W|$)'
+with = "for example"
+[[clean.replace]]
+regex = '\b[Ii]\.\s?e\.?(?=\W|$)'
+with = "that is"
+[[clean.replace]]
+regex = '\betc\.(?=\s*$|\s+[A-Z])'
+with = "et cetera."
+[[clean.replace]]
+regex = '\betc\b\.?'
+with = "et cetera"
+[[clean.replace]]
+regex = '(?<=\d|\s)a\.m\.(?=\s*$|\s+[A-Z])'
+with = "A M."
+[[clean.replace]]
+regex = '(?<=\d|\s)p\.m\.(?=\s*$|\s+[A-Z])'
+with = "P M."
+[[clean.replace]]
+regex = '(?<=\d|\s)a\.m\b\.?'
+with = "A M"
+[[clean.replace]]
+regex = '(?<=\d|\s)p\.m\b\.?'
+with = "P M"
+
+# Other dotted capitals ("U.S.", "U.S.A.", "M.D."): letters read one by one; the last period stays only at the end of the text.
+[[clean.replace]]
+regex = '(?<![\w.])([A-Z])\.([A-Z])\.([A-Z])\.([A-Z])\.(?=\s*$)'
+with = "$1 $2 $3 $4."
+[[clean.replace]]
+regex = '(?<![\w.])([A-Z])\.([A-Z])\.([A-Z])\.?(?![\w.])'
+with = "$1 $2 $3"
+[[clean.replace]]
+regex = '(?<![\w.])([A-Z])\.([A-Z])\.(?=\s*$)'
+with = "$1 $2."
+[[clean.replace]]
+regex = '(?<![\w.])([A-Z])\.([A-Z])\.?(?![\w.])'
+with = "$1 $2"
+
 # File names: "development.md" is read "development dot M D", not "M'd".
 [[clean.replace]]
 regex = '(?<=[A-Za-z0-9_])\.md\b'

@@ -255,7 +255,7 @@
   },
   {
    "in": "Edit Cargo.toml, src/main.rs, and run.sh; e.g. 1.5 stays.",
-   "out": "Edit Cargo dot toml, src slash main dot R S, and run dot S H; e.g. one point five stays."
+   "out": "Edit Cargo dot toml, src slash main dot R S, and run dot S H; for example one point five stays."
   },
   {
    "in": "63.7 vs 68.4 FPS",
@@ -368,6 +368,74 @@
   {
    "in": "α and Δt",
    "out": "alpha and delta t"
+  },
+  {
+   "in": "He has a Ph.D. in math.",
+   "out": "He has a P H D in math."
+  },
+  {
+   "in": "She got her Ph.D. Then left.",
+   "out": "She got her P H D. Then left."
+  },
+  {
+   "in": "my PhD thesis",
+   "out": "my P H D thesis"
+  },
+  {
+   "in": "two PhDs",
+   "out": "two P H D's"
+  },
+  {
+   "in": "a Ph.D student",
+   "out": "a P H D student"
+  },
+  {
+   "in": "Dr. Lee, Ph.D.",
+   "out": "Dr. Lee, P H D."
+  },
+  {
+   "in": "Use tools, e.g. grep, or i.e. rg.",
+   "out": "Use tools, for example grep, or that is rg."
+  },
+  {
+   "in": "(e.g., this)",
+   "out": "(for example, this)"
+  },
+  {
+   "in": "Cats, dogs, etc. Then birds.",
+   "out": "Cats, dogs, et cetera. Then birds."
+  },
+  {
+   "in": "cats, dogs, etc. and more",
+   "out": "cats, dogs, et cetera and more"
+  },
+  {
+   "in": "at 5 p.m. today",
+   "out": "at 5 P M today"
+  },
+  {
+   "in": "from 9 a.m. to 5 p.m.",
+   "out": "from 9 A M to 5 P M."
+  },
+  {
+   "in": "the U.S. army",
+   "out": "the U S army"
+  },
+  {
+   "in": "made in the U.S.",
+   "out": "made in the U S."
+  },
+  {
+   "in": "the U.S.A. is big",
+   "out": "the U S A is big"
+  },
+  {
+   "in": "M.D. Smith",
+   "out": "M D Smith"
+  },
+  {
+   "in": "ok a.b.c done",
+   "out": "ok a.b.c done"
   }
  ]
 }
