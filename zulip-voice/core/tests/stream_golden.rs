@@ -1,0 +1,47 @@
+//! Replays `tests/stream_traces/*.strace` through the C ABI. The goldens were recorded from nvim's `stream.lua` before the tracker moved here (2026-12-05).
+//! Lines: `p DT TEXT` partial, `c INDEX TEXT` commit, `t DT` tick, `d ID` done, `s ID DT TEXT` seed, `q DT` ask the quiet time then `= MS`; `> ID QUIET TEXT` an utterance the event must give, in order, and no others.
+use voice_core::ffi::*;
+
+fn step(h: u32, tag: u32, text: &str, a: f64, now: u64) -> Vec<String> {
+    let out = unsafe {
+        let n = st_step(h, tag, text.as_ptr(), text.len() as u32, a, now as f64);
+        String::from_utf8_lossy(std::slice::from_raw_parts(st_out(), n as usize)).into_owned()
+    };
+    out.split('\u{1e}').filter_map(|r| r.strip_prefix("u\u{1f}")).map(|r| r.replacen('\u{1f}', " ", 2).to_string()).collect()
+}
+
+fn replay(name: &str, trace: &str) {
+    let (h, mut now, mut want, mut got, mut asked): (u32, u64, Vec<String>, Vec<String>, f64) = (st_new(0.0), 0, vec![], vec![], 0.0);
+    let check = |at: usize, want: &mut Vec<String>, got: &mut Vec<String>| { assert_eq!(want, got, "{name}: before line {at}"); want.clear(); got.clear(); };
+    for (n, line) in trace.lines().enumerate().filter(|(_, l)| !l.starts_with('#')) {
+        let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match kind {
+            ">" => { want.push(rest.to_string()); continue; }
+            "=" => { assert_eq!(rest.parse::<f64>().unwrap(), asked, "{name}: line {}", n + 1); continue; }
+            _ => check(n + 1, &mut want, &mut got),
+        }
+        let mut f = rest.splitn(2, ' ');
+        let (a, text) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+        match kind {
+            "p" => { now += a.parse::<u64>().unwrap(); got = step(h, 0, text, 0.0, now); }
+            "c" => { step(h, 1, text, a.parse().unwrap(), now); }
+            "t" => { now += a.parse::<u64>().unwrap(); got = step(h, 2, "", 0.0, now); }
+            "d" => { step(h, 3, "", a.parse().unwrap(), now); }
+            "s" => { let (dt, text) = text.split_once(' ').unwrap_or((text, "")); now += dt.parse::<u64>().unwrap(); step(h, 4, text, a.parse().unwrap(), now); }
+            "q" => { asked = st_quiet_ms(h, (now + a.parse::<u64>().unwrap()) as f64); }
+            k => panic!("{name}: line {}: unknown event {k}", n + 1),
+        }
+    }
+    check(usize::MAX, &mut want, &mut got);
+}
+
+#[test]
+fn stream_goldens() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stream_traces");
+    let mut n = 0;
+    for f in std::fs::read_dir(dir).expect("stream_traces").filter_map(|f| f.ok()).map(|f| f.path()).filter(|p| p.extension().is_some_and(|x| x == "strace")) {
+        replay(&f.file_name().unwrap().to_string_lossy(), &std::fs::read_to_string(&f).unwrap());
+        n += 1;
+    }
+    assert!(n >= 10, "only {n} stream traces");
+}

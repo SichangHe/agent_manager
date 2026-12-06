@@ -2,7 +2,7 @@
 (authored by agents unless marked 🧑)
 
 Status (2026-12-05): on `main`; there is no old code beside it. Decision by the human: everything but platform I/O moves into the core, in whatever order minimizes risk, with no shadow mode.
-Done: voice control (`voice.rs`), the hold policy of nvim's player (`hold.rs`), the audio actor, the play machine, the outbox, the connection and the rate cap. Not yet moved (still in shells): stream utterance tracking in `stream.lua`, nvim `conversation.lua` thread selection and its send/outbox copies, web `player.mjs`, `dictation.mjs` and `app.mjs` policy, the web relay's `service/relay.mjs`.
+Done: voice control (`voice.rs`), the hold policy of nvim's player (`hold.rs`), the audio actor, the play machine, the outbox, the connection, the rate cap and utterance tracking of a streaming recognizer (`stream.rs`). Not yet moved (still in shells): nvim `conversation.lua` thread selection and its send/outbox copies, web `player.mjs`, `dictation.mjs` and `app.mjs` policy, the web relay's `service/relay.mjs`.
 
 ## What the human asked
 
@@ -47,7 +47,7 @@ Shells own: the microphone, recorder and speech spotter, the speech-to-text call
 - Reading starts again by itself (`settle`) whenever: autoplay on, something to read, no session, no open question, not suspended, not held by `stop`/`pause`, no sound
 - Reply text is cleaned in one place (`clean`): no start word at the head (also 二天神 and sound-alikes), no end word anywhere (also 草莓头), nothing from the command word on; a cancel word anywhere discards the reply; the same reply within 120 s is not sent twice
 
-- Lost speech (2026-12-01, `lost_speech_report.md`), ported as rules: (1) a reply that ends ends only the words it used (`closed`): the words after an end word in the same utterance are a new utterance (a command, or a second reply); (3) a piece replaced by unrelated wording keeps the old wording (`stash`), dropped again if the later wording starts with it; (4) the start word in command mode with no command is a reply. (2), the anchor of a rolling recognizer window by a repeated phrase, is the stream layer's (`stream.lua`), outside the core until playback/reading and the recognizer adapter migrate; principle kept: when unsure, keep the text
+- Lost speech (2026-12-01, `lost_speech_report.md`), ported as rules: (1) a reply that ends ends only the words it used (`closed`): the words after an end word in the same utterance are a new utterance (a command, or a second reply); (3) a piece replaced by unrelated wording keeps the old wording (`stash`), dropped again if the later wording starts with it; (4) the start word in command mode with no command is a reply. (2), the anchor of a rolling recognizer window by a repeated phrase, is `stream.rs`; principle kept: when unsure, keep the text
 
 - 🧑 standing rule (Dec 2): input (dictation) mode and command mode never switch into each other within a session. The mode is fixed when the session opens. POTATO in dictation, by keyword or in a transcript, is dropped (not a command, not text); the end word, silence or a finished command ends a command session; a start word with a reply inside a command session ends it and opens a new input session. Fuzz checks that no session ever changes mode
 
@@ -111,3 +111,12 @@ The human's speech wins at once, nothing is lost, nothing talks over them (`play
 - the spotter's end word cuts the reply by audio time (`Segment` events) and drops a short foreign-script tail of an English reply
 - a sentence heard in command mode becomes the start of a reply (input mode opens through Standby); a command with a side effect runs once per line
 - after arriving on a thread the core logs why it reads or not (`autoplay: ...`)
+
+## Utterances of a streaming recognizer (`stream.rs`, 2026-12-05)
+
+nvim's `wstt record` reports the whole take so far again and again; the core says which words are new speech. The web has no such window (its recorder cuts clips), so only nvim uses it.
+- Events (`st_step` tags): partial 0 (the whole take), commit 1 (segment `index`, text: it can no longer change), tick 2, done 3 (the reply of utterance `id` ended), seed 4 (a take already running, after a code reload: all of it counts as consumed). `st_busy`, `st_quiet_ms`, `st_id` read the state.
+- Output: `u` records (`id`, `quiet`, text): the words said since the last quiet each time they change, then once with `quiet` when the speech stopped; `l` records are log lines.
+- An utterance ends on a repeated partial or after `STALL_MS` (4 s) with no change; the shell owns the 250 ms tick.
+- Without segments the new words are the take aligned to the last 80 words of the previous take by longest common subsequence (an anchor of one word far from the end, or one after which the take is mostly new, is not an anchor); with segments, by word position (committed segments are never searched).
+- `tests/stream_traces/*.strace` are goldens recorded from the Lua tracker before the move, including 🧑 2026-12-04 "it ate my input and repeated my previous one" and 🧑 2026-12-04 "restart should not break the current session"; `tests/stream_golden.rs` replays them through the C ABI.

@@ -11,6 +11,7 @@ pub mod zhpinyin;
 pub mod outbox;
 pub mod play;
 pub mod ratecap;
+pub mod stream;
 #[cfg(not(verus_keep_ghost))]
 pub mod voice;
 /// Not verified: plain glue that converts numbers and keeps handles; Verus skips it.
