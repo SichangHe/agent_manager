@@ -110,7 +110,7 @@ export function createVoiceControl(ctx) {
       case 'switch_back': ctx.switchBack(); break;
       case 'switch_next': ctx.switchNextUnread(act.text); break;
       case 'navigate': ctx.navigate(act.nav); break;
-      case 'upload_log': ctx.sendLog('voice command').then(r => { if (!r?.ok) say(promptText({key: 'log_failed', args: []})); }); break;
+      case 'upload_log': ctx.sendLog('voice command').then(r => vs(TAG.logDone, '', r?.ok ? 1 : 0)); break;   // a failure is said by the core, in its one sound queue
       case 'notify': { const t = act.prompt.key === 'ignored' ? tr('vc.ignored', {heard: act.prompt.args[0]}) : act.prompt.key === 'unrecognized' ? tr('vc.unrecognizedToast', {heard: act.prompt.args[0]}) : act.prompt.key === 'no_conn' ? tr('vc.noConnToast') : ''; if (t) toast(t); break; }
       case 'start_timer': clearTimeout(timers.get(act.timer)); timers.set(act.timer, setTimeout(() => vs(TAG.timer, '', act.timer), act.ms)); break;
       case 'cancel_timer': clearTimeout(timers.get(act.timer)); break;

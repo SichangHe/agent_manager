@@ -1,0 +1,8 @@
+# "Poor" inside a sentence is an ordinary word: it opens nothing.
+cfg autoplay=1
+topics a|b
+0 thread a
+1000 onset 1
+1800 final 1 The poor dog
+expect noact Command
+expect nosend

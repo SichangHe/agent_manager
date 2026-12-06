@@ -6,6 +6,7 @@
 //! - a result tagged with an older generation is ignored, so a skip or new queue is never overridden by a slow load
 //! - every request bumps the generation: at most one load or start is awaited
 //! - at a chunk boundary whose next chunk is not the audio that follows, the audio is paused before the next item
+//! - a load with no answer for `LOAD_STALL_MS` becomes an error, which retries; the player is never `Loading` forever
 //! - an error retries only after its backoff (at most 8 s), never during an input session
 //! - an item ends at most once per pass: the index moves forward by exactly one when it does
 use vstd::prelude::*;
@@ -14,6 +15,8 @@ verus! {
 
 pub const STALL_MS: u64 = 7000;
 pub const RETRY_CAP_MS: u64 = 8000;
+/// A load nobody answers for this long counts as failed (🧑 2026-11-30 "it just got stuck. Saying that the clip ... has expired ... seemingly indefinitely"): the shell's URL re-mint or TTS batch can hang, and only `Loaded` ends `Await::Load`.
+pub const LOAD_STALL_MS: u64 = 45000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status { Idle, Loading, Playing, Paused, Blocked, Error }
@@ -244,6 +247,9 @@ pub fn step(p: Player, e: Event, may_play: bool, now: u64) -> (r: (Player, Out))
                 }
             }
             else if matches!(p.status, Status::Playing) && progressed { (Player { progress_ms: now, ..p }, quiet()) }
+            else if matches!(p.status, Status::Loading) && matches!(p.awaiting, Await::Load) && now >= p.progress_ms && now - p.progress_ms > LOAD_STALL_MS {
+                (Player { status: Status::Error, awaiting: Await::Nothing, loaded: false, retry_at: now.saturating_add(backoff_ms(p.attempt)), ..p }, Out { interrupt: true, ..quiet() })
+            }
             else if (matches!(p.status, Status::Playing) || matches!(p.awaiting, Await::Start)) && now >= p.progress_ms && now - p.progress_ms > STALL_MS {
                 let (r, o) = load(Player { status: Status::Loading, ..p }, p.index, 0, may_play, now);
                 (r, Out { interrupt: true, pause_audio: true, ..o })

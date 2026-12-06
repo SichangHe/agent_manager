@@ -20,7 +20,7 @@ const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Cho
 pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand }
 /// Spoken prompts, rendered (language, wording) by the shell. `Unrecognized` is only shown (toast and log), never spoken; `Help` carries its text, from the core's command table in the interface language.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
+pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, LogFailed, Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sound {
     Earcon(Earcon),
@@ -59,6 +59,8 @@ pub enum Ev {
     SoundDone(u64),
     /// An urgent message arrived in `topic` (any thread but the one shown).
     Urgent { topic: String },
+    /// The log upload the core asked for (`UploadLog`) ended; a failure is said through the same sound queue as everything else (it never overlaps reading or another sound).
+    LogDone { ok: bool },
     /// A committed segment of the recognizer's take began at `start_ms` of the audio clock (the clock of `Keyword.end_ms`) and says `text`.
     Segment { start_ms: u64, text: String },
 }
@@ -240,6 +242,7 @@ impl Core {
             Ev::Tap(t) => self.on_tap(t),
             Ev::TimerFired(t) => { if std::mem::take(&mut self.armed[t as usize]) { self.on_timer(t); } }
             Ev::Segment { start_ms, text } => { if let Some(s) = &mut self.s { s.segs.push((start_ms, text)); } }
+            Ev::LogDone { ok } => { if !ok { self.say(Prompt::LogFailed); } }
             Ev::Urgent { topic } => { if self.urgent.is_empty() { self.urgent.push(topic); } }
             Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.cur_urgent = None; self.cur_spoken = false; self.pump(); } }
         }
@@ -583,7 +586,7 @@ impl Core {
     }
 
     fn standby_final(&mut self, heard: &str, onset: Option<u64>) {
-        let first_cmd = normalize(heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
+        let first_cmd = normalize(heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command)) || is_command_alone(heard, &self.cfg.command);
         // 🧑 2026-11-26 speech right after an empty session timed out was dropped: it counts as the reply
         let grace = self.empty_closed_at.is_some_and(|t| onset.unwrap_or(self.now) < t + GRACE_MS);
         let rest = after_start(heard, &self.cfg.start);
@@ -743,6 +746,9 @@ impl Core {
         let prev = std::mem::replace(&mut self.cur_thread, name.clone());
         if !self.all_threads.is_empty() { self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
         if self.on { self.warm(&prev); }
+        // 🧑 "the agent shown always equals the agent a reply is sent to": the open reply's draft is shown again, so the shell puts it in the thread now shown
+        if let Some(s) = self.s.as_mut().filter(|_| self.mode != Mode::Command) { s.shown.clear(); }
+        self.show();
         self.interrupt(); self.pause_msg();
         // 🧑 2026-12-05 "after switching agents, it tends to stop playing for reasons I don't understand": a switch (any way) ends the spoken "pause" like it ends the hold: the new thread plays and voice commands work again
         self.content = playable; self.user_held = false; self.suspended = false; self.resume_pending &= self.want_play; self.arrived = playable; self.last_why = Some("");

@@ -249,7 +249,7 @@ pub unsafe extern "C" fn vs_redirect(h: u32, p: *const u8, len: u32) -> u32 {
 fn prompt_fields(p: &Prompt) -> String {
     let join = |k: &str, xs: &[String]| std::iter::once(k.to_string()).chain(xs.iter().cloned()).collect::<Vec<_>>().join("\u{1d}");
     match p {
-        Prompt::NoConn => "no_conn".into(), Prompt::Which => "which".into(), Prompt::Paused => "paused".into(), Prompt::Playing => "playing".into(), Prompt::SendingLog => "sending_log".into(),
+        Prompt::NoConn => "no_conn".into(), Prompt::Which => "which".into(), Prompt::Paused => "paused".into(), Prompt::Playing => "playing".into(), Prompt::SendingLog => "sending_log".into(), Prompt::LogFailed => "log_failed".into(),
         Prompt::NotCommand(t) => join("not_command", &[t.clone()]), Prompt::Unrecognized(t) => join("unrecognized", &[t.clone()]), Prompt::DidYouMean(t) => join("did_you_mean", &[t.clone()]), Prompt::TryHelp => "try_help".into(), Prompt::Help(t) => join("help", &[t.clone()]), Prompt::SwitchTo(n) => join("switch_to", &[spoken_name(n)]), Prompt::NoAgent(n) => join("no_agent", &[n.clone()]), Prompt::Ignored(t) => join("ignored", &[t.clone()]),
         Prompt::Choices(ns) => join("choices", &ns.iter().map(|n| spoken_name(n)).collect::<Vec<_>>()),
         Prompt::Nav(n) => join("nav", &[n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string(), (n.end as u8).to_string()]),
@@ -295,7 +295,7 @@ fn parse_cfg(text: &str) -> voice::Cfg {
 /// One event for voice core `h`; returns the output length (`vs_out`). Tags: 0 config (text `key=value` lines: start, command, end, cancel, zh `token:word;...`, chinese_ui, autoplay, switch_confirm, long_silence_ms),
 /// 1 topics (text lines `name<TAB>max_id`), 2 voice on (`a`), 3 dictating (`a`), 4 keyword (`a`: 0 attention, 1 potato, 2 tornado, 3 tomato; `b` the word's end time on the audio clock), 5 onset (`a` utt), 6 partial (`a` utt, text),
 /// 7 final (`a` utt, text, `b` speech ms, `c` no-speech probability, `d` average logprob), 8 failed (`a` utt), 9 chunk started, 10 chunk ended (`a` more), 11 message arrived (`a` here),
-/// 12 thread changed (text name, `a` playable), 13 tap (`a`: 0 send by hand, 1 toggle pause), 14 timer fired (`a`), 15 sound done (`a` id), 16 urgent (text topic), 17 segment (`a` start on the audio clock, text), 18 threads (text lines `name<TAB>max_id<TAB>unread<TAB>priority or empty<TAB>closed 0/1<TAB>urgent 0/1`; the core orders them, read them back with `vs_threads`).
+/// 12 thread changed (text name, `a` playable), 13 tap (`a`: 0 send by hand, 1 toggle pause), 14 timer fired (`a`), 15 sound done (`a` id), 16 urgent (text topic), 17 segment (`a` start on the audio clock, text), 18 threads (text lines `name<TAB>max_id<TAB>unread<TAB>priority or empty<TAB>closed 0/1<TAB>urgent 0/1`; the core orders them, read them back with `vs_threads`), 19 log upload done (`a`: 1 ok, 0 failed).
 /// # Safety
 /// `p` points at `len` readable bytes (or `len` is 0).
 #[no_mangle]
@@ -313,7 +313,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
         11 => voice::Ev::MessageArrived { here: a == 1.0 }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
         13 => voice::Ev::Tap(if a == 0.0 { Tap::SendDraft } else { Tap::TogglePause }),
         18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" }).collect()),
-        14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, _ => voice::Ev::SoundDone(utt),
+        14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, _ => voice::Ev::SoundDone(utt),
     };
     let acts = VOICES.with_borrow_mut(|l| l.get_mut(h as usize).map(|c| c.step(ev, now as u64))).unwrap_or_default();
     let out = acts.iter().map(|x| act_fields(x).join("\u{1f}")).collect::<Vec<_>>().join("\u{1e}");

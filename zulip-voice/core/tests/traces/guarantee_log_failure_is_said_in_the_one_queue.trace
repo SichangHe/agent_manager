@@ -1,0 +1,10 @@
+# Guarantee: one sound owner. "send log to server" says "sending the log" and uploads; the upload fails 100 ms into that prompt. The failure notice is a core sound: it waits for the prompt (never two sounds at once, never over reading), and a control word at 1.5 s cuts it (a cancel drains the queue at once).
+cfg autoplay=1
+topics a|b
+0 thread a
+1000 kw POTATO
+1100 onset 1
+2000 final 1 Send log to server.
+expect count UploadLog 1
+2100 logdone 0
+expect act LogFailed

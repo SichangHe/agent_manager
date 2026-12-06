@@ -125,7 +125,7 @@ pub fn after_start(text: &str, word: &str) -> Option<String> {
         }
         return if i > 0 { Some(refs[i..].join(" ")) } else { None };
     }
-    let is_start = |w: &str| { let n = normalize(w); !n.is_empty() && edit_distance(&n, word) <= word.len() / 4 };
+    let is_start = |w: &str| { let n = normalize(w); !n.is_empty() && (edit_distance(&n, word) <= word.len() / 4 || aliased(&START_ALIASES, word, &n)) };
     let i = ws.iter().take_while(|w| is_start(w)).count();
     if i == 0 { None } else { Some(ws[i..].join(" ")) }
 }
@@ -161,7 +161,15 @@ pub fn split_end(text: &str, phrase: &str, command: &str) -> Option<(String, Str
     Some((before[..k].join(" "), rest.join(" ")))
 }
 
-pub fn is_command_word(w: &str, command: &str) -> bool { let n = normalize(w); !n.is_empty() && (n == command || sounds_like_word(command, &[&n])) }
+/// Mishearings of the start word, from nvim's wstt (restored from the legacy `START_ALIASES`).
+const START_ALIASES: [(&str, &[&str]); 1] = [("pause", &["paws", "pose", "pours", "paused", "pawz", "pulse", "pulls", "polls"])];
+/// Mishearings of the command word (legacy `COMMAND_ALIASES`); `ALONE` ones are ordinary words ("Poor."), so they count only as the whole utterance.
+const COMMAND_ALIASES: [(&str, &[&str]); 1] = [("potato", &["tato", "potatoes", "potatos", "potado", "patato", "podado", "pertato"])];
+const COMMAND_ALIASES_ALONE: [(&str, &[&str]); 1] = [("potato", &["poor", "pour"])];
+fn aliased(table: &[(&str, &[&str])], word: &str, n: &str) -> bool { table.iter().any(|(w, a)| *w == word && a.contains(&n)) }
+pub fn is_command_word(w: &str, command: &str) -> bool { let n = normalize(w); !n.is_empty() && (n == command || sounds_like_word(command, &[&n]) || aliased(&COMMAND_ALIASES, command, &n)) }
+/// The whole utterance is one mishearing that is also an ordinary word: "potato" said alone came out as "Poor." (nvim log 2026-11-28 10:25:43).
+pub fn is_command_alone(text: &str, command: &str) -> bool { aliased(&COMMAND_ALIASES_ALONE, command, &normalize(text)) }
 pub fn is_cancel_word(w: &str, cancel: &str) -> bool { let n = normalize(w); !n.is_empty() && (n == cancel || sounds_like_word(cancel, &[&n])) }
 /// A whole utterance that cancels: "cancel", "never mind", or only the rare cancel word.
 pub fn is_cancel(t: &str, cancel: &str) -> bool {
