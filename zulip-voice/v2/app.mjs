@@ -661,10 +661,11 @@ function renderTransport({status, error}) {
   lastTransport = {status, error};
   // 🧑 2026-12-02 "playback replayed the end of a message three times" (log 18:38:59): the queue ran out (the last chunk is not reported ended until after this) and the core's pending resume found that chunk as the
   // paused one and played it again. A finished or stopped queue has nothing paused: only status 'paused' does.
-  if (status === 'idle' && lastStatus !== 'paused') pausedItem = null;
-  if (status === 'idle' && lastStatus === 'playing' && !vctl.userSpeaking() && !dictation.active()) { log('audio', 'queue finished: end sound'); vctl.cue('nothing'); }   // 🧑 "no idea whether it just got stuck or it's finished"
-  if (status !== lastStatus) vctl.playback(status);
-  lastStatus = status;
+  const prevStatus = lastStatus;
+  lastStatus = status;   // before the core hears of it: its answer (Play) can change the player at once, and that change comes back here with this same status
+  if (status === 'idle' && prevStatus !== 'paused') pausedItem = null;
+  if (status === 'idle' && prevStatus === 'playing' && !vctl.userSpeaking() && !dictation.active()) { log('audio', 'queue finished: end sound'); vctl.cue('nothing'); }   // 🧑 "no idea whether it just got stuck or it's finished"
+  if (status !== prevStatus) vctl.playback(status);
   $('play').dataset.state = status;
   try { navigator.mediaSession.playbackState = status === 'playing' || status === 'loading' ? 'playing' : status === 'paused' ? 'paused' : 'none'; } catch { /* unsupported */ }
   $('play').setAttribute('aria-label', status === 'playing' ? t('pause') : t('play'));

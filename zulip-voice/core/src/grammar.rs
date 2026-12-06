@@ -2,6 +2,25 @@
 //! Port of `../v2/grammar.mjs` and the control-word half of `../v2/text.mjs`; no state, no I/O.
 
 pub fn is_han(c: char) -> bool { ('\u{3400}'..='\u{9fff}').contains(&c) }
+#[derive(Clone, Copy, PartialEq)]
+enum Script { Latin, Han, Thai }
+fn script_of(c: char) -> Option<Script> { if c.is_ascii_alphabetic() { Some(Script::Latin) } else if is_han(c) { Some(Script::Han) } else if ('\u{0e00}'..='\u{0e7f}').contains(&c) { Some(Script::Thai) } else { None } }
+/// The end word the spotter heard comes out of the recognizer as a short run of another script at the tail of the reply (Thai, Han in a Latin reply, a Latin word in a Han reply).
+/// Returns the reply without that tail: the tail is a trailing run of one script (spaces and punctuation inside it count) that appears nowhere else in the reply, short (Han up to 4 letters,
+/// Thai up to 12, Latin one word), after at least 2 words (or 4 letters of Han or Thai) of the reply's main script. A reply entirely in one script, or one that already mixes the tail's script, is untouched.
+pub fn drop_foreign_tail(t: &str) -> Option<&str> {
+    let cs: Vec<(usize, char)> = t.char_indices().collect();
+    let tail_script = cs.iter().rev().find_map(|&(_, c)| script_of(c))?;
+    let start = cs.iter().rposition(|&(_, c)| script_of(c).is_some_and(|x| x != tail_script)).map_or(0, |k| k + 1);
+    let start = start + cs[start..].iter().position(|&(_, c)| script_of(c) == Some(tail_script)).unwrap_or(0);   // punctuation before the tail stays with the reply
+    let (head, tail) = (&t[..cs.get(start).map_or(t.len(), |x| x.0)], &t[cs.get(start).map_or(t.len(), |x| x.0)..]);
+    if head.chars().any(|c| script_of(c) == Some(tail_script)) { return None; }
+    let n = |h: &str, x: Script| h.chars().filter(|c| script_of(*c) == Some(x)).count();
+    let main = [Script::Latin, Script::Han, Script::Thai].into_iter().filter(|x| *x != tail_script).max_by_key(|x| n(head, *x))?;
+    let enough = if main == Script::Latin { head.split_whitespace().filter(|w| w.chars().any(|c| c.is_ascii_alphabetic())).count() >= 2 } else { n(head, main) >= 4 };
+    let short = match tail_script { Script::Han => n(tail, Script::Han) <= 4, Script::Thai => n(tail, Script::Thai) <= 12, Script::Latin => tail.split_whitespace().filter(|w| w.chars().any(|c| c.is_ascii_alphabetic())).count() <= 1 };
+    (enough && short).then(|| head.trim_end())
+}
 pub fn has_han(t: &str) -> bool { t.chars().any(is_han) }
 
 /// Lowercase letters, digits and Han characters only, single spaces. Han is kept: dropping it made an all-Chinese piece look empty.
@@ -43,7 +62,7 @@ pub fn sounds_like(name: &str, parts: &[&str]) -> bool {
     let raw = letters(&parts.concat());
     let k = sound_key(&raw);
     let (key, max, multi, ok) = match name {
-        "tomato" => (sound_key("tomato"), 1, 0, k.starts_with('t') && k.contains('m') && k.ends_with('a') && k.len() >= 5),
+        "tomato" => (sound_key("tomato"), 1, 0, (raw == "tomatoes" || raw == "tomatos") || (k.starts_with('t') && k.contains('m') && k.ends_with('a') && k.len() >= 5)),
         "attention" => (sound_key("attention"), 1, 1, raw.starts_with('a') && k.starts_with('a') && k.contains('t') && k.contains('n') && k.len() >= 6),
         _ => return false,
     };

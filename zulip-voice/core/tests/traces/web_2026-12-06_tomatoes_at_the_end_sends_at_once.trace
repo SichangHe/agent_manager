@@ -1,0 +1,11 @@
+# web 2026-12-06 22:23: the spotter heard TOMATO at 44.7 s, the final came 2.5 s later ending "tomatoes." and the reply still waited the full 1.5 s grace (end word (heard on device): sending now at 48.7 s).
+# A final that carries the end word in any hearing ends the reply when it arrives.
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 kw TOMATO
+5000 final 1 Attention. arguments about governments being friendly, being substantial tomatoes.
+expect noactafter 5000 Earcon(Ready)
+expect send arguments about governments being friendly, being substantial
