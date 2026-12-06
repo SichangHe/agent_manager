@@ -101,6 +101,7 @@ export function createVoiceControl(ctx) {
       case 'pause': if (['playing', 'loading'].includes(player.position().status)) player.pause(); break;
       case 'sound': playSound(act); break;
       case 'stop_sound': player.stopSay(); recorder.unmute(); if (currentSound) { const id = currentSound; currentSound = null; setTimeout(() => vs(TAG.soundDone, '', id)); } break;
+      case 'warm': player.warmSay(act.names.map(n => tr('say.nowOn', {name: readable(n)}))); break;
       case 'flush': recorder.flush(); break;
       case 'capture_from': log('vc', `command clip starts where the command word ended (${act.ms}); the recorder's pre-roll holds it`); break;
       case 'draft': if (act.text) { lastText = act.text; setDraft([base.trim(), act.text].filter(Boolean).join(' ')); } else { lastText = ''; restoreBase = true; } break;

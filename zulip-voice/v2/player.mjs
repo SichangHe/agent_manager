@@ -39,7 +39,8 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   // a prompt pauses the message, which resumes only when the line is empty; `stopSay` (cancel) empties the line and stops the job playing. This file performs the actions.
   const ah = core.au_new();
   const jobs = new Map();   // job id -> job
-  let nextJob = 1, saying = 0;
+  let nextJob = 1, saying = 0, making = 0;   // `making`: prompts being rendered, not yet queued
+  const sayCache = new Map();   // spoken text -> `{clip, url}`: prompts rendered ahead (the core's `Warm`), played with no round trip
   const AU = {ENQUEUE: 0, DONE: 1, CANCEL: 2, RESUME_ASKED: 3, USER_PAUSED: 4};
   function actorStep(tag, id = 0, holds = 0) {
     const msgPlaying = status === 'playing' || status === 'loading';
@@ -382,13 +383,28 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
         try { if (!globalThis.speechSynthesis) return 0; speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(spoken); u.lang = speechLang(); u.rate = 1.05; speechSynthesis.speak(u); log('audio', `spoken on the phone (no connection): ${spoken}`); return 800 + spoken.length * 70; } catch { return 0; }
       };
       if (navigator.onLine === false) return local();
-      const r = await voice.ttsBatch([spoken]);
-      if (!r.ok) return local();
-      const u = await voice.clipUrl(r.clip, URL_FRESH_MS);
+      making++;
+      let r, u;
+      try {
+        const hit = sayCache.get(spoken);
+        r = hit ? {ok: true, clip: hit} : await voice.ttsBatch([spoken]);
+        if (!r.ok) return local();
+        u = await voice.clipUrl(r.clip, URL_FRESH_MS);
+      } finally { making--; }
       if (!u.ok) return local();
       if (myGen !== sayGen) return 0;   // cancelled while it was being made
       const job = {speech: true, play: () => playToEnd(sayEl, u.url, (r.clip.durationMs ?? 2000) / Math.max(0.5, sayEl.playbackRate || 1), job)};
       return enqueue(job);   // resolves when it starts playing (0 if cancelled first)
+    },
+    /** True while a prompt is being made, queued or spoken: no message audio may start (🧑 "they overlap"). */
+    saying: () => saying > 0 || making > 0,
+    /** Renders prompts ahead in one low-priority request and keeps them in memory (the core's `Warm`). */
+    async warmSay(texts) {
+      for (const t of texts.map(x => x.replace(/[_-]/g, ' '))) {
+        if (sayCache.has(t) || navigator.onLine === false) continue;
+        const r = await voice.ttsBatch([t]);
+        if (r.ok) sayCache.set(t, r.clip);
+      }
     },
     /** Replaces the queue and plays `startIndex`. */
     play(newItems, startIndex = 0) { items = newItems; clips.clear(); pausedMs = null; feed(PLAY, items.length, startIndex); },

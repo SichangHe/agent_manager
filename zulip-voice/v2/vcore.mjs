@@ -31,6 +31,7 @@ export function createVoiceCore(core) {
           case 'sound': return {kind: 'sound', id: Number(f[1]), earcon: f[2] === 'earcon' ? f[3] : null, say: f[2] === 'say' ? prompt(f[3]) : null, announce: f[2] === 'announce' ? f[3] : null, urgent: f[2] === 'urgent' ? {topic: f[3], speak: f[4] === '1'} : null};
           case 'draft': case 'send': case 'switch': case 'log': return {kind: f[0], text: f[1]};
           case 'navigate': return {kind: 'navigate', nav: {dir: Number(f[1]), count: Number(f[2]), whole: f[3] === '1', unread: f[4] === '1', restart: f[5] === '1', end: f[6] === '1'}};
+          case 'warm': return {kind: 'warm', names: f.slice(1)};
           case 'notify': return {kind: 'notify', prompt: prompt(f[1])};
           case 'start_timer': return {kind: 'start_timer', timer: Number(f[1]), ms: Number(f[2])};
           case 'cancel_timer': return {kind: 'cancel_timer', timer: Number(f[1])};

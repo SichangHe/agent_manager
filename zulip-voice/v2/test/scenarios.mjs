@@ -587,6 +587,26 @@ scenarios.commandModeBareAgentNameSwitches = async ctx => {
   await app.waitFor('switched', () => document.getElementById('agent-name').textContent === 'terminal_viz');
 };
 
+// 2026-11-30 🧑 "Speech, simultaneously, before starting playing the next message." ... "Yes, I mean they overlap.": an app prompt ("Now on X") and a message started together.
+scenarios.messageWaitsForAppSpeech = async ctx => {
+  const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 700}});
+  await app.unlock();
+  await app.page.evaluate(() => {   // sample every 20 ms: was a message playing while the app spoke?
+    const p = window.__voice.player; window.__overlap = 0; window.__spoke = 0;
+    setInterval(() => { if (p.saying()) { window.__spoke++; if (p.snapshot().status === 'playing') window.__overlap++; } }, 20);
+  });
+  fake.post({topic: 'alpha', content: report('Wait for me')});
+  await app.page.evaluate(() => { window.__voice.player.say('Now on alpha'); });   // the prompt is being made while the message arrives
+  await app.waitFor('the message plays', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
+  await sleep(1500);
+  assert.ok(await app.page.evaluate(() => window.__spoke) > 3, 'the prompt was never sampled');
+  assert.equal(await app.page.evaluate(() => window.__overlap), 0, 'a message played while the app was speaking');
+};
+
+ /** Runs the scenarios named in `names` (default all); returns `[{name, error}]` for the failures. */
+ // 🧑 2026-12-02 "the urgent-message voice notice plays over my own speech" (came back, because the rule lived in the shell): the core releases the notice only in standby while the human is silent.
+ async function spyUrgentSay(app) {
+
 // 2026-12-06 the human's quiet start word (level 0.008-0.011) was missed and the server heard 'Oh.': a quiet clip keeps the audio from before the barge-in and is brought up to a normal level.
 scenarios.quietSpeechClipKeepsItsOnsetAndIsAmplified = async ctx => {
   const {app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true}});
