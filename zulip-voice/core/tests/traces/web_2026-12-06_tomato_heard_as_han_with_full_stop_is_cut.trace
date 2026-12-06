@@ -1,0 +1,9 @@
+# the Chinese end word came with a full stop and spaces (3 characters 西红柿。 after the Latin reply): the old rule stopped at the punctuation and kept it
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 kw TOMATO
+2700 final 1 Attention. please check the build log 西红柿。
+expect send please check the build log

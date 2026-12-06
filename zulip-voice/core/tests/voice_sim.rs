@@ -120,6 +120,7 @@ impl Env {
             Act::Send(t) => {
                 if let Some(dt) = self.text_thread.take() { if dt != self.shown_thread { self.err(format!("reply drafted in {dt:?} but sent while {:?} is shown", self.shown_thread)); } }
                 if after_start(&t, "attention").is_some() { self.err(format!("start word in the sent text: {t:?}")); }
+                if t.chars().any(|c| ('\u{0e00}'..='\u{0e7f}').contains(&c)) { self.err(format!("Thai script in the sent text (the end word misheard): {t:?}")); }
                 if t.split_whitespace().any(|w| sounds_like("tomato", &[w]) || sounds_like("attention", &[w]) || is_command_word(w, "potato")) || has_cancel_word(&t, "tornado") { self.err(format!("control word in the sent text: {t:?}")); }
                 // a reply never starts with the last words of the reply before it (the stream's window), 3 or more words, within a minute
                 if let Some((prev, at)) = &self.last_sent {
@@ -248,6 +249,15 @@ fn potato_in_dictation_is_dropped() {
     e.speak("potato next two. Buy a potato salad. Tomato."); e.after(3000);
     assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_) | Act::CaptureFrom(_))), "{}", e.acts());
     assert_eq!(e.sent, ["Some words already next two. Buy a salad."], "{}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-06 the end word heard in Thai (or Han) script after an English reply never reaches the message; a reply wholly in Han survives.
+#[test]
+fn end_word_in_another_script_is_not_sent() {
+    for (said, sent) in [("Attention. Please check the build log. โทเมโท", "Please check the build log."), ("Attention. Please check the build log 西红柿。", "Please check the build log"), ("Attention. 请把构建日志发给我谢谢", "请把构建日志发给我谢谢")] {
+        let mut e = env(); e.start();
+        e.kw(Kw::Attention); e.speak(said); e.kw(Kw::Tomato); e.after(3000);
+        assert_eq!(e.sent, [sent], "{}", e.acts()); e.ok();
+    }
 }
 /// A command session never turns into input: the end word, or a start word with a reply, ends it (a new session may open).
 #[test]

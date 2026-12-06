@@ -320,12 +320,7 @@ impl Core {
         let late = late.trim();
         let mut t = raw.trim_end().to_string();
         if !late.is_empty() { if let Some(h) = t.strip_suffix(late) { t = h.trim_end().to_string(); } }
-        let tail_len = t.chars().rev().take_while(|c| is_han(*c) || c.is_whitespace()).count();
-        let head: String = t.chars().take(t.chars().count() - tail_len).collect();
-        let tail_han = t.chars().rev().take(tail_len).filter(|c| is_han(*c)).count();
-        let latin_words = head.split_whitespace().filter(|w| w.chars().any(|c| c.is_ascii_alphabetic())).count();
-        if tail_han > 0 && tail_han <= 4 && latin_words >= 2 && !head.chars().any(is_han) { t = head.trim_end().to_string(); }
-        t
+        match drop_foreign_tail(&t) { Some(h) => h.to_string(), None => t }
     }
     fn compose(s: &Session) -> String { join(&s.fixed, s.stash.iter().map(|x| x.1.as_str()).chain(s.pieces.values().map(|p| p.0.as_str()))) }
     fn text(&self) -> String { self.s.as_ref().map(Self::compose).unwrap_or_default() }
@@ -761,7 +756,8 @@ impl Core {
         let n = self.topics.len();
         let next = (n > 0).then(|| self.next_name()).filter(|x| !x.is_empty());
         let mut names: Vec<String> = vec![];
-        for t in next.into_iter().chain((!prev.is_empty()).then(|| prev.to_string())) { if t != self.cur_thread && !names.contains(&t) { names.push(t); } }
+        // an urgent thread sends you to the thread it is about (`redirect`): that is the thread announced, so that is the one rendered ahead
+        for t in next.into_iter().chain((!prev.is_empty()).then(|| prev.to_string())).map(|t| self.redirect(&t).unwrap_or(t)) { if t != self.cur_thread && !names.contains(&t) { names.push(t); } }
         if !names.is_empty() { self.out.push(Act::Warm(names)); }
     }
     /// "Now on X" after a switch; reading follows by itself (autoplay).

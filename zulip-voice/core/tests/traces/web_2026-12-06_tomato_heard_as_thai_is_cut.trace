@@ -1,0 +1,9 @@
+# 2026-12-06: the spoken end word came out as Thai script and was sent after the message. The spotter heard TOMATO, so a short run of another script at the tail is not the reply.
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 kw TOMATO
+2700 final 1 Attention. arguments about governments being friendly โทเมโท
+expect send arguments about governments being friendly

@@ -1,0 +1,9 @@
+# a Han reply with one Latin word after it (the end word heard as Latin text): the word is not the reply
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 kw TOMATO
+2700 final 1 Attention. 请把构建日志发给我谢谢 tomatoes
+expect send 请把构建日志发给我谢谢
