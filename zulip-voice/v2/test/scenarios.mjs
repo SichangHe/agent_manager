@@ -587,6 +587,21 @@ scenarios.commandModeBareAgentNameSwitches = async ctx => {
   await app.waitFor('switched', () => document.getElementById('agent-name').textContent === 'terminal_viz');
 };
 
+// 2026-12-06 the human's quiet start word (level 0.008-0.011) was missed and the server heard 'Oh.': a quiet clip keeps the audio from before the barge-in and is brought up to a normal level.
+scenarios.quietSpeechClipKeepsItsOnsetAndIsAmplified = async ctx => {
+  const {app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true}});
+  await app.unlock();
+  await app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen(), undefined, 15000);
+  await sleep(2500);   // the noise floor settles on silence
+  await app.page.evaluate(() => { window.__micGain.gain.value = 0.016; });   // sine of rms ~0.011
+  await sleep(900);
+  await app.page.evaluate(() => { window.__micGain.gain.value = 0.0002; });
+  await app.waitFor('the clip', () => /mic\s+clip \d+:/.test(window.__voice.log.text()), undefined, 15000);
+  const line = await app.page.evaluate(() => window.__voice.log.text().split('\n').find(l => /mic\s+clip \d+:/.test(l)));
+  const [, audio, speech, peak] = /(\d+)ms audio, (\d+)ms speech, peak ([\d.]+)/.exec(line);
+  assert.ok(Number(peak) >= 0.1, `a quiet clip went out at peak ${peak}: ${line}`);
+  assert.ok(Number(audio) - Number(speech) >= 250, `the clip holds no audio from before the barge-in (${audio} ms audio, ${speech} ms speech): ${line}`);
+};
 /** Runs the scenarios named in `names` (default all); returns `[{name, error}]` for the failures. */
 // 🧑 2026-12-02 "the urgent-message voice notice plays over my own speech" (came back, because the rule lived in the shell): the core releases the notice only in standby while the human is silent.
 async function spyUrgentSay(app) {

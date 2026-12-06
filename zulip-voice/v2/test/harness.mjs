@@ -68,7 +68,7 @@ export async function openApp({srv, fake, prefs = {}, fakeMic = false, phone = f
   });
   if (fakeMic) await page.addInitScript(silent => {   // a live stream (no microphone here), a tone (heard as speech that never ends) unless `fakeMic === 'silent'`: after a dictation whether the page hears the tone depends on its noise-floor timing, which made the urgent scenario fail 1 in 6 in WebKit; `window.__gum` counts the permission requests
     window.__gum = 0;
-    Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async (constraints) => { window.__gum++; window.__gumConstraints = constraints; const c = new AudioContext(), d = c.createMediaStreamDestination(), o = c.createOscillator(), g = c.createGain(); g.gain.value = silent ? 0.0002 : 1; o.connect(g).connect(d); o.start(); return d.stream; }});
+    Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async (constraints) => { window.__gum++; window.__gumConstraints = constraints; const c = new AudioContext(), d = c.createMediaStreamDestination(), o = c.createOscillator(), g = c.createGain(); g.gain.value = silent ? 0.0002 : 1; window.__micGain = g; o.connect(g).connect(d); o.start(); return d.stream; }});
   }, fakeMic === 'silent');
   if (trackTimers) await page.addInitScript(() => {   // every interval the page has really running, whoever set it: `window.__intervals.size`
     const live = window.__intervals = new Set(), set = window.setInterval.bind(window), clear = window.clearInterval.bind(window);
