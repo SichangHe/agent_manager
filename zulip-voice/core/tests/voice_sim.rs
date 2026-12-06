@@ -577,3 +577,15 @@ fn low_confidence_control_word_final_opens_the_session_after_a_command() {
     assert!(e.core.session_open() && !e.core.in_command(), "a low-confidence start word opens input");
     e.ok();
 }
+
+/// 🧑 2026-12-06 "the notice sounds like a phone ringing": a burst of urgents is one notice; the next waits out the gap
+#[test]
+fn urgent_burst_is_one_notice() {
+    let mut e = env(); e.start(); e.kw(Kw::Potato); e.speak("stop"); e.after(3000);
+    for i in 0..20 { e.ev(Ev::Urgent { topic: format!("t{}", i % 3) }); e.after(500); }
+    e.after(5000);
+    let n = |e: &Env| e.acts().matches("Urgent").count();
+    assert_eq!(n(&e), 1, "{}", e.acts());
+    e.after(voice_core::voice::URGENT_GAP_MS + 2000);
+    assert_eq!(n(&e), 2, "the collapsed burst plays once more after the gap: {}", e.acts()); e.ok();
+}

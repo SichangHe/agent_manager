@@ -13,6 +13,8 @@ pub enum Kw { Attention, Potato, Tornado, Tomato }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Timer { Empty = 0, End = 1, Command = 2, Choice = 3, Verify = 4, Pulse = 5 }
 const URGENT_POLL_MS: u64 = 1000;
+/// 🧑 2026-12-06 "the notice sounds like a phone ringing": at most one urgent notice per this gap; urgents arriving meanwhile collapse into one.
+pub const URGENT_GAP_MS: u64 = 30_000;
 const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand }
@@ -144,7 +146,7 @@ pub struct Core {
     mode: Mode, s: Option<Session>, choice: Option<Choice>,
     /// The command offered by "did you mean ...?", run when the next utterance agrees; and whether "say help" was already said since voice control went on.
     suggest: Option<String>, hinted: bool,
-    jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>,
+    jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>, last_urgent: Option<u64>,
     armed: [bool; 6],
     /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
     pending: BTreeMap<u64, u64>,
@@ -194,8 +196,8 @@ impl Core {
     pub fn may_speak(&self) -> bool { self.mode == Mode::Standby && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && self.pending.is_empty() && !self.playing }
     fn release_urgent(&mut self) {
         if self.urgent.is_empty() { return; }
-        if self.may_speak() && self.cur_sound.is_none() && self.jobs.is_empty() {
-            let topic = self.urgent.remove(0);
+        if self.may_speak() && self.cur_sound.is_none() && self.jobs.is_empty() && self.last_urgent.is_none_or(|t| self.now.saturating_sub(t) >= URGENT_GAP_MS) {
+            let topic = self.urgent.remove(0); self.urgent.clear(); self.last_urgent = Some(self.now);
             self.sound(Sound::Urgent(topic, self.on));
             if self.urgent.is_empty() { self.disarm(Timer::Pulse); }
         } else if !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
@@ -228,7 +230,7 @@ impl Core {
             Ev::Tap(t) => self.on_tap(t),
             Ev::TimerFired(t) => { if std::mem::take(&mut self.armed[t as usize]) { self.on_timer(t); } }
             Ev::Segment { start_ms, text } => { if let Some(s) = &mut self.s { s.segs.push((start_ms, text)); } }
-            Ev::Urgent { topic } => { if !self.urgent.contains(&topic) { self.urgent.push(topic); } }
+            Ev::Urgent { topic } => { if self.urgent.is_empty() { self.urgent.push(topic); } }
             Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.cur_urgent = None; self.cur_spoken = false; self.pump(); } }
         }
     }
@@ -266,7 +268,7 @@ impl Core {
     /// Drops every queued sound and stops the one playing.
     fn interrupt(&mut self) {
         // an urgent notice cut by the human is not lost: it comes again when they are quiet
-        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { self.urgent.insert(0, t); } } if self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); } }
+        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); } }
     fn show(&mut self) {
         let Some(s) = &self.s else { return };
         let text = Self::compose(s);
