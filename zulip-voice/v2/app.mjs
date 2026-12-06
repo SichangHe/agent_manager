@@ -855,7 +855,13 @@ function showFirstUnread() {
   setTimeout(() => node.classList.remove('flash-unread'), 1600);
 }
 
-function navigate({dir, whole, count, restart, unread}) {
+function navigate({dir, whole, count, restart, unread, end}) {
+  if (end) {   // the newest message of the open thread, read from its start; "previous message" then goes up one from it
+    log('vc', 'navigate latest message');
+    const m = model.agentMessages(current).at(-1);
+    if (m) { player.unlock(); if (burst) { clearTimeout(burst.timer); burst = null; } playFrom(m, 0); } else toast(t('toast.noAgentMsgs'));
+    return;
+  }
   if (unread) { log('vc', 'navigate first unread'); showFirstUnread(); return; }
   log('vc', `navigate ${restart ? 'restart message' : dir > 0 ? 'next' : dir < 0 ? 'previous' : 'again'}${whole ? ' message' : ''} x${count}`);
   player.unlock();
