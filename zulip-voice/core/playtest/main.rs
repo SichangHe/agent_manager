@@ -77,8 +77,9 @@ impl Sh {
             Act::Send(t) => self.line("SEND", format!("reply to {}: \"{t}\"", self.current)),
             Act::SwitchThread(n) => { self.line("SWITCH", format!("to \"{n}\"")); self.drop_play(); self.change_thread(n, SWITCH_MS); }
             Act::SwitchBack => { let p = self.prev.clone(); self.line("SWITCH", format!("back to \"{p}\"")); self.drop_play(); self.change_thread(p, SWITCH_MS); }
-            Act::SwitchNext => {
-                let n = self.topics.iter().filter(|t| **t != self.current).max_by_key(|t| (self.unread.get(*t).copied().unwrap_or(0) > 0) as u8 * 2).cloned().unwrap_or_default();
+            Act::SwitchNext(n) => {
+                // before its first thread change the core does not know the current thread: the shells ignore a name that is the current one and take the first other (as here)
+                let n = if *n == self.current || n.is_empty() { self.topics.iter().find(|t| **t != self.current).cloned().unwrap_or_default() } else { n.clone() };
                 self.line("SWITCH", format!("next agent \"{n}\"")); self.drop_play(); self.change_thread(n, SWITCH_MS);
             }
             Act::Navigate(n) => { self.line("NAV", format!("{n:?}")); self.start_reading("navigate", q); }

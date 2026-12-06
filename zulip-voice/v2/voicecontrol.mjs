@@ -101,14 +101,14 @@ export function createVoiceControl(ctx) {
       case 'pause': if (['playing', 'loading'].includes(player.position().status)) player.pause(); break;
       case 'sound': playSound(act); break;
       case 'stop_sound': player.stopSay(); recorder.unmute(); if (currentSound) { const id = currentSound; currentSound = null; setTimeout(() => vs(TAG.soundDone, '', id)); } break;
-      case 'warm': player.warmSay(act.names.map(n => tr('say.nowOn', {name: readable(n)}))); break;
+      case 'warm': log('vc', `warm ahead: ${act.names.join(', ')}`); player.warmSay(act.names.map(n => tr('say.nowOn', {name: readable(n)}))); player.warmChunks(act.names.map(n => ctx.warmItems?.(n) ?? [])); break;
       case 'flush': recorder.flush(); break;
       case 'capture_from': log('vc', `command clip starts where the command word ended (${act.ms}); the recorder's pre-roll holds it`); break;
       case 'draft': if (act.text) { lastText = act.text; setDraft([base.trim(), act.text].filter(Boolean).join(' ')); } else { lastText = ''; restoreBase = true; } break;
       case 'send': restoreBase = false; setDraft(''); ctx.saveDraft(); sendWithFailedAudio(act.text); break;
       case 'switch': ctx.switchTopic(act.text, true); break;
       case 'switch_back': ctx.switchBack(); break;
-      case 'switch_next': ctx.switchNextUnread(); break;
+      case 'switch_next': ctx.switchNextUnread(act.text); break;
       case 'navigate': ctx.navigate(act.nav); break;
       case 'upload_log': ctx.sendLog('voice command').then(r => { if (!r?.ok) say(promptText({key: 'log_failed', args: []})); }); break;
       case 'notify': { const t = act.prompt.key === 'ignored' ? tr('vc.ignored', {heard: act.prompt.args[0]}) : act.prompt.key === 'unrecognized' ? tr('vc.unrecognizedToast', {heard: act.prompt.args[0]}) : act.prompt.key === 'no_conn' ? tr('vc.noConnToast') : ''; if (t) toast(t); break; }
@@ -239,7 +239,7 @@ export function createVoiceControl(ctx) {
     if (meta.piece) pieceUtt.set(meta.piece.id, utt);
     return utt;
   }
-  const topicLines = () => model.topics().map(t => `${t.name}\t${t.maxId ?? 0}`).join('\n');
+  const topicLines = () => (ctx.listed?.() ?? model.topics()).map(t => `${t.name}\t${t.maxId ?? 0}`).join('\n');
   function finalText(utt, text, speechMs, noSpeech, logprob) { vs(TAG.topics, topicLines()); vs(TAG.final, text, utt, speechMs, noSpeech, logprob); }
 
   /** Every start-word clip costs a Zulip upload plus messages: cap them, and back off in a noisy room instead of exhausting the rate limit. */
@@ -335,7 +335,7 @@ export function createVoiceControl(ctx) {
   return {
     recorder, kws: kwsSpotter, userSpeaking, prebuildCommands, cancelWord, commandWord, zhWords, shownWord,
     /** A switch happened (any way): the core clicks or says "Now on X", then reading follows. */
-    announceSwitch(topic) { vs(TAG.thread, topic, model.unreadAgentMessages(topic).some(m => itemsOf(m).length) ? 1 : 0); },
+    announceSwitch(topic) { vs(TAG.topics, topicLines()); vs(TAG.thread, topic, model.unreadAgentMessages(topic).some(m => itemsOf(m).length) ? 1 : 0); },
     /** The player's status changed: reading progress for the core. */
     playback(status) { if (status === 'playing' || status === 'loading') vs(TAG.chunkStarted); else vs(TAG.chunkEnded, '', 1); },
     /** An app swap: this version lets go of the microphone without closing it (the next one takes it from `kept`) and frees the spotter. */

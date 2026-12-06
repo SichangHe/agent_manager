@@ -109,7 +109,7 @@ impl Env {
             Act::StartTimer(t, ms) => self.timers[t as usize] = Some(self.now + ms),
             Act::CancelTimer(t) => self.timers[t as usize] = None,
             Act::SwitchThread(n) => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: n.clone(), playable: true })); if self.redirect && n.starts_with("urgent") { self.later.push((self.now + SWITCH_MS + 100, Ev::ThreadChanged { name: n.replace("urgent · ", ""), playable: true })); } self.playing = false; }
-            Act::SwitchBack | Act::SwitchNext => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: "other".into(), playable: true })); self.playing = false; }
+            Act::SwitchBack | Act::SwitchNext(_) => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: "other".into(), playable: true })); self.playing = false; }
             Act::Flush | Act::Log(_) | Act::CaptureFrom(_) | Act::Notify(_) | Act::UploadLog | Act::Warm(_) => {}
         }
     }
@@ -449,7 +449,7 @@ fn lost_speech_reply_then_commands_in_one_utterance() {
     let u = e.say(&["Just do them all", "Just do them all. Tomato.", "Just do them all. Tomato. Potato."], "Just do them all. Tomato. Potato. Switch next.", 4000);
     e.after(5000);
     assert_eq!(e.sent, ["Just do them all."], "{}", e.acts());
-    assert!(e.acts.iter().any(|(_, a)| *a == Act::SwitchNext), "the command after the end word was lost\n{}", e.acts());
+    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::SwitchNext(_))), "the command after the end word was lost\n{}", e.acts());
     e.ev(Ev::Final { utt: u, text: "Just do them all. Tomato. Potato. Switch next.".into(), speech_ms: 4000, no_speech: 0.0, logprob: 0.0 });
     assert_eq!(e.sent.len(), 1); e.ok();
 }
@@ -588,4 +588,20 @@ fn urgent_burst_is_one_notice() {
     assert_eq!(n(&e), 1, "{}", e.acts());
     e.after(voice_core::voice::URGENT_GAP_MS + 2000);
     assert_eq!(n(&e), 2, "the collapsed burst plays once more after the gap: {}", e.acts()); e.ok();
+}
+
+/// 🧑 "It should switch to the top of the list ... not the one after the agent on the list": one order, the core's. The thread `Warm` prepares first is the thread "switch next" goes to: the first of the list that is not the current one.
+#[test]
+fn switch_next_goes_to_the_top_of_the_list_and_warm_agrees() {
+    let mut e = Env::new(Cfg::default(), &["alpha", "beta", "gamma", "delta"]);
+    e.ev(Ev::ThreadChanged { name: "gamma".into(), playable: true });
+    e.after(10);
+    let warm = e.acts.iter().rev().find_map(|(_, a)| if let Act::Warm(n) = a { Some(n.clone()) } else { None }).expect("no Warm");
+    assert_eq!(warm[0], "alpha", "{}", e.acts());   // not "delta", the one after gamma
+    e.kw(Kw::Potato); e.say(&["switch next"], "Switch next.", 1200); e.after(3000);
+    assert!(e.acts.iter().any(|(_, a)| *a == Act::SwitchNext("alpha".into())), "{}", e.acts());
+    // when the top is the current thread, the second one
+    e.ev(Ev::ThreadChanged { name: "alpha".into(), playable: true }); e.after(10);
+    let warm = e.acts.iter().rev().find_map(|(_, a)| if let Act::Warm(n) = a { Some(n.clone()) } else { None }).unwrap();
+    assert_eq!(warm[0], "beta");
 }

@@ -55,6 +55,12 @@ jobs:
           DIST: ${{ runner.temp }}/build
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright/index.js
           SCENARIO_TIMES: "1"
+      - run: node test/switch-latency.mjs warm   # a warmed switch reads within 1 s of the command (no wait for a service pre-render)
+        working-directory: zulip-voice/v2
+        env:
+          BROWSER: ${{ matrix.browser }}
+          DIST: ${{ runner.temp }}/build
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright/index.js
       - if: failure()
         uses: actions/upload-artifact@v4
         with: {name: "scenarios-${{ matrix.browser }}-log", path: "${{ runner.temp }}/scenarios-${{ matrix.browser }}.log", retention-days: 7}
