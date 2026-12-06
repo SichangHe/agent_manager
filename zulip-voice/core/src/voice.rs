@@ -260,7 +260,7 @@ impl Core {
             Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.cur_urgent = None; self.cur_spoken = false; self.cur_waiting = false; self.pump(); } }
             Ev::Cue(e) => { if self.dictating || self.s.is_some() || self.speaking() { self.log(&format!("cue {e:?} not played: the human is in an input session")); } else { self.earcon(e); } }
             Ev::Announce(name) => { if !(self.dictating || self.s.is_some() || self.speaking()) { self.sound(Sound::Announce(name)); } }
-            Ev::Waiting(on) => { self.want_wait = on; if !on && self.cur_waiting { self.out.push(Act::StopSound); } }
+            Ev::Waiting(on) => { self.want_wait = on; if !on { self.stop_waiting(); } }
         }
     }
 
@@ -297,7 +297,7 @@ impl Core {
                 }
                 Some(Job::Then(a)) => {
                     self.gate_since = None; if matches!(a, Act::Navigate(_) | Act::Play) { self.playing = true; self.user_held = false; } self.out.push(a); }
-                None => break,
+                None => { self.gate_since = None; break; }   // nothing waits at the gate: its clock starts afresh with the next job
             }
         }
     }
