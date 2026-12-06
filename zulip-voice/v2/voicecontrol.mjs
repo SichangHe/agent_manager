@@ -78,6 +78,10 @@ export function createVoiceControl(ctx) {
     if (!(before & STATE.session)) base = draft.value;
     for (const act of vcore.step(tag, text, a, b, c, d)) perform(act);
     if (restoreBase) { restoreBase = false; setDraft(base); ctx.saveDraft(); }
+    syncAfter(before);
+  }
+  /** What follows any change of the core's state: the shell's own state (hold, local commands, recorder modes, UI) follows the bits. `before`: the bits before the change. */
+  function syncAfter(before) {
     const after = bits();
     if ((before ^ after) & STATE.held) { held = !!(after & STATE.held); ctx.holdPlayback?.(held); }
     if (!(before & (STATE.command | STATE.choice)) && (after & (STATE.command | STATE.choice))) armLocalCommands();
@@ -354,10 +358,19 @@ export function createVoiceControl(ctx) {
     waiting: on => vs(TAG.waiting, '', on ? 1 : 0),
     /** An urgent message arrived in `topic`: the core says when it may be heard. */
     urgent: topic => vs(TAG.urgent, topic),
-    /** For a live swap: the input session or command mode open now. */
-    snapshot: () => ({session: sessionOpen(), command: !!(bits() & STATE.command)}),
+    /** For a live swap: the core's whole state (`core`, see `Core::save`) and what the shell keeps beside it. */
+    snapshot: () => ({session: sessionOpen(), command: !!(bits() & STATE.command), core: vcore.save(), base, lastText}),
     /** The next version reopens what was open: the core is new, so the keyword that opens it is replayed (the draft is read back from the store). */
-    resume(s) { if (!s || !voiceControl || !(s.session || s.command)) return; vs(TAG.voiceOn, '', 1); if (s.session) vs(TAG.keyword, '', KW.ATTENTION, Date.now()); else if (s.command) vs(TAG.keyword, '', KW.POTATO, Date.now()); },
+    resume(s) {
+      if (!s) return;
+      const before = bits(), acts = s.core ? vcore.load(s.core) : null;
+      if (!acts) { if (voiceControl && (s.session || s.command)) { vs(TAG.voiceOn, '', 1); vs(TAG.keyword, '', s.session ? KW.ATTENTION : KW.POTATO, Date.now()); } return; }   // a snapshot of another version or none: the open mode is opened again by its word
+      ({base = '', lastText = ''} = {base: s.base, lastText: s.lastText});
+      for (const act of acts) perform(act);   // the timers that were pending go on with what remained of them
+      syncAfter(before);
+      if (voiceControl) vs(TAG.voiceOn, '', 1);   // utterance numbers start again in this version; an open session stays open
+      log('vc', `voice core restored from the previous version${sessionOpen() ? ' (session open)' : ''}`);
+    },
     micQuietMs: () => recorder.quietMs(),
     /** A saved "on" re-arms after reload: try at once, else on the first tap anywhere. */
     relocalize() { setVcState(...vcShown); },

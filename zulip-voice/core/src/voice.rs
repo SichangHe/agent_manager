@@ -163,7 +163,7 @@ pub struct Core {
     /// The command offered by "did you mean ...?", run when the next utterance agrees; and whether "say help" was already said since voice control went on.
     suggest: Option<String>, hinted: bool,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>, last_urgent: Option<u64>,
-    armed: [bool; 6],
+    armed: [bool; 6], armed_at: [u64; 6], armed_ms: [u64; 6],
     /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
     pending: BTreeMap<u64, u64>,
     max_utt: u64, floor_utt: u64, done_cmd: Vec<u64>, cur_thread: String,
@@ -266,7 +266,7 @@ impl Core {
 
     // ---- effects ----
     fn log(&mut self, m: &str) { self.out.push(Act::Log(m.to_string())); }
-    fn arm(&mut self, t: Timer, ms: u64) { self.armed[t as usize] = true; self.out.push(Act::StartTimer(t, ms)); }
+    fn arm(&mut self, t: Timer, ms: u64) { self.armed[t as usize] = true; self.armed_at[t as usize] = self.now; self.armed_ms[t as usize] = ms; self.out.push(Act::StartTimer(t, ms)); }
     fn disarm(&mut self, t: Timer) { if std::mem::take(&mut self.armed[t as usize]) { self.out.push(Act::CancelTimer(t)); } }
     fn disarm_all(&mut self) { for t in TIMERS { self.disarm(t); } }
     fn pause_msg(&mut self) { if self.playing { self.playing = false; self.out.push(Act::Pause); } }
@@ -838,4 +838,102 @@ fn clean(t: &str, cfg: &Cfg) -> String {
     let ws: Vec<&str> = ws.iter().map(String::as_str).collect();
     let ws = if cfg.start == "attention" { remove_control(&ws, "attention") } else { ws.iter().map(|s| s.to_string()).collect() };
     START_ZH.iter().fold(ws.join(" "), |t, z| t.replace(z, "")).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// ---- save and restore (2026-12-06, #537): a live swap of the web app hands this state to the next build ----
+
+/// Fields joined by `\x1f`, a string escaped (`%` as `%p`, the separator as `%s`, newline as `%n`). Not a stable API: only `SNAPSHOT_VERSION` is compared, a snapshot of another version is refused.
+struct W(Vec<String>);
+impl W {
+    fn u(&mut self, x: u64) { self.0.push(x.to_string()); }
+    fn b(&mut self, x: bool) { self.u(x as u64); }
+    fn s(&mut self, x: &str) { self.0.push(x.replace('%', "%p").replace('\x1f', "%s").replace('\n', "%n")); }
+    fn o(&mut self, x: Option<u64>) { self.b(x.is_some()); self.u(x.unwrap_or(0)); }
+    fn f(&mut self, x: f64) { self.u(x.to_bits()); }
+    fn list<T>(&mut self, xs: &[T], mut each: impl FnMut(&mut W, &T)) { self.u(xs.len() as u64); for x in xs { each(self, x); } }
+}
+struct R<'a>(std::str::Split<'a, char>);
+impl R<'_> {
+    fn u(&mut self) -> Option<u64> { self.0.next()?.parse().ok() }
+    fn b(&mut self) -> Option<bool> { Some(self.u()? != 0) }
+    fn s(&mut self) -> Option<String> { Some(self.0.next()?.replace("%n", "\n").replace("%s", "\x1f").replace("%p", "%")) }
+    fn o(&mut self) -> Option<Option<u64>> { let some = self.b()?; let v = self.u()?; Some(some.then_some(v)) }
+    fn f(&mut self) -> Option<f64> { Some(f64::from_bits(self.u()?)) }
+    fn list<T>(&mut self, mut each: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> { let n = self.u()?; (0..n).map(|_| each(self)).collect() }
+}
+const SNAPSHOT_VERSION: u64 = 1;
+fn w_topic(w: &mut W, t: &Topic) { w.s(&t.name); w.u(t.max_id); w.u(t.unread as u64); w.o(t.prio.map(|p| p as u64)); w.b(t.closed); w.b(t.urgent); }
+fn r_topic(r: &mut R) -> Option<Topic> { Some(Topic { name: r.s()?, max_id: r.u()?, unread: r.u()? as u32, prio: r.o()?.map(|p| p as u32), closed: r.b()?, urgent: r.b()? }) }
+
+impl Core {
+    /// The state a swap must keep: configuration, thread list, the open session and question, what was heard and done. Not kept: sounds queued or playing (a swap cuts them), the actions not yet taken. Whether reading plays is kept: the next shell carries on the reading, or reports it ended.
+    pub fn save(&self) -> String {
+        let mut w = W(vec![]);
+        w.u(SNAPSHOT_VERSION);
+        let c = &self.cfg;
+        w.s(&c.start); w.s(&c.command); w.s(&c.end); w.s(&c.cancel); w.list(&c.zh, |w, (a, b)| { w.s(a); w.s(b); }); w.b(c.chinese_ui); w.b(c.autoplay); w.b(c.switch_confirm); w.u(c.long_silence_ms);
+        w.list(&self.topics, w_topic); w.list(&self.all_threads, w_topic);
+        w.o(self.last_final.as_ref().map(|f| f.0)); w.s(self.last_final.as_ref().map_or("", |f| f.1.as_str()));
+        w.b(self.on); w.b(self.dictating); w.b(self.playing); w.b(self.content); w.b(self.resume_pending); w.b(self.user_held); w.b(self.suspended); w.o(self.voice_switch); w.b(self.switching); w.b(self.want_play);
+        w.u(match self.mode { Mode::Standby => 0, Mode::Input => 1, Mode::Command => 2 });
+        w.b(self.s.is_some());
+        if let Some(s) = &self.s {
+            w.s(&s.fixed); w.list(&s.stash, |w, (u, t)| { w.u(*u); w.s(t); });
+            let pieces: Vec<_> = s.pieces.iter().collect(); w.list(&pieces, |w, (u, (t, f))| { w.u(**u); w.s(t); w.b(*f); });
+            w.b(s.verifying); w.u(s.verify_at); w.b(s.unconfirmed); w.s(&s.shown); w.list(&s.segs, |w, (u, t)| { w.u(*u); w.s(t); }); w.o(s.cut); w.u(s.opened); w.b(s.done_played); w.list(&s.after, |w, u| w.u(*u));
+        }
+        w.b(self.choice.is_some());
+        if let Some(c) = &self.choice { w.list(&c.names, |w, n| w.s(n)); w.b(c.confirm); }
+        w.s(self.suggest.as_deref().unwrap_or("")); w.b(self.suggest.is_some()); w.b(self.hinted);
+        w.u(self.next_id); w.list(&self.urgent, |w, t| w.s(t)); w.o(self.last_urgent);
+        for i in 0..6 { w.b(self.armed[i]); w.u(self.armed_at[i]); w.u(self.armed_ms[i]); }
+        let pending: Vec<_> = self.pending.iter().collect(); w.list(&pending, |w, (u, t)| { w.u(**u); w.u(**t); });
+        w.u(self.max_utt); w.u(self.floor_utt); w.list(&self.done_cmd, |w, u| w.u(*u)); w.s(&self.cur_thread);
+        w.o(self.closed.as_ref().map(|c| c.0)); w.u(self.closed.as_ref().map_or(0, |c| c.1 as u64)); w.u(self.cur_utt); w.u(self.cur_ntok as u64);
+        w.u(self.last_speech_ms); w.o(self.empty_closed_at); w.s(&self.last_reply.0); w.u(self.last_reply.1); for k in self.kw_ms { w.o(k); }
+        w.u(self.now); w.u(self.n_opened); w.b(self.want_wait); w.b(self.arrived); w.u(self.empty_run as u64);
+        w.list(&self.held_late, |w, (u, t, fin, q)| { w.u(*u); w.s(t); w.b(*fin); w.b(q.is_some()); let q = q.unwrap_or((0, 0.0, 0.0)); w.u(q.0); w.f(q.1); w.f(q.2); });
+        w.0.join("\x1f")
+    }
+
+    /// Restores a `save` at time `now`: `None` for a snapshot of another version or a damaged one (the caller keeps a fresh core). The actions returned start again the timers that were pending, with what remained of them.
+    pub fn load(text: &str, now: u64) -> Option<(Core, Vec<Act>)> {
+        let mut r = R(text.split('\x1f'));
+        if r.u()? != SNAPSHOT_VERSION { return None; }
+        let mut c = Core::new();
+        c.cfg = Cfg { start: r.s()?, command: r.s()?, end: r.s()?, cancel: r.s()?, zh: r.list(|r| Some((r.s()?, r.s()?)))?, chinese_ui: r.b()?, autoplay: r.b()?, switch_confirm: r.b()?, long_silence_ms: r.u()? };
+        c.topics = r.list(r_topic)?; c.all_threads = r.list(r_topic)?;
+        let (has, id, text) = (r.b()?, r.u()?, r.s()?); c.last_final = has.then_some((id, text));
+        c.on = r.b()?; c.dictating = r.b()?; c.playing = r.b()?; c.content = r.b()?; c.resume_pending = r.b()?; c.user_held = r.b()?; c.suspended = r.b()?; c.voice_switch = r.o()?; c.switching = r.b()?; c.want_play = r.b()?;
+        c.mode = match r.u()? { 1 => Mode::Input, 2 => Mode::Command, _ => Mode::Standby };
+        if r.b()? {
+            c.s = Some(Session { fixed: r.s()?, stash: r.list(|r| Some((r.u()?, r.s()?)))?, pieces: r.list(|r| Some((r.u()?, (r.s()?, r.b()?))))?.into_iter().collect(), verifying: r.b()?, verify_at: r.u()?, unconfirmed: r.b()?, shown: r.s()?,
+                segs: r.list(|r| Some((r.u()?, r.s()?)))?, cut: r.o()?, opened: r.u()?, done_played: r.b()?, after: r.list(|r| r.u())? });
+        }
+        if r.b()? { c.choice = Some(Choice { names: r.list(|r| r.s())?, confirm: r.b()? }); }
+        let (sug, has) = (r.s()?, r.b()?); c.suggest = has.then_some(sug); c.hinted = r.b()?;
+        c.next_id = r.u()?; c.urgent = r.list(|r| r.s())?; c.last_urgent = r.o()?;
+        for i in 0..6 { c.armed[i] = r.b()?; c.armed_at[i] = r.u()?; c.armed_ms[i] = r.u()?; }
+        c.pending = r.list(|r| Some((r.u()?, r.u()?)))?.into_iter().collect();
+        c.max_utt = r.u()?; c.floor_utt = r.u()?; c.done_cmd = r.list(|r| r.u())?; c.cur_thread = r.s()?;
+        let (has, a, b) = (r.b()?, r.u()?, r.u()?); c.closed = has.then_some((a, b as usize)); c.cur_utt = r.u()?; c.cur_ntok = r.u()? as usize;
+        c.last_speech_ms = r.u()?; c.empty_closed_at = r.o()?; c.last_reply = (r.s()?, r.u()?); for i in 0..4 { c.kw_ms[i] = r.o()?; }
+        let saved_now = r.u()?; c.n_opened = r.u()?; c.want_wait = r.b()?; c.arrived = r.b()?; c.empty_run = r.u()? as u32;
+        c.held_late = r.list(|r| { let (u, t, fin, has, a, b, d) = (r.u()?, r.s()?, r.b()?, r.b()?, r.u()?, r.f()?, r.f()?); Some((u, t, fin, has.then_some((a, b, d)))) })?;
+        // the clock of the next shell is not the old one's: times kept in the state move by the difference, so "3 s ago" stays 3 s ago
+        let shift = now as i64 - saved_now as i64;
+        let mv = |t: u64| (t as i64 + shift).max(0) as u64;
+        c.now = now;
+        for t in c.pending.values_mut() { *t = mv(*t); }
+        c.last_speech_ms = mv(c.last_speech_ms); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_reply.1 = mv(c.last_reply.1);
+        for k in c.kw_ms.iter_mut() { *k = k.map(mv); }
+        if let Some(s) = &mut c.s { s.verify_at = mv(s.verify_at); s.opened = mv(s.opened); }
+        let mut acts = vec![];
+        for (i, t) in TIMERS.iter().enumerate() {
+            if !c.armed[i] { continue; }
+            c.armed_at[i] = mv(c.armed_at[i]);
+            acts.push(Act::StartTimer(*t, (c.armed_at[i] + c.armed_ms[i]).saturating_sub(now).max(1)));
+        }
+        Some((c, acts))
+    }
 }

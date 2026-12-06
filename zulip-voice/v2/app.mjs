@@ -1307,7 +1307,7 @@ async function checkForUpdate() {
     const latest = r.ok ? (await r.text()).trim() : '';
     if (/^[0-9a-f]{10}$/.test(latest) && latest !== mine) {
       latestBuild = latest;
-      if (!updateShown) { updateShown = true; log('app', `update available: ${mine} -> ${latest}`); showBanner(t('banner.update'), 'tap', () => location.reload()); }   // a tap is a gesture: a reload from it is the fallback when a swap is refused
+      if (!updateShown) { updateShown = true; log('app', `update available: ${mine} -> ${latest}`); }   // 🧑 2026-12-06 no "tap to reload": the swap below happens at once, mid-playback or mid-session, and carries the core's state over
     }
   } catch { /* offline: try again later */ }
   swapWhenIdle();
@@ -1320,8 +1320,9 @@ async function swapWhenIdle() {
   const r = await host.swap();
   if (r.ok) return;   // this version is gone: touch nothing
   swapping = false;
-  if (r.busy) { swapWhenIdle.t = setTimeout(swapWhenIdle, 1000); return; }
+  if (r.busy || r.retry) { log('app', `swap to ${latestBuild} not done yet (${r.error ?? 'busy'}), trying again`); swapWhenIdle.t = setTimeout(swapWhenIdle, r.busy ? 1000 : 5000); return; }
   failedBuild = latestBuild; log('app', `swap not done, still on ${BUILD}: ${r.error}`);
+  showBanner(t('banner.update'), 'tap', () => location.reload());   // the new version cannot start in place: only then a reload (a tap is a gesture, so the microphone can be asked again)
 }
 setTimeout(checkForUpdate, 8000); setInterval(checkForUpdate, 15000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });

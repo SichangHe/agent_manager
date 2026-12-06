@@ -59,7 +59,7 @@ const en = {
   'toast.attached1': 'File attached: tap send', 'toast.attachedN': 'Files attached: tap send', 'toast.noUnreadHere': 'No unread messages here',
   'toast.cancelled': 'Reply cancelled', 'toast.nothingRecognised': 'Nothing was recognised in that recording',
   'toast.copied': 'Copied', 'toast.selectAll': 'Select-all done; use Copy in the menu', 'toast.sent': 'Sent to server', 'toast.sendFailed': 'Send failed',
-  'banner.update': 'New version available. Tap to reload.', 'toast.rateDelay': 'Zulip is rate limiting: sending is delayed ({s}s). Nothing is lost.',
+  'banner.update': 'New version available but it could not start in place. Tap to reload.', 'toast.rateDelay': 'Zulip is rate limiting: sending is delayed ({s}s). Nothing is lost.',
   // errors
   'err.upload': 'upload failed', 'err.clipExpired': 'clip expired', 'err.timeout': '{op} timed out', 'err.rateLimited': 'rate limited',
   'err.micDenied': 'Microphone permission denied.', 'err.micDeniedSafari': 'Microphone permission denied. Allow it in Settings > Safari > Microphone.', 'err.micUnavailable': 'Microphone unavailable ({name}).',
@@ -138,7 +138,7 @@ const zh = {
   'toast.attached1': '文件已添加：点按发送', 'toast.attachedN': '文件已添加：点按发送', 'toast.noUnreadHere': '这里没有未读消息',
   'toast.cancelled': '回复已取消', 'toast.nothingRecognised': '这段录音中没有识别到内容',
   'toast.copied': '已复制', 'toast.selectAll': '已全选；请使用菜单中的复制', 'toast.sent': '已发送到服务器', 'toast.sendFailed': '发送失败',
-  'banner.update': '有新版本。点按重新加载。', 'toast.rateDelay': 'Zulip 正在限制请求频率：发送延迟（{s} 秒）。不会丢失内容。',
+  'banner.update': '有新版本，但无法原地启动。点按重新加载。', 'toast.rateDelay': 'Zulip 正在限制请求频率：发送延迟（{s} 秒）。不会丢失内容。',
   'err.upload': '上传失败', 'err.clipExpired': '录音已过期', 'err.timeout': '{op} 超时', 'err.rateLimited': '请求过于频繁',
   'err.micDenied': '麦克风权限被拒绝。', 'err.micDeniedSafari': '麦克风权限被拒绝。请在 设置 > Safari > 麦克风 中允许。', 'err.micUnavailable': '麦克风不可用（{name}）。',
   'dict.voiceDown': '语音服务没有响应；听写可能失败', 'dict.slowMic': '麦克风启动较慢；请稍等片刻再说话', 'dict.starting': '正在启动麦克风…',
