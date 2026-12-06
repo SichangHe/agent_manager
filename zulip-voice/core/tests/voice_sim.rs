@@ -336,6 +336,7 @@ fn replay(path: &str) {
     let mut expects = vec![];
     for l in lines {
         if let Some(x) = l.strip_prefix("expect ") { expects.push(x.to_string()); continue; }
+        if let Some(x) = l.strip_prefix("expectcount ") { expects.push(format!("count {x}")); continue; }
         let (t, rest) = l.split_once(' ').unwrap_or((l, ""));
         e.run_to(t.parse().unwrap_or_else(|_| panic!("{path}: bad time in {l}")));
         let (kind, arg) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -347,6 +348,7 @@ fn replay(path: &str) {
             "partial" => e.ev(Ev::Partial { utt: num(arg), text: text() }),
             "final" => e.ev(Ev::Final { utt: num(arg), text: text(), speech_ms: 800, no_speech: 0.0, logprob: -0.1 }),
             "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => { e.playing = false; e.ev(Ev::ChunkEnded { more: true }) }
+            "reading-gone" => e.ev(Ev::ChunkEnded { more: false }),   // the shell's poll: the old reading was dropped while nothing plays
             "message" => e.ev(Ev::MessageArrived { here: true }),
             "voice" => e.ev(Ev::VoiceOn(arg == "1")),
             "urgent" => e.ev(Ev::Urgent { topic: arg.to_string() }),
@@ -369,6 +371,7 @@ fn replay(path: &str) {
             ("actexact", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(e.acts.iter().any(|(t, a)| *t >= ms && format!("{a:?}") == d), "{path}: no action exactly {d} at or after {ms}\n{}", e.acts()); }
             ("noactafter", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(!e.acts.iter().any(|(t, a)| *t >= ms && format!("{a:?}").contains(d)), "{path}: action {d} at or after {ms}\n{}", e.acts()); }
             ("noactbefore", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(!e.acts.iter().any(|(t, a)| *t < ms && format!("{a:?}").contains(d)), "{path}: action {d} before {ms}\n{}", e.acts()); }
+            ("expectcount", r) | ("count", r) => { let (d, n) = r.rsplit_once(' ').unwrap_or((r, "1")); let got = e.acts.iter().filter(|(_, a)| format!("{a:?}").contains(d)).count(); assert_eq!(got.to_string(), n, "{path}: {d} happened {got} times\n{}", e.acts()); }
             ("noact", d) => assert!(!e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: unexpected action {d}\n{}", e.acts()),
             ("idle", _) => assert!(e.core.idle(), "{path}: not idle"),
             _ => panic!("{path}: bad expectation {x}"),

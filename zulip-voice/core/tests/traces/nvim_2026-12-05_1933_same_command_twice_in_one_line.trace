@@ -1,0 +1,8 @@
+# nvim 19:33:40: one transcript, "Send log to server. 我先别说了… Send log to server.", uploaded the log twice. A command runs at most once per session.
+cfg autoplay=1
+topics a|b
+0 thread a
+1000 kw POTATO
+1100 onset 1
+2000 final 1 Send log to server. 我先别说了 Send log to server.
+expectcount UploadLog 1

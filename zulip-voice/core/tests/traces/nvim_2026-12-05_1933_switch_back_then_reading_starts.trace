@@ -1,0 +1,15 @@
+# nvim 19:33:05: "Switch back": the announce played and no reading followed ("resume" then started it).
+# Cause (inference): the shell's poll reports the old reading gone (`ChunkEnded{more:false}`) after the switch, which erased the new thread's unread content.
+# Arriving on a thread with unread messages reads them after the announce, and the core logs why it did or did not.
+cfg autoplay=1
+topics a|b
+0 thread a
+500 chunk-start
+1000 kw POTATO
+1100 onset 1
+2000 final 1 Switch back.
+2100 thread b
+2250 reading-gone
+expect act Announce
+expect actafter 2500 Play
+expect act Log("autoplay: reading
