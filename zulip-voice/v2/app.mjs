@@ -691,10 +691,11 @@ function renderPrevButton() {
   $('prev-agent-name').textContent = previousTopic ?? '';
 }
 /** Next thread with unread messages, in the picker's order (after the current one, wrapping round). */
-function switchNextUnread() {
+function switchNextUnread(named) {
   // 🧑 "It should switch to the top of the list ... not the one after the agent on the list ... the next highest priority thing": the first thread of the
   // list as shown (urgent unread, other unread, then by priority) that is not the current one
-  const next = rank('').map(x => x.t).find(t => t.name !== current);
+  // the core decides (`SwitchNext(name)`: the top of the list it was given, which is this list); the same rule is the fallback and the button's
+  const next = (typeof named === 'string' && named && model.topics().find(t => t.name === named && t.name !== current)) || rank('').map(x => x.t).find(t => t.name !== current);
   if (!next) { toast(t('toast.noOther')); return false; }
   if (!(next.unread > 0)) toast(t('toast.noUnreadElsewhere'));
   switchTopic(next.name);
@@ -885,7 +886,7 @@ function navigate({dir, whole, count, restart, unread, end}) {
 }
 
 const vctl = createVoiceControl({
-  core, kept, store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, sendLog, maybeAutoplay, resumeAfterPause, holdPlayback,
+  core, kept, store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, listed: () => rank('').map(x => x.t), warmItems: name => { const m = model.unreadAgentMessages(name)[0]; /* what is known: no Zulip call for a warm */ return m ? itemsOf(m).slice(0, 2) : []; }, sendLog, maybeAutoplay, resumeAfterPause, holdPlayback,
   current: () => current, topicOf, dictating: () => dictation.active(), onClip: (...a) => dictation.onClip(...a), onLevel: drawLevel,
 });
 const dictation = createDictation({

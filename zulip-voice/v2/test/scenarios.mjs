@@ -603,9 +603,6 @@ scenarios.messageWaitsForAppSpeech = async ctx => {
   assert.equal(await app.page.evaluate(() => window.__overlap), 0, 'a message played while the app was speaking');
 };
 
- /** Runs the scenarios named in `names` (default all); returns `[{name, error}]` for the failures. */
- // 🧑 2026-12-02 "the urgent-message voice notice plays over my own speech" (came back, because the rule lived in the shell): the core releases the notice only in standby while the human is silent.
- async function spyUrgentSay(app) {
 
 // 2026-12-06 the human's quiet start word (level 0.008-0.011) was missed and the server heard 'Oh.': a quiet clip keeps the audio from before the barge-in and is brought up to a normal level.
 scenarios.quietSpeechClipKeepsItsOnsetAndIsAmplified = async ctx => {
@@ -715,6 +712,23 @@ scenarios.spotterRebuildNeverBlocksThePage = async ctx => {
   if (process.env.KWS_REPORT) console.log(`${process.env.BROWSER || 'chromium'}: load blocked ${load} ms, rebuild blocked ${rebuild} ms (rebuild took ${ms} ms)`);
   assert.ok(rebuild <= 200, `a spotter rebuild blocked the page for ${rebuild} ms`);
   assert.ok(load <= 200, `loading the spotter blocked the page for ${load} ms`);
+};
+// 🧑 2026-12-06 "silence between 'Now on X' and reading (~4.2 s)": the player waited up to 2.5 s (polling every 250 ms) for a service pre-render that was never coming. A thread whose
+// message has no bundle is asked for at once: the first audio is there within a second of the switch (the fake relay answers in 10 ms; before the fix: 2.5 s and more).
+scenarios.switchReadsWithoutWaitingForPrerender = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: fake => {
+    fake.post({topic: 'alpha', content: report('Here'), unread: false});
+    fake.post({topic: 'beta', content: '[beta] B\n\nFirst paragraph.\n\nSecond paragraph.\n\nThird paragraph.'});
+  }});
+  await app.unlock();
+  await app.waitFor('threads listed', () => window.__voice.model.topics().length >= 2);
+  await app.page.setViewportSize({width: 1200, height: 800});
+  await app.waitFor('sidebar listed', () => document.querySelectorAll('#picker #topics li').length >= 2);
+  const t0 = Date.now();
+  await app.page.click('#picker #topics li:not([aria-current])');
+  await app.waitFor('beta reads', () => /audio\s+start \d+:\d+/.test(window.__voice.log.text()) && document.getElementById('agent-name').textContent === 'beta', undefined, 8000);
+  const ms = Date.now() - t0;
+  assert.ok(ms < 1500, `first audio ${ms} ms after the switch (no service pre-render exists)`);
 };
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);

@@ -10,7 +10,7 @@ import {speechLang} from './i18n.mjs';
 const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 const AHEAD = 2;
 const URL_FRESH_MS = 25000;
-const PRERENDER_WAIT_MS = 2500;
+const WARM_CHUNKS = 2, WARM_KEEP = 6;   // chunks of a warmed thread rendered ahead in one request; warmed requests kept in memory
 const BATCH_CHUNKS = 12, BATCH_CHUNKS_TIGHT = 20;
 // 🧑 log 2026-12-05 "it gets stuck when playing ... for a particular thread": 12 long chunks (~110 s of audio) took the M1's CPU speech 29 s + queue, past the 25 s
 // request timeout, so the same batch was asked for again and again. A batch also stops at this much text (~10 s of rendering), whatever its chunk count.
@@ -91,12 +91,13 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     return {part, startMs: part.offsetsMs[k], endMs: part.offsetsMs[k + 1] ?? part.durationMs};
   }
 
-  /** Waits briefly for the service's pre-rendered bundle, then asks for the next few chunks of this message in one batch request. */
+  /** Asks for the next few chunks of this message in one batch request. */
+  // 🧑 2026-12-06 "silence between 'Now on X' and reading (~4.2 s)": it waited up to 2.5 s (polling every 250 ms) for the service's pre-render of a message no one had asked it to render. No wait now:
+  // the chunk is asked for at once, and the next batch right behind it; a chunk the core warmed ahead (`warmChunks`) or the service rendered is found by `bundleOf` and needs no request.
   // 🧑 log 2026-11-21 "can't access property "msgId", it is undefined": a new message replaced `items` during the awaits below, so items[i] was gone. The item is held from the start.
   async function ensureBundle(i) {
     const first = items[i], list = items;
     if (!first) return null;
-    for (let waited = 0; !bundleOf(first) && waited < PRERENDER_WAIT_MS; waited += 250) await new Promise(r => setTimeout(r, 250));
     if (bundleOf(first) || list !== items) return null;
     const flying = batches.find(b => b.msgId === first.msgId && first.idx >= b.from && first.idx <= b.to);   // prefetching the next chunks must not post a request of its own: the batch in flight covers them
     if (flying) return flying.done;
@@ -114,6 +115,26 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     return batch.done;
   }
   const batches = [];   // on-demand speech requests in flight
+  const warmQueue = [], warmedKeys = new Set(), warmed = [];   // chunk lists waiting to be rendered ahead; the `localParts` keys made ahead, oldest first
+  let warmBusy = false, warmLock = Promise.resolve();
+  const oneAtATime = fn => (warmLock = warmLock.then(fn, fn));   // proactive requests (prompts and chunks) go one by one
+  async function pumpWarm() {
+    if (warmBusy) return;
+    warmBusy = true;
+    try {
+      while (warmQueue.length) {
+        if (batches.length || making || saying || navigator.onLine === false) { await new Promise(r => setTimeout(r, 400)); continue; }   // proactive work yields to what the human waits for
+        const list = warmQueue.shift(), first = list[0], key = `${first.msgId}:${first.idx}`;
+        if (bundleOf(first)) continue;
+        const r = await oneAtATime(() => voice.ttsBatch(list.map(x => x.text)));
+        if (!r.ok) { warmedKeys.delete(key); continue; }
+        localParts.set(key, {...r.clip, messageId: first.msgId, firstIdx: first.idx});
+        warmed.push(key);
+        while (warmed.length > WARM_KEEP) { const old = warmed.shift(); localParts.delete(old); warmedKeys.delete(old); }
+        log('audio', `warmed ${list.length} chunk(s) of message ${first.msgId} ahead`);
+      }
+    } finally { warmBusy = false; }
+  }
 
   /** Starts (or reuses) the preparation of `i`'s audio: `entry.url` resolves to `{ok, url, bundle}` or `{ok: false, error}`. */
   function clipFor(i) {
@@ -402,9 +423,14 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     async warmSay(texts) {
       for (const t of texts.map(x => x.replace(/[_-]/g, ' '))) {
         if (sayCache.has(t) || navigator.onLine === false) continue;
-        const r = await voice.ttsBatch([t]);
+        const r = await oneAtATime(() => voice.ttsBatch([t]));
         if (r.ok) sayCache.set(t, r.clip);
       }
+    },
+    /** Renders the first chunks of threads the core expects the human to switch to (its `Warm`), kept in memory: one request at a time, only while no on-demand request is in flight. `lists`: arrays of `{msgId, idx, text}`. */
+    warmChunks(lists) {
+      for (const l of lists) { const first = l[0]; if (first && !warmedKeys.has(`${first.msgId}:${first.idx}`)) { warmedKeys.add(`${first.msgId}:${first.idx}`); warmQueue.push(l.slice(0, WARM_CHUNKS)); } }
+      pumpWarm();
     },
     /** Replaces the queue and plays `startIndex`. */
     play(newItems, startIndex = 0) { items = newItems; clips.clear(); pausedMs = null; feed(PLAY, items.length, startIndex); },

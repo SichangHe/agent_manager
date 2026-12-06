@@ -1,7 +1,7 @@
-# prefetch: on b of a|b|c|d the core warms the next (c) and the previous (a), nothing else
+# prefetch: on c of a|b|c|d (came from b) the core warms the top of the list that is not c (a: where "switch next" goes) and the previous (b), nothing else
 cfg autoplay=1
 topics a|b|c|d
-0 thread a
-500 thread b
-expect act Warm(["c", "a"])
-expect noact Warm(["c", "a", "d"])
+0 thread b
+500 thread c
+expect act Warm(["a", "b"])
+expect noact Warm(["a", "b", "d"])

@@ -247,12 +247,12 @@ fn act_fields(a: &voice::Act) -> Vec<String> {
     use voice::Act::*;
     let s = |x: &str| x.to_string();
     match a {
-        Play => vec![s("play")], Pause => vec![s("pause")], StopSound => vec![s("stop_sound")], Flush => vec![s("flush")], Log(t) => vec![s("log"), t.clone()], CaptureFrom(ms) => vec![s("capture_from"), ms.to_string()], UploadLog => vec![s("upload_log")], SwitchBack => vec![s("switch_back")], SwitchNext => vec![s("switch_next")],
+        Play => vec![s("play")], Pause => vec![s("pause")], StopSound => vec![s("stop_sound")], Flush => vec![s("flush")], Log(t) => vec![s("log"), t.clone()], CaptureFrom(ms) => vec![s("capture_from"), ms.to_string()], UploadLog => vec![s("upload_log")], SwitchBack => vec![s("switch_back")], 
         Sound { id, sound: voice::Sound::Earcon(e) } => vec![s("sound"), id.to_string(), s("earcon"), s(earcon_name(*e))],
         Sound { id, sound: voice::Sound::Say(p) } => vec![s("sound"), id.to_string(), s("say"), prompt_fields(p)],
         Sound { id, sound: voice::Sound::Urgent(n, speak) } => vec![s("sound"), id.to_string(), s("urgent"), n.clone(), if *speak { s("1") } else { s("0") }],
         Sound { id, sound: voice::Sound::Announce(n) } => vec![s("sound"), id.to_string(), s("announce"), spoken_name(n)],
-        Draft(t) => vec![s("draft"), t.clone()], Send(t) => vec![s("send"), t.clone()], SwitchThread(n) => vec![s("switch"), n.clone()],
+        Draft(t) => vec![s("draft"), t.clone()], Send(t) => vec![s("send"), t.clone()], SwitchThread(n) => vec![s("switch"), n.clone()], SwitchNext(n) => vec![s("switch_next"), n.clone()],
         Navigate(n) => vec![s("navigate"), n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string(), (n.end as u8).to_string()],
         Notify(p) => vec![s("notify"), prompt_fields(p)],
         Warm(ns) => std::iter::once(s("warm")).chain(ns.iter().cloned()).collect(),

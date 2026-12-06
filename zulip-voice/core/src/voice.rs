@@ -79,7 +79,9 @@ pub enum Act {
     /// The dictated text so far; the shell puts it after the draft it had when the session opened. Empty: nothing dictated.
     Draft(String),
     Send(String),
-    SwitchThread(String), SwitchBack, SwitchNext,
+    SwitchThread(String), SwitchBack,
+    /// "Switch next": the top of the list as the shell gave it (`Topics`) that is not the current thread; the name is empty when there is none. The shells go where the core says; the same rule picks what `Warm` prepares.
+    SwitchNext(String),
     Navigate(Nav),
     Notify(Prompt),
     /// Threads whose "Now on X" and first chunks the shell should keep ready on the device (at most 2: the next in order, then the previous). Low priority: proactive work.
@@ -631,7 +633,7 @@ impl Core {
             if matches!(c, Cmd::SendLog | Cmd::NextAgent | Cmd::SwitchBack | Cmd::SwitchTo(_)) { if once.contains(&c) { continue; } once.push(c.clone()); }
             match c {
                 Cmd::SendLog => { done += 1; self.earcon(Earcon::Tick); self.out.push(Act::UploadLog); said.push(Prompt::SendingLog); }
-                Cmd::NextAgent => { done += 1; self.close_session(); self.out.push(Act::SwitchNext); self.voice_switch = Some(self.now); self.switching = true; left = true; }
+                Cmd::NextAgent => { done += 1; self.close_session(); let n = self.next_name(); self.out.push(Act::SwitchNext(n)); self.voice_switch = Some(self.now); self.switching = true; left = true; }
                 Cmd::SwitchBack => { done += 1; self.close_session(); self.out.push(Act::SwitchBack); self.voice_switch = Some(self.now); self.switching = true; left = true; }
                 Cmd::SwitchTo(name) if !name.is_empty() && normalize(&name) == normalize(&self.cur_thread) => {}   // already there (an on-device false hit): nothing happens, the session stays open for the real command
                 Cmd::SwitchTo(name) => { done += 1; self.close_session(); self.switch_to(&name); left = true; }
@@ -714,10 +716,12 @@ impl Core {
         self.s.is_none()   // while the question is open, speech outside a session is not a start
     }
     fn cancel_choice(&mut self) { if self.choice.take().is_some() { self.disarm(Timer::Choice); self.earcon(Earcon::Cancel); } }
+    /// 🧑 "It should switch to the top of the list ... not the one after the agent on the list": the first thread of the list that is not this one.
+    fn next_name(&self) -> String { self.topics.iter().find(|t| t.name != self.cur_thread).map(|t| t.name.clone()).unwrap_or_default() }
     /// The likely next switches: the thread after this one in order ("switch next") and the one just left ("switch back").
     fn warm(&mut self, prev: &str) {
         let n = self.topics.len();
-        let next = self.topics.iter().position(|t| t.name == self.cur_thread).map(|i| self.topics[(i + 1) % n].name.clone());
+        let next = (n > 0).then(|| self.next_name()).filter(|x| !x.is_empty());
         let mut names: Vec<String> = vec![];
         for t in next.into_iter().chain((!prev.is_empty()).then(|| prev.to_string())) { if t != self.cur_thread && !names.contains(&t) { names.push(t); } }
         if !names.is_empty() { self.out.push(Act::Warm(names)); }
