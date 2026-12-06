@@ -204,23 +204,37 @@ pub fn han_filler(t: &str) -> bool {
 }
 
 // ---- Chinese commands -> the English grammar ----
-const ZH_CMD: [(&str, &str); 33] = [
+const ZH_CMD: [(&str, &str); 37] = [
     ("发送日志", " send log "), ("上传日志", " send log "), ("发日志", " send log "),
     ("下一个智能体", " next agent "), ("下一个代理", " next agent "), ("下一个未读", " next agent "), ("下一个线程", " next agent "), ("下一个对话", " next agent "),
     ("切回去", " switch back "), ("切换回去", " switch back "), ("返回上一个智能体", " switch back "), ("回到上一个智能体", " switch back "),
     ("切换到", " switch to "), ("切换至", " switch to "), ("切到", " switch to "), ("转到", " switch to "),
     ("第一条未读", " first unread "), ("跳到未读", " first unread "), ("从头开始", " restart "), ("重新开始", " restart "),
     ("下一条消息", " next message "), ("上一条消息", " previous message "), ("快进", " skip forward "), ("后退", " skip backward "), ("快退", " skip backward "), ("回退", " skip backward "), ("跳回", " skip backward "), ("往回跳", " skip backward "), ("往前跳", " skip forward "), ("跳前", " skip forward "),
+    ("最新消息", " latest message "), ("最后一条消息", " latest message "), ("最新一条消息", " latest message "), ("底部", " bottom "),
     ("再说一遍", " again "), ("暂停", " pause "), ("继续播放", " play "),
 ];
-const ZH_CMD2: [(&str, &str); 13] = [
+const ZH_CMD2: [(&str, &str); 14] = [
     ("下一句", " next "), ("下一个", " next "), ("下一条", " next "), ("上一句", " back "), ("上一个", " back "), ("上一条", " back "),
-    ("跳过", " skip "), ("继续", " play "), ("取消", " cancel "), ("是的", " yes "), ("不对", " no "), ("算了", " no "), ("重复", " again "),
+    ("跳过", " skip "), ("继续", " play "), ("取消", " cancel "), ("是的", " yes "), ("不对", " no "), ("算了", " no "), ("重复", " again "), ("消息", " message "),
 ];
-fn zh_num(c: char) -> Option<&'static str> {
-    Some(match c { '一' => "one", '二' | '两' => "two", '三' => "three", '四' => "four", '五' => "five", '六' => "six", '七' => "seven", '八' => "eight", '九' => "nine", '十' => "ten", _ => return None })
+fn zh_num(c: char) -> Option<u32> {
+    Some(match c { '一' => 1, '二' | '两' => 2, '三' => 3, '四' => 4, '五' => 5, '六' => 6, '七' => 7, '八' => 8, '九' => 9, '十' => 10, _ => return None })
 }
-/// Chinese command phrases rewritten to the English command words ("后退三条" -> "skip backward three"; "下四个" -> "next four"); other text is kept.
+/// The run of numeral characters at `cs[i..]` (Chinese or ASCII digits) as a digit string, and where it ends: 十五 -> 15, 二十三 -> 23, 三十 -> 30, 十 -> 10.
+fn zh_run(cs: &[char], i: usize) -> (String, usize) {
+    let mut j = i;
+    while j < cs.len() && (zh_num(cs[j]).is_some() || cs[j].is_ascii_alphanumeric()) { j += 1; }
+    let run = &cs[i..j];
+    if run.iter().all(|c| zh_num(*c).is_none()) { return (run.iter().collect(), j); }
+    if run.iter().any(|c| zh_num(*c).is_none()) { return (run.iter().map(|c| zh_num(*c).map_or(c.to_string(), |n| n.to_string())).collect::<Vec<_>>().join(" "), j); }
+    let v = match run.iter().position(|c| *c == '十') {
+        Some(p) => (if p == 0 { 1 } else { run[..p].iter().filter_map(|c| zh_num(*c)).fold(0, |a, d| a * 10 + d) }) * 10 + run[p + 1..].iter().filter_map(|c| zh_num(*c)).fold(0, |a, d| a * 10 + d),
+        None => run.iter().filter_map(|c| zh_num(*c)).fold(0, |a, d| a * 10 + d),
+    };
+    (v.to_string(), j)
+}
+/// Chinese command phrases rewritten to the English command words ("后退三条" -> "skip backward 3"; "下四个" -> "next 4"); other text is kept.
 pub fn zh_to_en(text: &str) -> String {
     if !has_han(text) { return text.to_string(); }
     let mut t = text.replace(|c: char| ZH_PUNCT.contains(&c), " ");
@@ -231,12 +245,11 @@ pub fn zh_to_en(text: &str) -> String {
     while i < cs.len() {
         let c = cs[i];
         if (c == '下' || c == '上') && i + 1 < cs.len() && (zh_num(cs[i + 1]).is_some() || cs[i + 1].is_ascii_alphanumeric()) {   // 下/上 + count + measure word
-            let mut j = i + 1;
-            let mut num = String::new();
-            while j < cs.len() && (zh_num(cs[j]).is_some() || cs[j].is_ascii_alphanumeric()) { num += &zh_num(cs[j]).map_or(cs[j].to_string(), |n| format!(" {n} ")); j += 1; }
-            if j < cs.len() && "个条句段".contains(cs[j]) { out += &format!(" {} {} ", if c == '下' { "next" } else { "back" }, num.trim()); i = j + 1; continue; }
+            let (num, j) = zh_run(&cs, i + 1);
+            if j < cs.len() && "个条句段".contains(cs[j]) { out += &format!(" {} {} ", if c == '下' { "next" } else { "back" }, num); i = j + 1; continue; }
         }
-        if let Some(n) = zh_num(c) { out += &format!(" {n} "); } else if "个条句次段".contains(c) { out.push(' '); } else { out.push(c); }
+        if zh_num(c).is_some() { let (num, j) = zh_run(&cs, i); out += &format!(" {num} "); i = j; continue; }
+        if "个条句次段".contains(c) { out.push(' '); } else { out.push(c); }
         i += 1;
     }
     normalize(&out)
@@ -244,21 +257,48 @@ pub fn zh_to_en(text: &str) -> String {
 
 // ---- command grammar ----
 #[derive(Clone, Debug, PartialEq)]
-pub struct Nav { pub dir: i32, pub whole: bool, pub count: u32, pub unread: bool, pub restart: bool }
+pub struct Nav { pub dir: i32, pub whole: bool, pub count: u32, pub unread: bool, pub restart: bool, pub end: bool }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd { SendLog, NextAgent, SwitchBack, SwitchTo(String), Cancel, Nav(Nav), Pause, Stop, Play, Unknown(String) }
 
 fn number(w: &str) -> Option<u32> {
-    Some(match w { "to" | "too" | "two" | "2" => 2, "won" | "one" | "1" => 1, "for" | "four" | "4" => 4, "three" | "3" => 3, "five" | "5" => 5, "six" | "6" => 6, "seven" | "7" => 7, "eight" | "8" => 8, "nine" | "9" => 9, "ten" | "10" => 10, _ => return None })
+    if !w.is_empty() && w.len() <= 4 && w.bytes().all(|b| b.is_ascii_digit()) { return w.parse().ok().filter(|n| *n > 0); }
+    Some(match w {
+        "to" | "too" | "two" => 2, "won" | "one" => 1, "for" | "four" => 4, "three" => 3, "five" => 5, "six" => 6, "seven" => 7, "eight" => 8, "nine" => 9, "ten" => 10,
+        "eleven" => 11, "twelve" => 12, "thirteen" => 13, "fourteen" => 14, "fifteen" => 15, "sixteen" => 16, "seventeen" => 17, "eighteen" => 18, "nineteen" => 19, "twenty" => 20,
+        _ => return tens(w),
+    })
+}
+fn tens(w: &str) -> Option<u32> { Some(match w { "thirty" => 30, "forty" => 40, "fifty" => 50, "sixty" => 60, "seventy" => 70, "eighty" => 80, "ninety" => 90, _ => return None }) }
+/// A count that is surely a count (no homophone like "to" or "for"): digits, or a number word.
+fn sure_count(w: &str) -> bool { !matches!(w, "to" | "too" | "for" | "won") && number(w).is_some() }
+/// Two-token counts joined into one digit token: "twenty three" and "twenty-three" -> "23".
+fn join_counts(tokens: &[&str]) -> Vec<String> {
+    let flat: Vec<&str> = tokens.iter().flat_map(|t| t.split('-')).filter(|t| !t.is_empty()).collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < flat.len() {
+        let unit = flat.get(i + 1).and_then(|u| number(u)).filter(|n| (1..=9).contains(n));
+        if let (Some(t), Some(u)) = (number(flat[i]).filter(|n| (20..=90).contains(n) && n % 10 == 0), unit) { out.push((t + u).to_string()); i += 2; } else { out.push(flat[i].to_string()); i += 1; }
+    }
+    out
 }
 /// A whole phrase that is only navigation: "back", "previous message", "next three", "skip forward two", "again", "restart", "first unread".
 pub fn nav_command(phrase: &str) -> Option<Nav> {
     // "skip backward three times", "skip back 3 steps": the count word may be followed by a unit
-    let tokens: Vec<&str> = words(phrase).into_iter().filter(|t| !matches!(*t, "times" | "time" | "steps" | "step")).collect();
+    let joined = join_counts(&words(phrase));
+    let tokens: Vec<&str> = joined.iter().map(|s| s.as_str()).filter(|t| !matches!(*t, "times" | "time" | "steps" | "step")).collect();
+    // "latest message", "last message", "final message", "newest message", "bottom": the newest message (so "last" here is not "back")
+    let enders = ["latest", "last", "final", "newest"];
+    if tokens.iter().all(|t| enders.contains(t) || ["message", "messages", "bottom", "go", "to", "the", "jump", "skip"].contains(t))
+        && (tokens.contains(&"bottom") || (tokens.iter().any(|t| enders.contains(t)) && tokens.iter().any(|t| t.starts_with("message")))) {
+        return Some(Nav { dir: 1, whole: true, count: 1, unread: false, restart: false, end: true });
+    }
     let whole = tokens.iter().any(|t| *t == "message" || *t == "messages");
-    let rest: Vec<&str> = tokens.iter().copied().filter(|t| *t != "message" && *t != "messages").collect();
-    let nav = |dir, count| Some(Nav { dir, whole, count, unread: false, restart: false });
-    if !rest.is_empty() && rest.len() <= 5 && rest.contains(&"unread") && rest.iter().all(|t| ["first", "unread", "go", "to", "the", "skip"].contains(t)) { return Some(Nav { dir: 1, whole: true, count: 1, unread: true, restart: false }); }
+    let mut rest: Vec<&str> = tokens.iter().copied().filter(|t| *t != "message" && *t != "messages").collect();
+    if rest.len() >= 3 && rest[0] == "go" && rest[1] == "back" { rest.remove(0); }   // "go back 3 messages" (a bare "go back" switches back)
+    let nav = |dir, count| Some(Nav { dir, whole, count, unread: false, restart: false, end: false });
+    if !rest.is_empty() && rest.len() <= 5 && rest.contains(&"unread") && rest.iter().all(|t| ["first", "unread", "go", "to", "the", "skip"].contains(t)) { return Some(Nav { dir: 1, whole: true, count: 1, unread: true, restart: false, end: false }); }
     let dir_word = |w: &str| match w { "forward" | "forwards" | "ahead" | "next" => Some(1), "backward" | "backwards" | "back" | "previous" | "last" => Some(-1), _ => None };
     if rest.first() == Some(&"skip") && rest.len() <= 3 {
         if let Some(d) = rest.get(1).and_then(|w| dir_word(w)) {
@@ -267,7 +307,7 @@ pub fn nav_command(phrase: &str) -> Option<Nav> {
         }
     }
     let starts = ["restart", "start", "beginning", "top"];
-    if !rest.is_empty() && rest.len() <= 3 && rest.iter().all(|t| starts.contains(t) || ["from", "the", "go", "to"].contains(t)) && rest.iter().any(|t| starts.contains(t)) { return Some(Nav { dir: -1, whole: true, count: 1, unread: false, restart: true }); }
+    if !rest.is_empty() && rest.len() <= 3 && rest.iter().all(|t| starts.contains(t) || ["from", "the", "go", "to"].contains(t)) && rest.iter().any(|t| starts.contains(t)) { return Some(Nav { dir: -1, whole: true, count: 1, unread: false, restart: true, end: false }); }
     let kind = |t: &str| match t { "back" | "previous" | "last" => Some(-1), "next" | "skip" | "forward" => Some(1), "again" | "repeat" => Some(0), _ => None };
     if rest.len() == 2 {
         if let (Some(n), None) = (number(rest[1]), number(rest[0])) { if let Some(d) = kind(rest[0]) { if d != 0 { return nav(d, n); } } }
@@ -281,6 +321,7 @@ pub fn nav_command(phrase: &str) -> Option<Nav> {
 
 /// "switch back" and its hearings: fused ("switchback"), "switched back", "which back", "twitch back", "go back", "previous agent".
 fn switch_back(ws: &[&str]) -> usize {
+    if ws.len() >= 3 && ws[0] == "go" && ws[1] == "back" && (sure_count(ws[2]) || ws[2].starts_with("message")) { return 0; }   // "go back 3 messages" is navigation
     let joined = ws.iter().take(3).copied().collect::<Vec<_>>();
     let sw = |w: &str| matches!(w, "switch" | "switched" | "switching" | "which" | "twitch" | "swish");
     match joined.as_slice() {

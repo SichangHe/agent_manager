@@ -76,7 +76,7 @@ const en = {
   'vc.ignored': 'Ignored (no start word): {heard}',
   'vc.commandToast': 'Command mode: back, next, switch to…, cancel',
   'vc.notCommandToast': 'Not a command, kept in your reply: “{kept}”. Say {resume} to go back to input.',
-  'vc.unrecognizedToast': 'Command not recognized: “{heard}”. Commands: next, back, restart, next message, previous message, first unread, next agent, switch to NAME, stop, play, cancel.',
+  'vc.unrecognizedToast': 'Command not recognized: “{heard}”. Commands: next, back, restart, next message, previous message, latest message, first unread, next agent, switch to NAME, stop, play, cancel.',
   'vc.switchCancelled': 'Switch cancelled', 'vc.whichToast': 'Switch to which agent?', 'vc.noAgentToast': 'No agent called “{name}”',
   'vc.kwsFailed': 'On-device start word failed to load; using the server (slower)',
   'sep': ', ',
@@ -86,7 +86,7 @@ const en = {
   'say.which': 'Which agent?', 'say.noAgent': 'No agent called {name}', 'say.switchTo': 'Switch to {name}?', 'say.choice': '{n}, {name}.', 'say.nowOn': 'Now on {name}',
   'say.micStopped': 'Microphone stopped. Tap the microphone button to restart.', 'say.logFailed': 'Sending the log failed',
   'say.sendingLog': 'sending the log', 'say.paused': 'paused', 'say.playing': 'playing',
-  'nav.unread': 'first unread', 'nav.restart': 'from the start', 'nav.again': 'again', 'nav.next': 'next', 'nav.back': 'back', 'nav.nextMsg': 'next message', 'nav.backMsg': 'back message',
+  'nav.unread': 'first unread', 'nav.end': 'latest message', 'nav.restart': 'from the start', 'nav.again': 'again', 'nav.next': 'next', 'nav.back': 'back', 'nav.nextMsg': 'next message', 'nav.backMsg': 'back message',
 };
 
 const zh = {
@@ -162,7 +162,7 @@ const zh = {
   'say.which': '哪个智能体？', 'say.noAgent': '没有名为 {name} 的智能体', 'say.switchTo': '切换到 {name}？', 'say.choice': '{n}，{name}。', 'say.nowOn': '现在在 {name}',
   'say.micStopped': '麦克风已停止。点按麦克风按钮重新开始。', 'say.logFailed': '发送日志失败',
   'say.sendingLog': '发送日志', 'say.paused': '已暂停', 'say.playing': '播放',
-  'nav.unread': '第一条未读', 'nav.restart': '从头开始', 'nav.again': '重播', 'nav.next': '前进', 'nav.back': '后退', 'nav.nextMsg': '下一条消息', 'nav.backMsg': '上一条消息',
+  'nav.unread': '第一条未读', 'nav.end': '最新消息', 'nav.restart': '从头开始', 'nav.again': '重播', 'nav.next': '前进', 'nav.back': '后退', 'nav.nextMsg': '下一条消息', 'nav.backMsg': '上一条消息',
 };
 const tables = {en, zh};
 
