@@ -16,6 +16,8 @@
 		<string>1212502</string>
 		<key>VOICE_HUMAN_ID</key>
 		<string>1212497</string>
+		<key>VOICE_PRERENDER_ANNOUNCE</key>
+		<string>1</string>
 		<key>VOICE_RELAY_STATE</key>
 		<string>/Users/sichanghe/.local/state/zulip-voice/relay</string>
 		<key>VOICE_RELAY_STREAM_ID</key>

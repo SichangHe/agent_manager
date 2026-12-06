@@ -234,9 +234,31 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   const tenantNamed = name => tenants.find(t => t.name === (name ?? '')) ?? human;
   let saving = Promise.resolve();
   const save = () => { saving = saving.catch(() => {}).then(async () => { await writeFile(statePath + '.tmp', JSON.stringify(records), {mode: 0o600}); await rename(statePath + '.tmp', statePath); }); return saving; };
-  const pools = {stt: createPool(2), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3))};   // 1 on the M1: its CPU TTS worker runs one job at a time
+  const pools = {stt: createPool(2), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3)), ttsBg: createPool(1)};   // TTS a human waits for and proactive renders have separate pools: a long proactive bundle never holds the slot an explicit request needs
+  /** Explicit (non-proactive) TTS requests accepted and not yet finished: proactive renders pause at the next piece boundary while any exist. */
+  let explicitTts = 0;
+  /** Rendered WAVs of short texts by normalized text ("Now on <topic>" announces, prompts): a repeat needs no worker call. Bounded, oldest dropped first. */
+  const wavCache = new Map();
+  const WAV_CACHE_MAX = 300, WAV_CACHE_CHARS = 80;
+  const cacheKey = text => text.toLowerCase().replace(/[_-]/g, ' ').replace(/\s+/g, ' ').replace(/[.!?。！？]+$/u, '').trim();
+  const cachePut = (text, wav) => { if (text.length > WAV_CACHE_CHARS) return; wavCache.delete(cacheKey(text)); wavCache.set(cacheKey(text), wav); while (wavCache.size > WAV_CACHE_MAX) wavCache.delete(wavCache.keys().next().value); };
   /** Resolves once no STT job runs or waits: proactive TTS yields to dictation (on the M1 both share the CPU). */
   const sttIdle = async () => { while (pools.stt.stats().running + pools.stt.stats().waiting > 0) await new Promise(r => setTimeout(r, 50)); };
+  /** Proactive work waits here before each worker call: STT and explicit TTS (what a human waits for) always go first. */
+  const humanIdle = async () => { while (explicitTts > 0 || pools.stt.stats().running + pools.stt.stats().waiting > 0) await new Promise(r => setTimeout(r, 25)); };
+  /** A proactive text cut into worker calls of whole sentences, about `max` chars each, so a waiting explicit request starts within one piece's render time (well under 1 s for 200 chars). A trailing U+2029 paragraph mark stays on the last piece. */
+  const proactivePieces = (text, max = 200) => {
+    if (text.length <= max) return [text];
+    const sentences = text.match(/[^.!?。！？]*[.!?。！？]+["')\]”’]*\s*|[^.!?。！？]+$/gu) ?? [text];
+    const pieces = [];
+    for (const s of sentences) { if (pieces.length && (pieces.at(-1) + s).length <= max) pieces[pieces.length - 1] += s; else pieces.push(s); }
+    return pieces.map(p => p.trimEnd()).filter(p => p.trim());
+  };
+  /** One worker call. */
+  const renderOne = async text => {
+    const response = await fetchImpl(workers.tts + '/tts', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text}), signal: AbortSignal.timeout(Number(globalThis.process.env.VOICE_TTS_TIMEOUT_MS || 15000))});
+    return limitedBytes(response);
+  };
   const startedMs = now();
   const sttSamples = [];   // transcription times (ms) since the last per-minute summary
   const bursts = new Map();   // topic -> messages arriving close together, rendered as one tail bundle
@@ -275,17 +297,27 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     const t = now();
     const texts = request.texts ?? [request.text];
     const wavs = [];
+    let cached = 0;
     for (const text of texts) {
-      if (request.proactive) await sttIdle();
-      const response = await fetchImpl(workers.tts + '/tts', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text}), signal: AbortSignal.timeout(Number(globalThis.process.env.VOICE_TTS_TIMEOUT_MS || 15000))});
-      wavs.push(await limitedBytes(response));
+      if (!request.proactive) {
+        const hit = wavCache.get(cacheKey(text));
+        if (hit) { wavs.push(hit); cached++; continue; }
+        const wav = await renderOne(text);
+        cachePut(text, wav);
+        wavs.push(wav);
+        continue;
+      }
+      // proactive: piece by piece, yielding to every request a human waits for
+      const parts = [];
+      for (const piece of proactivePieces(text)) { await humanIdle(); parts.push(await renderOne(piece)); }
+      wavs.push(parts.length === 1 ? parts[0] : bundleWavs(parts).bytes);
     }
     const gpuMs = now() - t;
     const bundle = bundleWavs(wavs);
     Object.assign(result, {texts, offsetsMs: bundle.offsetsMs, durationMs: bundle.durationMs});
     const encoded = await encodeNormal(bundle.bytes);
     await upload(encoded, request.id, result, record);
-    return `chunks=${texts.length} tts=${gpuMs}ms enc+upload=${now() - t - gpuMs}ms wav=${bundle.bytes.length}B aac=${encoded.length}B (${Math.round(encoded.length / bundle.durationMs * 1000)}B/s)`;
+    return `chunks=${texts.length}${cached ? ` cached=${cached}` : ''} tts=${gpuMs}ms enc+upload=${now() - t - gpuMs}ms wav=${bundle.bytes.length}B aac=${encoded.length}B (${Math.round(encoded.length / bundle.durationMs * 1000)}B/s)`;
   }
 
   /** Uploads `bytes` and fills `result.uri/attachment/audioURL`. */
@@ -407,12 +439,25 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     return amhState.value;
   }
   const priorities = async () => (await readAmhState()).priorities;
+  /** Pre-renders "Now on <topic>" for every open topic into `wavCache` (background, yielding to humans), so a switch announce needs no worker call.
+   * On with VOICE_PRERENDER_ANNOUNCE=1; repeats every 10 minutes for new topics. The text matches the web client's announce ("Now on {name}", `_`/`-` read as spaces). */
+  async function prerenderAnnounces() {
+    for (const topic of Object.keys(await priorities().catch(() => ({})))) {
+      const text = 'Now on ' + topic.replace(/[_-]/g, ' ');
+      if (wavCache.has(cacheKey(text))) continue;
+      await new Promise(done => pools.ttsBg.add(2, async () => { try { await humanIdle(); cachePut(text, await renderOne(text)); } catch { /* next round */ } done(); }));
+    }
+  }
+  if (globalThis.process.env.VOICE_PRERENDER_ANNOUNCE === '1') {
+    setTimeout(() => prerenderAnnounces().then(() => console.log(`announce cache: ${wavCache.size} texts`)), 5000).unref?.();
+    setInterval(() => prerenderAnnounces(), 600000).unref?.();
+  }
   const closedTasks = async () => (await readAmhState()).closed;
 
   async function ping(request, tenant = human) {
     const health = {};
     for (const [kind, base] of Object.entries(workers)) health[kind] = await fetchImpl(base + '/health', {signal: AbortSignal.timeout(2000)}).then(r => r.ok ? 'ok' : 'http ' + r.status, () => 'down');
-    const result = {voice: 1, id: request.id, op: 'result', of: 'ping', t: request.t, relayMs: now(), uptimeS: Math.round((now() - startedMs) / 1000), workers: health, queue: tenant.human ? {stt: pools.stt.stats(), tts: pools.tts.stats()} : {stt: {running: 0, waiting: 0}, tts: {running: 0, waiting: 0}}, active: Object.values(records).filter(r => r.status !== 'done' && (r.tenant ?? '') === tenant.name).length, ...(!tenant.human ? {} : {priorities: Object.fromEntries(Object.entries(await priorities()).filter(([, n]) => typeof n === "number")), closed: await closedTasks()})};   // unset priorities are left out: with every active task named, the reply passed Zulip's 10000-character message limit and pings went unanswered
+    const result = {voice: 1, id: request.id, op: 'result', of: 'ping', t: request.t, relayMs: now(), uptimeS: Math.round((now() - startedMs) / 1000), workers: health, queue: tenant.human ? {stt: pools.stt.stats(), tts: pools.tts.stats(), ttsBg: pools.ttsBg.stats()} : {stt: {running: 0, waiting: 0}, tts: {running: 0, waiting: 0}}, active: Object.values(records).filter(r => r.status !== 'done' && (r.tenant ?? '') === tenant.name).length, ...(!tenant.human ? {} : {priorities: Object.fromEntries(Object.entries(await priorities()).filter(([, n]) => typeof n === "number")), closed: await closedTasks()})};   // unset priorities are left out: with every active task named, the reply passed Zulip's 10000-character message limit and pings went unanswered
     const sent = await api.call('POST', 'messages', {type: 'stream', to: tenant.relayId, topic: 'ping', content: JSON.stringify(result)});
     records[keyOf(tenant, request.id)] = {created: now(), status: 'sent', responseId: sent.id, tenant: tenant.name};
     await save();
@@ -501,7 +546,9 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       await save();
       const enqueuedMs = now();
       const eventLagMs = message.timestamp ? Math.max(0, now() - message.timestamp * 1000) : null;
-      (pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant));
+      const explicit = request.op === 'tts' && !request.proactive;
+      if (explicit) explicitTts++;
+      (request.op === 'tts' && request.proactive ? pools.ttsBg : pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant).finally(() => { if (explicit) explicitTts--; }));
     },
     /**
      * Pre-renders speech for new agent messages so playback starts instantly. Policy: the first message of a burst gets a one-chunk head bundle at once
