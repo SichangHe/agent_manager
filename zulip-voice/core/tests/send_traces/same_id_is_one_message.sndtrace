@@ -1,0 +1,8 @@
+# dedupe by local id: pressing again while it waits changes nothing
+submit 0 m1 a/t 0 1 once
+> post m1
+> state m1 sending
+submit 5 m1 a/t 0 1 once
+> state m1 duplicate
+posted 30 m1 delivered 1
+> state m1 sent

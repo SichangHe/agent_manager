@@ -1,0 +1,44 @@
+# a message that kept failing without an answer becomes failed; when the connection is back it is retried by itself (checked first)
+submit 0 m1 a/t 0 1 patient
+> post m1
+> state m1 sending
+posted 1 m1 unknown
+> state m1 queued
+tick 1500 1
+> check m1
+> state m1 sending
+checked 1 m1 noanswer
+> state m1 queued
+tick 3000 1
+> check m1
+> state m1 sending
+checked 1 m1 noanswer
+> state m1 queued
+tick 6000 1
+> check m1
+> state m1 sending
+checked 1 m1 noanswer
+> state m1 queued
+tick 12000 1
+> check m1
+> state m1 sending
+checked 1 m1 noanswer
+> state m1 queued
+tick 15000 1
+> check m1
+> state m1 sending
+checked 1 m1 noanswer
+> state m1 queued
+tick 15000 1
+> check m1
+> state m1 sending
+checked 1 m1 noanswer
+> state m1 queued
+tick 15000 1
+> check m1
+> state m1 sending
+checked 1 m1 noanswer
+> state m1 failed
+online 10
+> check m1
+> state m1 sending

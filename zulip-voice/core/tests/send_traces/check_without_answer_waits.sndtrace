@@ -1,0 +1,15 @@
+# a check that got no answer is tried again later (backoff doubles), never replaced by a post
+submit 0 m1 a/t 0 1 x y
+> post m1
+> state m1 sending
+posted 10 m1 unknown
+> state m1 queued
+tick 1500 1
+> check m1
+> state m1 sending
+checked 10 m1 noanswer
+> state m1 queued
+> timer 3000
+tick 3000 1
+> check m1
+> state m1 sending

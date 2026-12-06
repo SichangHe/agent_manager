@@ -1,0 +1,13 @@
+# a rate limit (refused, may retry): back off 1.5 s, then post again; no check needed, the server did not take it
+submit 0 m1 a/t 0 1 slow
+> post m1
+> state m1 sending
+posted 30 m1 retry
+> state m1 queued
+> timer 1500
+tick 1499 1
+tick 1 1
+> post m1
+> state m1 sending
+posted 10 m1 delivered 4
+> state m1 sent

@@ -1,0 +1,12 @@
+# the post got no connection: unknown outcome, checked first when the connection returns, never dropped
+submit 0 m1 a/t 0 1 hi
+> post m1
+> state m1 sending
+posted 30 m1 unknown
+> state m1 queued
+tick 100 0
+tick 60000 1
+> check m1
+> state m1 sending
+checked 10 m1 answered 4,1,1000,other
+> post m1

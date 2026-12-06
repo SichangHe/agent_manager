@@ -1,0 +1,13 @@
+# the check found nothing: now it is posted, once
+submit 0 m1 a/t 0 1 ship it
+> post m1
+> state m1 sending
+posted 8000 m1 unknown
+> state m1 queued
+tick 1500 1
+> check m1
+> state m1 sending
+checked 100 m1 answered 5,1,1000,something else|6,0,1000,ship it
+> post m1
+posted 100 m1 delivered 9
+> state m1 sent

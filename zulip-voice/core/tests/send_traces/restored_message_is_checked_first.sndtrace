@@ -1,0 +1,12 @@
+# after a restart a typed message may already be on the server: it is checked before any post; a voice reply (the relay dedupes by its id) is just sent
+restore 0 m1 a/t 0 900000 1 earlier text
+> restored m1 a/t 0 earlier text
+> check m1
+> state m1 sending
+restore 0 v1 a/t 1 900000 0 voice text
+> restored v1 a/t 1 voice text
+> state v1 queued
+checked 10 m1 answered 8,1,950,earlier text
+> post v1
+> state m1 sent
+> state v1 sending
