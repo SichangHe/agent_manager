@@ -1,0 +1,10 @@
+# fuzz seed 1125: "attention hello tomato tomato 二天神": with the English interface the Chinese tail is dropped (no session opens from it); the same final delivered again must not open one either
+topics alpha|beta
+0 voice 1
+100 onset 1
+1000 final 1 attention hello tomato tomato 二天神。
+1000 partial 1 attention hello tomato tomato 二天神。
+1000 final 1 attention hello tomato tomato 二天神。
+expect send hello
+expect sends 1
+expectcount Earcon(Ready) 1

@@ -21,11 +21,13 @@ struct Env {
     spoke_ms: Option<u64>, used_utt: u64,
     /// The latest text of each utterance, and a snapshot of it taken when a reply was sent: no session may open from text a send already used.
     texts: std::collections::BTreeMap<u64, String>, used: std::collections::BTreeMap<u64, String>, touched: std::collections::BTreeSet<u64>, opened_by: std::collections::BTreeMap<(u64, String), u64>, evn: u64, last_sent: Option<(String, u64)>,
+    /// Onset time of each utterance, and when the end word was last heard on the device during a session: speech that began after it is not part of the reply that send carries (seed 2360).
+    onset_at: std::collections::BTreeMap<u64, u64>, end_kw: Option<u64>,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None };
+        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), end_kw: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64 }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -33,12 +35,14 @@ impl Env {
     }
     fn err(&mut self, m: String) { self.errs.push(format!("t={} {m}", self.now)); }
     fn ev(&mut self, ev: Ev) {
+        if let Ev::Onset { utt } = &ev { self.onset_at.insert(*utt, self.now); }
+        if let Ev::Keyword { word: Kw::Tomato, .. } = &ev { self.end_kw = self.core.session_open().then_some(self.now); }
         if let Ev::Partial { utt, text } = &ev {
             let plain = |w: &str| !(sounds_like("tomato", &[w]) || sounds_like("attention", &[w]) || is_command_word(w, "potato") || has_cancel_word(w, "tornado"));
             let words: Vec<&str> = text.split_whitespace().collect();
             if *utt > self.used_utt && self.core.session_open() && !self.core.in_command() && !words.is_empty() && words.iter().all(|w| plain(w)) && !self.typing { self.spoke_ms = Some(self.now); }
         }
-        if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); self.texts.clear(); self.used.clear(); self.opened_by.clear(); }
+        if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); self.onset_at.clear(); self.end_kw = None; self.texts.clear(); self.used.clear(); self.opened_by.clear(); }
         match &ev { Ev::Onset { utt } => { if !self.typing && !(self.core.suspended() && !self.core.session_open()) { self.heard.insert(*utt, self.now); } } Ev::Final { utt, .. } | Ev::Failed { utt } => { self.heard.remove(utt); } Ev::Dictating(d) => self.typing = *d, _ => {} }
         let mut q = vec![ev];
         self.evn += 1;
@@ -99,7 +103,7 @@ impl Env {
                     }
                 }
                 self.last_sent = Some((t.clone(), self.now));
-                self.used = self.texts.iter().filter(|(u, _)| self.touched.contains(u)).map(|(u, t)| (*u, t.clone())).collect();
+                let end_kw = self.end_kw.take(); self.used = self.texts.iter().filter(|(u, _)| self.touched.contains(u) && end_kw.is_none_or(|k| self.onset_at.get(u).is_none_or(|o| *o <= k))).map(|(u, t)| (*u, t.clone())).collect();
                 self.sent.push(t);
             }
             Act::StartTimer(t, ms) => self.timers[t as usize] = Some(self.now + ms),

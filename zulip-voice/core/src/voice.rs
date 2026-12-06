@@ -443,7 +443,8 @@ impl Core {
         if self.suspended && self.s.is_none() { return; }
         let mut heard = self.zh_fix(&text);
         if has_han(&heard) {
-            let in_reply = self.mode == Mode::Input || skip > 0;
+            // a closed session's leftover words (skip > 0) were handled, Han dropped, when first delivered: a repeated final must not turn their Chinese tail (二天神) into a start word (fuzz seed 1125)
+            let in_reply = self.mode == Mode::Input || (skip > 0 && self.s.is_some());
             if !self.cfg.chinese_ui && !in_reply { heard = drop_han(&heard); } else if han_filler(&heard) { heard.clear(); }
         }
         let cmd_ctx = self.in_command() || self.choice.is_some() || normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
