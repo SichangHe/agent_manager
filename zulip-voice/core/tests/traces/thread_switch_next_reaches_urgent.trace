@@ -1,0 +1,10 @@
+# 🧑 "switch next does not go to the urgent agents": the top of the list is the unread urgent thread, and opening it redirects to the agent's real thread
+cfg switch_confirm=0
+threads here,1,0,,0,0|work,5,3,,0,0|urgent · work,6,1,,0,1
+0 thread here
+500 kw POTATO
+600 onset 1
+1500 final 1 switch next
+expect act SwitchNext("urgent · work")
+expect redirect urgent · work -> work
+expect redirect work ->

@@ -36,6 +36,8 @@ pub enum Tap { SendDraft, TogglePause }
 #[derive(Clone, Debug)]
 pub enum Ev {
     Config(Cfg), Topics(Vec<Topic>),
+    /// The thread list with unread counts, priorities and closed flags: the core orders it (`rank_threads`) and keeps it ordered. `Topics` stays for shells that order it themselves.
+    Threads(Vec<Topic>),
     /// Voice control switched on or off; `Dictating`: the human types or dictates by hand, voice control stays out.
     VoiceOn(bool), Dictating(bool),
     /// The on-device spotter heard a control word.
@@ -142,7 +144,7 @@ enum Job { Sound(Sound), Then(Act) }
 impl Default for Mode { fn default() -> Self { Mode::Standby } }
 #[derive(Default)]
 pub struct Core {
-    cfg: Cfg, topics: Vec<Topic>, on: bool, dictating: bool,
+    cfg: Cfg, topics: Vec<Topic>, all_threads: Vec<Topic>, last_final: Option<(u64, String)>, on: bool, dictating: bool,
     playing: bool, content: bool, resume_pending: bool, user_held: bool, suspended: bool, voice_switch: Option<u64>, switching: bool, want_play: bool,
     /// Standby exactly when `s` is None; changed only through `mode::step`.
     mode: Mode, s: Option<Session>, choice: Option<Choice>,
@@ -169,6 +171,10 @@ pub struct Core {
 impl Core {
     pub fn new() -> Core { Core { cfg: Cfg::default(), ..Default::default() } }
     pub fn session_open(&self) -> bool { self.s.is_some() }
+    /// The thread list in the order `switch next` and the picker use.
+    pub fn thread_names(&self) -> Vec<String> { self.topics.iter().map(|t| t.name.clone()).collect() }
+    /// Where opening `name` goes when it is an urgent-channel thread of an existing thread (`redirect_of`).
+    pub fn redirect(&self, name: &str) -> Option<String> { redirect_of(name, if self.all_threads.is_empty() { &self.topics } else { &self.all_threads }) }
     /// The mode of the open session, fixed when it opened.
     pub fn in_command(&self) -> bool { self.mode == Mode::Command }
     pub fn mode(&self) -> Mode { self.mode }
@@ -211,14 +217,16 @@ impl Core {
     fn on_event(&mut self, ev: Ev) {
         match ev {
             Ev::Config(c) => self.cfg = c,
-            Ev::Topics(t) => self.topics = t,
+            Ev::Topics(t) => { self.topics = t; self.all_threads.clear(); }
+            Ev::Threads(t) => { self.all_threads = t; self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
-            Ev::VoiceOn(on) => { self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.cur_utt = 0; self.cur_ntok = 0; }
+            Ev::VoiceOn(on) => { self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.cur_utt = 0; self.cur_ntok = 0; }
             Ev::Dictating(d) => self.dictating = d,
-            Ev::Keyword { word, end_ms } => self.on_keyword(word, end_ms),
-            Ev::Onset { utt } => self.on_onset(utt),
+            Ev::Keyword { word, end_ms } => { self.last_final = None; self.on_keyword(word, end_ms) }
+            Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }
             Ev::Partial { utt, text } => self.on_text(utt, text, false, None),
-            Ev::Final { utt, text, speech_ms, no_speech, logprob } => self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))),
+            // idempotent: the same final delivered again straight away (a shell retry) changes nothing
+            Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))); } }
             Ev::Failed { utt } => { self.pending.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => {
                 self.playing = true; self.content = true;
@@ -267,6 +275,8 @@ impl Core {
             }
         }
     }
+    /// Guarantee: a switch never plays the command earcon; the one still queued from opening this command session is dropped (the announce is the cue).
+    fn drop_command_earcon(&mut self) { self.jobs.retain(|j| !matches!(j, Job::Sound(Sound::Earcon(Earcon::Command)))); }
     /// Drops every queued sound and stops the one playing.
     fn interrupt(&mut self) {
         // an urgent notice cut by the human is not lost: it comes again when they are quiet
@@ -458,6 +468,8 @@ impl Core {
         if has_han(&heard) {
             // a closed session's leftover words (skip > 0) were handled, Han dropped, when first delivered: a repeated final must not turn their Chinese tail (二天神) into a start word (fuzz seed 1125)
             let in_reply = self.mode == Mode::Input || (skip > 0 && self.s.is_some());
+            // an utterance that opens the reply itself and ends with a Chinese end word ends the reply, as when it is delivered a second time inside the session (fuzz seed 396)
+            if !in_reply && self.s.is_none() && after_start(&heard, &self.cfg.start).is_some() { heard = zh_end_to_en(&heard, &self.cfg.end); }
             if !self.cfg.chinese_ui && !in_reply { heard = drop_han(&heard); } else if han_filler(&heard) { heard.clear(); }
         }
         let cmd_ctx = self.in_command() || self.choice.is_some() || normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
@@ -633,10 +645,10 @@ impl Core {
             if matches!(c, Cmd::SendLog | Cmd::NextAgent | Cmd::SwitchBack | Cmd::SwitchTo(_)) { if once.contains(&c) { continue; } once.push(c.clone()); }
             match c {
                 Cmd::SendLog => { done += 1; self.earcon(Earcon::Tick); self.out.push(Act::UploadLog); said.push(Prompt::SendingLog); }
-                Cmd::NextAgent => { done += 1; self.close_session(); let n = self.next_name(); self.out.push(Act::SwitchNext(n)); self.voice_switch = Some(self.now); self.switching = true; left = true; }
-                Cmd::SwitchBack => { done += 1; self.close_session(); self.out.push(Act::SwitchBack); self.voice_switch = Some(self.now); self.switching = true; left = true; }
+                Cmd::NextAgent => { done += 1; self.close_session(); self.drop_command_earcon(); let n = self.next_name(); self.out.push(Act::SwitchNext(n)); self.voice_switch = Some(self.now); self.switching = true; left = true; }
+                Cmd::SwitchBack => { done += 1; self.close_session(); self.drop_command_earcon(); self.out.push(Act::SwitchBack); self.voice_switch = Some(self.now); self.switching = true; left = true; }
                 Cmd::SwitchTo(name) if !name.is_empty() && normalize(&name) == normalize(&self.cur_thread) => {}   // already there (an on-device false hit): nothing happens, the session stays open for the real command
-                Cmd::SwitchTo(name) => { done += 1; self.close_session(); self.switch_to(&name); left = true; }
+                Cmd::SwitchTo(name) => { done += 1; self.close_session(); self.drop_command_earcon(); self.switch_to(&name); left = true; }
                 Cmd::Cancel => { self.cancel_session(); return; }
                 Cmd::Nav(n) => { done += 1; said.push(Prompt::Nav(n.clone())); navs.push(n); }
                 Cmd::Pause | Cmd::Stop => { done += 1; self.pause_msg(); self.user_held = true; if c == Cmd::Stop { self.earcon(Earcon::Tick); } said.push(Prompt::Paused); pausing |= c == Cmd::Pause; }
@@ -700,7 +712,7 @@ impl Core {
         // 🧑 2026-12-05 "If there's only one option to switch. Then just directly switch": one candidate switches at once, like a clear winner
         let one = clear || ranked.len() == 1;
         let names: Vec<String> = if one { vec![ranked[0].0.name.clone()] } else { ranked.iter().take(3).map(|x| x.0.name.clone()).collect() };
-        if one && !self.cfg.switch_confirm { self.voice_switch = Some(self.now); self.switching = true; self.out.push(Act::SwitchThread(names[0].clone())); return; }
+        if one && !self.cfg.switch_confirm { self.voice_switch = Some(self.now); self.switching = true; self.drop_command_earcon(); self.out.push(Act::SwitchThread(names[0].clone())); return; }
         self.say(if one { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) });
         self.choice = Some(Choice { names, confirm: one });
         self.arm(Timer::Choice, CHOICE_MS);
@@ -710,7 +722,7 @@ impl Core {
         let w = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
         if let Some(name) = choice_answer(&w, &ch.names, ch.confirm, &self.topics) {
             self.choice = None; self.disarm(Timer::Choice); self.close_session();
-            self.voice_switch = Some(self.now); self.switching = true; self.out.push(Act::SwitchThread(name)); return true;
+            self.voice_switch = Some(self.now); self.switching = true; self.drop_command_earcon(); self.out.push(Act::SwitchThread(name)); return true;
         }
         if negative(&w) || is_cancel(&w, &self.cfg.cancel) { self.cancel_choice(); self.close_session(); return true; }
         self.s.is_none()   // while the question is open, speech outside a session is not a start
@@ -729,6 +741,7 @@ impl Core {
     /// "Now on X" after a switch; reading follows by itself (autoplay).
     fn on_thread(&mut self, name: String, playable: bool) {
         let prev = std::mem::replace(&mut self.cur_thread, name.clone());
+        if !self.all_threads.is_empty() { self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
         if self.on { self.warm(&prev); }
         self.interrupt(); self.pause_msg();
         // 🧑 2026-12-05 "after switching agents, it tends to stop playing for reasons I don't understand": a switch (any way) ends the spoken "pause" like it ends the hold: the new thread plays and voice commands work again

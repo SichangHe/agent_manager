@@ -177,7 +177,7 @@ fn main() {
     events.sort_by_key(|e| (e.0, e.1));
     if sh.current.is_empty() { sh.current = sh.topics.first().cloned().unwrap_or_default(); }
     sh.prev = sh.topics.iter().find(|t| **t != sh.current).cloned().unwrap_or_default();
-    let ts: Vec<Topic> = sh.topics.iter().enumerate().map(|(i, n)| Topic { name: n.clone(), max_id: i as u64 }).collect();
+    let ts: Vec<Topic> = sh.topics.iter().enumerate().map(|(i, n)| Topic { name: n.clone(), max_id: i as u64, ..Default::default() }).collect();
     let autoplay_on = cfg.autoplay;
     sh.ev(Ev::Config(cfg)); sh.ev(Ev::Topics(ts)); sh.ev(Ev::VoiceOn(sh.voice));
     sh.line("START", format!("on {}, {} unread, voice {}, autoplay {}", sh.current, sh.unread_here(), if sh.voice { "on" } else { "off" }, if autoplay_on { "on" } else { "off" }));

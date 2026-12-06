@@ -85,6 +85,8 @@ export function createModel({botId, humanId}) {
       for (const t of topics.values()) { if (loaded.has(t.name)) t.unread = this.unreadAgentMessages(t.name).length; else if (unreadIds.has(t.name)) t.unread = unreadIds.get(t.name).size; }
       return this.allTopics().filter(t => !closed.has(t.name) || t.unread > 0 || keep(t.name)).sort((a, b) => tier(a) - tier(b));   // 🧑 "clients should sort unread threads above read ones": stable, so each group keeps priority-then-newest
     },
+    /** The thread list with what the core needs to order it (`rank_threads`): unread count, priority, closed, urgent channel. */
+    threads() { this.topics(); return this.allTopics().map(t => ({name: t.name, maxId: t.maxId ?? 0, unread: t.unread ?? 0, prio: priorities[t.name], closed: closed.has(t.name), urgent: /^urgent · /.test(t.name)})); },
     /** Every topic, closed ones too. */
     allTopics() {
       const rank = n => priorities[n] ?? Infinity;   // Infinity - Infinity is NaN: compare explicitly

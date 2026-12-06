@@ -23,19 +23,22 @@ struct Env {
     texts: std::collections::BTreeMap<u64, String>, used: std::collections::BTreeMap<u64, String>, touched: std::collections::BTreeSet<u64>, opened_by: std::collections::BTreeMap<(u64, String), u64>, evn: u64, last_sent: Option<(String, u64)>,
     /// Onset time of each utterance, and when the end word was last heard on the device during a session: speech that began after it is not part of the reply that send carries (seed 2360).
     onset_at: std::collections::BTreeMap<u64, u64>, end_kw: Option<u64>,
+    /// Guarantees: when the last urgent notice sounded; a switch since the last keyword (no command earcon may follow it); a delivered-twice final is being replayed (it must change nothing).
+    last_urgent_snd: Option<u64>, switched: bool, dup: bool, sent_hi: u64,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), end_kw: None };
+        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0 };
         e.ev(Ev::Config(cfg));
-        e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64 }).collect()));
+        e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
         e
     }
     fn err(&mut self, m: String) { self.errs.push(format!("t={} {m}", self.now)); }
     fn ev(&mut self, ev: Ev) {
         if let Ev::Onset { utt } = &ev { self.onset_at.insert(*utt, self.now); }
+        if matches!(ev, Ev::Keyword { .. } | Ev::Onset { .. } | Ev::Partial { .. } | Ev::Final { .. }) { self.switched = false; }
         if let Ev::Keyword { word: Kw::Tomato, .. } = &ev { self.end_kw = self.core.session_open().then_some(self.now); }
         if let Ev::Partial { utt, text } = &ev {
             let plain = |w: &str| !(sounds_like("tomato", &[w]) || sounds_like("attention", &[w]) || is_command_word(w, "potato") || has_cancel_word(w, "tornado"));
@@ -54,7 +57,7 @@ impl Env {
             if open && !self.was_open { self.opens += 1; if let Some((u, t)) = &trigger { if !self.core.in_command() && self.used.get(u) == Some(t) {
                     // text a send already used opens nothing, unless it has a start word after its last end word (the tail is new speech)
                     let ws: Vec<&str> = t.split(' ').collect();
-                    let last_end = ws.iter().rposition(|w| sounds_like("tomato", &[*w]) || w.contains("草莓"));
+                    let last_end = ws.iter().position(|w| sounds_like("tomato", &[*w]) || w.contains("草莓"));   // the first end word ends the reply: a start word after it opens the next
                     let tail_starts = last_end.is_some_and(|i| ws[i + 1..].iter().any(|w| sounds_like("attention", &[*w]) || is_command_word(w, "potato")));
                     if !tail_starts { self.err(format!("a session opened from utterance {u}, whose text a send already used: {t:?}")); }
                 } } }
@@ -70,6 +73,16 @@ impl Env {
     }
     fn apply(&mut self, a: Act, q: &mut Vec<Ev>) {
         self.acts.push((self.now, a.clone()));
+        // Guarantee: a final delivered twice changes nothing (idempotent commands: one send per session, a command runs once per line)
+        if self.dup && matches!(a, Act::Send(_) | Act::SwitchThread(_) | Act::SwitchBack | Act::SwitchNext(_) | Act::Navigate(_) | Act::UploadLog) { self.err(format!("a repeated final repeated an effect ({a:?})")); }
+        if matches!(a, Act::SwitchThread(_) | Act::SwitchBack | Act::SwitchNext(_)) { self.switched = true; }
+        // Guarantee: a switch never plays the command earcon (the announce is the cue)
+        if let Act::Sound { sound: Sound::Earcon(voice_core::voice::Earcon::Command), .. } = &a { if self.switched { self.err("a switch played the command earcon".into()); } }
+        // Guarantee: one urgent notice per burst
+        if let Act::Sound { sound: Sound::Urgent(..), .. } = &a {
+            if self.last_urgent_snd.is_some_and(|t| self.now.saturating_sub(t) < voice_core::voice::URGENT_GAP_MS) { self.err("a second urgent notice inside the burst gap".into()); }
+            self.last_urgent_snd = Some(self.now);
+        }
         match a {
             Act::Play => {
                 if self.core.session_open() && !matches!(self.acts.iter().rev().nth(1), Some((_, Act::Navigate(_)))) && self.core.in_command() { self.err("Play inside a command session".into()); }
@@ -99,10 +112,11 @@ impl Env {
                 if let Some((prev, at)) = &self.last_sent {
                     if self.now.saturating_sub(*at) <= 60_000 {
                         let (p, n): (Vec<String>, Vec<String>) = (voice_core::grammar::normalize(prev).split(' ').map(String::from).collect(), voice_core::grammar::normalize(&t).split(' ').map(String::from).collect());
-                        for k in 3..=p.len().min(n.len()) { if n[..k] == p[p.len() - k..] { self.err(format!("a reply starts with the tail of the one before it ({k} words): {t:?} after {prev:?}")); break; } }
+                        // (words the human really said again in an utterance after the last send are no replay: the fuzz phrases repeat by chance)
+                        for k in 3..=p.len().min(n.len()) { if n[..k] == p[p.len() - k..] && !self.texts.iter().any(|(u, tx)| *u > self.sent_hi && tx.contains(&n[..k].join(" "))) { self.err(format!("a reply starts with the tail of the one before it ({k} words): {t:?} after {prev:?}")); break; } }
                     }
                 }
-                self.last_sent = Some((t.clone(), self.now));
+                self.last_sent = Some((t.clone(), self.now)); self.sent_hi = self.utt;
                 let end_kw = self.end_kw.take(); self.used = self.texts.iter().filter(|(u, _)| self.touched.contains(u) && end_kw.is_none_or(|k| self.onset_at.get(u).is_none_or(|o| *o <= k))).map(|(u, t)| (*u, t.clone())).collect();
                 self.sent.push(t);
             }
@@ -327,16 +341,18 @@ fn tap_send_by_hand_closes_the_session() {
 /// then `expect send <text>` / `expect nosend` / `expect act <Debug text>` / `expect idle`.
 fn replay(path: &str) {
     let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let (mut cfg, mut topics) = (Cfg::default(), vec![]);
+    let (mut cfg, mut topics, mut threads) = (Cfg::default(), vec![], vec![]);
     let mut lines = src.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).peekable();
     while let Some(l) = lines.peek() {
-        if let Some(r) = l.strip_prefix("cfg ") { for kv in r.split(' ') { match kv.split_once('=') { Some(("zh", v)) => cfg.chinese_ui = v == "1", Some(("autoplay", v)) => cfg.autoplay = v == "1", _ => {} } } }
+        if let Some(r) = l.strip_prefix("cfg ") { for kv in r.split(' ') { match kv.split_once('=') { Some(("zh", v)) => cfg.chinese_ui = v == "1", Some(("autoplay", v)) => cfg.autoplay = v == "1", Some(("start", v)) => cfg.start = v.into(), Some(("end", v)) => cfg.end = v.into(), Some(("command", v)) => cfg.command = v.into(), _ => {} } } }
+        else if let Some(r) = l.strip_prefix("threads ") { threads = r.split('|').map(|t| { let f: Vec<&str> = t.split(',').collect(); Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap(), unread: f[2].parse().unwrap(), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" } }).collect(); topics = threads.iter().map(|t| t.name.clone()).collect(); }
         else if let Some(r) = l.strip_prefix("topics ") { topics = r.split('|').map(str::to_string).collect(); }
         else { break; }
         lines.next();
     }
     let names: Vec<&str> = topics.iter().map(String::as_str).collect();
     let mut e = Env::new(cfg, &names); e.now = 0; e.content = true; e.ev(Ev::MessageArrived { here: true });
+    if !threads.is_empty() { e.ev(Ev::Threads(threads)); }
     let mut expects = vec![];
     for l in lines {
         if let Some(x) = l.strip_prefix("expect ") { expects.push(x.to_string()); continue; }
@@ -378,6 +394,8 @@ fn replay(path: &str) {
             ("noactbefore", r) => { let (ms, d) = r.split_once(' ').unwrap_or(("0", r)); let ms: u64 = ms.parse().unwrap_or(0); assert!(!e.acts.iter().any(|(t, a)| *t < ms && format!("{a:?}").contains(d)), "{path}: action {d} before {ms}\n{}", e.acts()); }
             ("expectcount", r) | ("count", r) => { let (d, n) = r.rsplit_once(' ').unwrap_or((r, "1")); let got = e.acts.iter().filter(|(_, a)| format!("{a:?}").contains(d)).count(); assert_eq!(got.to_string(), n, "{path}: {d} happened {got} times\n{}", e.acts()); }
             ("noact", d) => assert!(!e.acts.iter().any(|(_, a)| format!("{a:?}").contains(d)), "{path}: unexpected action {d}\n{}", e.acts()),
+            ("order", n) => assert_eq!(e.core.thread_names().join(","), n, "{path}: thread order"),
+            ("redirect", r) => { let (from, to) = r.split_once("->").unwrap(); let (from, to) = (from.trim(), to.trim()); assert_eq!(e.core.redirect(from).unwrap_or_default(), to, "{path}: redirect of {from}"); }
             ("idle", _) => assert!(e.core.idle(), "{path}: not idle"),
             _ => panic!("{path}: bad expectation {x}"),
         }
@@ -403,17 +421,19 @@ const WORDS: [&str; 30] = ["hello", "world", "attention", "Attention.", "tomato"
 fn fuzz(seed: u64) {
     let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
     let mut e = env(); e.redirect = r.below(2) == 0; e.start();
+    let mut dup_rng = Rng(seed.wrapping_mul(0xD1B54A32D192ED03) | 1);   // its own stream: injecting repeats must not change the events of a seed
     for _ in 0..120 {
         e.run_to(e.now + 1 + r.below(2500));
         match r.below(17) {
             0 => e.kw(match r.below(4) { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato }),
             1 | 2 | 3 | 4 | 5 => {
                 let text: Vec<&str> = (0..1 + r.below(7)).map(|_| r.pick(&WORDS)).collect();
+                if std::env::var("DUMPIN").is_ok() { eprintln!("IN t={} {:?}", e.now, text.join(" ")); }
                 let full = text.join(" ");
                 e.utt += 1; let u = e.utt;
                 e.ev(Ev::Onset { utt: u });
                 for k in 1..=text.len().min(3) { if r.below(2) == 0 { e.after(200); e.ev(Ev::Partial { utt: u, text: text[..k.min(text.len())].join(" ") }); } }
-                if r.below(5) > 0 { e.after(300 + r.below(1500)); e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100 + r.below(2000), no_speech: 0.0, logprob: -0.2 }); if r.below(4) == 0 { e.ev(Ev::Partial { utt: u, text: full.clone() }); e.ev(Ev::Final { utt: u, text: full, speech_ms: 800, no_speech: 0.0, logprob: -0.2 }); } }
+                if r.below(5) > 0 { e.after(300 + r.below(1500)); e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100 + r.below(2000), no_speech: 0.0, logprob: -0.2 }); if dup_rng.below(6) == 0 { e.dup = true; e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100, no_speech: 0.0, logprob: -0.2 }); e.dup = false; } if r.below(4) == 0 { e.ev(Ev::Partial { utt: u, text: full.clone() }); e.ev(Ev::Final { utt: u, text: full, speech_ms: 800, no_speech: 0.0, logprob: -0.2 }); } }
                 else if r.below(2) == 0 { e.ev(Ev::Failed { utt: u }); }
             }
             6 => { let more = r.below(2) == 0; e.playing = false; e.content = more; e.ev(Ev::ChunkEnded { more }); }

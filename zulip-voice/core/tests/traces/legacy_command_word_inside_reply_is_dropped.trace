@@ -1,0 +1,6 @@
+# from nvim tests/voice.lua: "Attention hello potato next": the command word inside a reply is dropped (no mode change, no sound), the reply keeps "hello next"
+0 kw ATTENTION
+300 onset 1
+1500 final 1 hello potato next. Tomato.
+expect send hello next.
+expect noact Earcon(Command)

@@ -1,0 +1,5 @@
+# from nvim tests/voice.lua: with the default end word, "over" inside a reply is ordinary text
+0 kw ATTENTION
+300 onset 1
+1500 final 1 it is over
+expect send it is over

@@ -1,0 +1,3 @@
+# 🧑 "clients should sort unread threads above read ones", "How come the unread urgent channels not have higher priority?": unread urgent first, other unread, read; inside a group by priority (lower first, unset last), then newest first. One order for web and nvim.
+threads read_new,9,0,,0,0|unread_late,3,2,,0,0|unread_prio1,2,1,1,0,0|urgent · u,1,1,,0,1|read_prio,5,0,1,0,0|unread_newer,7,1,,0,0
+expect order urgent · u,unread_prio1,unread_newer,unread_late,read_prio,read_new

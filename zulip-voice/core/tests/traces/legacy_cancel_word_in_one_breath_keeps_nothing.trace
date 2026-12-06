@@ -1,0 +1,6 @@
+# from nvim tests/run.lua: "Attention, this reply is wrong. Cancel." and a cancel word in a later piece: the reply is discarded, nothing is sent
+0 kw ATTENTION
+300 onset 1
+1200 partial 1 this reply is wrong tornado
+1500 final 1 this reply is wrong. Tornado.
+expect nosend

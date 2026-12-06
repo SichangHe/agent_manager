@@ -5,7 +5,7 @@
 const RS = '\x1e', US = '\x1f', GS = '\x1d';
 const enc = new TextEncoder(), dec = new TextDecoder();
 
-export const TAG = {config: 0, topics: 1, voiceOn: 2, dictating: 3, keyword: 4, onset: 5, partial: 6, final: 7, failed: 8, chunkStarted: 9, chunkEnded: 10, message: 11, thread: 12, tap: 13, timer: 14, soundDone: 15, urgent: 16};
+export const TAG = {config: 0, topics: 1, voiceOn: 2, dictating: 3, keyword: 4, onset: 5, partial: 6, final: 7, failed: 8, chunkStarted: 9, chunkEnded: 10, message: 11, thread: 12, tap: 13, timer: 14, soundDone: 15, urgent: 16, segment: 17, threads: 18};
 export const KW = {ATTENTION: 0, POTATO: 1, TORNADO: 2, TOMATO: 3};
 export const TIMERS = ['empty', 'end', 'command', 'choice', 'verify', 'pulse'];
 export const STATE = {session: 1, command: 2, suspended: 4, choice: 8, held: 16, sound: 32};
@@ -42,6 +42,16 @@ export function createVoiceCore(core) {
     },
     /** Bits of `STATE`. */
     state: () => core.vs_state(h),
+    /** The thread list in the core's order (after a `threads` event), names. */
+    threads() { const n = core.vs_threads(h); return n ? dec.decode(new Uint8Array(core.memory.buffer, core.vs_out(), n)).split('\n') : []; },
+    /** Where opening `name` really goes (an urgent-channel thread redirects to the agent's thread), or null. */
+    redirect(name) {
+      const bytes = enc.encode(name), ptr = core.vs_alloc(bytes.length);
+      new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes);
+      const n = core.vs_redirect(h, ptr, bytes.length);
+      core.vs_free(ptr, bytes.length);
+      return n ? dec.decode(new Uint8Array(core.memory.buffer, core.vs_out(), n)) : null;
+    },
   };
 }
 

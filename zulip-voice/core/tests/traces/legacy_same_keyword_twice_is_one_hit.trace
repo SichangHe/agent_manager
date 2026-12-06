@@ -1,0 +1,4 @@
+# from nvim tests/kws.lua: the same keyword twice in a row is one hit: one session, one ready sound
+0 kw ATTENTION
+100 kw ATTENTION
+expect count Earcon(Ready) 1

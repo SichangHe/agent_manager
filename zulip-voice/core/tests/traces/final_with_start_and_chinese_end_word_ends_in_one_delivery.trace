@@ -1,0 +1,5 @@
+# fuzz seed 396 (idempotence invariant): a final that holds the start word, a reply and the Chinese end word opens the session AND sends in one delivery; delivering it again must change nothing
+0 onset 1
+1000 final 1 attention attention Potato, to yes 草莓头。
+expect send to yes
+expect actbefore 1100 Send("to yes")

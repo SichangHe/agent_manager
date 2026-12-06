@@ -1,0 +1,8 @@
+# fuzz seed 1975 (guarantee: a switch never plays the command earcon): a reply that ends and a switch command in the same utterance; the done sound plays, the switch runs, the command earcon of the line never plays
+topics a|terminal_viz
+0 kw ATTENTION
+300 onset 1
+1500 final 1 hello there. Tomato. Potato, switch to terminal viz.
+expect send hello there.
+expect act SwitchThread("terminal_viz")
+expect noact Earcon(Command)
