@@ -1,0 +1,7 @@
+# "pause" suspends everything until "play"; switching to another thread by click, button or voice ends it: the new thread plays (it stayed silent, and every voice command but "play" was ignored without a sound)
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+900 final 1 pause
+8000 thread beta
+expect actexact 8000 Play

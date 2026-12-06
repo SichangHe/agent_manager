@@ -1,0 +1,6 @@
+persona: someone exploring, curious, no particular hurry
+goal: switch to "gamma" (which has nothing unread), wait, notice what feedback you get, switch back to alpha and listen.
+header:
+topics alpha|beta|gamma
+unread alpha=2 beta=0 gamma=0
+current alpha

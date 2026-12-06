@@ -1,0 +1,6 @@
+persona: someone who often changes their mind mid-sentence
+goal: start a reply, dictate a half sentence, cancel it, then start again and send a different reply.
+header:
+topics alpha|beta
+unread alpha=1 beta=0
+current alpha

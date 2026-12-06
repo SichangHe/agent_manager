@@ -1,0 +1,6 @@
+topics alpha|beta|gamma
+unread alpha=3 beta=2 gamma=0
+cfg autoplay=0 shell_autoplay=0
+current alpha
+1000 kw POTATO
+1300 say 1500 switch to beta

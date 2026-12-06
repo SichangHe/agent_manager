@@ -1,0 +1,6 @@
+# playtest 2026-12-05: "timeout" sounded like the end word (key tamat, one edit from tamata): the reply was cut before it and sent
+topics alpha|beta
+0 kw ATTENTION
+100 onset 1
+2000 final 1 Attention. Add a test for the timeout. Then retry the upload. Tomato.
+expect send Add a test for the timeout. Then retry the upload.

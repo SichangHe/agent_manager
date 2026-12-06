@@ -1,0 +1,7 @@
+persona: someone working quietly, mostly silent, headphones on
+goal: stay silent while new messages arrive in the current thread and in another thread; check that you hear them without asking, and that an urgent message from gamma does not interrupt the reading badly.
+header:
+topics alpha|beta|gamma|urgent · gamma
+unread alpha=1 beta=0 gamma=0 urgent~·~gamma=0
+current alpha
+cfg redirect=1

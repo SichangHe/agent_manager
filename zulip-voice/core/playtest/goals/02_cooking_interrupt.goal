@@ -1,0 +1,6 @@
+persona: someone cooking, hands busy, speaks in short phrases, sometimes mumbles, background kitchen noise
+goal: listen to the unread messages while cooking; interrupt the reading twice (pause, then resume), without touching anything.
+header:
+topics alpha|beta|gamma
+unread alpha=5 beta=0 gamma=0
+current alpha

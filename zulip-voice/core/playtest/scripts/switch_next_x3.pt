@@ -1,0 +1,9 @@
+topics alpha|beta|gamma|delta
+unread alpha=2 beta=2 gamma=0 delta=1
+current alpha
+1000 kw POTATO
+1300 say 1200 next agent
+7000 kw POTATO
+7300 say 1200 next agent
+13000 kw POTATO
+13300 say 1200 next agent

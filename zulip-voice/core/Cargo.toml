@@ -14,3 +14,7 @@ vstd = "=0.0.0-2026-11-22-0344"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
+
+[[example]]
+name = "playtest"
+path = "playtest/main.rs"
