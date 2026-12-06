@@ -55,7 +55,8 @@ jobs:
           DIST: ${{ runner.temp }}/build
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright/index.js
           SCENARIO_TIMES: "1"
-      - run: node test/switch-latency.mjs warm   # a warmed switch reads within 1 s of the command (no wait for a service pre-render)
+      - if: matrix.browser == 'chromium'   # Firefox/WebKit's fake audio makes its timeline unstable; the scenario switchReadsWithoutWaitingForPrerender covers all three
+        run: node test/switch-latency.mjs warm   # a warmed switch reads within 1 s of the command (no wait for a service pre-render)
         working-directory: zulip-voice/v2
         env:
           BROWSER: ${{ matrix.browser }}
