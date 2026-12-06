@@ -35,7 +35,9 @@ const said = body => speechPieces('[t] x\n\n' + body).map(x => x.replace(/\u2029
 assert.deepEqual(said('> ```\n> const x = 1;\n> y > 2\n> ```\nAfter it.'), ['After it.'], 'quoted code is skipped');
 assert.deepEqual(said('> First line\n> second line.'), ['quote: First line second line. unquote'], 'a quoted paragraph is one quote');
 assert.deepEqual(said('> a\n> > b\n> >c'), ['quote: a b c unquote'], 'nested markers are stripped');
-assert.deepEqual(said('> - item one\n> # Head'), ['quote: item one unquote', 'quote: Head unquote'], 'list and heading inside a quote');
+assert.deepEqual(said('> - item one\n> # Head'), ['quote: item one', 'Head unquote'], 'list and heading inside a quote: one quote: once, unquote once');
+assert.deepEqual(said('> Para one.\n> More.\n>\n> Para two.\n> \n> - bullet\nAfter.'), ['quote: Para one. More.', 'Para two.', 'bullet unquote', 'After.'], 'a multi-paragraph quote with blank quoted lines is one quote');
+assert.deepEqual(said('> One.\n\nMid.\n\n> Two.'), ['quote: One. unquote', 'Mid.', 'quote: Two. unquote'], 'separate quotes are separate');
 assert.ok(!said('> a\n>> b\n> > ```\n> > x\n> > ```').some(x => x.includes('>')), 'no > reaches speech');
 assert.equal(splitSentences('One. Two! Three?').length, 3);
 assert.deepEqual(splitSentences('Mac vs. Linux is 63.7 vs. 68.4 FPS on v2.0 at 0.12.1. Ok?'), ['Mac vs. Linux is 63.7 vs. 68.4 FPS on v2.0 at 0.12.1. ', 'Ok?'], '"vs. ", decimals and versions are not sentence ends');
