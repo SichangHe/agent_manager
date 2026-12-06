@@ -1,0 +1,4 @@
+# 🧑 "I'm still seeing old threads ... agent switching also gives them as options": a closed thread is listed only with unread messages or while shown
+threads a,5,0,,0,0|done_quiet,4,0,,1,0|done_unread,3,1,,1,0|shown_done,2,0,,1,0
+0 thread shown_done
+expect order done_unread,a,shown_done

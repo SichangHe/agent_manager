@@ -1,0 +1,6 @@
+# from nvim tests/voice.lua (legacy handsfree): a custom end word heard as a sound-alike ("Cangaroo", "Canguro") ends the reply and never reaches the text; "over" no longer ends a reply by default
+cfg end=kangaroo
+0 kw ATTENTION
+300 onset 1
+1500 final 1 Send this now. Cangaroo.
+expect send Send this now.

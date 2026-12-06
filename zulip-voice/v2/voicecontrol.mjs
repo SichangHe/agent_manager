@@ -239,8 +239,8 @@ export function createVoiceControl(ctx) {
     if (meta.piece) pieceUtt.set(meta.piece.id, utt);
     return utt;
   }
-  const topicLines = () => (ctx.listed?.() ?? model.topics()).map(t => `${t.name}\t${t.maxId ?? 0}`).join('\n');
-  function finalText(utt, text, speechMs, noSpeech, logprob) { vs(TAG.topics, topicLines()); vs(TAG.final, text, utt, speechMs, noSpeech, logprob); }
+  const threadLines = () => model.threads().map(t => [t.name, t.maxId, t.unread, t.prio ?? '', +t.closed, +t.urgent].join('\t')).join('\n');   // the core orders and filters them
+  function finalText(utt, text, speechMs, noSpeech, logprob) { vs(TAG.threads, threadLines()); vs(TAG.final, text, utt, speechMs, noSpeech, logprob); }
 
   /** Every start-word clip costs a Zulip upload plus messages: cap them, and back off in a noisy room instead of exhausting the rate limit. */
   function noteStartResult(useful) {
@@ -284,7 +284,7 @@ export function createVoiceControl(ctx) {
       log('vc', `clip "${r.text}" is the on-device command ${lastLocalText} again: not run twice`); vs(TAG.failed, '', utt); return;
     }
     log('vc', `heard "${r.text}" (speech ${Math.round(meta.speechMs ?? 0)}ms, no_speech ${r.noSpeechProb?.toFixed(2)}, logprob ${r.avgLogprob?.toFixed(2)})`);
-    vs(TAG.topics, topicLines());
+    vs(TAG.threads, threadLines());
     const before = bits();
     vs(final ? TAG.final : TAG.partial, r.text, utt, meta.speechMs ?? 0, r.noSpeechProb ?? 0, r.avgLogprob ?? 0);
     if (standby) noteStartResult(!!(bits() & (STATE.session | STATE.choice)) || !!(before ^ bits()));
@@ -334,8 +334,10 @@ export function createVoiceControl(ctx) {
 
   return {
     recorder, kws: kwsSpotter, userSpeaking, prebuildCommands, cancelWord, commandWord, zhWords, shownWord,
+    /** Where opening `name` goes (urgent-channel threads redirect to the agent's thread): the core's answer, or null. */
+    redirect(name) { vs(TAG.threads, threadLines()); return vcore.redirect(name); },
     /** A switch happened (any way): the core clicks or says "Now on X", then reading follows. */
-    announceSwitch(topic) { vs(TAG.topics, topicLines()); vs(TAG.thread, topic, model.unreadAgentMessages(topic).some(m => itemsOf(m).length) ? 1 : 0); },
+    announceSwitch(topic) { vs(TAG.threads, threadLines()); vs(TAG.thread, topic, model.unreadAgentMessages(topic).some(m => itemsOf(m).length) ? 1 : 0); },
     /** The player's status changed: reading progress for the core. */
     playback(status) { if (status === 'playing' || status === 'loading') vs(TAG.chunkStarted); else vs(TAG.chunkEnded, '', 1); },
     /** An app swap: this version lets go of the microphone without closing it (the next one takes it from `kept`) and frees the spotter. */

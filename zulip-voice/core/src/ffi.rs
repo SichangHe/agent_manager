@@ -230,6 +230,22 @@ pub extern "C" fn vs_state(h: u32) -> u32 {
     VOICES.with_borrow(|l| l.get(h as usize).map_or(0, |c| c.session_open() as u32 | (c.in_command() as u32) << 1 | (c.suspended() as u32) << 2 | (c.choice_open() as u32) << 3 | (c.held() as u32) << 4 | (c.sound_busy() as u32) << 5))
 }
 
+/// The thread list in the core's order (`rank_threads`), names separated by newlines, at `vs_out()`; returns the length.
+#[no_mangle]
+pub extern "C" fn vs_threads(h: u32) -> u32 {
+    let out = VOICES.with_borrow(|l| l.get(h as usize).map(|c| c.thread_names().join("\n"))).unwrap_or_default();
+    VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}
+/// Where opening thread `p..len` really goes (`redirect_of`): the name at `vs_out()` (empty: nowhere else); returns the length.
+/// # Safety
+/// `p` points at `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn vs_redirect(h: u32, p: *const u8, len: u32) -> u32 {
+    let name = String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned();
+    let out = VOICES.with_borrow(|l| l.get(h as usize).and_then(|c| c.redirect(&name))).unwrap_or_default();
+    VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}
+
 fn prompt_fields(p: &Prompt) -> String {
     let join = |k: &str, xs: &[String]| std::iter::once(k.to_string()).chain(xs.iter().cloned()).collect::<Vec<_>>().join("\u{1d}");
     match p {
@@ -279,7 +295,7 @@ fn parse_cfg(text: &str) -> voice::Cfg {
 /// One event for voice core `h`; returns the output length (`vs_out`). Tags: 0 config (text `key=value` lines: start, command, end, cancel, zh `token:word;...`, chinese_ui, autoplay, switch_confirm, long_silence_ms),
 /// 1 topics (text lines `name<TAB>max_id`), 2 voice on (`a`), 3 dictating (`a`), 4 keyword (`a`: 0 attention, 1 potato, 2 tornado, 3 tomato; `b` the word's end time on the audio clock), 5 onset (`a` utt), 6 partial (`a` utt, text),
 /// 7 final (`a` utt, text, `b` speech ms, `c` no-speech probability, `d` average logprob), 8 failed (`a` utt), 9 chunk started, 10 chunk ended (`a` more), 11 message arrived (`a` here),
-/// 12 thread changed (text name, `a` playable), 13 tap (`a`: 0 send by hand, 1 toggle pause), 14 timer fired (`a`), 15 sound done (`a` id), 16 urgent (text topic), 17 segment (`a` start on the audio clock, text).
+/// 12 thread changed (text name, `a` playable), 13 tap (`a`: 0 send by hand, 1 toggle pause), 14 timer fired (`a`), 15 sound done (`a` id), 16 urgent (text topic), 17 segment (`a` start on the audio clock, text), 18 threads (text lines `name<TAB>max_id<TAB>unread<TAB>priority or empty<TAB>closed 0/1<TAB>urgent 0/1`; the core orders them, read them back with `vs_threads`).
 /// # Safety
 /// `p` points at `len` readable bytes (or `len` is 0).
 #[no_mangle]
@@ -288,7 +304,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
     let utt = a as u64;
     let ev = match tag {
         0 => voice::Ev::Config(parse_cfg(&text)),
-        1 => voice::Ev::Topics(text.lines().filter_map(|l| l.split_once('\t')).map(|(n, i)| Topic { name: n.to_string(), max_id: i.parse().unwrap_or(0) }).collect()),
+        1 => voice::Ev::Topics(text.lines().filter_map(|l| l.split_once('\t')).map(|(n, i)| Topic { name: n.to_string(), max_id: i.parse().unwrap_or(0), ..Default::default() }).collect()),
         2 => voice::Ev::VoiceOn(a == 1.0), 3 => voice::Ev::Dictating(a == 1.0),
         4 => voice::Ev::Keyword { end_ms: b as u64, word: match a as u32 { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato } },
         5 => voice::Ev::Onset { utt }, 6 => voice::Ev::Partial { utt, text },
@@ -296,6 +312,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
         8 => voice::Ev::Failed { utt }, 9 => voice::Ev::ChunkStarted, 10 => voice::Ev::ChunkEnded { more: a == 1.0 },
         11 => voice::Ev::MessageArrived { here: a == 1.0 }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
         13 => voice::Ev::Tap(if a == 0.0 { Tap::SendDraft } else { Tap::TogglePause }),
+        18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" }).collect()),
         14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, _ => voice::Ev::SoundDone(utt),
     };
     let acts = VOICES.with_borrow_mut(|l| l.get_mut(h as usize).map(|c| c.step(ev, now as u64))).unwrap_or_default();

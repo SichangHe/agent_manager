@@ -715,14 +715,14 @@ function switchTopic(topic, confirmed = false) {
   if (topic === urgentTopic) hideUrgent();
   // 🧑 "make the urgent channels just redirect the human to the real channels": an urgent-channel thread opens the agent's AMH thread of the same
   // name, and its urgent notices count as read
-  { const m = /^urgent · (.+)$/.exec(topic ?? '');
-    if (m && model.allTopics().some(t => t.name === m[1])) {
+  { const real = topic && vctl.redirect(topic);
+    if (real) {
       // 🧑 "correctly mark that redirection as already being read, which would make it so that it does not redirect again": every message of the urgent thread, on the server too
       const notices = model.unreadBefore(topic, Number.MAX_SAFE_INTEGER);
       if (notices.length) markRead(notices);
       zulip.call('POST', 'messages/flags/narrow', {anchor: 'newest', num_before: 1000, num_after: 0, narrow: topicQuery(topic), op: 'add', flag: 'read'});
-      log('app', `urgent thread ${topic}: redirected to ${m[1]}`);
-      topic = m[1];
+      log('app', `urgent thread ${topic}: redirected to ${real}`);
+      topic = real;
     } }
   switchedTo = autoplay ? topic : null;
   lastSwitchMs = Date.now();

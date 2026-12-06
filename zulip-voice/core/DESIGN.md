@@ -2,7 +2,7 @@
 (authored by agents unless marked 🧑)
 
 Status (2026-12-05): on `main`; there is no old code beside it. Decision by the human: everything but platform I/O moves into the core, in whatever order minimizes risk, with no shadow mode.
-Done: voice control (`voice.rs`), the hold policy of nvim's player (`hold.rs`), the audio actor, the play machine, the outbox, the connection, the rate cap and utterance tracking of a streaming recognizer (`stream.rs`). The outgoing queue (`send.rs`, 2026-12-05) is one machine: draft, send, posted or refused or offline-retry, deduplicated by local id, one retry timer, order per thread, what survives a restart. Not yet moved (still in shells): nvim `conversation.lua` thread selection, web `player.mjs`, `dictation.mjs` and `app.mjs` policy, the web relay's `service/relay.mjs`.
+Done: voice control (`voice.rs`), the hold policy of nvim's player (`hold.rs`), the audio actor, the play machine, the outbox, the connection, the rate cap and utterance tracking of a streaming recognizer (`stream.rs`). The outgoing queue (`send.rs`, 2026-12-05) is one machine: draft, send, posted or refused or offline-retry, deduplicated by local id, one retry timer, order per thread, what survives a restart. Thread order and urgent redirect (`grammar.rs` `rank_threads`, `redirect_of`; event tag 18, `vs_threads`, `vs_redirect`, 2026-12-06) are the core's; the web and nvim send the raw list. Not yet moved (still in shells): which message plays next inside a thread (web `player.mjs`, nvim `player.lua`), `dictation.mjs` and `app.mjs` policy, the web relay's `service/relay.mjs`.
 
 ## What the human asked
 
@@ -136,3 +136,31 @@ Policy changes from unifying: the web's rejected messages (4xx) no longer retry 
 - One order, the core's: the list the shell gives (`Topics`, the order the human sees: urgent unread, other unread, priority). "Switch next" goes to the first thread of it that is not the current one (🧑 "It should switch to the top of the list ... not the one after the agent on the list"); `SwitchNext(name)` says which (action `switch_next` carries the name as its first field; a shell that gets none, or the current thread's name because no thread change has been reported yet, takes the same rule itself). `Warm` prepares that thread first, then the one just left. Both shells send `Topics` before each thread change and follow the name.
 - `Warm(names)` is for "Now on X" and for the first two chunks of each thread's first unread message, which the shell renders ahead from what it already knows (no fetch for it), one request at a time, only while nothing the human waits for is being rendered, and keeps in memory (web: 6 requests; nvim: 6 messages, through local wtts).
 - Web: the player no longer waits for the service's pre-render before asking for a chunk's speech (it waited up to 2.5 s, polling every 250 ms, for a bundle nobody had asked for). Measured with `v2/test/switch-latency.mjs`, from the command's final to the first audio of the thread's message: 3404 ms before, 868-910 ms after (the spoken "Now on X" itself takes about 880 ms there and plays first; the gap between it and reading was 2520 ms, now 20 ms).
+
+## Threads (2026-12-06)
+
+- The shell sends every thread with unread count, priority, closed flag and urgent-channel flag (`Threads`, tag 18); the core orders them: unread urgent-channel threads, other unread, read; inside a group by priority (lower first, unset last), then newest first. A closed thread is listed only with unread messages or while shown. Tag 1 (`Topics`, shell-ordered) still works for released nvim
+- `switch next` is the first thread of that list that is not the current one, so it reaches urgent threads; opening `urgent · X` goes to `X` when it exists (`vs_redirect`); the shell still marks the urgent thread read
+- Reported: "after sending, reading skips forward and switches threads". The core never does (trace `send_then_reading_goes_on`); the web and nvim paths that mark messages read around an own reply (`markReadBeforeOwnReplies`, `conversation.on_message`) were read and guard queued messages; no shell reproduction yet
+
+## Guarantees
+
+Each invariant, and what fails when it breaks. The sim (`tests/voice_sim.rs`) checks the ones marked sim on every action of every scenario, trace and fuzz run (`SIM_RUNS=30000` passes, seed 6034 included: its old failure was the sim's own check flagging two random "this is a sentence" utterances as a replay; the check now requires that the words were not said again after the last send).
+- Three modes, entered and left only via Standby: Verus (`mode.rs`, `step`); sim "mode went X -> Y", "mode with session_open"
+- One sound owner, never two audio streams: sim "two sounds at once"; `tests/audio_sim.rs` (a job plays or drops once); the queue drains at once when a control word cuts it (`interrupt`, traces `matrix_*`)
+- No message audio while a prompt plays: sim "sound over reading", "reading started over a sound"; trace `switch_prompt_blocks_message_audio`
+- One urgent notice per burst: sim "a second urgent notice inside the burst gap"; trace `urgent_burst_gives_one_notice`
+- Idempotent commands: sim delivers about one final in six twice and fails on any repeated Send, switch, navigation or log upload; the same final straight after itself is ignored (`last_final`); traces `nvim_2026-12-05_1933_same_command_twice_in_one_line`, `final_with_start_and_chinese_end_word_ends_in_one_delivery`
+- A switch never plays the command earcon: sim "a switch played the command earcon"; traces `switch_has_no_command_earcon`, `end_word_then_switch_in_one_line_has_no_command_earcon`
+- The end word never reaches a sent message: sim "control word in the sent text", "start word in the sent text"; traces `timeout_is_not_the_end_word`, `legacy_misheard_custom_end_word_is_stripped`, `legacy_command_word_inside_reply_is_dropped`
+- No replay of already-played chunks: `tests/play_sim.rs` (items end once each, in order); sim "a reply starts with the tail of the one before it" for replies
+- Thread order is one: traces `thread_order_urgent_unread_priority_newest`, `thread_closed_hidden_unless_unread_or_shown`, `thread_switch_next_reaches_urgent`; nvim `tests/threads_order.lua`, `tests/warm_order.lua`
+- Sending never moves reading: trace `send_then_reading_goes_on`
+
+Found by these checks and fixed: a switch after an end word in the same line played the queued command earcon; a Chinese end word in an utterance that opened the reply was dropped, so the first delivery left the session open and the second sent (`zh_end_to_en`).
+Verus is not installed on this machine: the proofs in `mode.rs`, `outbox.rs`, `ratecap.rs`, `conn.rs`, `hold.rs` were not re-run, and no new proof was added.
+Not covered yet: "the agent shown equals the agent a reply goes to" and "the cursor follows playback, no message plays twice" (nvim `conversation.lua`, `player.lua`: shell state, no core event yet).
+
+## nvim legacy tests (2026-12-06)
+
+`handsfree_legacy.lua` (the fallback for a core without `vs_new`) and its tests are gone. Kept as traces: misheard custom end word, `over` is plain text, command word inside a reply, same keyword twice, cancel word in one breath. Dead, not ported: the legacy-only mishearings `Poor.`/`Pool.` for the command word, and start-word sound-alikes of a configured word `pause` (`paws`, `pulse`): the core takes the keyword spotter's word or the exact configured one.

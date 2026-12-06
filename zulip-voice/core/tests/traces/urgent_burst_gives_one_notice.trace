@@ -1,0 +1,12 @@
+# 🧑 2026-12-06 "the notice sounds like a phone ringing": five urgent messages within seconds give one notice now and one collapsed notice only after the 30 s gap
+cfg autoplay=0
+topics human_mgr|terminal_viz|paper
+50 chunk-end
+100 urgent terminal_viz
+900 urgent paper
+2500 urgent terminal_viz
+4000 urgent paper
+6000 urgent terminal_viz
+# one now; the rest of the burst collapses into a single later notice, never sooner than the 30 s gap
+expectcount Urgent( 2
+expect actafter 30100 Urgent(

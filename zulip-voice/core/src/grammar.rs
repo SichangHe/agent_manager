@@ -73,6 +73,8 @@ pub fn tomato_by_sound(w: &str) -> bool {
     to(cs[0]) && ["ma", "me", "mo"].iter().any(|s| reads_as(cs[1], s)) && to(cs[2])
 }
 /// A Chinese hearing of "tomato": the known ones (草莓头 ...) or any by sound.
+/// `text` with each Chinese hearing of the end word replaced by `end` (so dropping the other Han text keeps the end).
+pub fn zh_end_to_en(text: &str, end: &str) -> String { TOMATO_ZH.iter().fold(text.to_string(), |t, z| t.replace(z, &format!(" {end} "))) }
 fn tomato_zh(w: &str) -> bool { TOMATO_ZH.contains(&w) || tomato_by_sound(w) }
 /// The Chinese hearing of "tomato" that `text` (no trailing punctuation) ends with, as its byte length.
 fn tomato_zh_suffix(text: &str) -> Option<usize> {
@@ -456,8 +458,20 @@ pub fn positive(w: &str) -> bool { matches!(w, "positive" | "yes" | "yeah" | "ye
 pub fn negative(w: &str) -> bool { matches!(w, "negative" | "no" | "nope" | "cancel" | "cancel that" | "none" | "never mind" | "scratch that" | "stop") }
 
 // ---- agent names ----
-#[derive(Clone, Debug)]
-pub struct Topic { pub name: String, pub max_id: u64 }
+#[derive(Clone, Debug, Default)]
+pub struct Topic { pub name: String, pub max_id: u64, pub unread: u32, pub prio: Option<u32>, pub closed: bool, pub urgent: bool }
+/// 🧑 "clients should sort unread threads above read ones", "How come the unread urgent channels not have higher priority?": the order of the thread list, one for every shell.
+/// Unread urgent-channel threads, other unread, read; inside a group by the human manager's priority (lower first, unset last), then newest first (stable). A closed thread is left out unless it has unread messages or is the one shown (`cur`).
+pub fn rank_threads(raw: &[Topic], cur: &str) -> Vec<Topic> {
+    let mut v: Vec<Topic> = raw.iter().filter(|t| !t.closed || t.unread > 0 || t.name == cur).cloned().collect();
+    v.sort_by_key(|t| (if t.unread == 0 { 2 } else if t.urgent { 0 } else { 1 }, t.prio.unwrap_or(u32::MAX), std::cmp::Reverse(t.max_id)));
+    v
+}
+/// 🧑 "make the urgent channels just redirect the human to the real channels": opening `urgent · X` opens the thread `X` when it exists.
+pub fn redirect_of(name: &str, all: &[Topic]) -> Option<String> {
+    let real = name.strip_prefix("urgent · ")?;
+    all.iter().any(|t| t.name == real).then(|| real.to_string())
+}
 fn abbreviation(w: &str) -> Option<&'static str> {
     Some(match w { "mgr" => "manager", "manager" => "mgr", "viz" => "visualization", "impl" => "implementation", "cfg" => "config", "config" => "cfg", "dev" => "developer", "ops" => "operations", "eval" => "evaluation", "exp" => "experiment", "doc" | "docs" => "documentation", "repo" => "repository", "infra" => "infrastructure", "ui" => "uiclient", "pr" => "pullrequest", "ci" => "continuous", "ml" => "machinelearning", "db" => "database", _ => return None })
 }
