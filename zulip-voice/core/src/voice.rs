@@ -570,10 +570,10 @@ impl Core {
         let ranked = rank_topics(&self.topics, spoken);
         if ranked.is_empty() { self.say(Prompt::NoAgent(spoken.to_string())); return; }
         let clear = clear_winner(&ranked);
-        // 🧑 2026-12-05 "it still asks for choosing the numbers when there's only one option": one candidate is a yes/no question, never a numbered list
+        // 🧑 2026-12-05 "If there's only one option to switch. Then just directly switch": one candidate switches at once, like a clear winner
         let one = clear || ranked.len() == 1;
         let names: Vec<String> = if one { vec![ranked[0].0.name.clone()] } else { ranked.iter().take(3).map(|x| x.0.name.clone()).collect() };
-        if clear && !self.cfg.switch_confirm { self.voice_switch = Some(self.now); self.out.push(Act::SwitchThread(names[0].clone())); return; }
+        if one && !self.cfg.switch_confirm { self.voice_switch = Some(self.now); self.out.push(Act::SwitchThread(names[0].clone())); return; }
         self.say(if one { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) });
         self.choice = Some(Choice { names, confirm: one });
         self.arm(Timer::Choice, CHOICE_MS);
