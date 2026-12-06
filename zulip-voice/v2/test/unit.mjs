@@ -231,6 +231,11 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   assert.ok(calls <= 2, 'no request storm: ' + calls);
 }
 
+{ // 🧑 2026-12-06: a chunk never plays past its own end, whenever the service's bundle of the same chunks arrives
+  const {execFileSync} = await import('node:child_process');
+  for (const svc of ['', '3000', '6000', '9000']) { const out = execFileSync('node', [new URL('./player-once.mjs', import.meta.url).pathname], {env: {...process.env, SVC: svc}, encoding: 'utf8'}); assert.match(out, /^ok:/m, out); }
+}
+
 { // the audio actor (Rust core): a prompt pauses the message and waits its turn behind chimes; the message resumes when the line is empty; cancel drains at once
   const played = [];
   class El { constructor() { this.paused = true; this.currentTime = 0; this.readyState = 4; this.buffered = {length: 0}; } setAttribute() {} addEventListener() {} removeEventListener() {} load() {} pause() { this.paused = true; this.onpause?.(); } play() { played.push(this.src); this.paused = false; return Promise.resolve(); } }
