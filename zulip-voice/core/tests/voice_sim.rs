@@ -110,7 +110,7 @@ impl Env {
             Act::CancelTimer(t) => self.timers[t as usize] = None,
             Act::SwitchThread(n) => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: n.clone(), playable: true })); if self.redirect && n.starts_with("urgent") { self.later.push((self.now + SWITCH_MS + 100, Ev::ThreadChanged { name: n.replace("urgent · ", ""), playable: true })); } self.playing = false; }
             Act::SwitchBack | Act::SwitchNext => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: "other".into(), playable: true })); self.playing = false; }
-            Act::Flush | Act::Log(_) | Act::CaptureFrom(_) | Act::Notify(_) | Act::UploadLog => {}
+            Act::Flush | Act::Log(_) | Act::CaptureFrom(_) | Act::Notify(_) | Act::UploadLog | Act::Warm(_) => {}
         }
     }
     /// Advances to `until`, delivering due timers, finished sounds and scheduled events in time order.
@@ -269,7 +269,7 @@ fn switch_then_autoplay() {
     let mut cfg = Cfg::default(); cfg.autoplay = false;
     let mut e = Env::new(cfg, &["terminal_viz", "human_mgr"]); e.start();
     e.kw(Kw::Potato); e.speak("switch to terminal viz"); e.after(5000);
-    assert!(!e.playing);
+    assert!(!e.playing, "{}", e.acts());
 }
 
 /// 🧑 "prompts overlapping playback": every sound waits for reading to pause and for the sound before it

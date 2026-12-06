@@ -1,0 +1,11 @@
+# orphan fix: no message audio while a prompt ("Now on X") is pending or playing; a chunk the shell starts anyway is paused and resumes after the prompt
+cfg autoplay=1 switch_confirm=1
+topics a|b
+0 thread a
+500 chunk-start
+1000 kw POTATO
+1100 onset 1
+2000 final 1 Switch next.
+2100 thread b
+2300 chunk-start
+expect actafter 2300 Pause

@@ -1,0 +1,7 @@
+# prefetch: on b of a|b|c|d the core warms the next (c) and the previous (a), nothing else
+cfg autoplay=1
+topics a|b|c|d
+0 thread a
+500 thread b
+expect act Warm(["c", "a"])
+expect noact Warm(["c", "a", "d"])
