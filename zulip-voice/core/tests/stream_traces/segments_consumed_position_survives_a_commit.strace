@@ -1,0 +1,13 @@
+# the tail commits worded a little differently: the consumed position moves with it
+c 0 one two three four
+p 1 one two three four
+> 1 0 one two three four
+p 1 one two three four five six
+> 1 0 one two three four five six
+t 5000
+> 1 1 one two three four five six
+c 1 five six
+p 1 one two three four five six seven eight
+> 2 0 seven eight
+p 1 one two three four five six seven eight
+> 2 1 seven eight

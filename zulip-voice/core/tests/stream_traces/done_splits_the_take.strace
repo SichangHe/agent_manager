@@ -1,0 +1,16 @@
+# a reply that ended splits the take: what follows is a new utterance (🧑 'tomato, potato, switch next' in one breath)
+p 0 Attention. send this now tomato
+> 1 0 Attention. send this now tomato
+d 1
+p 1500 Attention. send this now tomato potato switch next
+> 2 0 potato switch next
+p 1500 Attention. send this now tomato potato switch next
+> 2 1 potato switch next
+d 99
+p 1500 Attention. send this now tomato potato switch next attention again
+> 3 0 attention again
+d 3
+p 1500 Attention. send this now tomato potato switch next attention again more
+> 4 0 more
+t 5000
+> 4 1 more

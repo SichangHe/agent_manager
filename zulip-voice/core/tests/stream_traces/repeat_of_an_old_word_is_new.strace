@@ -1,0 +1,13 @@
+# tests/fixes_voice.lua: a repeat of an old word is new; the old word alone is not; a lone old word far from the end is not an anchor
+p 0 hold the paper. Potato. Previous message. Back message. Paper needs you.
+> 1 0 hold the paper. Potato. Previous message. Back message. Paper needs you.
+t 5000
+> 1 1 hold the paper. Potato. Previous message. Back message. Paper needs you.
+p 100 hold the paper. Potato. Potato.
+> 2 0 Potato.
+t 5000
+> 2 1 Potato.
+p 100 hold the paper. Potato.
+t 5000
+p 100 Potato.
+t 5000

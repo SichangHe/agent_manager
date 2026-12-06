@@ -1,0 +1,27 @@
+# tests/lost_speech.lua, 2026-12-01 21:19-21:21: a command after the end word in the same utterance; a stuck process, then one partial carries a minute of speech 80 words past the base
+p 0 Attention. As I said before. Everything should be in the Rust core. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way,
+> 1 0 Attention. As I said before. Everything should be in the Rust core. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way,
+p 500 ols like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato.
+> 1 0 ols like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato.
+p 1500 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. 是。
+> 1 0 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. 是。
+p 2000 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next.
+> 1 0 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next.
+p 1000 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next.
+> 1 1 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next.
+p 2000 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next. 
+p 2000 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next. 
+p 2000 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next. 
+p 2000 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next. 
+p 2000 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next. 
+t 60000
+p 1000 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next. Attention.
+> 2 0 Attention.
+p 1000 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next. Attention! Just do them.
+> 2 0 Attention! Just do them.
+p 2000 The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next. Attention! Just do them all. We don't need them deployed. Right now, so.
+> 2 0 Attention! Just do them all. We don't need them deployed. Right now, so.
+t 57000
+> 2 1 Attention! Just do them all. We don't need them deployed. Right now, so.
+p 0 . We have any bugs, we fix it for the old branch, but also port it to the new core if it still applies. Since this is somewhat a rewrite, try to do it clean. Tomato. Potato. Switch next. Switch next. 
+> 3 0 We have any bugs, we fix it for the old branch, but also port it to the new core if it still applies. Since this is somewhat a rewrite, try to do it clean. Tomato. Potato. Switch next. Switch next.

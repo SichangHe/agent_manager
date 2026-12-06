@@ -1,0 +1,18 @@
+# a repeated partial ends the utterance; a revised last word and a segment briefly missing from the partial are not new speech (tests/stream.lua, 2026-12-03)
+p 0 Potato.
+> 1 0 Potato.
+p 100 Potato.
+> 1 1 Potato.
+p 100 Potato. Attention hello
+> 2 0 Attention hello
+p 100 Potato! Attention hello
+> 2 1 Attention hello
+p 100 Potato! Attention hello there
+> 3 0 there
+t 1000
+t 3500
+> 3 1 there
+p 1000 something else entirely
+> 4 0 something else entirely
+p 1500 something else entirely
+> 4 1 something else entirely

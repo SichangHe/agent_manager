@@ -1,0 +1,7 @@
+# 🧑 2026-12-04 "restart should not break the current session": a tracker handed over holding a take with an old tornado delivers only new words
+s 206 5000 Please do this. Tornado. And tell the audience about the arrows. Tomato.
+p 1000 Please do this. Tornado. And tell the audience about the arrows. Tomato.
+p 1500 Please do this. Tornado. And tell the audience about the arrows. Tomato. Attention. New words here.
+> 206 0 Attention. New words here.
+p 1500 Please do this. Tornado. And tell the audience about the arrows. Tomato. Attention. New words here.
+> 206 1 Attention. New words here.

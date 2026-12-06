@@ -1,0 +1,17 @@
+# tests/lost_speech.lua (2026-12-01 21:21:38): a repeated command phrase at the end of the base is not an anchor; a real continuation still anchors
+p 0 ols like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next.
+> 1 0 ols like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next.
+t 5000
+> 1 1 ols like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next.
+p 100 . We have any bugs, we fix it for the old branch, but also port it to the new core if it still applies. Since this is somewhat a rewrite, try to do it clean. Tomato. Potato. Switch next. Switch next. 
+> 2 0 We have any bugs, we fix it for the old branch, but also port it to the new core if it still applies. Since this is somewhat a rewrite, try to do it clean. Tomato. Potato. Switch next. Switch next.
+t 5000
+> 2 1 We have any bugs, we fix it for the old branch, but also port it to the new core if it still applies. Since this is somewhat a rewrite, try to do it clean. Tomato. Potato. Switch next. Switch next.
+p 100 ols like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next.
+> 3 0 ols like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next.
+t 5000
+> 3 1 ols like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next.
+p 100 ols like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation environment to do simulation tests. And we can catch bugs that way, tomato, potato. Switch next. and more words
+> 4 0 and more words
+t 5000
+> 4 1 and more words

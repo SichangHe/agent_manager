@@ -1,0 +1,12 @@
+# a revised last word is not new; a segment missing from the partial for a moment, then back
+p 0 A tomato
+> 1 0 A tomato
+p 1500 A tomato
+> 1 1 A tomato
+p 1500 A tomatoes
+p 1500 A tomatoes
+p 1500 A
+p 1500 A tomato see you
+> 2 0 see you
+p 1500 A tomato see you
+> 2 1 see you

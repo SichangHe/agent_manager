@@ -6,6 +6,7 @@ use crate::conn::{self, Action, Conn, Event, Phase, PollOutcome, Status};
 use crate::outbox::{self, CheckOutcome, PostOutcome as Posted, Request, State};
 use crate::play::{self as pl, Player, Req as PlReq, Status as PlStatus};
 use crate::ratecap::{RateCap, Refusal};
+use crate::stream::{Out as StOut, Tracker};
 use crate::audio::{self, Act, Actor};
 use crate::grammar::Topic;
 use crate::hold::{self, Hold};
@@ -25,6 +26,8 @@ thread_local! {
     static PL_OUT: Cell<pl::Out> = const { Cell::new(pl::Out { pause_audio: false, interrupt: false, ended: None, started: None, req: PlReq::None }) };
     static VOICES: RefCell<Vec<Core>> = const { RefCell::new(Vec::new()) };
     static VS_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static STREAMS: RefCell<Vec<Tracker>> = const { RefCell::new(Vec::new()) };
+    static ST_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OB: Cell<[f64; 4]> = const { Cell::new([0.0; 4]) };
 }
 
@@ -345,6 +348,43 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
     let out = acts.iter().map(|x| act_fields(x).join("\u{1f}")).collect::<Vec<_>>().join("\u{1e}");
     VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
 }
+
+// ---- utterances of a streaming recognizer (`stream.rs`) ----
+
+#[no_mangle]
+pub extern "C" fn st_new(now: f64) -> u32 { STREAMS.with(|s| add(s, Tracker::new(now as u64))) }
+#[no_mangle]
+pub extern "C" fn st_out() -> *const u8 { ST_OUT.with_borrow(|o| o.as_ptr()) }
+/// One event for tracker `h`; returns the output length (`st_out`): records separated by 0x1e, fields by 0x1f: `u`, id, quiet (0/1), text (an utterance), or `l`, text (a log line).
+/// Tags: 0 partial (text: the whole take), 1 commit segment (`a` index, text), 2 tick, 3 done (`a`: the id of the utterance whose reply ended), 4 seed (`a` id, text: a take already running).
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn st_step(h: u32, tag: u32, p: *const u8, len: u32, a: f64, now: f64) -> u32 {
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    let now = now as u64;
+    let out = STREAMS.with_borrow_mut(|l| l.get_mut(h as usize).map(|t| match tag {
+        0 => t.partial(&text, now),
+        1 => { t.commit(a as u64, &text); vec![] }
+        2 => t.tick(now),
+        3 => t.done(a as u64, now),
+        _ => { t.seed(&text, a as u64, now); vec![] }
+    })).unwrap_or_default();
+    let out = out.iter().map(|o| match o {
+        StOut::Utterance { id, text, quiet } => format!("u\u{1f}{id}\u{1f}{}\u{1f}{text}", *quiet as u8),
+        StOut::Log(t) => format!("l\u{1f}{t}"),
+    }).collect::<Vec<_>>().join("\u{1e}");
+    ST_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}
+/// Whether speech is in progress or still being transcribed (a reply must not close or send then).
+#[no_mangle]
+pub extern "C" fn st_busy(h: u32, now: f64) -> u32 { STREAMS.with_borrow(|l| l.get(h as usize).is_some_and(|t| t.busy(now as u64))) as u32 }
+/// Milliseconds since the human last changed what was heard; 0 while an utterance is going on.
+#[no_mangle]
+pub extern "C" fn st_quiet_ms(h: u32, now: f64) -> f64 { STREAMS.with_borrow(|l| l.get(h as usize).map_or(0, |t| t.quiet_ms(now as u64))) as f64 }
+/// The id of the utterance going on (or the next one).
+#[no_mangle]
+pub extern "C" fn st_id(h: u32) -> f64 { STREAMS.with_borrow(|l| l.get(h as usize).map_or(0, |t| t.id())) as f64 }
 
 /// 🧑 2026-12-05 "asks to choose agents with the AMH prefix": a thread is spoken by its topic only ("AMH > foo" is "foo"); the shells get the name to say, the switch keeps the full name.
 fn spoken_name(n: &str) -> String { n.rsplit(" > ").next().unwrap_or(n).to_string() }
