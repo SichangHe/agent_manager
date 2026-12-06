@@ -343,6 +343,7 @@ fn replay(path: &str) {
         let num = |s: &str| s.split(' ').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or_else(|| panic!("{path}: {l}"));
         let text = || arg.split_once(' ').map_or("", |x| x.1).to_string();
         match kind {
+            "seg" => e.ev(Ev::Segment { start_ms: num(arg), text: text() }),
             "kw" => e.kw(match arg { "ATTENTION" => Kw::Attention, "POTATO" => Kw::Potato, "TORNADO" => Kw::Tornado, _ => Kw::Tomato }),
             "onset" => e.ev(Ev::Onset { utt: num(arg) }),
             "partial" => e.ev(Ev::Partial { utt: num(arg), text: text() }),

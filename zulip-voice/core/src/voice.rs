@@ -55,6 +55,8 @@ pub enum Ev {
     SoundDone(u64),
     /// An urgent message arrived in `topic` (any thread but the one shown).
     Urgent { topic: String },
+    /// A committed segment of the recognizer's take began at `start_ms` of the audio clock (the clock of `Keyword.end_ms`) and says `text`.
+    Segment { start_ms: u64, text: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +107,8 @@ const VERIFY_MS: u64 = 8000;
 const VERIFY_GRACE_MS: u64 = 1500;   // after the end sound: a transcript without the end word may be followed by the utterance that holds the last words
 const PULSE_MS: u64 = 5000;
 const END_QUIET_MS: u64 = 1000;
+/// How long the spoken end word lasts: its audio began this long before the spotter's end time.
+const END_WORD_MS: u64 = 700;
 const GRACE_MS: u64 = 3000;
 const SAME_KW_MS: u64 = 1500;
 const SWITCH_WINDOW_MS: u64 = 3000;
@@ -115,7 +119,9 @@ const MAX_NO_SPEECH: f64 = 0.6;
 const MIN_LOGPROB: f64 = -1.0;
 
 #[derive(Clone, Debug)]
-struct Session { fixed: String, stash: Vec<(u64, String)>, pieces: BTreeMap<u64, (String, bool)>, verifying: bool, verify_at: u64, unconfirmed: bool, shown: String }
+struct Session { fixed: String, stash: Vec<(u64, String)>, pieces: BTreeMap<u64, (String, bool)>, verifying: bool, verify_at: u64, unconfirmed: bool, shown: String,
+    /// Committed segments (start, text) and where the spotter's end word began: speech from there on is not the reply.
+    segs: Vec<(u64, String)>, cut: Option<u64> }
 #[derive(Clone, Debug)]
 struct Choice { names: Vec<String>, confirm: bool }
 enum Job { Sound(Sound), Then(Act) }
@@ -202,6 +208,7 @@ impl Core {
             Ev::ThreadChanged { name, playable } => self.on_thread(name, playable),
             Ev::Tap(t) => self.on_tap(t),
             Ev::TimerFired(t) => { if std::mem::take(&mut self.armed[t as usize]) { self.on_timer(t); } }
+            Ev::Segment { start_ms, text } => { if let Some(s) = &mut self.s { s.segs.push((start_ms, text)); } }
             Ev::Urgent { topic } => { if !self.urgent.contains(&topic) { self.urgent.push(topic); } }
             Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.pump(); } }
         }
@@ -236,6 +243,21 @@ impl Core {
         let text = Self::compose(s);
         if text != s.shown { self.out.push(Act::Draft(text.clone())); if let Some(s) = &mut self.s { s.shown = text; } }
     }
+    /// 🧑 2026-12-05 "the end word is very different": when the spotter heard the end word, what began at or after its audio is not the reply, in whatever script it was transcribed
+    /// (a segment that starts after it, else a short run of Han characters at the tail of a reply that is otherwise not Chinese).
+    fn cut_end_word(s: &Session, raw: String) -> String {
+        let Some(cut) = s.cut else { return raw };
+        let late = s.segs.iter().filter(|x| x.0 >= cut).map(|x| x.1.as_str()).collect::<Vec<_>>().join(" ");
+        let late = late.trim();
+        let mut t = raw.trim_end().to_string();
+        if !late.is_empty() { if let Some(h) = t.strip_suffix(late) { t = h.trim_end().to_string(); } }
+        let tail_len = t.chars().rev().take_while(|c| is_han(*c) || c.is_whitespace()).count();
+        let head: String = t.chars().take(t.chars().count() - tail_len).collect();
+        let tail_han = t.chars().rev().take(tail_len).filter(|c| is_han(*c)).count();
+        let latin_words = head.split_whitespace().filter(|w| w.chars().any(|c| c.is_ascii_alphabetic())).count();
+        if tail_han > 0 && tail_han <= 4 && latin_words >= 2 && !head.chars().any(is_han) { t = head.trim_end().to_string(); }
+        t
+    }
     fn compose(s: &Session) -> String { join(&s.fixed, s.stash.iter().map(|x| x.1.as_str()).chain(s.pieces.values().map(|p| p.0.as_str()))) }
     fn text(&self) -> String { self.s.as_ref().map(Self::compose).unwrap_or_default() }
     /// Reading resumes by itself when nothing else holds it.
@@ -262,7 +284,7 @@ impl Core {
             (Kw::Tornado, _) if self.word_is(&self.cfg.cancel, "tornado") => { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } }
             (Kw::Potato, None) if self.choice.is_none() && self.word_is(&self.cfg.command, "potato") => { self.open(Mode::Command); self.out.push(Act::CaptureFrom(end_ms)); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); }
             (Kw::Tomato, Some((Mode::Command, _))) => self.end_command(),
-            (Kw::Tomato, Some((Mode::Input, false))) if self.word_is(&self.cfg.end, "tomato") => self.start_end_check(),
+            (Kw::Tomato, Some((Mode::Input, false))) if self.word_is(&self.cfg.end, "tomato") => { if let Some(s) = &mut self.s { s.cut = Some(end_ms.saturating_sub(END_WORD_MS)); } self.start_end_check() }
             _ => {}
         }
     }
@@ -296,7 +318,7 @@ impl Core {
         self.resume_pending = self.resume_pending || self.playing || (self.content && !self.user_held);
         self.pause_msg();
         self.empty_closed_at = None;
-        self.s = Some(Session { fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, verify_at: 0, unconfirmed: false, shown: String::new() });
+        self.s = Some(Session { fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, verify_at: 0, unconfirmed: false, shown: String::new(), segs: vec![], cut: None });
         if !quiet { self.earcon(Earcon::Ready); }
         self.arm(Timer::Empty, EMPTY_MS);
         self.arm(Timer::Pulse, PULSE_MS);
@@ -653,7 +675,7 @@ impl Core {
         self.mode = mode::step(self.mode, Move::Close);
         self.disarm_all();
         self.floor_utt = self.max_utt;
-        let raw = Self::compose(&s);
+        let raw = Self::cut_end_word(&s, Self::compose(&s));
         let text = clean(&raw, &self.cfg);
         self.out.push(Act::Draft(String::new()));
         let key = normalize(&text);
