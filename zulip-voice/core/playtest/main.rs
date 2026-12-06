@@ -19,6 +19,8 @@ struct Sh {
     topics: Vec<String>, unread: BTreeMap<String, u32>, cold: Vec<String>, current: String, prev: String, voice: bool, redirect: bool, shell_autoplay: bool,
     playing: bool, paused_mid: bool, out: Vec<String>, session: bool, speaking: BTreeMap<u64, u64>, quiet_since: u64, flagged: bool,
 }
+/// Speech length: a flat 1.5 s, or with PT_REALISTIC set 400 ms plus 60 ms per character (a long help takes ten seconds).
+fn spoken_ms(t: &str) -> u64 { if std::env::var_os("PT_REALISTIC").is_some() { 400 + 60 * t.chars().count() as u64 } else { SAY_MS } }
 fn secs(ms: u64) -> String { format!("{:>6}.{:03}", ms / 1000, ms % 1000) }
 fn spoken(n: &str) -> String { n.rsplit(" > ").next().unwrap_or(n).to_string() }
 fn prompt(p: &Prompt) -> String {
@@ -65,12 +67,12 @@ impl Sh {
                 if self.playing { self.flag("a sound plays over the reading (talking over the user's listening)".into()); }
                 if matches!(sound, Sound::Urgent(..)) && (self.core.session_open() || !self.speaking.is_empty()) { self.flag("unsolicited sound while the human speaks or is in a session".into()); }
                 let (txt, ms) = match sound {
-                    Sound::Earcon(e) => (format!("earcon {e:?}"), EARCON_MS), Sound::Say(p) => (format!("says \"{}\"", prompt(p)), SAY_MS),
-                    Sound::Announce(n) => (format!("says \"Now on {}\"", spoken(n)), SAY_MS), Sound::Urgent(n, s) => (format!("urgent beeps{}", if *s { format!(", says \"{}\"", spoken(n)) } else { String::new() }), 2000),
+                    Sound::Earcon(e) => (format!("earcon {e:?}"), EARCON_MS), Sound::Say(p) => { let t = prompt(p); let ms = spoken_ms(&t); (format!("says \"{}\"", t), ms) }
+                    Sound::Announce(n) => { let t = format!("Now on {}", spoken(n)); let ms = spoken_ms(&t); (format!("says \"{}\"", t), ms) } Sound::Urgent(n, s) => (format!("urgent beeps{}", if *s { format!(", says \"{}\"", spoken(n)) } else { String::new() }), 2000),
                 };
                 self.line("SOUND", txt); self.sound = Some((id, self.now + ms));
             }
-            Act::StopSound => { if let Some((id, _)) = self.sound { self.sound = Some((id, self.now)); } }
+            Act::StopSound => { if let Some((id, _)) = self.sound { self.sound = Some((id, self.now)); if std::env::var_os("PT_TRACE").is_some() { self.line("STOP", "the sound playing is cut".into()); } } }
             Act::Draft(t) => { if !t.is_empty() { self.line("DRAFT", format!("\"{t}\"")); } }
             Act::Send(t) => self.line("SEND", format!("reply to {}: \"{t}\"", self.current)),
             Act::SwitchThread(n) => { self.line("SWITCH", format!("to \"{n}\"")); self.drop_play(); self.change_thread(n, SWITCH_MS); }
@@ -92,7 +94,7 @@ impl Sh {
     fn fire(&mut self, d: Due) {
         match d {
             Due::Timer(i) => { self.timers[i] = None; self.ev(Ev::TimerFired(TIMERS[i])); }
-            Due::Sound => { let (id, _) = self.sound.take().unwrap(); self.ev(Ev::SoundDone(id)); }
+            Due::Sound => { let (id, _) = self.sound.take().unwrap(); if std::env::var_os("PT_TRACE").is_some() { self.line("SOUND", "ended".into()); } self.ev(Ev::SoundDone(id)); }
             Due::Chunk => {
                 self.chunk_end = None;
                 let n = self.unread.entry(self.current.clone()).or_insert(0); *n = n.saturating_sub(1); let left = *n;
