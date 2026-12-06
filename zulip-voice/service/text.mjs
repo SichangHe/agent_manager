@@ -60,8 +60,8 @@ export function parseAgentMessage(content) {
 export function parseBlocks(body) {
   const blocks = [];
   let paragraph = [], code = null, table = [];
-  let quoted = false;   // the current line was inside a block quote (its `>` markers are stripped before parsing)
-  const push = block => blocks.push(quoted ? {...block, quote: true} : block);
+  let quoted = false, quoteId = 0;   // the current line is inside a block quote (its `>` markers are stripped before parsing); `quoteId` numbers the quotes
+  const push = block => blocks.push(quoted ? {...block, quote: quoteId} : block);
   const flush = () => { if (paragraph.length) push({kind: 'p', text: paragraph.join(' ')}); paragraph = []; };
   const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
   /** Pipe lines are a table only when the second one is a separator row (`|---|:--:|`); otherwise they are plain text. */
@@ -74,8 +74,9 @@ export function parseBlocks(body) {
   for (let line of body.split('\n')) {
     const wasQuoted = quoted;
     quoted = /^\s*>/.test(line);
+    if (quoted && !wasQuoted) quoteId++;
     if (quoted) line = line.replace(/^\s*(?:>\s?)+/, '');
-    if (quoted !== wasQuoted && !code) { const now = quoted; quoted = wasQuoted; flushTable(); flush(); quoted = now; }
+    if (quoted !== wasQuoted && !code) { const now = quoted; quoted = wasQuoted; flushTable(); flush(); quoted = now; }   // a quote starts or ends: close the open paragraph
     if (!code && ATT_MARK.test(line.trim())) { flushTable(); flush(); blocks.push({kind: 'att', n: +line.trim().slice(1, -1), text: ''}); continue; }
     if (!code && /^\s*\|.*\|\s*$/.test(line)) { flush(); table.push(line); continue; }
     flushTable();
@@ -147,14 +148,18 @@ export function messageChunks(body) {
     }
     let group = '';
     const emit = () => { if (group) chunks.push({block: b, text: group}); group = ''; };
-    const first = chunks.length;
     for (const sentence of splitSentences(block.text)) {
       if (group && group.length + sentence.length > MAX_CHUNK_CHARS) emit();
       group += sentence;
     }
     emit();
-    if (block.quote && chunks.length > first) { chunks[first].quoteStart = true; chunks.at(-1).quoteEnd = true; }   // spoken "quote: ... unquote"
     if (chunks.length && chunks[chunks.length - 1].block === b) chunks[chunks.length - 1].endsBlock = true;
+  });
+  // a whole block quote (all its paragraphs, lists and headings) is spoken "quote: " once at its start and " unquote" once at its end
+  const quoteOf = chunk => blocks[chunk.block]?.quote;
+  chunks.forEach((chunk, i) => {
+    if (quoteOf(chunk) && quoteOf(chunks[i - 1] ?? {}) !== quoteOf(chunk)) chunk.quoteStart = true;
+    if (quoteOf(chunk) && quoteOf(chunks[i + 1] ?? {}) !== quoteOf(chunk)) chunk.quoteEnd = true;
   });
   let idx = 0;
   const spoken = [];
