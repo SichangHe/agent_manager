@@ -46,14 +46,14 @@ const handlers = {
   },
   feed({id, samples, own, cmd: wantCmd}) {
     const words = [], tags = [];
+    const x = lastX = agc(samples, own);   // every worker keeps the gain and the 1 s ring, whichever spotters it holds
+    const joined = new Float32Array(Math.min(RING_SAMPLES, ring.length + x.length)); joined.set(ring.subarray(Math.max(0, ring.length + x.length - RING_SAMPLES)), 0); joined.set(x, joined.length - x.length); ring = joined;
     if (kws) {
-      const x = lastX = agc(samples, own);
-      const joined = new Float32Array(Math.min(RING_SAMPLES, ring.length + x.length)); joined.set(ring.subarray(Math.max(0, ring.length + x.length - RING_SAMPLES)), 0); joined.set(x, joined.length - x.length); ring = joined;
       words.push(...pump(kws, stream, x));
       if (alt) { if (performance.now() > altUntil) { free(alt); alt = null; } else words.push(...pump(kws, alt, x)); }
     }
     if (wantCmd && cmd) {
-      const x = lastX ?? samples; tags.push(...pump(cmd, cmdStream, x));
+      tags.push(...pump(cmd, cmdStream, x));
       if (cmdAlt) { if (performance.now() > cmdAltUntil) { free(cmdAlt); cmdAlt = null; } else tags.push(...pump(cmd, cmdAlt, x)); }
     }
     if (words.length || tags.length) postMessage({type: 'hits', id, words, tags});

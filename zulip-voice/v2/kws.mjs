@@ -68,7 +68,7 @@ export function createGapMonitor(limitMs = 400) { let last = 0; return {tick(now
  */
 export function createKeywordSpotter({log, onHits = () => {}}) {
   const gaps = createGapMonitor(); let building = null;   // `building`: the last command spotter rebuild, named in the late-frame log
-  let worker = null, loading = null, status = 'off', detail = '', bpe = null, ready = false, cmdReady = false, cmdKey = '', altStart = 0, altUntil = 0, cmdAltStart = 0, cmdAltUntil = 0, seq = 0;   // status: off | loading | ready | failed
+  let worker = null, cmdWorker = null, assets = null, cmdBuild = 0, loading = null, status = 'off', detail = '', bpe = null, ready = false, cmdReady = false, cmdKey = '', altStart = 0, altUntil = 0, cmdAltStart = 0, cmdAltUntil = 0, seq = 0;   // status: off | loading | ready | failed
   let config = {lang: 'en', words: null};
   const waiting = new Map();   // build key -> resolve
   const send = (message, transfer = []) => worker?.postMessage(message, transfer);
@@ -87,7 +87,8 @@ export function createKeywordSpotter({log, onHits = () => {}}) {
     const [wasmBinary, ...model] = await Promise.all([bytes('sherpa-onnx-wasm.wasm'), ...['encoder', 'decoder', 'joiner'].map(n => bytes(`${pre}${n}.int8.onnx`)), bytes(`${pre}tokens.txt`)]);
     stage('files fetched');
     const files = {'encoder.onnx': model[0], 'decoder.onnx': model[1], 'joiner.onnx': model[2], 'tokens.txt': model[3]};
-    send({type: 'init', base, wasmBinary, files}, [wasmBinary.buffer, ...Object.values(files).map(f => f.buffer)]);
+    assets = {base, wasmBinary, files};   // kept: each command-spotter build starts a fresh worker from them
+    send({type: 'init', ...assets});
     bpe = config.lang === 'zh' ? null : parseBpe(await bytes('bpe.model'));   // the Chinese model spells with pinyin, not BPE: the command window spotter stays off (server path)
     await wasmUp;
     stage(`wasm compiled, model files written (${config.lang})`);
@@ -100,7 +101,7 @@ export function createKeywordSpotter({log, onHits = () => {}}) {
     ready = true; status = 'ready'; detail = `${Math.round(performance.now() - t0)}ms`;
     log('kws', `ready in ${detail}`);
   }
-  const stop = () => { worker?.terminate(); worker = null; waiting.clear(); };
+  const stop = () => { worker?.terminate(); cmdWorker?.terminate(); worker = cmdWorker = assets = null; cmdBuild++; waiting.clear(); };
   return {
     ready: () => ready,
     /** `{status, detail}` for the debug sheet. */
@@ -127,24 +128,34 @@ export function createKeywordSpotter({log, onHits = () => {}}) {
       if (key === cmdKey) return 0;
       cmdKey = key;
       const lines = phrases.map(p => { const t = encodeBpe(bpe, p.text); return t.length ? `${t.join(' ')} ${p.threshold ? '#' + p.threshold + ' ' : ''}@${p.tag}` : null; }).filter(Boolean).join('\n');
-      const w = worker, done = new Promise(r => waiting.set('cmd' + key, r));
-      send({type: 'build', which: 'cmd', lines, threshold: 0.3, key});
-      const ms = await done;
-      if (w !== worker) return 0;   // unloaded meanwhile
+      // a fresh worker builds the new spotter while the current workers keep decoding (hits are never held up by a rebuild); the old command worker ends once the new one is ready
+      const mine = ++cmdBuild, base = assets;
+      const nw = new Worker(base.base + 'worker.js');
+      const ms = await new Promise(resolve => {
+        nw.onerror = () => resolve(-1);
+        nw.onmessage = ({data}) => {
+          if (data.type === 'wasm') nw.postMessage({type: 'build', which: 'cmd', lines, threshold: 0.3, key});
+          else if (data.type === 'built') resolve(data.ms);
+          else if (data.type === 'error') { log('kws', `command worker: ${data.message}`); resolve(-1); }
+        };
+        nw.postMessage({type: 'init', ...base});
+      });
+      if (mine !== cmdBuild || ms < 0) { nw.terminate(); if (ms < 0) cmdKey = ''; return 0; }   // unloaded or rebuilt again meanwhile, or failed
+      nw.onmessage = onMessage; cmdWorker?.terminate(); cmdWorker = nw;
       cmdReady = !!lines; building = {ms, at: performance.now()};
-      log('kws', `command spotter: ${phrases.length} phrases built in ${ms}ms (in the worker; the page was not blocked)`);
+      log('kws', `command spotter: ${phrases.length} phrases built in ${ms}ms (in its own worker; hits were not held up)`);
       return ms;
     },
     commandsReady: () => cmdReady,
     /** Feeds the command spotter (command mode only): sent with the next audio frame, hits arrive through `onHits`. */
     feedCommands() { return []; },
     /** Clears the command stream's audio history (call when command mode opens, so earlier speech cannot complete a phrase). */
-    resetCommands() { send({type: 'resetCommands'}); },
+    resetCommands() { cmdWorker?.postMessage({type: 'resetCommands'}); },
     /** Feeds 16 kHz mono float samples (`cmd`: the command spotter hears them too); the keywords heard (`ATTENTION`, `TOMATO`) arrive through `onHits`. Returns []. */
     feed(samples, ownSound = false, cmd = false) {
       const gap = gaps.tick(performance.now());
       if (gap) log('kws', `late audio frames: ${gap} ms since the previous batch${building && performance.now() - building.at < gap + 100 ? ` (a command spotter rebuild ran ${building.ms} ms)` : ''}`);
-      if (ready) send({type: 'feed', id: ++seq, samples, own: ownSound, cmd});
+      if (ready) { const m = {type: 'feed', id: ++seq, samples, own: ownSound, cmd}; send(m); cmdWorker?.postMessage(m); }
       return [];
     },
     /**
@@ -160,7 +171,7 @@ export function createKeywordSpotter({log, onHits = () => {}}) {
     restartCommands(prerollS = 0.6) {
       if (!cmdReady) return [];
       const now = performance.now(), age = now < cmdAltUntil ? now - cmdAltStart : 0; cmdAltStart = now; cmdAltUntil = now + 4000;
-      send({type: 'restart', id: ++seq, which: 'cmd', preroll: restartPreroll(prerollS, age)});
+      cmdWorker?.postMessage({type: 'restart', id: ++seq, which: 'cmd', preroll: restartPreroll(prerollS, age)});
       return [];
     },
     /** Frees the model (voice control off): the worker ends. */
