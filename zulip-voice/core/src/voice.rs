@@ -49,6 +49,8 @@ pub enum Ev {
     Keyword { word: Kw, end_ms: u64 },
     /// Speech began (utterance `utt`, ids rise).
     Onset { utt: u64 },
+    /// The recorder cut the clip of `utt`: the speech is over (the transcript is still to come, ~1.5 s). A new `Onset` is new speech.
+    ClipEnd { utt: u64 },
     Partial { utt: u64, text: String },
     Final { utt: u64, text: String, speech_ms: u64, no_speech: f64, logprob: f64 },
     /// The transcription of `utt` failed.
@@ -166,6 +168,8 @@ pub struct Core {
     armed: [bool; 6], armed_at: [u64; 6], armed_ms: [u64; 6],
     /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
     pending: BTreeMap<u64, u64>,
+    /// Pending utterances whose clip was cut: the human is no longer speaking them, only the transcript is awaited.
+    clipped: std::collections::BTreeSet<u64>,
     max_utt: u64, floor_utt: u64, done_cmd: Vec<u64>, cur_thread: String,
     /// The utterance whose first `.1` words were already used (a reply sent, a command run): a streaming recognizer keeps one utterance running, the words after those are new.
     closed: Option<(u64, usize)>, cur_utt: u64, cur_ntok: usize,
@@ -204,7 +208,7 @@ impl Core {
     /// One event at time `now` (ms) -> the actions the shell carries out, in order.
     pub fn step(&mut self, ev: Ev, now: u64) -> Vec<Act> {
         self.now = now;
-        self.pending.retain(|_, t| now.saturating_sub(*t) < PENDING_MAX_MS);
+        self.pending.retain(|_, t| now.saturating_sub(*t) < PENDING_MAX_MS); self.clipped.retain(|u| self.pending.contains_key(u));
         self.on_event(ev);
         self.release_urgent();
         self.pump();
@@ -235,14 +239,16 @@ impl Core {
             Ev::Topics(t) => { self.topics = t; self.all_threads.clear(); }
             Ev::Threads(t) => { self.all_threads = t; self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
-            Ev::VoiceOn(on) => { self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.held_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; }
+            Ev::VoiceOn(on) => { self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; }
             Ev::Dictating(d) => self.dictating = d,
             Ev::Keyword { word, end_ms } => { self.last_final = None; self.on_keyword(word, end_ms) }
             Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }
+            // 🧑 2026-12-06 "the pause before reading resumes after the end word is too long": noise clips each held reading until their transcript came back (~1.5 s each, ~15 s in all). Speech ends at the clip's end, so reading is held no longer than the speech.
+            Ev::ClipEnd { utt } => { if self.pending.contains_key(&utt) { self.clipped.insert(utt); } }
             Ev::Partial { utt, text } => self.on_text(utt, text, false, None),
             // idempotent: the same final delivered again straight away (a shell retry) changes nothing
             Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))); } }
-            Ev::Failed { utt } => { self.pending.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
+            Ev::Failed { utt } => { self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => {
                 self.playing = true; self.content = true;
                 // 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is pending or playing; the shell's chunk is paused and `Play` is queued behind the prompt
@@ -423,9 +429,12 @@ impl Core {
         } else { self.arm(Timer::Empty, EMPTY_MS); }
     }
     /// The human is speaking: speech began and its transcript is not back. In a noisy room (two transcripts in a row without words) only speech that began moments ago counts.
-    fn speaking(&self) -> bool {
-        if self.empty_run >= 2 { return self.pending.values().any(|t| self.now.saturating_sub(*t) < NOISY_SPEAKING_MS); }
-        !self.pending.is_empty()
+    /// The utterances with speech and no transcript yet (for the sim's guarantee check).
+    pub fn pending_utts(&self) -> Vec<u64> { self.pending.keys().copied().collect() }
+    pub fn speaking(&self) -> bool {
+        let live = self.pending.iter().filter(|(u, _)| !self.clipped.contains(u));
+        if self.empty_run >= 2 { return live.into_iter().any(|(_, t)| self.now.saturating_sub(*t) < NOISY_SPEAKING_MS); }
+        live.into_iter().next().is_some()
     }
     fn has_pending(&self) -> bool { self.pending.keys().any(|u| *u > self.floor_utt && !self.s.as_ref().is_some_and(|s| s.after.contains(u))) }
     fn note_transcript_end(&mut self) { if self.s.is_some() && !self.has_pending() { self.arm_session_timer(); } }
@@ -434,7 +443,7 @@ impl Core {
         self.max_utt = self.max_utt.max(utt);
         self.last_speech_ms = self.now;
         if self.dictating || (self.suspended && self.s.is_none()) { return; }
-        self.pending.insert(utt, self.now);
+        self.pending.insert(utt, self.now); self.clipped.remove(&utt);
         // 🧑 the human's speech wins at once: whatever the app is saying stops
         // (not an urgent notice: a noisy room would cut it for ever; a control word still does)
         if self.cur_sound.is_some() && self.cur_urgent.is_none() { self.out.push(Act::StopSound); self.cur_waiting = false; }
@@ -481,7 +490,7 @@ impl Core {
         // speech that began after the end word is not the reply: held until the reply has gone, then heard as a new utterance
         // (a later utterance that carries the end word itself is the reply's tail: 🧑 2026-12-04 "neovim, tomato.")
         if self.s.as_ref().is_some_and(|s| s.verifying && s.after.contains(&utt)) && !(fin && strip_end(&text, &self.cfg.end).is_some()) { self.held_late.push((utt, text, fin, q)); return; }
-        let onset = if fin { self.pending.remove(&utt) } else { None };
+        let onset = if fin { self.clipped.remove(&utt); self.pending.remove(&utt) } else { None };
         let skip = self.closed.filter(|c| c.0 == utt).map_or(0, |c| c.1);
         if (utt <= self.floor_utt && skip == 0) || self.dictating { if fin { self.note_transcript_end(); } return; }   // the reply this belongs to was already sent or discarded
         if self.suspended && self.s.is_none() { return; }
@@ -857,7 +866,7 @@ impl R<'_> {
     fn f(&mut self) -> Option<f64> { Some(f64::from_bits(self.u()?)) }
     fn list<T>(&mut self, mut each: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> { let n = self.u()?; (0..n).map(|_| each(self)).collect() }
 }
-const SNAPSHOT_VERSION: u64 = 1;
+const SNAPSHOT_VERSION: u64 = 2;
 fn w_topic(w: &mut W, t: &Topic) { w.s(&t.name); w.u(t.max_id); w.u(t.unread as u64); w.o(t.prio.map(|p| p as u64)); w.b(t.closed); w.b(t.urgent); }
 fn r_topic(r: &mut R) -> Option<Topic> { Some(Topic { name: r.s()?, max_id: r.u()?, unread: r.u()? as u32, prio: r.o()?.map(|p| p as u32), closed: r.b()?, urgent: r.b()? }) }
 
@@ -884,6 +893,7 @@ impl Core {
         w.u(self.next_id); w.list(&self.urgent, |w, t| w.s(t)); w.o(self.last_urgent);
         for i in 0..6 { w.b(self.armed[i]); w.u(self.armed_at[i]); w.u(self.armed_ms[i]); }
         let pending: Vec<_> = self.pending.iter().collect(); w.list(&pending, |w, (u, t)| { w.u(**u); w.u(**t); });
+        let clipped: Vec<_> = self.clipped.iter().collect(); w.list(&clipped, |w, u| w.u(**u));
         w.u(self.max_utt); w.u(self.floor_utt); w.list(&self.done_cmd, |w, u| w.u(*u)); w.s(&self.cur_thread);
         w.o(self.closed.as_ref().map(|c| c.0)); w.u(self.closed.as_ref().map_or(0, |c| c.1 as u64)); w.u(self.cur_utt); w.u(self.cur_ntok as u64);
         w.u(self.last_speech_ms); w.o(self.empty_closed_at); w.s(&self.last_reply.0); w.u(self.last_reply.1); for k in self.kw_ms { w.o(k); }
@@ -911,6 +921,7 @@ impl Core {
         c.next_id = r.u()?; c.urgent = r.list(|r| r.s())?; c.last_urgent = r.o()?;
         for i in 0..6 { c.armed[i] = r.b()?; c.armed_at[i] = r.u()?; c.armed_ms[i] = r.u()?; }
         c.pending = r.list(|r| Some((r.u()?, r.u()?)))?.into_iter().collect();
+        c.clipped = r.list(|r| r.u())?.into_iter().collect();
         c.max_utt = r.u()?; c.floor_utt = r.u()?; c.done_cmd = r.list(|r| r.u())?; c.cur_thread = r.s()?;
         let (has, a, b) = (r.b()?, r.u()?, r.u()?); c.closed = has.then_some((a, b as usize)); c.cur_utt = r.u()?; c.cur_ntok = r.u()? as usize;
         c.last_speech_ms = r.u()?; c.empty_closed_at = r.o()?; c.last_reply = (r.s()?, r.u()?); for i in 0..4 { c.kw_ms[i] = r.o()?; }

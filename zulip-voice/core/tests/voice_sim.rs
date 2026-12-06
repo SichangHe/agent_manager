@@ -26,12 +26,14 @@ struct Env {
     /// Onset time of each utterance, and when the end word was last heard on the device during a session: speech that began after it is not part of the reply that send carries (seed 2360).
     onset_at: std::collections::BTreeMap<u64, u64>, end_kw: Option<u64>,
     /// Guarantees: when the last urgent notice sounded; a switch since the last keyword (no command earcon may follow it); a delivered-twice final is being replayed (it must change nothing).
+    /// Guarantee: utterances whose clip was cut and whose transcript is not back: they never count as speech.
+    clipped: std::collections::BTreeSet<u64>,
     last_urgent_snd: Option<u64>, shown_thread: String, text_thread: Option<String>, switched: bool, dup: bool, sent_hi: u64,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { swap: false, beat_since: None, core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
+        let mut e = Env { swap: false, beat_since: None, core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -39,7 +41,9 @@ impl Env {
     }
     fn err(&mut self, m: String) { self.errs.push(format!("t={} {m}", self.now)); }
     fn ev(&mut self, ev: Ev) {
-        if let Ev::Onset { utt } = &ev { self.onset_at.insert(*utt, self.now); }
+        if let Ev::Onset { utt } = &ev { self.onset_at.insert(*utt, self.now); self.clipped.remove(utt); }
+        if let Ev::ClipEnd { utt } = &ev { self.clipped.insert(*utt); }
+        if let Ev::Final { utt, .. } | Ev::Failed { utt } = &ev { self.clipped.remove(utt); }
         if matches!(ev, Ev::Keyword { .. } | Ev::Onset { .. } | Ev::Partial { .. } | Ev::Final { .. }) { self.switched = false; }
         if let Ev::Keyword { word: Kw::Tomato, .. } = &ev { self.end_kw = self.core.session_open().then_some(self.now); }
         if let Ev::Partial { utt, text } = &ev {
@@ -78,6 +82,8 @@ impl Env {
             if !reopened && m != self.mode && self.mode != voice_core::mode::Mode::Standby && m != voice_core::mode::Mode::Standby { self.err(format!("mode went {:?} -> {m:?}", self.mode)); }
             if (m == voice_core::mode::Mode::Standby) == open { self.err(format!("mode {m:?} with session_open {open}")); }
             self.mode = m;
+            // guarantee: noise never holds reading beyond its speech: once every utterance the core waits for has had its clip cut, nobody is speaking, whatever the transcripts take
+            if !open && self.core.speaking() && self.core.pending_utts().iter().all(|u| self.clipped.contains(u)) { self.err("reading held for speech whose clip was already cut".into()); }
         }
     }
     fn apply(&mut self, a: Act, q: &mut Vec<Ev>) {
@@ -394,6 +400,7 @@ fn replay(path: &str) {
             "seg" => e.ev(Ev::Segment { start_ms: num(arg), text: text() }),
             "kw" => e.kw(match arg { "ATTENTION" => Kw::Attention, "POTATO" => Kw::Potato, "TORNADO" => Kw::Tornado, _ => Kw::Tomato }),
             "onset" => e.ev(Ev::Onset { utt: num(arg) }),
+            "clipend" => e.ev(Ev::ClipEnd { utt: num(arg) }),
             "partial" => e.ev(Ev::Partial { utt: num(arg), text: text() }),
             "final" => e.ev(Ev::Final { utt: num(arg), text: text(), speech_ms: 800, no_speech: 0.0, logprob: -0.1 }),
             "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => { e.playing = false; e.ev(Ev::ChunkEnded { more: true }) }
@@ -466,6 +473,7 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
                 let full = text.join(" ");
                 e.utt += 1; let u = e.utt;
                 e.ev(Ev::Onset { utt: u });
+                if dup_rng.below(3) == 0 { e.after(100 + dup_rng.below(300)); e.ev(Ev::ClipEnd { utt: u }); }
                 for k in 1..=text.len().min(3) { if r.below(2) == 0 { e.after(200); e.ev(Ev::Partial { utt: u, text: text[..k.min(text.len())].join(" ") }); } }
                 if r.below(5) > 0 { e.after(300 + r.below(1500)); e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100 + r.below(2000), no_speech: 0.0, logprob: -0.2 }); if dup_rng.below(6) == 0 { e.dup = true; e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100, no_speech: 0.0, logprob: -0.2 }); e.dup = false; } if r.below(4) == 0 { e.ev(Ev::Partial { utt: u, text: full.clone() }); e.ev(Ev::Final { utt: u, text: full, speech_ms: 800, no_speech: 0.0, logprob: -0.2 }); } }
                 else if r.below(2) == 0 { e.ev(Ev::Failed { utt: u }); }
