@@ -81,3 +81,11 @@ Rule: take the web app's behavior unless a human quote contradicts it.
 - On `CaptureFrom(t)`: start the next command clip at `t`, from buffered audio, and keep feeding everything spoken after it until the utterance ends; the transcript goes to the core as one `Final`
 - Web (`v2/recorder.mjs`): already keeps `REPLY_PREROLL_MS` = 2500 ms of audio in reply mode (`LISTEN_PREROLL_MS` 1200 ms otherwise; `EARLY_ONSET_MS` 60 ms only restarts the spotters). The shell must cut the clip at `t` from that ring buffer, not at the speech onset, and must have turned reply mode on before the hit, since the ring only fills then. 2500 ms covers a hit up to 2.5 s after the word
 - nvim (`lua/zulip/voice.lua`): the pre-roll is `PREROLL_FRAMES = 12` frames, about 0.3 s: too short for a late hit. Needs a ring buffer of at least ~2.5 s kept while voice control is on, and the `kws:` events from wstt need the word's end time (today they carry arrival time only)
+
+## Holds (`hold.rs`, 2026-12-05)
+
+Who keeps the reading quiet and when it goes on is the core's: nvim's `player.lua` no longer keeps `held`, `holders`, `paused`, `moved` or the restart debounce.
+Events (`hold_step` tags): `Hold(who)`, `Release(who)`, `Toggle` (the human's pause key), `Move` (speed or skip), `DebounceFired`, `Continue{playing}` ("resume"), `ReadStart`, `RunGone`, `Watch{actor_live, voice_live}`.
+Actions, packed in one number: kill audio processes, save or clear the position, pause and silence, resume (go on, or play from the position moved to), start or cancel the 250 ms debounce, "nothing is playing" notice, holders released as stale.
+The shell passes `!held` as `may_play` to `play.rs`, kills processes, and owns the debounce timer it is asked for; it decides nothing.
+Rules: the last release resumes unless the human paused; a hold made with no reading waits for the next one, which inherits it; a stopped reading forgets its holds; a hold whose reason is gone for 2 s is released (🧑 2026-12-04 "switching agents makes playback pause").
