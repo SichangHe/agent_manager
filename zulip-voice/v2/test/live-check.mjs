@@ -3,7 +3,7 @@
 import pw from '/ssd1/sichangheagent/pw157/node_modules/playwright/index.js';
 const url = process.argv[2] || 'https://sichangheagentvoicechat.github.io/';
 let bad = false;
-for (const b of [pw.chromium, pw.webkit]) {
+for (const b of [pw.chromium, pw.webkit, pw.firefox]) {
   const br = await b.launch(); const p = await br.newPage();
   const errs = [];
   p.on('pageerror', e => errs.push('page error: ' + e.message));

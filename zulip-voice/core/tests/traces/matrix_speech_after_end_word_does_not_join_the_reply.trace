@@ -1,0 +1,12 @@
+# matrix sent/talk: speech that began after the end word was appended to the reply
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 final 1 Attention. buy milk
+4000 kw TOMATO
+4100 onset 2
+5200 final 2 I just remembered I need milk
+expect send buy milk
+expectcount Send 1

@@ -1,6 +1,6 @@
 /**
  * Regression scenarios: the built page in a headless browser against a fake Zulip (`fake-zulip.mjs`, `harness.mjs`). Prints only failures.
- * Usage: DIST=<build dir> node test/scenarios.mjs [name...]   (no DIST: builds into a temp dir first). BROWSER=webkit|chromium (default chromium).
+ * Usage: DIST=<build dir> node test/scenarios.mjs [name...]   (no DIST: builds into a temp dir first). BROWSER=webkit|chromium|firefox (default chromium).
  * Every reported bug gets a scenario here (see README.md): it must fail on the code before its fix.
  */
 import assert from 'node:assert/strict';
@@ -17,7 +17,7 @@ const report = (title, body = PARAGRAPHS) => `[alpha] ${title}\n\n${body}`;
 export const scenarios = {};
 
 /** Starts a fake, a page on it, and the first gesture; `seed(fake)` runs before the page loads. `topic` is the open thread. */
-async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, prefs, live = false, fakeMic = false} = {}) {
+async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, prefs, live = false, fakeMic = false, phone = false} = {}) {
   const fake = createFake(fakeOpts);
   seed(fake);
   let srv = ctx.srv, publish;
@@ -32,7 +32,7 @@ async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, prefs, li
       writeFileSync(dir + '/version.txt', next + '\n');
     };
   }
-  const app = await openApp({srv, fake, fakeMic, trackTimers: live, prefs: {'voice2-topic': topic, ...prefs}});
+  const app = await openApp({srv, fake, fakeMic, phone, trackTimers: live, prefs: {'voice2-topic': topic, ...prefs}});
   ctx.closers.push(app.close);
   await app.waitFor('app live', () => window.__voice?.events.info().state === 'live', undefined, 15000);
   /** Publishes a newer build and makes the page look for it now; resolves once the page runs it. */
@@ -483,6 +483,7 @@ const endWordWorld = async (ctx, stt) => {
   const w = await world(ctx, {fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
   w.fake.setStt(stt);
   await w.app.unlock();
+  await w.app.waitLog(/command spotter: \d+ phrases/, 40000);   // Firefox blocks the page for 5 s building it, longer than the empty-session timer
   await w.app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen(), undefined, 15000);   // the session must not open before the microphone does (slow machine)
   await w.app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION'); });
   await w.app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
@@ -564,7 +565,7 @@ scenarios.wideScreenDocksAgentSidebar = async ctx => {
 };
 
 scenarios.narrowScreenKeepsAgentPickerModal = async ctx => {
-  const {app} = await world(ctx, {topic: 'alpha', seed: sideSeed});
+  const {app} = await world(ctx, {topic: 'alpha', seed: sideSeed, phone: true});
   await app.waitFor('threads listed', () => window.__voice.model.topics().length >= 2);
   assert.equal(await app.page.evaluate(() => document.getElementById('picker').open || document.documentElement.classList.contains('side')), false, 'picker docked on a phone');
   await app.page.click('#agent');

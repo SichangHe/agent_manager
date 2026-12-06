@@ -1,0 +1,9 @@
+# matrix help/talk, unrecognized/talk: the app said it kept the sentence in the reply and threw it away; now it is the start of a reply
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw POTATO
+1100 onset 1
+2200 final 1 I just remembered I need milk
+expect act Draft("I just remembered I need milk")
+expect act Earcon(Ready)

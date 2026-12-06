@@ -59,8 +59,8 @@ export async function serve(root = process.env.DIST || dir, files = {}) {
 export async function openClient({url, prefs = {}, browserName = process.env.BROWSER || 'webkit', mic = null, storageState, loggedOut = false, locale}) {
   const type = pw[browserName];
   
-  const browser = await type.launch({headless: true, args: browserName === 'chromium' ? ['--autoplay-policy=no-user-gesture-required'] : []});
-  const context = await browser.newContext({...pw.devices['iPhone 14'], ...(browserName === 'chromium' ? {isMobile: false, defaultBrowserType: undefined} : {}), storageState, ...(locale ? {locale} : {})});
+  const browser = await type.launch({headless: true, args: browserName === 'chromium' ? ['--autoplay-policy=no-user-gesture-required'] : [], ...(browserName === 'firefox' ? {firefoxUserPrefs: {'media.autoplay.default': 0, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true}} : {})});
+  const context = await browser.newContext({...pw.devices['iPhone 14'], ...(browserName === 'chromium' ? {isMobile: false, defaultBrowserType: undefined} : {}), ...(browserName === 'firefox' ? {isMobile: false, hasTouch: false, defaultBrowserType: undefined, viewport: {width: 1280, height: 800}} : {}), storageState, ...(locale ? {locale} : {})});
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));

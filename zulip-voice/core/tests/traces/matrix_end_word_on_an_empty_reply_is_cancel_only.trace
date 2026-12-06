@@ -1,0 +1,9 @@
+# interruption matrix pulse/end, earcon/end: the end word on an empty reply played Done and then Cancel
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1200 kw TOMATO
+expect actafter 1200 Earcon(Cancel)
+expect noact Earcon(Done)
+expectcount Send 0
