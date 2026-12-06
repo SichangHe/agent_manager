@@ -5,7 +5,6 @@ import {createZulip, createEvents, loadCore} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
 import {createSender} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
-import {EARCON_NOTES, EARCON_NOTE_S} from './recorder.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
 import {store} from './store.mjs';
@@ -425,7 +424,7 @@ function onMessageEdited(id, content) {
   log('app', `message ${id} edited${wasReading ? ' while being read' : ''}`);
   replaceNode(m); highlight();
   if (!model.isAgent(m)) return;
-  if (wasReading) { player.stop(); player.earcon(EARCON_NOTES.updated, EARCON_NOTE_S); setTimeout(() => playFrom(m, 0), 700); }   // the changed text is read from its start
+  if (wasReading) { player.stop(); vctl.cue('updated'); setTimeout(() => playFrom(m, 0), 700); }   // the changed text is read from its start
   else if (!m.flags?.includes('read') && player.position().status !== 'idle') { player.removeFuture(id); player.append(itemsOf(m)); }
   renderUnread(); persist();
 }
@@ -439,7 +438,7 @@ function onMessageDeleted(id) {
   log('app', `message ${id} deleted${wasReading ? ' while being read' : ''}`);
   player.removeFuture(id);
   if (wasReading && model.isAgent(m)) {
-    player.stop(); player.earcon(EARCON_NOTES.updated, EARCON_NOTE_S);
+    player.stop(); vctl.cue('updated');
     const recent = x => model.isAgent(x) && x.id > id && !x.flags?.includes('read') && Math.abs(Date.now() - x.timestamp * 1000) <= REPLACEMENT_WINDOW_MS;
     const found = model.agentMessages(topic).find(recent);
     if (found) setTimeout(() => playFrom(found, 0), 700);
@@ -534,7 +533,7 @@ function maybeAutoplay() {
   if (!speakable.length && !resumable) {
     hideBanner();
     // 🧑 "after I've just switched agent, [I need to know] whether I'm expecting something to play or not": nothing to play here -> the end-of-queue sound and a note
-    if (switchedTo === current && model.isLoaded(current)) { switchedTo = null; log('audio', `switched to ${current}: nothing to play`); player.earcon([587, 440], EARCON_NOTE_S); toast(t('toast.nothingNew')); }
+    if (switchedTo === current && model.isLoaded(current)) { switchedTo = null; log('audio', `switched to ${current}: nothing to play`); vctl.cue('nothing'); toast(t('toast.nothingNew')); }
     return;
   }
   if (switchedTo === current) switchedTo = null;   // something will play: that is the answer
@@ -606,11 +605,13 @@ const LOADING_SOUND_AFTER_MS = 150;    // loading that ends sooner is silent; ot
 /** Playback stopped unexpectedly (load error, stall, play rejected): one distinct falling tone, at most every 20 s. */
 function interrupted(reason) {
   log('audio', `interrupted: ${reason}`);
-  if (vctl.userSpeaking() || Date.now() - lastInterruptMs < 20000) return;
+  if (Date.now() - lastInterruptMs < 20000) return;
   lastInterruptMs = Date.now();
-  player.earcon(EARCON_NOTES.interrupted, EARCON_NOTE_S);
+  vctl.cue('interrupted');
 }
-let ambientStops = 0, lastWaitTickMs = 0, lastStatus = 'idle';
+let ambientStops = 0, lastWaitTickMs = 0, lastStatus = 'idle', waitingAsked = false;
+/** Tells the core whether the human is waiting for audio; the core plays the waiting sound (after what plays now, never over speech) and cuts it for anything else. */
+function askWaiting(on, why = '') { if (on === waitingAsked) return; waitingAsked = on; log('audio', on ? `waiting sound on (${why})` : 'waiting sound off'); vctl.waiting(on); }
 /** Every second: is the user waiting for audio (loading or retrying, queue not empty)? The 50 ms interval below starts the soft waiting sound after 150 ms; it stops when audio plays or the wait ends. */
 setInterval(() => {
   const {status} = player.position(), wanted = status === 'loading' || status === 'error' || status === 'blocked' || (status === 'paused' && !userHold && !zulip.isOnline());
@@ -618,18 +619,18 @@ setInterval(() => {
   if (vctl.sessionOpen()) tapForce = false;   // the override lasts until the next input session
   // 🧑 "it randomly stopped again": a new message held at its start because of background speech stayed paused for a minute; it starts once that speech is over
   if (status === 'paused' && !userHold && autoplay && !vctl.sessionOpen() && !dictation.active() && !vctl.userSpeaking() && vctl.micQuietMs() >= PLAY_QUIET_MS) { log('audio', 'hold for speech over: continuing'); player.resume(); }   // not silenced by background speech: only an open input session or dictation mutes it
-  if (!waiting) { waitingSinceMs = 0; ambientStops = 0; if (player.ambientOn()) { log('audio', 'waiting sound off'); player.ambient(false); } return; }
+  if (!waiting) { waitingSinceMs = 0; ambientStops = 0; askWaiting(false); return; }
   waitingSinceMs ||= Date.now();
   if (player.ambientKeep()) { ambientStops++; log('audio', 'waiting sound had stopped by itself: restarted'); }
   // 🧑 "I have no idea whether it just got stuck or it's finished": iOS kept stopping the pad every second (silent). Then a soft tick every 2 s says "still loading".
-  if (ambientStops >= 2 && Date.now() - waitingSinceMs >= WAITING_SOUND_AFTER_MS && Date.now() - lastWaitTickMs >= 2000) { lastWaitTickMs = Date.now(); player.earcon(EARCON_NOTES.tick, EARCON_NOTE_S); }
+  if (ambientStops >= 2 && Date.now() - waitingSinceMs >= WAITING_SOUND_AFTER_MS && Date.now() - lastWaitTickMs >= 2000) { lastWaitTickMs = Date.now(); vctl.cue('tick'); }
 }, 1000);
 /** Every 50 ms: the waiting sound starts once the wait passes 150 ms and stops the moment it ends. */
 setInterval(() => {
   const {status} = player.position(), wanted = status === 'loading' || status === 'error' || status === 'blocked' || (status === 'paused' && !userHold && !zulip.isOnline());
-  if (!wanted || vctl.sessionOpen() || dictation.active()) { if (player.ambientOn()) { log('audio', 'waiting sound off'); player.ambient(false); } return; }
+  if (!wanted || vctl.sessionOpen() || dictation.active()) { askWaiting(false); return; }
   waitingSinceMs ||= Date.now();
-  if (Date.now() - waitingSinceMs >= LOADING_SOUND_AFTER_MS && !player.ambientOn()) { log('audio', `waiting sound on (${status} for ${Date.now() - waitingSinceMs} ms)`); player.ambient(true); }
+  if (Date.now() - waitingSinceMs >= LOADING_SOUND_AFTER_MS) askWaiting(true, `${status} for ${Date.now() - waitingSinceMs} ms`);
 }, 50);
 
 function togglePlay() {
@@ -661,7 +662,7 @@ function renderTransport({status, error}) {
   // 🧑 2026-12-02 "playback replayed the end of a message three times" (log 18:38:59): the queue ran out (the last chunk is not reported ended until after this) and the core's pending resume found that chunk as the
   // paused one and played it again. A finished or stopped queue has nothing paused: only status 'paused' does.
   if (status === 'idle' && lastStatus !== 'paused') pausedItem = null;
-  if (status === 'idle' && lastStatus === 'playing' && !vctl.userSpeaking() && !dictation.active()) { log('audio', 'queue finished: end sound'); player.earcon([587, 440], EARCON_NOTE_S); }   // 🧑 "no idea whether it just got stuck or it's finished"
+  if (status === 'idle' && lastStatus === 'playing' && !vctl.userSpeaking() && !dictation.active()) { log('audio', 'queue finished: end sound'); vctl.cue('nothing'); }   // 🧑 "no idea whether it just got stuck or it's finished"
   if (status !== lastStatus) vctl.playback(status);
   lastStatus = status;
   $('play').dataset.state = status;
@@ -1131,14 +1132,14 @@ for (const dialog of document.querySelectorAll('dialog')) {
 // ---- connection and debug ----
 let lastState = 'connecting', lastAutoLogMs = 0, wasLimited = false, wasDown = false, saidOffline = false;
 /** Every problem has its own sound (600-1600 Hz, played on the app's audio element): empty = nothing was sent, error = gave up, limited = Zulip rate limit. */
-function cue(kind) { if (vctl.userSpeaking() || dictation.active()) { log('audio', `cue ${kind} not played: the human is in an input session (shown on screen instead)`); return; } player.earcon(EARCON_NOTES[kind], EARCON_NOTE_S); }
+function cue(kind) { vctl.cue(kind); }   // the core drops it while the human is in an input session (shown on screen instead)
 function renderConn(info) {
   // After an outage the timeline is the evidence; send it once (at most every 2 min).
   if (info.state === 'live' && lastState !== 'live' && lastState !== 'connecting' && Date.now() - lastAutoLogMs > 120000 && cfg.relayStreamId) { lastAutoLogMs = Date.now(); sendLog('reconnected after ' + lastState); }
   lastState = info.state;
   const limited = !!zulip.rateLimitedForMs(); if (limited && !wasLimited) cue('limited'); wasLimited = limited;
   const down = info.state === 'retrying' || info.state === 'offline';
-  if (info.state === 'offline' && !saidOffline && !vctl.suspended() && !vctl.sessionOpen() && !dictation.active()) player.earcon(EARCON_NOTES.disconnected, 0.7);
+  if (info.state === 'offline' && !saidOffline) vctl.cue('disconnected');
   saidOffline = info.state === 'offline' || (saidOffline && info.state !== 'live');   // 🧑 classic disconnection sound: a continuous glide down
   zulip.setOnline(!down, info.state === 'offline');
   document.body.classList.toggle('offline', down);

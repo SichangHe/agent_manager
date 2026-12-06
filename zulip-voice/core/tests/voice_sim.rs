@@ -4,15 +4,17 @@
 //! no control word in a sent text, reading never started inside a session, and (once calm) reading not stuck held with no session open.
 //! `SIM_RUNS=N`, `SIM_SEED=S` as in the other simulations.
 use voice_core::grammar::{after_start, has_cancel_word, is_command_word, sounds_like, Topic};
-use voice_core::voice::{Act, Cfg, Core, Ev, Kw, Sound, Tap, Timer};
+use voice_core::voice::{Act, Cfg, Core, Earcon, Ev, Kw, Sound, Tap, Timer};
 
 const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse];
+/// The longest an open session stays silent with nothing else playing: the beat is every 5 s, a `verifying` moment adds a little.
+const BEAT_GAP_MS: u64 = 9000;
 const EARCON_MS: u64 = 300;
 const SAY_MS: u64 = 1500;
 const SWITCH_MS: u64 = 400;
 
 struct Env {
-    core: Core, now: u64, timers: [Option<u64>; 6], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
+    beat_since: Option<u64>, core: Core, now: u64, timers: [Option<u64>; 6], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
     playing: bool, content: bool, sent: Vec<String>, acts: Vec<(u64, Act)>, draft: String,
     opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>, mode: voice_core::mode::Mode, opened: u64,
     /// The human's speech as the shell reports it: utterance -> onset ms, until its transcript (or failure) arrives; and typing/dictating by hand.
@@ -29,7 +31,7 @@ struct Env {
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
+        let mut e = Env { beat_since: None, core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -94,12 +96,13 @@ impl Env {
             Act::Sound { id, ref sound } => {
                 // the one rule for unsolicited sound: never while the human speaks (an onset younger than the core's stale limit) or types, never in a session
                 if matches!(sound, Sound::Urgent(..)) {
-                    let speaking = self.heard.values().any(|t| self.now.saturating_sub(*t) < voice_core::voice::PENDING_MAX_MS);
-                    if self.core.session_open() || self.typing || speaking { self.err(format!("unsolicited sound while the human speaks or in a session ({a:?}; session {}, typing {}, speaking {speaking})", self.core.session_open(), self.typing)); }
+                    let window = if self.core.noisy_room() { voice_core::voice::NOISY_SPEAKING_MS } else { voice_core::voice::PENDING_MAX_MS };   // a noisy room: only speech that began moments ago counts
+                    let speaking = self.heard.values().any(|t| self.now.saturating_sub(*t) < window);
+                    if self.core.session_open() || self.typing || speaking { self.err(format!("unsolicited sound while the human speaks or in a session ({a:?}; session {}, typing {}, speaking {speaking}; heard {:?} now {})", self.core.session_open(), self.typing, self.heard, self.now)); }
                 }
                 if self.sound.is_some() { self.err(format!("two sounds at once ({a:?})")); }
-                if self.playing { self.err(format!("sound over reading ({a:?})")); }
-                self.sound = Some((id, self.now + if matches!(sound, Sound::Earcon(_)) { EARCON_MS } else { SAY_MS }));
+                if self.playing && !matches!(sound, Sound::Waiting) { self.err(format!("sound over reading ({a:?})")); }
+                self.sound = Some((id, self.now + match sound { Sound::Earcon(_) => EARCON_MS, Sound::Waiting => u64::MAX / 4, _ => SAY_MS }));
             }
             Act::StopSound => { if let Some((id, _)) = self.sound { self.sound = Some((id, self.now)); } }
             Act::Log(ref m) if m == "empty session timed out" => {
@@ -139,6 +142,11 @@ impl Env {
             if let Some((_, t)) = self.sound { consider(t, 1, 0); }
             for (i, (t, _)) in self.later.iter().enumerate() { consider(*t, 2, i); }
             let Some((t, k, i)) = next else { break };
+            // Guarantee (2026-12-06, #579): in an open session with nothing playing, the keep-alive beat comes at least every `BEAT_GAP_MS`
+            if self.core.session_open() && !self.core.suspended() && self.sound.is_none() && !self.playing {
+                let since = *self.beat_since.get_or_insert(self.now);
+                if t.saturating_sub(since) > BEAT_GAP_MS { self.err(format!("no keep-alive beat for {} ms in an open session (since {since})", t - since)); self.beat_since = Some(t); }
+            } else { self.beat_since = None; }
             self.now = self.now.max(t);
             match k {
                 0 => { self.timers[i] = None; self.ev(Ev::TimerFired(TIMERS[i])); }
@@ -379,6 +387,9 @@ fn replay(path: &str) {
             "typing" => e.ev(Ev::Dictating(arg == "1")),
             "tap" => e.ev(Ev::Tap(if arg == "pause" { Tap::TogglePause } else { Tap::SendDraft })),
             "logdone" => e.ev(Ev::LogDone { ok: arg == "1" }),
+            "cue" => e.ev(Ev::Cue(match arg { "error" => Earcon::Error, "nothing" => Earcon::Nothing, "updated" => Earcon::Updated, "interrupted" => Earcon::Interrupted, "disconnected" => Earcon::Disconnected, "limited" => Earcon::Limited, "notice" => Earcon::Notice, "reload" => Earcon::Reload, _ => Earcon::Tick })),
+            "waiting" => e.ev(Ev::Waiting(arg == "1")),
+            "announce" => e.ev(Ev::Announce(arg.to_string())),
             "thread" => e.ev(Ev::ThreadChanged { name: arg.to_string(), playable: true }),
             _ => panic!("{path}: unknown event {l}"),
         }
@@ -447,11 +458,14 @@ fn fuzz(seed: u64) {
             12 => { e.ev(Ev::VoiceOn(false)); e.ev(Ev::VoiceOn(true)); }   // a new take: utterance ids restart
             10 | 11 => e.ev(Ev::Urgent { topic: r.pick(&["paper_writeup", "terminal_viz"]).to_string() }),
             13 | 14 => e.ev(Ev::LogDone { ok: r.below(2) == 0 }),
+            15 | 16 => { let c = [Earcon::Error, Earcon::Nothing, Earcon::Updated, Earcon::Interrupted, Earcon::Disconnected, Earcon::Limited, Earcon::Notice, Earcon::Reload][r.below(8) as usize]; e.ev(Ev::Cue(c)); }
+            17 | 18 => e.ev(Ev::Waiting(r.below(2) == 0)),
             _ => {}
         }
         assert!(e.sent.len() as u64 <= e.core.sessions_opened(), "seed {seed}: more sends than sessions");
     }
     e.ev(Ev::Dictating(false));
+    e.ev(Ev::Waiting(false));
     // calm: every timer runs out, sounds finish
     e.run_to(e.now + 200_000);
     let held = e.core.held();
@@ -629,4 +643,52 @@ fn switch_next_goes_to_the_top_of_the_list_and_warm_agrees() {
     e.ev(Ev::ThreadChanged { name: "alpha".into(), playable: true }); e.after(10);
     let warm = e.acts.iter().rev().find_map(|(_, a)| if let Act::Warm(n) = a { Some(n.clone()) } else { None }).unwrap();
     assert_eq!(warm[0], "beta");
+}
+
+// ---- one sound owner (2026-12-06, #531, #541): shell cues and the waiting sound go through the core's queue ----
+fn sounds(e: &Env) -> Vec<String> { e.acts.iter().filter_map(|(_, a)| match a { Act::Sound { sound, .. } => Some(format!("{sound:?}")), _ => None }).collect() }
+/// A cue asked for by the shell while reading pauses the reading, plays alone, and reading goes on after it; two cues play one after the other.
+#[test]
+fn cue_waits_its_turn_and_reading_goes_on() {
+    let mut e = env(); e.start();
+    assert!(e.playing);
+    e.ev(Ev::Cue(Earcon::Updated)); e.ev(Ev::Cue(Earcon::Interrupted));
+    e.after(5000);
+    assert_eq!(sounds(&e), ["Earcon(Updated)", "Earcon(Interrupted)"], "{}", e.acts());
+    assert!(e.playing, "reading did not go on\n{}", e.acts()); e.ok();
+}
+/// A cue while the human is in a session or speaking is dropped (the screen shows it instead).
+#[test]
+fn cue_is_dropped_in_a_session() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.after(100);
+    e.ev(Ev::Cue(Earcon::Error));
+    e.after(500);
+    assert!(!sounds(&e).iter().any(|s| s.contains("Error")), "{}", e.acts()); e.ok();
+}
+/// The waiting sound plays on an empty line, never holds reading or other sounds (a cue cuts it first), comes back after them and ends when the shell says so.
+#[test]
+fn waiting_sound_yields_to_everything() {
+    let mut e = env();
+    e.ev(Ev::Waiting(true));
+    assert_eq!(sounds(&e), ["Waiting"], "{}", e.acts());
+    e.after(3000);
+    e.ev(Ev::Cue(Earcon::Disconnected));
+    e.after(2000);
+    assert_eq!(sounds(&e), ["Waiting", "Earcon(Disconnected)", "Waiting"], "{}", e.acts());
+    e.ev(Ev::Waiting(false)); e.after(100);
+    assert!(e.sound.is_none(), "the waiting sound did not stop\n{}", e.acts()); e.ok();
+}
+/// Speech and reading both cut the waiting sound at once.
+#[test]
+fn waiting_sound_stops_for_speech_and_reading() {
+    let mut e = env();
+    e.ev(Ev::Waiting(true)); e.after(1000);
+    e.ev(Ev::Onset { utt: 1 }); e.after(10);
+    assert!(e.sound.is_none(), "speech did not cut the waiting sound\n{}", e.acts());
+    e.ev(Ev::Final { utt: 1, text: "hello".into(), speech_ms: 500, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
+    e.start(); e.after(500);
+    assert!(e.playing, "{}", e.acts());
+    e.ev(Ev::Waiting(false)); e.after(100);   // the audio arrived: the shell stops asking
+    assert!(e.playing && e.sound.is_none(), "{}", e.acts()); e.ok();
 }

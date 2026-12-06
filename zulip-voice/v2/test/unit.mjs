@@ -236,7 +236,7 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   for (const svc of ['', '3000', '6000', '9000']) { const out = execFileSync('node', [new URL('./player-once.mjs', import.meta.url).pathname], {env: {...process.env, SVC: svc}, encoding: 'utf8'}); assert.match(out, /^ok:/m, out); }
 }
 
-{ // the audio actor (Rust core): a prompt pauses the message and waits its turn behind chimes; the message resumes when the line is empty; cancel drains at once
+{ // one sound owner (2026-12-06): the player has no queue of its own, it plays at once what the core's queue says (the order, the pause of reading and the drain are tested in core/tests/voice_sim.rs); a cancel stops what plays
   const played = [];
   class El { constructor() { this.paused = true; this.currentTime = 0; this.readyState = 4; this.buffered = {length: 0}; } setAttribute() {} addEventListener() {} removeEventListener() {} load() {} pause() { this.paused = true; this.onpause?.(); } play() { played.push(this.src); this.paused = false; return Promise.resolve(); } }
   globalThis.Audio = El;
@@ -250,22 +250,12 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   await new Promise(r => setTimeout(r, 300));
   assert.equal(p.position().status, 'playing');
   const first = p.say('Now on X');
-  await first;
-  const second = p.say('Then Y');   // a later say() supersedes one still being made, so the second is asked once the first plays
+  assert.ok(await first >= 0);
+  assert.equal(played.filter(u => u === 'prompt').length, 1, 'a prompt plays at once');
+  const second = p.say('Then Y');
   await new Promise(r => setTimeout(r, 100));
-  assert.equal(p.position().status, 'paused', 'a prompt pauses the message');   // (checked after the 100 ms below)
-  assert.equal(played.filter(u => u === 'prompt').length, 1, 'one prompt at a time');
-  await second;
-  await new Promise(r => setTimeout(r, 1900));
-  assert.equal(played.filter(u => u === 'prompt').length, 2, 'the second prompt plays after the first');
-  assert.equal(p.position().status, 'playing', 'the message resumes when the line is empty');
-  const third = p.say('Z'); p.say('W');
-  await new Promise(r => setTimeout(r, 50));
   p.stopSay();
-  assert.equal(await Promise.race([third, new Promise(r => setTimeout(() => r('late'), 300))]) !== undefined, true);
-  await new Promise(r => setTimeout(r, 1900));
-  assert.equal(played.filter(u => u === 'prompt').length, 3, 'cancel drops the queued prompt');
-  assert.equal(p.position().status, 'playing', 'the message resumes after a cancel');
+  assert.equal(await Promise.race([second, new Promise(r => setTimeout(() => r('late'), 300))]) !== 'late', true, 'a cancel ends the prompt in the making');
   p.stop();
 }
 

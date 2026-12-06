@@ -1,0 +1,4 @@
+# a thread switched by hand is announced through the core's queue ("Now on X"), once
+topics human_mgr|terminal_viz
+1000 announce terminal_viz
+expectcount sound: Announce 1
