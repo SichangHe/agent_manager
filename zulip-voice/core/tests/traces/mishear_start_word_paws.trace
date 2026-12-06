@@ -1,0 +1,7 @@
+# nvim wstt with the old start word "pause": "paws" and "pulse" start a reply (restored START_ALIASES).
+cfg autoplay=1 start=pause
+topics a|b
+0 thread a
+1000 onset 1
+1800 final 1 Paws, hello there tomato
+expect send hello there

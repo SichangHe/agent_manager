@@ -24,12 +24,12 @@ struct Env {
     /// Onset time of each utterance, and when the end word was last heard on the device during a session: speech that began after it is not part of the reply that send carries (seed 2360).
     onset_at: std::collections::BTreeMap<u64, u64>, end_kw: Option<u64>,
     /// Guarantees: when the last urgent notice sounded; a switch since the last keyword (no command earcon may follow it); a delivered-twice final is being replayed (it must change nothing).
-    last_urgent_snd: Option<u64>, switched: bool, dup: bool, sent_hi: u64,
+    last_urgent_snd: Option<u64>, shown_thread: String, text_thread: Option<String>, switched: bool, dup: bool, sent_hi: u64,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0 };
+        let mut e = Env { core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -47,6 +47,7 @@ impl Env {
         }
         if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); self.onset_at.clear(); self.end_kw = None; self.texts.clear(); self.used.clear(); self.opened_by.clear(); }
         match &ev { Ev::Onset { utt } => { if !self.typing && !(self.core.suspended() && !self.core.session_open()) { self.heard.insert(*utt, self.now); } } Ev::Final { utt, .. } | Ev::Failed { utt } => { self.heard.remove(utt); } Ev::Dictating(d) => self.typing = *d, _ => {} }
+        if let Ev::ThreadChanged { name, .. } = &ev { self.shown_thread = name.clone(); }
         let mut q = vec![ev];
         self.evn += 1;
         while let Some(ev) = q.pop() {
@@ -104,8 +105,10 @@ impl Env {
             Act::Log(ref m) if m == "empty session timed out" => {
                 if let Some(t) = self.spoke_ms { if self.now.saturating_sub(t) < voice_core::voice::EMPTY_HOLD_MS { self.err(format!("a session timed out as empty {} ms after a partial of plain words", self.now - t)); } }
             }
-            Act::Draft(t) => self.draft = t,
+            // Guarantee: the agent shown equals the agent a reply is sent to: the last non-empty draft was put in the thread shown at the send
+            Act::Draft(t) => { if !t.is_empty() { self.text_thread = Some(self.shown_thread.clone()); } self.draft = t; }
             Act::Send(t) => {
+                if let Some(dt) = self.text_thread.take() { if dt != self.shown_thread { self.err(format!("reply drafted in {dt:?} but sent while {:?} is shown", self.shown_thread)); } }
                 if after_start(&t, "attention").is_some() { self.err(format!("start word in the sent text: {t:?}")); }
                 if t.split_whitespace().any(|w| sounds_like("tomato", &[w]) || sounds_like("attention", &[w]) || is_command_word(w, "potato")) || has_cancel_word(&t, "tornado") { self.err(format!("control word in the sent text: {t:?}")); }
                 // a reply never starts with the last words of the reply before it (the stream's window), 3 or more words, within a minute
@@ -375,6 +378,7 @@ fn replay(path: &str) {
             "urgent" => e.ev(Ev::Urgent { topic: arg.to_string() }),
             "typing" => e.ev(Ev::Dictating(arg == "1")),
             "tap" => e.ev(Ev::Tap(if arg == "pause" { Tap::TogglePause } else { Tap::SendDraft })),
+            "logdone" => e.ev(Ev::LogDone { ok: arg == "1" }),
             "thread" => e.ev(Ev::ThreadChanged { name: arg.to_string(), playable: true }),
             _ => panic!("{path}: unknown event {l}"),
         }
@@ -424,7 +428,7 @@ fn fuzz(seed: u64) {
     let mut dup_rng = Rng(seed.wrapping_mul(0xD1B54A32D192ED03) | 1);   // its own stream: injecting repeats must not change the events of a seed
     for _ in 0..120 {
         e.run_to(e.now + 1 + r.below(2500));
-        match r.below(17) {
+        match r.below(19) {
             0 => e.kw(match r.below(4) { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato }),
             1 | 2 | 3 | 4 | 5 => {
                 let text: Vec<&str> = (0..1 + r.below(7)).map(|_| r.pick(&WORDS)).collect();
@@ -442,6 +446,7 @@ fn fuzz(seed: u64) {
             9 => e.ev(Ev::Dictating(r.below(3) == 0)),
             12 => { e.ev(Ev::VoiceOn(false)); e.ev(Ev::VoiceOn(true)); }   // a new take: utterance ids restart
             10 | 11 => e.ev(Ev::Urgent { topic: r.pick(&["paper_writeup", "terminal_viz"]).to_string() }),
+            13 | 14 => e.ev(Ev::LogDone { ok: r.below(2) == 0 }),
             _ => {}
         }
         assert!(e.sent.len() as u64 <= e.core.sessions_opened(), "seed {seed}: more sends than sessions");

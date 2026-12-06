@@ -143,3 +143,18 @@ fn simulate_play() {
     let failures: Vec<String> = (base..base + runs).filter_map(|s| run(s).err()).collect();
     assert!(failures.is_empty(), "{} of {runs} runs failed; first: {}", failures.len(), failures[0]);
 }
+
+/// Web, 'clip expired': the shell's URL re-mint never answers, so `Loaded` never comes. The player must not stay `Loading`: it errors after `LOAD_STALL_MS` and asks for the load again.
+#[test]
+fn unanswered_load_recovers() {
+    let (p, o) = play::step(Player::new(), Event::Play { n: 2, start: 0 }, true, 0);
+    assert!(o.req == Req::Load && p.status == Status::Loading);
+    let (p, o) = play::step(p, Event::Tick { progressed: false }, true, play::LOAD_STALL_MS);
+    assert!(o.req == Req::None && p.status == Status::Loading, "too early");
+    let (p, o) = play::step(p, Event::Tick { progressed: false }, true, play::LOAD_STALL_MS + 1);
+    assert!(p.status == Status::Error && o.interrupt, "an unanswered load becomes an error");
+    let (stale, _) = play::step(p, Event::Loaded { gen: p.gen, ok: true }, true, play::LOAD_STALL_MS + 2);
+    assert!(stale == p, "the late answer is ignored");
+    let (p, o) = play::step(p, Event::Tick { progressed: false }, true, play::LOAD_STALL_MS + 1 + play::RETRY_CAP_MS);
+    assert!(o.req == Req::Load && p.status == Status::Loading && p.index == 0, "the same item loads again");
+}

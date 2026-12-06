@@ -1,0 +1,12 @@
+# Guarantee: the agent shown equals the agent a reply is sent to. The human switches agents while dictating and says nothing more before the end word: the draft is shown again (the shell puts it in the new thread's box), so the send goes to the thread shown.
+cfg autoplay=1
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+1500 partial 1 hello there friend
+1800 final 1 hello there friend
+2500 thread b
+3000 onset 2
+3200 final 2 tomato
+expect send hello there friend

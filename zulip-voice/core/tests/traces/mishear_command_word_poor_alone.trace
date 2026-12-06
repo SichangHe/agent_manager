@@ -1,0 +1,7 @@
+# nvim wstt 2026-11-28 10:25:43: "potato" said alone came out as "Poor." (restored from the legacy COMMAND_ALIASES; dropped in d079596). The command word alone opens command mode.
+cfg autoplay=1
+topics a|b
+0 thread a
+1000 onset 1
+1800 final 1 Poor.
+expect act Command
