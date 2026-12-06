@@ -436,6 +436,22 @@
   {
    "in": "ok a.b.c done",
    "out": "ok a.b.c done"
+  },
+  {
+   "in": "due Dec 10 and Sept. 3",
+   "out": "due December 10 and September 3"
+  },
+  {
+   "in": "mail me@gmail.com",
+   "out": "mail me at gmail dot com"
+  },
+  {
+   "in": "4 GiB of RAM",
+   "out": "four gibibytes of RAM"
+  },
+  {
+   "in": "Dec is a word",
+   "out": "Dec is a word"
   }
  ]
 }

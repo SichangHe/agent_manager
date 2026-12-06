@@ -69,6 +69,10 @@ kB = "kilobyte|kilobytes"
 MB = "megabyte|megabytes"
 GB = "gigabyte|gigabytes"
 TB = "terabyte|terabytes"
+KiB = "kibibyte|kibibytes"
+MiB = "mebibyte|mebibytes"
+GiB = "gibibyte|gibibytes"
+TiB = "tebibyte|tebibytes"
 x = "times"
 px = "pixel|pixels"
 pt = "point|points"
@@ -168,6 +172,49 @@ with = "$1 $2."
 [[clean.replace]]
 regex = '(?<![\w.])([A-Z])\.([A-Z])\.?(?![\w.])'
 with = "$1 $2"
+
+# Month abbreviations before a day: "Dec 10" is "December 10" (the engine read "Dec" as a word).
+[[clean.replace]]
+regex = '\bJan\.?(?=\s\d)'
+with = "January"
+[[clean.replace]]
+regex = '\bFeb\.?(?=\s\d)'
+with = "February"
+[[clean.replace]]
+regex = '\bMar\.?(?=\s\d)'
+with = "March"
+[[clean.replace]]
+regex = '\bApr\.?(?=\s\d)'
+with = "April"
+[[clean.replace]]
+regex = '\bJun\.?(?=\s\d)'
+with = "June"
+[[clean.replace]]
+regex = '\bJul\.?(?=\s\d)'
+with = "July"
+[[clean.replace]]
+regex = '\bAug\.?(?=\s\d)'
+with = "August"
+[[clean.replace]]
+regex = '\bSep\.?(?=\s\d)'
+with = "September"
+[[clean.replace]]
+regex = '\bSept\.?(?=\s\d)'
+with = "September"
+[[clean.replace]]
+regex = '\bOct\.?(?=\s\d)'
+with = "October"
+[[clean.replace]]
+regex = '\bNov\.?(?=\s\d)'
+with = "November"
+[[clean.replace]]
+regex = '\bDec\.?(?=\s\d)'
+with = "December"
+
+# Email addresses: "a@b.com" is "a at b dot com".
+[[clean.replace]]
+regex = '\b([\w.+-]+)@([\w-]+)\.(com|org|net|io|edu|dev|ai)\b'
+with = "$1 at $2 dot $3"
 
 # File names: "development.md" is read "development dot M D", not "M'd".
 [[clean.replace]]
