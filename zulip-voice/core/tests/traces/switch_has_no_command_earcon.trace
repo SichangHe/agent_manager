@@ -1,0 +1,14 @@
+# switch: after "switch next" the command-mode start earcon (double beep) must not play again; the announce is the cue
+cfg autoplay=1 switch_confirm=1
+topics a|b
+0 thread a
+500 chunk-start
+1000 kw POTATO
+1100 onset 1
+2000 final 1 Switch next.
+2100 thread b
+expect act Announce
+expect noactafter 2050 Earcon(Command)
+expect noactbefore 1950 Tick
+# prefetch: the next thread (b is last, so a) and the one just left (a): at most 2
+expect act Warm(["a"])

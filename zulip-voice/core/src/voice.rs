@@ -80,6 +80,8 @@ pub enum Act {
     SwitchThread(String), SwitchBack, SwitchNext,
     Navigate(Nav),
     Notify(Prompt),
+    /// Threads whose "Now on X" and first chunks the shell should keep ready on the device (at most 2: the next in order, then the previous). Low priority: proactive work.
+    Warm(Vec<String>),
     StartTimer(Timer, u64), CancelTimer(Timer),
     UploadLog,
 }
@@ -115,6 +117,8 @@ const NOISY_SPEAKING_MS: u64 = 2000;
 const GATE_MAX_MS: u64 = 3000;
 const SAME_KW_MS: u64 = 1500;
 const SWITCH_WINDOW_MS: u64 = 3000;
+/// Reading of the old thread stays quiet this long after a voice switch, waiting for the new thread (then it resumes: the switch went nowhere).
+const SWITCH_WAIT_MS: u64 = 1500;
 pub const PENDING_MAX_MS: u64 = 30_000;
 const DUP_MS: u64 = 120_000;
 const MIN_SPEECH_MS: u64 = 250;
@@ -135,7 +139,7 @@ impl Default for Mode { fn default() -> Self { Mode::Standby } }
 #[derive(Default)]
 pub struct Core {
     cfg: Cfg, topics: Vec<Topic>, on: bool, dictating: bool,
-    playing: bool, content: bool, resume_pending: bool, user_held: bool, suspended: bool, voice_switch: Option<u64>,
+    playing: bool, content: bool, resume_pending: bool, user_held: bool, suspended: bool, voice_switch: Option<u64>, switching: bool, want_play: bool,
     /// Standby exactly when `s` is None; changed only through `mode::step`.
     mode: Mode, s: Option<Session>, choice: Option<Choice>,
     /// The command offered by "did you mean ...?", run when the next utterance agrees; and whether "say help" was already said since voice control went on.
@@ -182,7 +186,7 @@ impl Core {
         self.pump();
         self.settle();
         // speech whose transcript never comes expires after PENDING_MAX_MS; something must look again then
-        if (!self.pending.is_empty() || !self.jobs.is_empty()) && self.s.is_none() && !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
+        if (!self.pending.is_empty() || !self.jobs.is_empty() || self.switch_wait()) && self.s.is_none() && !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
         std::mem::take(&mut self.out)
     }
 
@@ -212,7 +216,11 @@ impl Core {
             Ev::Partial { utt, text } => self.on_text(utt, text, false, None),
             Ev::Final { utt, text, speech_ms, no_speech, logprob } => self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))),
             Ev::Failed { utt } => { self.pending.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
-            Ev::ChunkStarted => { self.playing = true; self.content = true; }
+            Ev::ChunkStarted => {
+                self.playing = true; self.content = true;
+                // 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is pending or playing; the shell's chunk is paused and `Play` is queued behind the prompt
+                if self.sound_busy() { self.pause_msg(); if !self.user_held && !self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) { self.then(Act::Play); } }
+            }
             // the shell's poll also reports a reading dropped while nothing played (a switch): that says nothing about the thread's unread messages
             Ev::ChunkEnded { more } => { if self.playing || more || !self.arrived { self.content = more; } self.playing = false; }
             Ev::MessageArrived { here } => { if here { self.content = true; } }
@@ -231,7 +239,7 @@ impl Core {
     fn disarm(&mut self, t: Timer) { if std::mem::take(&mut self.armed[t as usize]) { self.out.push(Act::CancelTimer(t)); } }
     fn disarm_all(&mut self) { for t in TIMERS { self.disarm(t); } }
     fn pause_msg(&mut self) { if self.playing { self.playing = false; self.out.push(Act::Pause); } }
-    fn play(&mut self) { self.playing = true; self.resume_pending = false; self.out.push(Act::Play); }
+    fn play(&mut self) { self.playing = true; self.resume_pending = false; self.want_play = false; self.out.push(Act::Play); }
     /// Queue a sound; the line plays one at a time, and reading is paused first.
     fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) { return; } self.jobs.push_back(Job::Sound(s)); self.pump(); }
     fn earcon(&mut self, e: Earcon) { self.sound(Sound::Earcon(e)); }
@@ -285,11 +293,12 @@ impl Core {
     fn settle(&mut self) {
         let why = if !self.on { Some("voice control is off") } else if !(self.cfg.autoplay || self.resume_pending) { Some("autoplay is off") } else if !self.content { Some("nothing to read") }
             else if self.playing { Some("already reading") } else if !self.idle() { Some("a sound or session is open") } else if self.speaking() { Some("the human is speaking") }
-            else if self.suspended { Some("paused by voice") } else if self.user_held { Some("the human paused") } else if self.dictating { Some("the human is typing") } else { None };
+            else if self.switch_wait() { Some("switching") } else if self.suspended { Some("paused by voice") } else if self.user_held { Some("the human paused") } else if self.dictating { Some("the human is typing") } else { None };
         // 🧑 2026-12-05 19:33:05 reading did not start after "Switch back" and the log said nothing: after arriving on a thread the core says why it reads or not (once per reason)
         if self.arrived && self.last_why != why { self.last_why = why; self.log(&match why { None => format!("autoplay: reading {}", self.cur_thread), Some(w) => format!("autoplay: not reading {}: {w}", self.cur_thread) }); }
         if why.is_none() { self.arrived = false; self.play(); }
     }
+    fn switch_wait(&self) -> bool { self.switching && self.voice_switch.is_some_and(|t| self.now.saturating_sub(t) < SWITCH_WAIT_MS) }
     fn close_all(&mut self) { self.close_session(); self.choice = None; self.disarm_all(); self.interrupt(); }
 
     // ---- keywords ----
@@ -620,14 +629,14 @@ impl Core {
             if matches!(c, Cmd::SendLog | Cmd::NextAgent | Cmd::SwitchBack | Cmd::SwitchTo(_)) { if once.contains(&c) { continue; } once.push(c.clone()); }
             match c {
                 Cmd::SendLog => { done += 1; self.earcon(Earcon::Tick); self.out.push(Act::UploadLog); said.push(Prompt::SendingLog); }
-                Cmd::NextAgent => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchNext); self.voice_switch = Some(self.now); left = true; }
-                Cmd::SwitchBack => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchBack); self.voice_switch = Some(self.now); left = true; }
+                Cmd::NextAgent => { done += 1; self.close_session(); self.out.push(Act::SwitchNext); self.voice_switch = Some(self.now); self.switching = true; left = true; }
+                Cmd::SwitchBack => { done += 1; self.close_session(); self.out.push(Act::SwitchBack); self.voice_switch = Some(self.now); self.switching = true; left = true; }
                 Cmd::SwitchTo(name) if !name.is_empty() && normalize(&name) == normalize(&self.cur_thread) => {}   // already there (an on-device false hit): nothing happens, the session stays open for the real command
-                Cmd::SwitchTo(name) => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.switch_to(&name); left = true; }
+                Cmd::SwitchTo(name) => { done += 1; self.close_session(); self.switch_to(&name); left = true; }
                 Cmd::Cancel => { self.cancel_session(); return; }
                 Cmd::Nav(n) => { done += 1; said.push(Prompt::Nav(n.clone())); navs.push(n); }
                 Cmd::Pause | Cmd::Stop => { done += 1; self.pause_msg(); self.user_held = true; if c == Cmd::Stop { self.earcon(Earcon::Tick); } said.push(Prompt::Paused); pausing |= c == Cmd::Pause; }
-                Cmd::Play => { done += 1; if self.suspended { self.suspended = false; } self.user_held = false; self.earcon(Earcon::Tick); said.push(Prompt::Playing); forced = true; }
+                Cmd::Play => { done += 1; self.want_play = true; if self.suspended { self.suspended = false; } self.user_held = false; self.earcon(Earcon::Tick); said.push(Prompt::Playing); forced = true; }
                 // 🧑 2026-12-05 "in voice mode, if I don't remember a command, I can never know it": help speaks the command list and the command window stays open for "help <group>"
                 Cmd::Help(g) => { let t = help_text(g, self.cfg.chinese_ui, [&self.shown(&self.cfg.start), &self.shown(&self.cfg.end), &self.shown(&self.cfg.cancel)]); wait_ms += t.len() as u64 * SPEECH_MS_PER_CHAR; self.hinted = true; said.push(Prompt::Help(t)); }
                 Cmd::Unknown(w) => ignored.push(w),
@@ -650,7 +659,7 @@ impl Core {
         let heard = spoken.clone();
         let name = ["to ", "a ", "an ", "the ", "agent "].iter().fold(spoken, |n, p| n.strip_prefix(p).map(str::to_string).unwrap_or(n));
         let ranked = if name.is_empty() { vec![] } else { rank_topics(&self.topics, &name) };
-        if clear_winner(&ranked) { self.earcon(Earcon::Tick); self.close_session(); let n = ranked[0].0.name.clone(); self.switch_to(&n); return true; }
+        if clear_winner(&ranked) { self.close_session(); let n = ranked[0].0.name.clone(); self.switch_to(&n); return true; }
         // 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away": at least 3 words (or 6 Han characters) join the reply
         let kept0 = clean(&after_start(raw, &self.cfg.start).unwrap_or_else(|| raw.to_string()), &self.cfg);
         let sentence = |t: &str| t.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() >= 3 || t.chars().filter(|c| is_han(*c)).count() >= 6;
@@ -687,7 +696,7 @@ impl Core {
         // 🧑 2026-12-05 "If there's only one option to switch. Then just directly switch": one candidate switches at once, like a clear winner
         let one = clear || ranked.len() == 1;
         let names: Vec<String> = if one { vec![ranked[0].0.name.clone()] } else { ranked.iter().take(3).map(|x| x.0.name.clone()).collect() };
-        if one && !self.cfg.switch_confirm { self.voice_switch = Some(self.now); self.out.push(Act::SwitchThread(names[0].clone())); return; }
+        if one && !self.cfg.switch_confirm { self.voice_switch = Some(self.now); self.switching = true; self.out.push(Act::SwitchThread(names[0].clone())); return; }
         self.say(if one { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) });
         self.choice = Some(Choice { names, confirm: one });
         self.arm(Timer::Choice, CHOICE_MS);
@@ -697,24 +706,33 @@ impl Core {
         let w = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
         if let Some(name) = choice_answer(&w, &ch.names, ch.confirm, &self.topics) {
             self.choice = None; self.disarm(Timer::Choice); self.close_session();
-            self.voice_switch = Some(self.now); self.out.push(Act::SwitchThread(name)); return true;
+            self.voice_switch = Some(self.now); self.switching = true; self.out.push(Act::SwitchThread(name)); return true;
         }
         if negative(&w) || is_cancel(&w, &self.cfg.cancel) { self.cancel_choice(); self.close_session(); return true; }
         self.s.is_none()   // while the question is open, speech outside a session is not a start
     }
     fn cancel_choice(&mut self) { if self.choice.take().is_some() { self.disarm(Timer::Choice); self.earcon(Earcon::Cancel); } }
-    /// "Now on X" and a click after a switch; reading follows by itself (autoplay).
+    /// The likely next switches: the thread after this one in order ("switch next") and the one just left ("switch back").
+    fn warm(&mut self, prev: &str) {
+        let n = self.topics.len();
+        let next = self.topics.iter().position(|t| t.name == self.cur_thread).map(|i| self.topics[(i + 1) % n].name.clone());
+        let mut names: Vec<String> = vec![];
+        for t in next.into_iter().chain((!prev.is_empty()).then(|| prev.to_string())) { if t != self.cur_thread && !names.contains(&t) { names.push(t); } }
+        if !names.is_empty() { self.out.push(Act::Warm(names)); }
+    }
+    /// "Now on X" after a switch; reading follows by itself (autoplay).
     fn on_thread(&mut self, name: String, playable: bool) {
-        self.cur_thread = name.clone();
+        let prev = std::mem::replace(&mut self.cur_thread, name.clone());
+        if self.on { self.warm(&prev); }
         self.interrupt(); self.pause_msg();
         // 🧑 2026-12-05 "after switching agents, it tends to stop playing for reasons I don't understand": a switch (any way) ends the spoken "pause" like it ends the hold: the new thread plays and voice commands work again
-        self.content = playable; self.user_held = false; self.suspended = false; self.arrived = playable; self.last_why = Some("");
+        self.content = playable; self.user_held = false; self.suspended = false; self.resume_pending &= self.want_play; self.arrived = playable; self.last_why = Some("");
         if let Some(c) = self.choice.take() { let _ = c; self.disarm(Timer::Choice); }
         // a redirect (an urgent thread sending you back) is a second change within moments: the thread you land on is the one announced
+        self.switching = false;
         let confirmed = self.voice_switch.is_some_and(|t| self.now.saturating_sub(t) < SWITCH_WINDOW_MS);
         if !self.on || self.suspended || self.s.is_some() || !confirmed { return; }
-        self.earcon(Earcon::Command);
-        if confirmed { self.sound(Sound::Announce(name)); }
+        self.sound(Sound::Announce(name));
     }
 
     fn on_tap(&mut self, t: Tap) {

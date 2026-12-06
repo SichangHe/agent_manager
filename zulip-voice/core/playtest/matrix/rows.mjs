@@ -8,7 +8,7 @@ export const ROWS = [
   {id: 'announce', label: 'spoken "Now on beta"', head: HEAD + U, setup: '1000 kw POTATO\n1300 say 1500 switch to beta', anchor: /SOUND\s+says "Now on beta"/, at: 300},
   {id: 'help', label: 'spoken prompt: help', head: HEAD + U, setup: '1000 kw POTATO\n1300 say 800 help', anchor: /SOUND\s+says "(?!Now on)/, at: 300},
   {id: 'unrecognized', label: 'prompt: unrecognized command', head: HEAD + U, setup: '1000 kw POTATO\n1300 say 800 flibbertigibbet', anchor: /SOUND\s+(says|earcon Empty)/, at: 100, note: 'the unrecognized text is only shown, never spoken'},
-  {id: 'which', label: 'spoken prompt: "Which agent?"', head: HEAD + U, setup: '1000 kw POTATO\n1300 say 800 switch to', anchor: /SOUND\s+says "Which/, at: 300},
+  {id: 'which', label: 'spoken prompt: "Which agent?"', head: HEAD + U, setup: '1000 kw POTATO\n1300 say 800 switch to', anchor: /SOUND\s+says "Which/, at: 600},
   {id: 'reading', label: 'reading a message', head: HEAD + U, setup: '', anchor: /READ\s+starts/, at: 1500},
   {id: 'urgent', label: 'urgent notice (beeps, then the thread name)', head: HEAD + 'unread alpha=0 beta=0 gamma=0\n', setup: '1000 urgent beta', anchor: /SOUND\s+urgent/, at: 300},
   {id: 'loading', label: 'loading a cold thread (0.9 s; the waiting sound itself is shell-side)', head: HEAD + U + 'cold beta\n', setup: '1000 click beta', anchor: /SHOW\s+thread beta/, at: 300},

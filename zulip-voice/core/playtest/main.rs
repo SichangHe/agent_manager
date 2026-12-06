@@ -87,6 +87,7 @@ impl Sh {
             Act::CancelTimer(t) => self.timers[t as usize] = None,
             Act::Log(m) => self.line("log", m),
             Act::Flush | Act::CaptureFrom(_) | Act::UploadLog => {}
+            Act::Warm(ns) => self.line("WARM", ns.join(", ")),
         }
     }
     /// The shell stops the old thread's audio when it switches.

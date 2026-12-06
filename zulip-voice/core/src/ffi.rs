@@ -255,6 +255,7 @@ fn act_fields(a: &voice::Act) -> Vec<String> {
         Draft(t) => vec![s("draft"), t.clone()], Send(t) => vec![s("send"), t.clone()], SwitchThread(n) => vec![s("switch"), n.clone()],
         Navigate(n) => vec![s("navigate"), n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string(), (n.end as u8).to_string()],
         Notify(p) => vec![s("notify"), prompt_fields(p)],
+        Warm(ns) => std::iter::once(s("warm")).chain(ns.iter().cloned()).collect(),
         StartTimer(t, ms) => vec![s("start_timer"), (*t as u8).to_string(), ms.to_string()], CancelTimer(t) => vec![s("cancel_timer"), (*t as u8).to_string()],
     }
 }
