@@ -1,0 +1,11 @@
+# the spotter heard TOMATO ending at 3900 ms (its audio started about 700 ms before); the segment that begins after that is not part of the reply, whatever script it came out in
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+1200 seg 1000 please fix the build
+3900 kw TOMATO
+4000 seg 3300 and thanks 谢谢你
+4100 final 1 Attention. please fix the build and thanks 谢谢你
+expect send please fix the build

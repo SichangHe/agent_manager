@@ -70,7 +70,10 @@ export function createVoiceControl(ctx) {
   const setDraft = text => { draft.value = text; ctx.autosize(); };
 
   // ---- the core: events in, actions out ----
+  let dictatingSent = false;
   function vs(tag, text = '', a = 0, b = 0, c = 0, d = 0) {
+    // the core learns of typing or dictation by hand before any other event: an urgent notice arriving between two polls was spoken over it (WebKit, full run)
+    if (tag !== TAG.dictating && ctx.dictating() !== dictatingSent) { dictatingSent = ctx.dictating(); vs(TAG.dictating, '', dictatingSent ? 1 : 0); }
     const before = bits();
     if (!(before & STATE.session)) base = draft.value;
     for (const act of vcore.step(tag, text, a, b, c, d)) perform(act);
@@ -313,7 +316,6 @@ export function createVoiceControl(ctx) {
   vs(TAG.voiceOn, '', voiceControl ? 1 : 0);
   setInterval(() => showModeBanner(), 500);   // hides the bar after MODE_BANNER_MS or when the session ends
   setInterval(() => { if (ctx.dictating() !== dictatingSent) { dictatingSent = ctx.dictating(); vs(TAG.dictating, '', dictatingSent ? 1 : 0); } }, 200);
-  let dictatingSent = false;
 
   // ---- settings sheet ----
   const ROLE_FIELD = {start: 'set-start', command: 'set-cmd', end: 'set-phrase', cancel: 'set-cancel'};

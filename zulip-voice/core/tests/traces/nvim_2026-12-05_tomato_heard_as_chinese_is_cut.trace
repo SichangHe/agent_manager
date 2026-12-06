@@ -1,0 +1,10 @@
+# nvim 2026-12-05: the spoken end word came out as 特别丑 and was sent in the message. "It's pretty clear that I'm speaking English, and the end word is very different."
+# The spotter heard TOMATO, so the words that sound as something else in another script at the tail are not the reply.
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 kw TOMATO
+2700 final 1 Attention. please check the build log 特别丑
+expect send please check the build log
