@@ -60,7 +60,9 @@ export function parseAgentMessage(content) {
 export function parseBlocks(body) {
   const blocks = [];
   let paragraph = [], code = null, table = [];
-  const flush = () => { if (paragraph.length) blocks.push({kind: 'p', text: paragraph.join(' ')}); paragraph = []; };
+  let quoted = false;   // the current line was inside a block quote (its `>` markers are stripped before parsing)
+  const push = block => blocks.push(quoted ? {...block, quote: true} : block);
+  const flush = () => { if (paragraph.length) push({kind: 'p', text: paragraph.join(' ')}); paragraph = []; };
   const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
   /** Pipe lines are a table only when the second one is a separator row (`|---|:--:|`); otherwise they are plain text. */
   const flushTable = () => {
@@ -69,19 +71,23 @@ export function parseBlocks(body) {
     else paragraph.push(...table.map(l => l.trim()));
     table = [];
   };
-  for (const line of body.split('\n')) {
+  for (let line of body.split('\n')) {
+    const wasQuoted = quoted;
+    quoted = /^\s*>/.test(line);
+    if (quoted) line = line.replace(/^\s*(?:>\s?)+/, '');
+    if (quoted !== wasQuoted && !code) { const now = quoted; quoted = wasQuoted; flushTable(); flush(); quoted = now; }
     if (!code && ATT_MARK.test(line.trim())) { flushTable(); flush(); blocks.push({kind: 'att', n: +line.trim().slice(1, -1), text: ''}); continue; }
     if (!code && /^\s*\|.*\|\s*$/.test(line)) { flush(); table.push(line); continue; }
     flushTable();
     if (/^\s*```/.test(line)) {
-      if (code) { blocks.push({kind: 'code', text: code.join('\n')}); code = null; } else { flush(); code = []; }
+      if (code) { push({kind: 'code', text: code.join('\n')}); code = null; } else { flush(); code = []; }
     } else if (code) code.push(line);
     else if (!line.trim()) flush();
-    else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) { flush(); blocks.push({kind: 'li', text: line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')}); }
-    else if (/^#{1,6}\s/.test(line)) { flush(); blocks.push({kind: 'h', text: line.replace(/^#{1,6}\s+/, '')}); }
+    else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) { flush(); push({kind: 'li', text: line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')}); }
+    else if (/^#{1,6}\s/.test(line)) { flush(); push({kind: 'h', text: line.replace(/^#{1,6}\s+/, '')}); }
     else paragraph.push(line.trim());
   }
-  if (code) blocks.push({kind: 'code', text: code.join('\n')});
+  if (code) push({kind: 'code', text: code.join('\n')});
   flushTable();
   flush();
   return blocks;
@@ -141,17 +147,20 @@ export function messageChunks(body) {
     }
     let group = '';
     const emit = () => { if (group) chunks.push({block: b, text: group}); group = ''; };
+    const first = chunks.length;
     for (const sentence of splitSentences(block.text)) {
       if (group && group.length + sentence.length > MAX_CHUNK_CHARS) emit();
       group += sentence;
     }
     emit();
+    if (block.quote && chunks.length > first) { chunks[first].quoteStart = true; chunks.at(-1).quoteEnd = true; }   // spoken "quote: ... unquote"
     if (chunks.length && chunks[chunks.length - 1].block === b) chunks[chunks.length - 1].endsBlock = true;
   });
   let idx = 0;
   const spoken = [];
   for (const chunk of chunks) {
-    const parts = speechText(chunk.text).match(new RegExp(`[\\s\\S]{1,${MAX_TTS_CHARS}}`, 'g')) || [];
+    const said = (chunk.quoteStart ? 'quote: ' : '') + speechText(chunk.text) + (chunk.quoteEnd ? ' unquote' : '');
+    const parts = said.match(new RegExp(`[\\s\\S]{1,${MAX_TTS_CHARS}}`, 'g')) || [];
     if (!parts.length) { spoken.push({...chunk, speech: '', idx: -1}); continue; }
     // the last chunk of a paragraph, bullet or heading ends with PARAGRAPH_END: the speech engine adds a pause there ([pauses] paragraph_ms in the wtts config)
     parts.forEach((speech, k) => spoken.push({...chunk, text: k ? '' : chunk.text, speech: chunk.endsBlock && k === parts.length - 1 ? speech + PARAGRAPH_END : speech, idx: idx++}));
