@@ -17,7 +17,9 @@ const URGENT_POLL_MS: u64 = 1000;
 pub const URGENT_GAP_MS: u64 = 30_000;
 const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand }
+pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand,
+    /// Asked by a shell (`Ev::Cue`): a problem, nothing to read, a message changed, playback broke off, connection lost, rate limited, a notice, the app reloaded.
+    Error, Nothing, Updated, Interrupted, Disconnected, Limited, Notice, Reload }
 /// Spoken prompts, rendered (language, wording) by the shell. `Unrecognized` is only shown (toast and log), never spoken; `Help` carries its text, from the core's command table in the interface language.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, LogFailed, Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
@@ -29,6 +31,8 @@ pub enum Sound {
     Announce(String),
     /// An urgent message arrived in `topic`: three high beeps, then (`speak`) the topic said. Unsolicited, so the core releases it only when the human is neither speaking nor in a session.
     Urgent(String, bool),
+    /// The waiting sound (a quiet ringback) the shell loops until `StopSound`. The shell asks for it while reading waits for its audio (`status` loading counts as reading for the core), so it may play over a reading that has no sound yet; it holds nothing and blocks nothing: any other sound, speech or a session cuts it.
+    Waiting,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tap { SendDraft, TogglePause }
@@ -57,6 +61,12 @@ pub enum Ev {
     Tap(Tap),
     TimerFired(Timer),
     SoundDone(u64),
+    /// 🧑 2026-12-06 "the core owns every sound": a shell asks for an earcon (`Updated`, `Interrupted`, `Disconnected`, ...) instead of playing it. It joins the one queue; it is dropped while the human is in a session, speaks or dictates.
+    Cue(Earcon),
+    /// The shell is waiting for audio (loading, offline): the waiting sound plays while the line is otherwise empty and the human is silent.
+    Waiting(bool),
+    /// The shell switched the thread by hand (a click, a key) and wants "Now on `name`" said, like after a voice switch; dropped while the human is in a session, speaks or dictates.
+    Announce(String),
     /// An urgent message arrived in `topic` (any thread but the one shown).
     Urgent { topic: String },
     /// The log upload the core asked for (`UploadLog`) ended; a failure is said through the same sound queue as everything else (it never overlaps reading or another sound).
@@ -120,7 +130,7 @@ const END_QUIET_MS: u64 = 1000;
 /// How long the spoken end word lasts: its audio began this long before the spotter's end time.
 const END_WORD_MS: u64 = 700;
 const GRACE_MS: u64 = 3000;
-const NOISY_SPEAKING_MS: u64 = 2000;
+pub const NOISY_SPEAKING_MS: u64 = 2000;
 /// Longest a queued announce or resume waits for the human to stop speaking: a room that never goes quiet must not freeze the queue.
 const GATE_MAX_MS: u64 = 3000;
 const SAME_KW_MS: u64 = 1500;
@@ -162,7 +172,7 @@ pub struct Core {
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
-    cur_urgent: Option<String>, cur_spoken: bool, gate_since: Option<u64>,
+    cur_urgent: Option<String>, cur_spoken: bool, gate_since: Option<u64>, want_wait: bool, cur_waiting: bool,
     arrived: bool, last_why: Option<&'static str>,
     /// Consecutive transcripts with no words: a noisy room, whose onsets must not hold reading for ever.
     empty_run: u32,
@@ -185,7 +195,9 @@ impl Core {
     /// How many sessions were opened so far (a send needs one each).
     pub fn sessions_opened(&self) -> u64 { self.n_opened }
     pub fn held(&self) -> bool { self.user_held }
-    pub fn sound_busy(&self) -> bool { self.cur_sound.is_some() || !self.jobs.is_empty() }
+    /// Two transcripts in a row had no words: only speech that began in the last `NOISY_SPEAKING_MS` counts as the human speaking.
+    pub fn noisy_room(&self) -> bool { self.empty_run >= 2 }
+    pub fn sound_busy(&self) -> bool { (self.cur_sound.is_some() && !self.cur_waiting) || !self.jobs.is_empty() }
     /// Nothing for the core to do until the next event.
     pub fn idle(&self) -> bool { self.s.is_none() && self.choice.is_none() && !self.sound_busy() }
 
@@ -197,6 +209,7 @@ impl Core {
         self.release_urgent();
         self.pump();
         self.settle();
+        self.start_waiting();
         // speech whose transcript never comes expires after PENDING_MAX_MS; something must look again then
         if (!self.pending.is_empty() || !self.jobs.is_empty() || self.switch_wait()) && self.s.is_none() && !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
         std::mem::take(&mut self.out)
@@ -206,7 +219,7 @@ impl Core {
     pub fn may_speak(&self) -> bool { self.mode == Mode::Standby && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && self.pending.is_empty() && !self.playing }
     fn release_urgent(&mut self) {
         if self.urgent.is_empty() { return; }
-        if self.may_speak() && self.cur_sound.is_none() && self.jobs.is_empty() && self.last_urgent.is_none_or(|t| self.now.saturating_sub(t) >= URGENT_GAP_MS) {
+        if self.may_speak() && !self.sound_busy() && self.last_urgent.is_none_or(|t| self.now.saturating_sub(t) >= URGENT_GAP_MS) {
             let topic = self.urgent.remove(0); self.urgent.clear(); self.last_urgent = Some(self.now);
             self.sound(Sound::Urgent(topic, self.on));
             if self.urgent.is_empty() { self.disarm(Timer::Pulse); }
@@ -242,9 +255,12 @@ impl Core {
             Ev::Tap(t) => self.on_tap(t),
             Ev::TimerFired(t) => { if std::mem::take(&mut self.armed[t as usize]) { self.on_timer(t); } }
             Ev::Segment { start_ms, text } => { if let Some(s) = &mut self.s { s.segs.push((start_ms, text)); } }
-            Ev::LogDone { ok } => { if !ok { self.say(Prompt::LogFailed); } }
+            Ev::LogDone { ok } => { if ok { self.earcon(Earcon::Done); } else { self.say(Prompt::LogFailed); } }
             Ev::Urgent { topic } => { if self.urgent.is_empty() { self.urgent.push(topic); } }
-            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.cur_urgent = None; self.cur_spoken = false; self.pump(); } }
+            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.cur_urgent = None; self.cur_spoken = false; self.cur_waiting = false; self.pump(); } }
+            Ev::Cue(e) => { if self.dictating || self.s.is_some() || self.speaking() { self.log(&format!("cue {e:?} not played: the human is in an input session")); } else { self.earcon(e); } }
+            Ev::Announce(name) => { if !(self.dictating || self.s.is_some() || self.speaking()) { self.sound(Sound::Announce(name)); } }
+            Ev::Waiting(on) => { self.want_wait = on; if !on && self.cur_waiting { self.out.push(Act::StopSound); } }
         }
     }
 
@@ -254,13 +270,20 @@ impl Core {
     fn disarm(&mut self, t: Timer) { if std::mem::take(&mut self.armed[t as usize]) { self.out.push(Act::CancelTimer(t)); } }
     fn disarm_all(&mut self) { for t in TIMERS { self.disarm(t); } }
     fn pause_msg(&mut self) { if self.playing { self.playing = false; self.out.push(Act::Pause); } }
-    fn play(&mut self) { self.playing = true; self.resume_pending = false; self.want_play = false; self.out.push(Act::Play); }
+    fn play(&mut self) { if self.cur_waiting { self.then(Act::Play); return; } self.playing = true; self.resume_pending = false; self.want_play = false; self.out.push(Act::Play); }
     /// Queue a sound; the line plays one at a time, and reading is paused first.
-    fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) { return; } self.jobs.push_back(Job::Sound(s)); self.pump(); }
+    fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) { return; } self.jobs.push_back(Job::Sound(s)); self.stop_waiting(); self.pump(); }
+    /// The waiting sound starts when the shell waits for audio and the line is empty and the human is silent (after `settle`, so a reading that starts first is not cut at once).
+    fn start_waiting(&mut self) {
+        if self.want_wait && self.cur_sound.is_none() && self.jobs.is_empty() && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && !self.speaking() {
+            self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id); self.cur_waiting = true; self.out.push(Act::Sound { id, sound: Sound::Waiting });
+        }
+    }
+    fn stop_waiting(&mut self) { if self.cur_waiting { self.cur_waiting = false; self.out.push(Act::StopSound); } }
     fn earcon(&mut self, e: Earcon) { self.sound(Sound::Earcon(e)); }
     fn say(&mut self, p: Prompt) { self.sound(Sound::Say(p)); }
     /// Runs `a` once the sounds queued before it are done (a navigation waits for its spoken confirmation).
-    fn then(&mut self, a: Act) { self.jobs.push_back(Job::Then(a)); self.pump(); }
+    fn then(&mut self, a: Act) { self.jobs.push_back(Job::Then(a)); self.stop_waiting(); self.pump(); }
     fn pump(&mut self) {
         while self.cur_sound.is_none() {
             match self.jobs.pop_front() {
@@ -283,7 +306,7 @@ impl Core {
     /// Drops every queued sound and stops the one playing.
     fn interrupt(&mut self) {
         // an urgent notice cut by the human is not lost: it comes again when they are quiet
-        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); } }
+        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); self.cur_waiting = false; } }
     fn show(&mut self) {
         let Some(s) = &self.s else { return };
         let text = Self::compose(s);
@@ -419,7 +442,7 @@ impl Core {
         self.pending.insert(utt, self.now);
         // 🧑 the human's speech wins at once: whatever the app is saying stops
         // (not an urgent notice: a noisy room would cut it for ever; a control word still does)
-        if self.cur_sound.is_some() && self.cur_urgent.is_none() { self.out.push(Act::StopSound); }
+        if self.cur_sound.is_some() && self.cur_urgent.is_none() { self.out.push(Act::StopSound); self.cur_waiting = false; }
         self.jobs.retain(|j| matches!(j, Job::Then(_)));   // the sounds go, what they were announcing (a navigation, reading) still happens
         if let Some(s) = &mut self.s { if s.verifying { s.after.push(utt); } }
         if self.s.is_some() { self.arm_session_timer(); }
@@ -445,7 +468,7 @@ impl Core {
                 self.release_urgent();
                 let Some(s) = &self.s else { return };
                 // 🧑 "play the indicator sounds of the input and command regardless of whether the user is still speaking, so they know they are in the correct mode": only our own sounds and the reading hold the beat back
-                let quiet = self.cur_sound.is_none() && self.jobs.is_empty() && !self.playing;
+                let quiet = !self.sound_busy() && !self.playing;
                 let e = if self.mode == Mode::Command { Earcon::PulseCommand } else { Earcon::PulseInput };
                 if quiet && !self.suspended && !s.verifying { self.earcon(e); }
                 self.arm(Timer::Pulse, PULSE_MS);

@@ -35,31 +35,16 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   let items = [], index = -1, active = null, status = 'idle', unlocked = audio.unlocked, error = '';
   const h = core.play_new();   // this player's state in the core
   // 🧑 2026-11-30 "The command response is overlapped with playback ... It should be an actor, and the actor should have an internal queue of things, but also drain its queue immediately when requests for cancellation arrive."
-  // The audio actor's decisions are made in the Rust core (`../core/src/audio.rs`): spoken prompts and chimes are jobs in one line, played one at a time;
-  // a prompt pauses the message, which resumes only when the line is empty; `stopSay` (cancel) empties the line and stops the job playing. This file performs the actions.
-  const ah = core.au_new();
+  // 🧑 2026-12-06 "the core owns every sound ... shells only play what the core tells them, and report when it finished": the core's one queue (`../core/src/voice.rs`, `Act::Sound`) decides
+  // when a prompt, chime or waiting sound plays and pauses reading around it, so a job here starts at once. A cancel (`stopSay`) stops every job running.
   const jobs = new Map();   // job id -> job
-  let nextJob = 1, saying = 0, making = 0;   // `making`: prompts being rendered, not yet queued
+  let nextJob = 1, saying = 0, making = 0;   // `making`: prompts being rendered, not yet playing
   const sayCache = new Map();   // spoken text -> `{clip, url}`: prompts rendered ahead (the core's `Warm`), played with no round trip
-  const AU = {ENQUEUE: 0, DONE: 1, CANCEL: 2, RESUME_ASKED: 3, USER_PAUSED: 4};
-  function actorStep(tag, id = 0, holds = 0) {
-    const msgPlaying = status === 'playing' || status === 'loading';
-    const n = core.au_step(ah, tag, id, holds, msgPlaying ? 1 : 0, status === 'paused' && mayPlay() ? 1 : 0);
-    for (let i = 0; i < n; i++) {
-      const kind = core.au_kind(i), job = jobs.get(core.au_id(i));
-      if (kind === 0 && job) { if (job.speech) saying++; runJob(job); }   // play
-      else if (kind === 1) job?.stop?.();                                    // stop the one playing; its Done follows
-      else if (kind === 2 && job) { jobs.delete(job.id); job.start(0); }   // dropped: cancelled while waiting
-      else if (kind === 3) api.pause(true);                                  // pause the message for a prompt
-      else if (kind === 4) api.resume(true);                                 // the line is empty: the message continues
-    }
-  }
-  function enqueue(job) { if (ambientJob && job !== ambientJob) api.ambient(false); job.id = nextJob++; const started = new Promise(r => { job.start = r; }); jobs.set(job.id, job); actorStep(AU.ENQUEUE, job.id, job.speech ? 1 : 0); return started; }
+  function enqueue(job) { job.id = nextJob++; const started = new Promise(r => { job.start = r; }); jobs.set(job.id, job); if (job.speech) saying++; runJob(job); return started; }
   async function runJob(job) {
     try { await job.play(); } catch { job.start(0); }
     if (job.speech) saying--;
     jobs.delete(job.id);
-    actorStep(AU.DONE, job.id);
   }
   /** Plays `url` on `el`; resolves when it ends, is paused (cancel), fails, or overruns `ms` by 1.5 s. */
   const playToEnd = (el, url, ms, job) => new Promise(done => {
@@ -396,7 +381,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       enqueue(job);
     },
     /** Speaks `text` (a short prompt) on its own element, without touching the queue. Resolves with the spoken duration in ms (0 on failure). */
-    stopSay() { sayGen++; actorStep(AU.CANCEL); sayEl.pause(); earEl.pause(); try { globalThis.speechSynthesis?.cancel(); } catch { /* ignore */ } },
+    stopSay() { sayGen++; for (const job of [...jobs.values()]) job.stop?.(); sayEl.pause(); earEl.pause(); try { globalThis.speechSynthesis?.cancel(); } catch { /* ignore */ } },
     async say(text) {
       const myGen = ++sayGen;
       const spoken = text.replace(/[_-]/g, ' ');
@@ -441,15 +426,14 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     removeFuture(msgId) { items = items.filter((it, i) => i <= index || it.msgId !== msgId); for (const k of [...clips.keys()]) if (k > index) clips.delete(k); feed(TRUNCATE, items.length); },
     append(more) { items = items.concat(more); feed(APPEND, more.length); if (status === 'playing') prefetch(index + 1); },
     /** Remembers where in the chunk it stopped; a chunk that was mostly heard counts as heard on resume. */
-    pause(fromLock = false) {
-      if (!fromLock) actorStep(AU.USER_PAUSED);   // the user's (or the app's) pause outranks the lock's resume
+    pause() {
       if (status !== 'playing' && status !== 'loading' && status !== 'blocked' && status !== 'error') return;
       const b = status === 'playing' && items[index] ? bundleOf(items[index]) : null;
       pausedMs = b && active ? active.el.currentTime * 1000 : null;
       const done = !!b && pausedMs >= b.startMs + HEARD_FRACTION * (b.endMs - b.startMs) && pausedMs < b.endMs - 25;   // past the chunk's end: resume plays on from the audio clock and the boundary timer catches up
       feed(PAUSE, done ? 1 : 0);
     },
-    resume(fromActor = false) { if (!fromActor && saying) { actorStep(AU.RESUME_ASKED); return; } if (core.pl_paused_done(h)) { pausedMs = null; if (active) active.chunk = null; } feed(RESUME); },
+    resume() { if (core.pl_paused_done(h)) { pausedMs = null; if (active) active.chunk = null; } feed(RESUME); },
     retry() { feed(RETRY); },
     stop() { for (const s of slots) { pauseEl(s); s.index = -1; s.ready = false; s.bundleId = null; s.chunk = null; } clips.clear(); items = []; active = null; feed(STOP); index = -1; },
     /** Quiets playback while the user may be speaking (no effect where the platform ignores element volume, e.g. iOS). */

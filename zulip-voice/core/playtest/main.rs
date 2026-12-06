@@ -68,7 +68,7 @@ impl Sh {
                 if matches!(sound, Sound::Urgent(..)) && (self.core.session_open() || !self.speaking.is_empty()) { self.flag("unsolicited sound while the human speaks or is in a session".into()); }
                 let (txt, ms) = match sound {
                     Sound::Earcon(e) => (format!("earcon {e:?}"), EARCON_MS), Sound::Say(p) => { let t = prompt(p); let ms = spoken_ms(&t); (format!("says \"{}\"", t), ms) }
-                    Sound::Announce(n) => { let t = format!("Now on {}", spoken(n)); let ms = spoken_ms(&t); (format!("says \"{}\"", t), ms) } Sound::Urgent(n, s) => (format!("urgent beeps{}", if *s { format!(", says \"{}\"", spoken(n)) } else { String::new() }), 2000),
+                    Sound::Announce(n) => { let t = format!("Now on {}", spoken(n)); let ms = spoken_ms(&t); (format!("says \"{}\"", t), ms) } Sound::Waiting => ("waiting sound".to_string(), 600_000), Sound::Urgent(n, s) => (format!("urgent beeps{}", if *s { format!(", says \"{}\"", spoken(n)) } else { String::new() }), 2000),
                 };
                 self.line("SOUND", txt); self.sound = Some((id, self.now + ms));
             }

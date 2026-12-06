@@ -1,0 +1,6 @@
+# 2026-12-06 (#579): a shell cue (here "updated") plays in the one queue and the session's keep-alive beat goes on: no silent session
+topics human_mgr|terminal_viz
+1000 kw ATTENTION
+3000 cue updated
+expect noact Earcon(Updated)
+expect actafter 6000 Earcon(PulseInput)

@@ -1,0 +1,7 @@
+# a shell cue never plays in an open input session (the screen shows it); it is logged
+topics human_mgr|terminal_viz
+1000 kw ATTENTION
+2000 cue interrupted
+3000 message
+expect noact Earcon(Interrupted)
+expect act cue Interrupted not played

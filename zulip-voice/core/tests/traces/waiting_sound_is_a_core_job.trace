@@ -1,0 +1,10 @@
+# the waiting sound (loading, offline) is one core job (it comes back after the session ends while the shell still waits): it plays on an empty line, a cue cuts it and it comes back, the start word cuts it for good
+topics human_mgr|terminal_viz
+
+1000 waiting 1
+expect act Waiting
+2000 cue disconnected
+expect act Earcon(Disconnected)
+expectcount sound: Waiting 3
+4000 kw ATTENTION
+expect act Earcon(Ready)
