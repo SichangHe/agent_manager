@@ -17,10 +17,12 @@ Words: the START word opens a dictation session (a reply they speak). The COMMAN
 Principle for judging: the human's speech always wins immediately; nothing the human said or is waiting for is lost; nothing talks over the human. Something already playing should stop when the human speaks a control word. Interrupted reading should come back where it was.
 Timelines: times are ms relative to the human's action (0). "CUT" means the core stopped the sound at that moment. Reading stops only where a READ paused line says so.
 Verdicts: right (feels right), wrong (violates the principle or leaves the human confused), debatable (a design choice with a real cost either way). Give a short reason that names the facts in the timeline.`;
-const results = {};
+const results = (() => { try { return JSON.parse(readFileSync(`${out}/judgments.json`, 'utf8')); } catch { return {}; } })();   // ONLY=row,row redoes those rows and keeps the rest
+const only = process.env.ONLY?.split(',');
 const dir = mkdtempSync(tmpdir() + '/judge-');
 const cfg = mkdtempSync(tmpdir() + '/emptycfg-');
 for (const row of m.rows) {
+  if (only && !only.includes(row.id)) continue;
   const r = ROWS.find(r => r.id === row.id);
   const cells = m.cols.map(c => `### column "${c.id}": the human ${c.label}\n${renderCell(m.cells[`${row.id}/${c.id}`])}`).join('\n\n');
   const prompt = `${GUIDE}\n\nThe app was in this state: ${row.label}. The human acts ${r.at} ms after that state began.\n\n${cells}\n\nAnswer with only a JSON array, one object per column in order: [{"col":"<id>","verdict":"right|wrong|debatable","reason":"<one sentence>"}].`;
