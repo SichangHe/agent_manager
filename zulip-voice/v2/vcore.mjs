@@ -13,6 +13,24 @@ export const STATE = {session: 1, command: 2, suspended: 4, choice: 8, held: 16,
 /** A prompt as `{key, args}` from its wire form `key GS arg GS arg ...`. */
 const prompt = field => { const [key, ...args] = field.split(GS); return key === 'many' ? {key, args: args.join(GS).split('\x1c').map(prompt)} : {key, args}; };
 
+/** The actions in the core's wire form (`vs_step`) as `[{kind, ...}]`. */
+function parse(out) {
+  return out.split(RS).map(rec => {
+      const f = rec.split(US);
+      switch (f[0]) {
+        case 'sound': return {kind: 'sound', id: Number(f[1]), earcon: f[2] === 'earcon' ? f[3] : null, say: f[2] === 'say' ? prompt(f[3]) : null, announce: f[2] === 'announce' ? f[3] : null, waiting: f[2] === 'waiting', urgent: f[2] === 'urgent' ? {topic: f[3], speak: f[4] === '1'} : null};
+        case 'draft': case 'send': case 'switch': case 'switch_next': case 'log': return {kind: f[0], text: f[1]};
+        case 'navigate': return {kind: 'navigate', nav: {dir: Number(f[1]), count: Number(f[2]), whole: f[3] === '1', unread: f[4] === '1', restart: f[5] === '1', end: f[6] === '1'}};
+        case 'warm': return {kind: 'warm', names: f.slice(1)};
+        case 'notify': return {kind: 'notify', prompt: prompt(f[1])};
+        case 'start_timer': return {kind: 'start_timer', timer: Number(f[1]), ms: Number(f[2])};
+        case 'cancel_timer': return {kind: 'cancel_timer', timer: Number(f[1])};
+        case 'capture_from': return {kind: 'capture_from', ms: Number(f[1])};
+        default: return {kind: f[0]};
+      }
+    });
+}
+
 export function createVoiceCore(core) {
   const h = core.vs_new();
   return {
@@ -24,21 +42,17 @@ export function createVoiceCore(core) {
       const n = core.vs_step(h, tag, ptr, bytes.length, a, b, c, d, now);
       if (bytes.length) core.vs_free(ptr, bytes.length);
       if (!n) return [];
-      const out = dec.decode(new Uint8Array(core.memory.buffer, core.vs_out(), n));
-      return out.split(RS).map(rec => {
-        const f = rec.split(US);
-        switch (f[0]) {
-          case 'sound': return {kind: 'sound', id: Number(f[1]), earcon: f[2] === 'earcon' ? f[3] : null, say: f[2] === 'say' ? prompt(f[3]) : null, announce: f[2] === 'announce' ? f[3] : null, waiting: f[2] === 'waiting', urgent: f[2] === 'urgent' ? {topic: f[3], speak: f[4] === '1'} : null};
-          case 'draft': case 'send': case 'switch': case 'switch_next': case 'log': return {kind: f[0], text: f[1]};
-          case 'navigate': return {kind: 'navigate', nav: {dir: Number(f[1]), count: Number(f[2]), whole: f[3] === '1', unread: f[4] === '1', restart: f[5] === '1', end: f[6] === '1'}};
-          case 'warm': return {kind: 'warm', names: f.slice(1)};
-          case 'notify': return {kind: 'notify', prompt: prompt(f[1])};
-          case 'start_timer': return {kind: 'start_timer', timer: Number(f[1]), ms: Number(f[2])};
-          case 'cancel_timer': return {kind: 'cancel_timer', timer: Number(f[1])};
-          case 'capture_from': return {kind: 'capture_from', ms: Number(f[1])};
-          default: return {kind: f[0]};
-        }
-      });
+      return parse(dec.decode(new Uint8Array(core.memory.buffer, core.vs_out(), n)));
+    },
+    /** The core's whole state as text, for the next build of the page (a live swap). */
+    save() { const n = core.vs_save(h); return dec.decode(new Uint8Array(core.memory.buffer, core.vs_out(), n)); },
+    /** Replaces the core's state by a `save` of any build; returns the actions to carry out (timers to start again), or null when the snapshot was refused (this core is unchanged). */
+    load(text, now = Date.now()) {
+      const bytes = enc.encode(text), ptr = core.vs_alloc(bytes.length);
+      new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes);
+      const n = core.vs_load(h, ptr, bytes.length, now);
+      core.vs_free(ptr, bytes.length);
+      return n ? (n > 1 ? parse(dec.decode(new Uint8Array(core.memory.buffer, core.vs_out(), n - 1))) : []) : null;
     },
     /** Bits of `STATE`. */
     state: () => core.vs_state(h),

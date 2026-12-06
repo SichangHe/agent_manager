@@ -228,6 +228,23 @@ pub extern "C" fn vs_alloc(n: u32) -> *mut u8 { let mut v = Vec::<u8>::with_capa
 pub unsafe extern "C" fn vs_free(p: *mut u8, n: u32) { drop(Vec::from_raw_parts(p, 0, n as usize)); }
 #[no_mangle]
 pub extern "C" fn vs_out() -> *const u8 { VS_OUT.with_borrow(|o| o.as_ptr()) }
+/// The voice core's state as text (`vs_out`, length returned) for a live swap of the shell: configuration, thread list, session and question, what was heard and done, timers pending. Sounds queued or playing are not part of it.
+#[no_mangle]
+pub extern "C" fn vs_save(h: u32) -> u32 {
+    let out = VOICES.with_borrow(|l| l.get(h as usize).map(|c| c.save())).unwrap_or_default();
+    VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}
+/// Replaces voice core `h` by a state from `vs_save` (any build), at time `now`. 0: refused (another snapshot version or a damaged one; `h` is unchanged). Else 1 + the length of the actions in `vs_out` (the timers to start again, as `vs_step` writes actions).
+/// # Safety
+/// `p` points at `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn vs_load(h: u32, p: *const u8, len: u32, now: f64) -> u32 {
+    let text = String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned();
+    let Some((core, acts)) = Core::load(&text, now as u64) else { return 0 };
+    if !VOICES.with_borrow_mut(|l| l.get_mut(h as usize).map(|c| *c = core).is_some()) { return 0; }
+    let out = acts.iter().map(|x| act_fields(x).join("\u{1f}")).collect::<Vec<_>>().join("\u{1e}");
+    VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 + 1 })
+}
 /// Bits: 1 session open, 2 command mode, 4 suspended, 8 question open, 16 held by the human, 32 a sound is queued or playing.
 #[no_mangle]
 pub extern "C" fn vs_state(h: u32) -> u32 {

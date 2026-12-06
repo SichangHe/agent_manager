@@ -259,6 +259,22 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   p.stop();
 }
 
+{ // the voice core's state crosses a live swap (2026-12-06, #537): saved by one build, loaded by the next; a session stays open and its timer runs on with what remained
+  const {createVoiceCore, TAG, KW} = await import('../vcore.mjs');
+  const {loadCore} = await import('../zulip.mjs');
+  const core = await loadCore(), first = createVoiceCore(core), second = createVoiceCore(core);
+  first.step(TAG.voiceOn, '', 1, 0, 0, 0, 1000); first.step(TAG.keyword, '', KW.ATTENTION, 1000, 0, 0, 1000); first.step(TAG.onset, '', 1, 0, 0, 0, 1500); first.step(TAG.partial, 'Look at the build log', 1, 0, 0, 0, 2000);
+  const text = first.save();
+  assert.equal(second.load('garbage', 3000), null, 'a damaged snapshot is refused');
+  assert.equal(second.state() & 1, 0);
+  const acts = second.load(text, 5000);
+  assert.ok(Array.isArray(acts) && acts.some(a => a.kind === 'start_timer'), 'the timers pending are started again');
+  assert.equal(second.state() & 1, 1, 'the session is open in the next build');
+  assert.equal(second.save().length > 0, true);
+  assert.deepEqual(second.step(TAG.partial, 'Look at the build log now', 1, 0, 0, 0, 5100).filter(a => a.kind === 'draft').map(a => a.text), ['Look at the build log now']);
+  console.log('ok core save and load');
+}
+
 // ratecap: never more than `cap` starts in any window; low priority limited to lowCap and served after high
 {
   const {createRateCap} = await import('../ratecap.mjs');

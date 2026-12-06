@@ -14,7 +14,7 @@ const SAY_MS: u64 = 1500;
 const SWITCH_MS: u64 = 400;
 
 struct Env {
-    beat_since: Option<u64>, core: Core, now: u64, timers: [Option<u64>; 6], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
+    beat_since: Option<u64>, swap: bool, core: Core, now: u64, timers: [Option<u64>; 6], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
     playing: bool, content: bool, sent: Vec<String>, acts: Vec<(u64, Act)>, draft: String,
     opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>, mode: voice_core::mode::Mode, opened: u64,
     /// The human's speech as the shell reports it: utterance -> onset ms, until its transcript (or failure) arrives; and typing/dictating by hand.
@@ -31,7 +31,7 @@ struct Env {
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { beat_since: None, core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
+        let mut e = Env { swap: false, beat_since: None, core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -56,6 +56,12 @@ impl Env {
             let trigger = match &ev { Ev::Partial { utt, text } | Ev::Final { utt, text, .. } => { let t = voice_core::grammar::normalize(text); self.texts.insert(*utt, t.clone()); if self.core.session_open() { self.touched.insert(*utt); } Some((*utt, t)) } _ => None };
             let acts = self.core.step(ev, self.now);
             for a in acts { self.apply(a, &mut q); }
+            // Guarantee (2026-12-06, #537): the state saves and loads back whole; with `swap` the core is replaced by its own restored copy whenever no sound is queued or playing, and nothing may change
+            let snap = self.core.save();
+            match Core::load(&snap, self.now) {
+                Some((c2, _)) => { if c2.save() != snap { self.err("save then load lost state".into()); } if self.swap && !self.core.sound_busy() && self.sound.is_none() { self.core = c2; } }
+                None => self.err("a saved state was refused".into()),
+            }
             let open = self.core.session_open();
             if open && !self.was_open { self.opens += 1; if let Some((u, t)) = &trigger { if !self.core.in_command() && self.used.get(u) == Some(t) {
                     // text a send already used opens nothing, unless it has a start word after its last end word (the tail is new speech)
@@ -433,9 +439,11 @@ impl Rng {
 }
 const WORDS: [&str; 30] = ["hello", "world", "attention", "Attention.", "tomato", "Tomato.", "potato", "Potato,", "tornado", "cancel", "next", "back", "two", "switch", "switchback", "to", "terminal", "viz", "草莓头。", "二天神。", "pause", "resume", "stop", "the", "send", "log", "yes", "number", "one", "this is a sentence"];
 
-fn fuzz(seed: u64) {
+fn fuzz(seed: u64) { fuzz_run(seed, false); }
+/// One fuzz run; its actions as text. With `swap` the core is restored from its own snapshot all the time.
+fn fuzz_run(seed: u64, swap: bool) -> String {
     let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
-    let mut e = env(); e.redirect = r.below(2) == 0; e.start();
+    let mut e = env(); e.swap = swap; e.redirect = r.below(2) == 0; e.start();
     let mut dup_rng = Rng(seed.wrapping_mul(0xD1B54A32D192ED03) | 1);   // its own stream: injecting repeats must not change the events of a seed
     for _ in 0..120 {
         e.run_to(e.now + 1 + r.below(2500));
@@ -472,6 +480,13 @@ fn fuzz(seed: u64) {
     assert!(e.errs.is_empty(), "seed {seed}: {:#?}\n{}", e.errs, e.acts());
     assert!(!e.core.session_open(), "seed {seed}: a session stayed open\n{}", e.acts().lines().filter(|l| !l.contains("Pulse")).collect::<Vec<_>>().into_iter().rev().take(14).collect::<Vec<_>>().join("\n"));
     if !e.core.suspended() && !held && !e.core.choice_open() && e.content && e.core.idle() { assert!(e.playing || !e.content, "seed {seed}: reading stuck with no session open\n{}", e.acts()); }
+    e.acts()
+}
+#[test]
+fn fuzz_swap_changes_nothing() {
+    let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+    let quiet = |t: String| t.lines().filter(|l| !l.contains("Log(\"autoplay:")).collect::<Vec<_>>().join("\n");   // the log of why reading waits is told again after a swap (the last reason is not kept)
+    for seed in 1..=runs { let (plain, swapped) = (quiet(fuzz_run(seed, false)), quiet(fuzz_run(seed, true))); assert!(plain == swapped, "seed {seed}: a swap changed what the core did\n{}", plain.lines().zip(swapped.lines()).find(|(a, b)| a != b).map_or("(lengths differ)".to_string(), |(a, b)| format!("{a}\n  vs\n{b}"))); }
 }
 #[test]
 fn fuzz_invariants() {

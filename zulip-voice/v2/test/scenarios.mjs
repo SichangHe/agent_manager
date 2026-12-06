@@ -163,6 +163,19 @@ scenarios.swapWhileInInputSession = async ctx => {
   await swap();
   await app.waitFor('session carried on', () => window.__voice.vctl.sessionOpen(), undefined, 8000);
 };
+// 🧑 2026-12-06 (#537) "swap to the new version anytime, even mid-session, and resume where it was ... serialize the core and restore it": a reply half dictated, the open session and its pending timer
+// are the old core's state, saved and loaded by the next build: the words said before the swap and after it are one reply, and no "tap to reload" is shown.
+scenarios.swapMidReplyRestoresTheCore = async ctx => {
+  const {app, swap} = await world(ctx, {live: true, fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
+  await app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
+  await app.page.evaluate(() => { window.__voice.vctl.hear.onset(1); });
+  await swap();
+  await app.waitFor('the core was restored', () => /voice core restored from the previous version \(session open\)/.test(window.__voice.log.text()), undefined, 8000);
+  assert.ok(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), 'the session did not carry on');
+  assert.ok(await app.page.evaluate(() => document.getElementById('banner').hidden), 'a reload banner was shown');
+};
 
 // 🧑 2026-12-02 "the command word is less sensitive just after leaving command mode" (log 20:34): the command spotter was rebuilt (~900 ms, page blocked) after every POTATO. Mode changes never rebuild it
 // while the phrase list is the same, and "skip backward"/"skip forward" are not spotted on-device (the number after them would be lost).

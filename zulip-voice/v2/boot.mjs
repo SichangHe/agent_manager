@@ -64,7 +64,7 @@ async function swap() {
   if (busy) return {ok: false, error: 'swap in progress'};
   busy = true;
   try {
-    const p = await prepare().catch(error => ({ok: false, error: String(error?.message ?? error)}));
+    const p = await prepare().catch(error => ({ok: false, retry: true, error: String(error?.message ?? error)}));   // a fetch or import that failed (offline, a deploy in progress) is tried again; the others are final
     if (!p.ok) return p;
     if (!app.idle()) { p.link.remove(); return {ok: false, busy: true}; }
     const old = {mod, app, scope, nodes: appNodes(), css: running.css, url: running.app};
