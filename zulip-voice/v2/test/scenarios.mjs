@@ -620,7 +620,7 @@ scenarios.urgentNoticeWaitsForSpeechInStandby = async ctx => {
   await app.waitFor('the notice after the speech', () => window.__urgentSaid === 1, undefined, 8000);
 };
 scenarios.urgentNoticeWaitsForDictation = async ctx => {
-  const {fake, app} = await world(ctx, {live: true, fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  const {fake, app} = await world(ctx, {live: true, fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true}});
   await app.unlock();
   await app.page.evaluate(() => window.__voice.vctl.hear.on());
   await app.page.locator('#mic').click();
