@@ -265,6 +265,7 @@ export function createVoiceControl(ctx) {
   /** Uploads one clip and gives the core its transcript; the core decides what it means. */
   async function transcribe(blob, meta, utt, final) {
     const standby = !(bits() & (STATE.session | STATE.choice));
+    if (final) vs(TAG.clipEnd, '', utt);   // 🧑 2026-12-06 the speech is over; the transcript comes later and must not hold reading meanwhile
     log('vc', `clip ${Math.round(meta.ms ?? 0)}ms (${Math.round(meta.speechMs ?? 0)}ms speech) ${sessionOpen() ? 'in reply' : choiceOpen() ? 'for the question' : 'for the start word'}`);
     if (standby) {
       // 🧑 "it's very difficult to trigger command mode": during playback the spotter often misses the keyword; a short clip then still goes to the server (at most 6 a minute).
