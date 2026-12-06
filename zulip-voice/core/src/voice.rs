@@ -138,6 +138,8 @@ pub struct Core {
     closed: Option<(u64, usize)>, cur_utt: u64, cur_ntok: usize,
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
+    /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
+    arrived: bool, last_why: Option<&'static str>,
 }
 
 impl Core {
@@ -194,7 +196,8 @@ impl Core {
             Ev::Final { utt, text, speech_ms, no_speech, logprob } => self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))),
             Ev::Failed { utt } => { self.pending.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => { self.playing = true; self.content = true; }
-            Ev::ChunkEnded { more } => { self.playing = false; self.content = more; }
+            // the shell's poll also reports a reading dropped while nothing played (a switch): that says nothing about the thread's unread messages
+            Ev::ChunkEnded { more } => { if self.playing || more { self.content = more; } self.playing = false; }
             Ev::MessageArrived { here } => { if here { self.content = true; } }
             Ev::ThreadChanged { name, playable } => self.on_thread(name, playable),
             Ev::Tap(t) => self.on_tap(t),
@@ -237,7 +240,12 @@ impl Core {
     fn text(&self) -> String { self.s.as_ref().map(Self::compose).unwrap_or_default() }
     /// Reading resumes by itself when nothing else holds it.
     fn settle(&mut self) {
-        if (self.cfg.autoplay || self.resume_pending) && self.on && self.content && !self.playing && self.idle() && self.pending.is_empty() && !self.suspended && !self.user_held && !self.dictating { self.play(); }
+        let why = if !self.on { Some("voice control is off") } else if !(self.cfg.autoplay || self.resume_pending) { Some("autoplay is off") } else if !self.content { Some("nothing to read") }
+            else if self.playing { Some("already reading") } else if !self.idle() { Some("a sound or session is open") } else if !self.pending.is_empty() { Some("the human is speaking") }
+            else if self.suspended { Some("paused by voice") } else if self.user_held { Some("the human paused") } else if self.dictating { Some("the human is typing") } else { None };
+        // 🧑 2026-12-05 19:33:05 reading did not start after "Switch back" and the log said nothing: after arriving on a thread the core says why it reads or not (once per reason)
+        if self.arrived && self.last_why != why { self.last_why = why; self.log(&match why { None => format!("autoplay: reading {}", self.cur_thread), Some(w) => format!("autoplay: not reading {}: {w}", self.cur_thread) }); }
+        if why.is_none() { self.arrived = false; self.play(); }
     }
     fn close_all(&mut self) { self.close_session(); self.choice = None; self.disarm_all(); self.interrupt(); }
 
@@ -534,7 +542,10 @@ impl Core {
         }
         let (mut said, mut navs, mut ignored, mut done, mut pausing, mut forced, mut wait_ms) = (vec![], vec![], vec![], 0, false, false, COMMAND_MS);
         let mut left = false;
+        let mut once: Vec<Cmd> = vec![];
         for c in cmds {
+            // 🧑 2026-12-05 19:33:40 "Send log to server. ... Send log to server." uploaded twice: a command with a side effect runs once per session
+            if matches!(c, Cmd::SendLog | Cmd::NextAgent | Cmd::SwitchBack | Cmd::SwitchTo(_)) { if once.contains(&c) { continue; } once.push(c.clone()); }
             match c {
                 Cmd::SendLog => { done += 1; self.earcon(Earcon::Tick); self.out.push(Act::UploadLog); said.push(Prompt::SendingLog); }
                 Cmd::NextAgent => { done += 1; self.earcon(Earcon::Tick); self.close_session(); self.out.push(Act::SwitchNext); self.voice_switch = Some(self.now); left = true; }
@@ -617,7 +628,7 @@ impl Core {
         self.cur_thread = name.clone();
         self.interrupt(); self.pause_msg();
         // 🧑 2026-12-05 "after switching agents, it tends to stop playing for reasons I don't understand": a switch (any way) ends the spoken "pause" like it ends the hold: the new thread plays and voice commands work again
-        self.content = playable; self.user_held = false; self.suspended = false;
+        self.content = playable; self.user_held = false; self.suspended = false; self.arrived = playable; self.last_why = Some("");
         if let Some(c) = self.choice.take() { let _ = c; self.disarm(Timer::Choice); }
         // a redirect (an urgent thread sending you back) is a second change within moments: the thread you land on is the one announced
         let confirmed = self.voice_switch.is_some_and(|t| self.now.saturating_sub(t) < SWITCH_WINDOW_MS);
