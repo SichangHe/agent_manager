@@ -1,0 +1,9 @@
+# 🧑 2026-12-06 05:30 web log: after TOMATO two start words in a row were not heard. Guarantee: a start word within 0-3 s after a session ended always opens a session (the end sound, the verify wait and the send never swallow it).
+topics human_mgr|terminal_viz
+0 kw ATTENTION
+2000 onset 1
+2500 final 1 hello there
+3000 kw TOMATO
+4200 kw ATTENTION
+expect sends 1
+expect actafter 4200 Earcon(Ready)
