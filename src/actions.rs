@@ -1245,7 +1245,9 @@ pub fn run(values: &Value) -> Result<u8, String> {
             say(&reminder);
             let _lock = store.lock()?;
             // 🧑 stock news watch "is not really urgent": PB urgent reports no longer lift their task to the top.
+            // 🧑 via human_mgr.md: "Something re-ranks verus_quiz to one above whatever I put first": a task with its own channel ([zulip.task_streams], e.g. verus-quiz, which pushes to the phone) is not lifted either; the human's ranking holds.
             if crate::urgent::for_channel(flag("urgent"), given) && text("report_label").is_none()
+                && crate::zulip::task_stream(&settings, task.tag()).is_none()
                 && let Some(id) = receipt
                     .lines()
                     .find_map(|line| line.strip_prefix("Message-ID: "))
