@@ -8,6 +8,7 @@ use crate::play::{self as pl, Player, Req as PlReq, Status as PlStatus};
 use crate::ratecap::{RateCap, Refusal};
 use crate::audio::{self, Act, Actor};
 use crate::grammar::Topic;
+use crate::hold::{self, Hold};
 use crate::voice::{self, Core, Earcon, Kw, Prompt, Tap, Timer};
 use std::cell::{Cell, RefCell};
 
@@ -17,6 +18,7 @@ thread_local! {
     static CONNS: RefCell<Vec<Conn>> = const { RefCell::new(Vec::new()) };
     static RATES: RefCell<Vec<RateCap>> = const { RefCell::new(Vec::new()) };
     static PLAYERS: RefCell<Vec<Player>> = const { RefCell::new(Vec::new()) };
+    static HOLDS: RefCell<Vec<Hold>> = const { RefCell::new(Vec::new()) };
     static ACTORS: RefCell<Vec<Actor>> = const { RefCell::new(Vec::new()) };
     static ACTS: RefCell<Vec<Act>> = const { RefCell::new(Vec::new()) };
     static OUT: Cell<(f64, u32)> = const { Cell::new((f64::NAN, 0)) };
@@ -346,3 +348,36 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
 
 /// 🧑 2026-12-05 "asks to choose agents with the AMH prefix": a thread is spoken by its topic only ("AMH > foo" is "foo"); the shells get the name to say, the switch keeps the full name.
 fn spoken_name(n: &str) -> String { n.rsplit(" > ").next().unwrap_or(n).to_string() }
+
+// ---- who holds the reading (`hold.rs`) ----
+
+#[no_mangle]
+pub extern "C" fn hold_new() -> u32 { HOLDS.with(|h| add(h, Hold::new())) }
+
+/// One step of hold `h`. Event tags: 0 hold (`a` who bit), 1 release (`a` who), 2 toggle pause, 3 move, 4 debounce fired,
+/// 5 continue (`a` playing), 6 read start, 7 run gone, 8 watch (`a` actor live, `b` voice live; `now`).
+/// Returns the effects packed in bits: 0 kill audio processes, 1-2 position (1 save if playing, 2 clear), 3 pause and silence,
+/// 4-5 resume (1 go on, 2 play from the position moved to), 6-7 timer (1 start the 250 ms debounce, 2 cancel it), 8 "nothing is playing", 9-10 holders released as stale.
+#[no_mangle]
+pub extern "C" fn hold_step(h: u32, tag: u32, a: f64, b: f64, now: f64) -> u32 {
+    use hold::{Ev, Pos, Resume, Timer as T};
+    let e = match tag {
+        0 => Ev::Hold(a as u8), 1 => Ev::Release(a as u8), 2 => Ev::Toggle, 3 => Ev::Move, 4 => Ev::DebounceFired,
+        5 => Ev::Continue { playing: a == 1.0 }, 6 => Ev::ReadStart, 7 => Ev::RunGone,
+        _ => Ev::Watch { now: now as u64, actor_live: a == 1.0, voice_live: b == 1.0 },
+    };
+    let o = HOLDS.with_borrow_mut(|l| l.get_mut(h as usize).map(|x| x.step(e)));
+    let Some(o) = o else { return 0 };
+    (o.kill as u32)
+        | (match o.pos { Pos::Keep => 0, Pos::Save => 1, Pos::Clear => 2 } << 1)
+        | ((o.pause as u32) << 3)
+        | (match o.resume { Resume::No => 0, Resume::Go => 1, Resume::Moved => 2 } << 4)
+        | (match o.timer { T::No => 0, T::Start => 1, T::Cancel => 2 } << 6)
+        | ((o.nothing as u32) << 8)
+        | ((o.stale as u32) << 9)
+}
+/// Bit 0: something holds the reading; bit 1: the human paused it.
+#[no_mangle]
+pub extern "C" fn hold_state(h: u32) -> u32 {
+    HOLDS.with_borrow(|l| l.get(h as usize).map_or(0, |x| x.held() as u32 | ((x.paused as u32) << 1)))
+}
