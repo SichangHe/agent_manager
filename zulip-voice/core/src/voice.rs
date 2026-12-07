@@ -177,7 +177,7 @@ pub struct Core {
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
-    cur_urgent: Option<String>, cur_spoken: bool, gate_since: Option<u64>, want_wait: bool, cur_waiting: bool,
+    cur_urgent: Option<String>, cur_spoken: bool, gate_since: Option<u64>, want_wait: bool, cur_waiting: bool, wait_id: u64,
     arrived: bool, last_why: Option<&'static str>,
     /// Consecutive transcripts with no words: a noisy room, whose onsets must not hold reading for ever.
     empty_run: u32,
@@ -212,7 +212,7 @@ impl Core {
         self.pending.retain(|_, t| now.saturating_sub(*t) < PENDING_MAX_MS); self.clipped.retain(|u| self.pending.contains_key(u));
         self.on_event(ev);
         // one owner of audio: a chunk the shell's player started while a sound owns the line is paused at once (sounds and chunks are one queue)
-        if self.playing && self.cur_sound.is_some() && !self.cur_waiting { self.pause_msg(); }
+        if self.playing && self.cur_sound.is_some_and(|id| id != self.wait_id) { self.pause_msg(); }
         self.release_urgent();
         self.pump();
         self.settle();
@@ -285,7 +285,7 @@ impl Core {
     /// The waiting sound starts when the shell waits for audio and the line is empty and the human is silent (after `settle`, so a reading that starts first is not cut at once).
     fn start_waiting(&mut self) {
         if self.want_wait && self.cur_sound.is_none() && self.jobs.is_empty() && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && !self.speaking() {
-            self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id); self.cur_waiting = true; self.out.push(Act::Sound { id, sound: Sound::Waiting });
+            self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id); self.cur_waiting = true; self.wait_id = id; self.out.push(Act::Sound { id, sound: Sound::Waiting });
         }
     }
     fn stop_waiting(&mut self) { if self.cur_waiting { self.cur_waiting = false; self.out.push(Act::StopSound); } }
