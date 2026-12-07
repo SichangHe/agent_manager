@@ -123,7 +123,7 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
 
   function onFrame(frame) {
     if (!ctx || (!capturing && !listening)) return;   // frames after stop(), or while idle in the grace period
-    if (listening && !capturing && onKwsAudio && performance.now() >= speechMuteUntilMs) onKwsAudio(toKwsRate(frame), performance.now() < earconUntilMs);
+    if (listening && !capturing && onKwsAudio) onKwsAudio(toKwsRate(frame), performance.now() < earconUntilMs, performance.now() < speechMuteUntilMs);   // muted frames only fill the spotter's ring (no decoding): a word said just after our chime is replayed when speech is heard (it used to be lost: the spotter was deaf for the chime + 250 ms)
     const ms = frame.length / ctx.sampleRate * 1000;
     if (capturing && flowWaiters.length && (framesSeen++ >= 2 || frame.some(x => x !== 0))) { const w = flowWaiters.splice(0); w.forEach(f => f(true)); }   // the microphone really delivers audio now (some start with a silent gap)
     let sum = 0;
@@ -134,7 +134,7 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
     onLevel?.(Math.min(1, level * 8));
     if (!capturing && !frames.length) {   // voice control: only sustained speech (not echo blips) barges in
       if (performance.now() < earconUntilMs) {   // our own chime or prompt must not count as speech: no barge-in, no clip
-        if (performance.now() >= speechMuteUntilMs && speaking) { sustainMs += ms; if (sustainMs >= BARGE_MS && !overPromptFired) { overPromptFired = true; log('mic', 'speech over our own prompt: spotters restarted'); onSpeechOnset?.(); } } else { sustainMs = 0; if (!speaking) overPromptFired = false; }   // but the keyword spotters still restart on a start word spoken over it
+        if (performance.now() >= speechMuteUntilMs && speaking) { sustainMs += ms; if (sustainMs >= BARGE_MS && !overPromptFired) { overPromptFired = true; log('mic', 'speech over our own prompt: spotters restarted'); onSpeechOnset?.(1); } } else { sustainMs = 0; if (!speaking) overPromptFired = false; }   // but the keyword spotters still restart on a start word spoken over it
         // 🧑 "the command mode. Not really worked well. It keeps saying 'command not recognized.' ... As soon as the command mode start word ends, whatever it is. After it, should be considered the command."
         // Inside a session the audio is kept (not heard as speech yet, not dropped): "potato switch to ..." is said straight through the 0.7 s command chime, and its first words used to vanish.
         if (replyMode) { preroll.push(frame); while (preroll.length * ms > REPLY_PREROLL_MS) preroll.shift(); } else preroll = [];

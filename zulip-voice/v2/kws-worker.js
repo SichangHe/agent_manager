@@ -44,10 +44,11 @@ const handlers = {
     else { free(cmdStream); free(cmd); cmd = next; cmdStream = nextStream; }
     postMessage({type: 'built', which, key, ms: Math.round(performance.now() - t0)});
   },
-  feed({id, samples, own, cmd: wantCmd}) {
+  feed({id, samples, own, cmd: wantCmd, ringOnly}) {
     const words = [], tags = [];
     const x = lastX = agc(samples, own);   // every worker keeps the gain and the 1 s ring, whichever spotters it holds
     const joined = new Float32Array(Math.min(RING_SAMPLES, ring.length + x.length)); joined.set(ring.subarray(Math.max(0, ring.length + x.length - RING_SAMPLES)), 0); joined.set(x, joined.length - x.length); ring = joined;
+    if (ringOnly) return;   // muted (our chime): the audio waits in the ring for a restart to replay
     if (kws) {
       words.push(...pump(kws, stream, x));
       if (alt) { if (performance.now() > altUntil) { free(alt); alt = null; } else words.push(...pump(kws, alt, x)); }
