@@ -153,7 +153,8 @@ struct Session { fixed: String, stash: Vec<(u64, String)>, pieces: BTreeMap<u64,
     after: Vec<u64> }
 #[derive(Clone, Debug)]
 struct Choice { names: Vec<String>, confirm: bool }
-enum Job { Sound(Sound), Then(Act) }
+/// One queue owns all audio: a sound, a reading (message chunks: `Play`), or an action that waits its turn.
+enum Job { Sound(Sound), Chunk, Then(Act) }
 
 impl Default for Mode { fn default() -> Self { Mode::Standby } }
 #[derive(Default)]
@@ -210,6 +211,8 @@ impl Core {
         self.now = now;
         self.pending.retain(|_, t| now.saturating_sub(*t) < PENDING_MAX_MS); self.clipped.retain(|u| self.pending.contains_key(u));
         self.on_event(ev);
+        // one owner of audio: a chunk the shell's player started while a sound owns the line is paused at once (sounds and chunks are one queue)
+        if self.playing && self.cur_sound.is_some() && !self.cur_waiting { self.pause_msg(); }
         self.release_urgent();
         self.pump();
         self.settle();
@@ -252,7 +255,7 @@ impl Core {
             Ev::ChunkStarted => {
                 self.playing = true; self.content = true;
                 // 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is pending or playing; the shell's chunk is paused and `Play` is queued behind the prompt
-                if self.sound_busy() { self.pause_msg(); if !self.user_held && !self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) { self.then(Act::Play); } }
+                if self.sound_busy() { self.pause_msg(); if !self.user_held && !self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.chunk(); } }
             }
             // the shell's poll also reports a reading dropped while nothing played (a switch): that says nothing about the thread's unread messages
             Ev::ChunkEnded { more } => { if self.playing || more || !self.arrived { self.content = more; } self.playing = false; }
@@ -276,7 +279,7 @@ impl Core {
     fn disarm(&mut self, t: Timer) { if std::mem::take(&mut self.armed[t as usize]) { self.out.push(Act::CancelTimer(t)); } }
     fn disarm_all(&mut self) { for t in TIMERS { self.disarm(t); } }
     fn pause_msg(&mut self) { if self.playing { self.playing = false; self.out.push(Act::Pause); } }
-    fn play(&mut self) { if self.cur_waiting { self.then(Act::Play); return; } self.playing = true; self.resume_pending = false; self.want_play = false; self.out.push(Act::Play); }
+    fn play(&mut self) { if self.cur_waiting { self.chunk(); return; } self.playing = true; self.resume_pending = false; self.want_play = false; self.out.push(Act::Play); }
     /// Queue a sound; the line plays one at a time, and reading is paused first.
     fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) { return; } self.jobs.push_back(Job::Sound(s)); self.stop_waiting(); self.pump(); }
     /// The waiting sound starts when the shell waits for audio and the line is empty and the human is silent (after `settle`, so a reading that starts first is not cut at once).
@@ -289,18 +292,21 @@ impl Core {
     fn earcon(&mut self, e: Earcon) { self.sound(Sound::Earcon(e)); }
     fn say(&mut self, p: Prompt) { self.sound(Sound::Say(p)); }
     /// Runs `a` once the sounds queued before it are done (a navigation waits for its spoken confirmation).
+    /// Queue a reading: message chunks play only when the line before them is done (the same queue as sounds).
+    fn chunk(&mut self) { self.jobs.push_back(Job::Chunk); self.stop_waiting(); self.pump(); }
     fn then(&mut self, a: Act) { self.jobs.push_back(Job::Then(a)); self.stop_waiting(); self.pump(); }
     fn pump(&mut self) {
         while self.cur_sound.is_none() {
             match self.jobs.pop_front() {
                 // 🧑 2026-12-05 "nothing talks over me": reading or the announce of a switch waits for the human to stop speaking
-                Some(j) if self.speaking() && matches!(j, Job::Then(Act::Play) | Job::Sound(Sound::Announce(_))) && self.gate_since.get_or_insert(self.now).saturating_add(GATE_MAX_MS) > self.now => { self.jobs.push_front(j); break; }
+                Some(j) if self.speaking() && matches!(j, Job::Chunk | Job::Sound(Sound::Announce(_))) && self.gate_since.get_or_insert(self.now).saturating_add(GATE_MAX_MS) > self.now => { self.jobs.push_front(j); break; }
                 Some(Job::Sound(sound)) => {
                     self.gate_since = None; self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id);
                     self.cur_urgent = if let Sound::Urgent(t, _) = &sound { Some(t.clone()) } else { None };
                     self.cur_spoken = matches!(sound, Sound::Say(_) | Sound::Announce(_));
                     self.out.push(Act::Sound { id, sound });
                 }
+                Some(Job::Chunk) => { self.gate_since = None; self.playing = true; self.user_held = false; self.out.push(Act::Play); }
                 Some(Job::Then(a)) => {
                     self.gate_since = None; if matches!(a, Act::Navigate(_) | Act::Play) { self.playing = true; self.user_held = false; } self.out.push(a); }
                 None => { self.gate_since = None; break; }   // nothing waits at the gate: its clock starts afresh with the next job
@@ -312,7 +318,7 @@ impl Core {
     /// Drops every queued sound and stops the one playing.
     fn interrupt(&mut self) {
         // an urgent notice cut by the human is not lost: it comes again when they are quiet
-        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); self.cur_waiting = false; } }
+        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); self.cur_waiting = false; } }
     fn show(&mut self) {
         let Some(s) = &self.s else { return };
         let text = Self::compose(s);
@@ -692,7 +698,7 @@ impl Core {
         if done == 0 && !ignored.is_empty() && !self.suspended && !left { if self.unknown(&ignored, raw) { return; } }
         if !said.is_empty() && !left { self.say(Prompt::Many(said)); }
         for n in navs { self.then(Act::Navigate(n)); }
-        if forced { self.then(Act::Play); }
+        if forced { self.chunk(); }
         if done > 0 && !left { self.close_session(); left = true; }   // 🧑 "we should exit that mode after commands are issued"
         if pausing { self.suspended = true; self.choice = None; self.disarm(Timer::Choice); }
         if !left && self.s.is_some() { self.arm(Timer::Command, wait_ms); }
@@ -793,12 +799,12 @@ impl Core {
             Tap::SendDraft => { if self.s.is_some() { self.close_session(); } }   // the draft was sent by hand: a later timer must not send it again
             // 🧑 a pause tap is a hold that outlives any sound or session: nothing resumes by itself after it; a second tap lifts it
             Tap::TogglePause => {
-                let intent = !self.user_held && (self.playing || self.resume_pending || self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Play))) || (self.cfg.autoplay && self.content));
+                let intent = !self.user_held && (self.playing || self.resume_pending || self.jobs.iter().any(|j| matches!(j, Job::Chunk)) || (self.cfg.autoplay && self.content));
                 if intent {
                     self.user_held = true; self.resume_pending = false; self.pause_msg();
-                    self.jobs.retain(|j| !matches!(j, Job::Then(Act::Play)));
+                    self.jobs.retain(|j| !matches!(j, Job::Chunk));
                 } else if self.s.is_some() { self.user_held = false; self.resume_pending = true; }
-                else { self.user_held = false; if self.content { self.then(Act::Play); } }
+                else { self.user_held = false; if self.content { self.chunk(); } }
             }
         }
     }

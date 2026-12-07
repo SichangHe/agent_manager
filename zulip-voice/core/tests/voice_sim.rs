@@ -60,6 +60,8 @@ impl Env {
             let trigger = match &ev { Ev::Partial { utt, text } | Ev::Final { utt, text, .. } => { let t = voice_core::grammar::normalize(text); self.texts.insert(*utt, t.clone()); if self.core.session_open() { self.touched.insert(*utt); } Some((*utt, t)) } _ => None };
             let acts = self.core.step(ev, self.now);
             for a in acts { self.apply(a, &mut q); }
+            // Guarantee (2026-12-07): one queue owns all audio; message chunks count too: after every step a sound (the waiting ringback aside) and a chunk never play together
+            if self.playing && self.sound.is_some_and(|(_, end)| end < u64::MAX / 8) { self.err("a chunk plays over a sound (two audio streams at once)".into()); }
             // Guarantee (2026-12-06, #537): the state saves and loads back whole; with `swap` the core is replaced by its own restored copy whenever no sound is queued or playing, and nothing may change
             let snap = self.core.save();
             match Core::load(&snap, self.now) {
@@ -465,7 +467,7 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
     let mut dup_rng = Rng(seed.wrapping_mul(0xD1B54A32D192ED03) | 1);   // its own stream: injecting repeats must not change the events of a seed
     for _ in 0..120 {
         e.run_to(e.now + 1 + r.below(2500));
-        match r.below(19) {
+        match r.below(21) {
             0 => e.kw(match r.below(4) { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato }),
             1 | 2 | 3 | 4 | 5 => {
                 let text: Vec<&str> = (0..1 + r.below(7)).map(|_| r.pick(&WORDS)).collect();
@@ -487,6 +489,8 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
             13 | 14 => e.ev(Ev::LogDone { ok: r.below(2) == 0 }),
             15 | 16 => { let c = [Earcon::Error, Earcon::Nothing, Earcon::Updated, Earcon::Interrupted, Earcon::Disconnected, Earcon::Limited, Earcon::Notice, Earcon::Reload][r.below(8) as usize]; e.ev(Ev::Cue(c)); }
             17 | 18 => e.ev(Ev::Waiting(r.below(2) == 0)),
+            // the shell's own player starts the next chunk by itself, whatever the line holds
+            19 | 20 => { if e.content && !e.core.session_open() && !e.core.held() && !e.core.suspended() { e.playing = true; e.ev(Ev::ChunkStarted); } }
             _ => {}
         }
         assert!(e.sent.len() as u64 <= e.core.sessions_opened(), "seed {seed}: more sends than sessions");
@@ -726,4 +730,17 @@ fn waiting_sound_stops_for_speech_and_reading() {
     assert!(e.playing, "{}", e.acts());
     e.ev(Ev::Waiting(false)); e.after(100);   // the audio arrived: the shell stops asking
     assert!(e.playing && e.sound.is_none(), "{}", e.acts()); e.ok();
+}
+
+/// Message chunks are jobs of the one queue: a chunk the shell's player starts while a sound plays is paused in the same step, and plays after the sound.
+#[test]
+fn chunk_started_over_a_sound_waits_in_the_queue() {
+    let mut e = env(); e.start();
+    e.ev(Ev::Cue(Earcon::Updated));
+    e.ev(Ev::ChunkEnded { more: true }); e.playing = false;
+    e.ev(Ev::Cue(Earcon::Interrupted));
+    e.playing = true; e.ev(Ev::ChunkStarted);   // the player's own next chunk, while the cue plays
+    assert!(!e.playing, "the chunk kept playing over a sound\n{}", e.acts());
+    e.after(5000);
+    assert!(e.playing, "reading did not go on after the sounds\n{}", e.acts()); e.ok();
 }
