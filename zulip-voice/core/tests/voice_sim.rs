@@ -61,7 +61,7 @@ impl Env {
             let acts = self.core.step(ev, self.now);
             for a in acts { self.apply(a, &mut q); }
             // Guarantee (2026-12-07): one queue owns all audio; message chunks count too: after every step a sound (the waiting ringback aside) and a chunk never play together
-            if self.playing && self.sound.is_some_and(|(_, end)| end < u64::MAX / 8) { self.err("a chunk plays over a sound (two audio streams at once)".into()); }
+            if self.playing && self.sound.is_some_and(|(id, _)| !self.acts.iter().any(|(_, a)| matches!(a, Act::Sound { id: i, sound: Sound::Waiting } if *i == id))) { self.err("a chunk plays over a sound (two audio streams at once)".into()); }
             // Guarantee (2026-12-06, #537): the state saves and loads back whole; with `swap` the core is replaced by its own restored copy whenever no sound is queued or playing, and nothing may change
             let snap = self.core.save();
             match Core::load(&snap, self.now) {
