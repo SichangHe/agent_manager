@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {parseAgentMessage, messageChunks, speechPieces, speechText, splitSentences} from '../text.mjs';
 import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
-import {commandKey, createGapMonitor, restartPreroll} from '../kws.mjs';
+import {commandKey, createGapMonitor, feedMessage, restartPreroll} from '../kws.mjs';
 
 const real = '[terminal_viz] Zulip voice: Claude agent now steering\n\nGot these three.\n"Why does autoplay turn off by itself?" The code switches it off.\n\n- first point, e.g. this one\n- second `code` point with **bold**\n\n```js\nconst x = 1;\n```\nSee [docs](https://example.com/a/b) now.\n[switch: other_task.md]';
 const p = parseAgentMessage(real);
@@ -303,6 +303,8 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   assert.equal(g.tick(1000), 0); assert.equal(g.tick(1085), 0); assert.equal(g.tick(2235), 1150, 'a 1.15 s stall is reported'); assert.equal(g.tick(2320), 0);
   assert.equal(restartPreroll(0.6, 0), 0.6); assert.equal(restartPreroll(0.6, 2000), 1); assert.ok(Math.abs(restartPreroll(0.6, 900) - 1) < 1e-9);   // a restart replays at least what the replaced stream heard, up to the 1 s ring
   assert.ok(restartPreroll(0.6, 100) >= 0.6);
+  // guarantee: a frame is never dropped, muted or not (the spotter is never deaf: muted audio waits in the ring, a restart replays it); muted audio is never decoded
+  { const m = feedMessage(1, new Float32Array(4), false, true, true); assert.equal(m.ringOnly, true); assert.equal(m.own, true); assert.equal(m.cmd, false); const u = feedMessage(2, new Float32Array(4), false, true); assert.equal(u.ringOnly, false); assert.equal(u.cmd, true); }
   console.log('ok kws rebuild key and late-frame monitor');
 }
 console.log('unit ok');
