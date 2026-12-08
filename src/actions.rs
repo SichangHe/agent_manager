@@ -621,6 +621,20 @@ pub fn writes_to_human(settings: &Settings, task: &Task) -> Result<bool, String>
             || (!model.is_empty() && by_task == format!("{tool}:{model}")))
 }
 
+/// How long `amh tell human` waits for Zulip to say which earlier updates are unread before sending anyway.
+const UNREAD_CHECK_S: u64 = 15;
+
+/// `zulip::unread_earlier`, run on its own thread and abandoned after `UNREAD_CHECK_S`, so a slow Zulip delays the caller at most that long.
+fn unread_earlier_within(settings: &Settings, tag: &str, replaces: &[String]) -> Result<Vec<String>, String> {
+    let (sent, got) = std::sync::mpsc::channel();
+    let (settings, tag, replaces) = (settings.clone(), tag.to_owned(), replaces.to_vec());
+    std::thread::spawn(move || {
+        let _ = sent.send(crate::zulip::unread_earlier(&settings, &tag, &replaces));
+    });
+    got.recv_timeout(std::time::Duration::from_secs(UNREAD_CHECK_S))
+        .unwrap_or_else(|_| Err(format!("Zulip did not answer within {UNREAD_CHECK_S} s")))
+}
+
 /// Email the human on the caller's thread; returns the receipt and the reminder to merge the caller's earlier unread updates (empty when none).
 // 🧑 "Make the emailing script combine emails into one. ... Merge those, which also requires caller interface to change and encourage batched calling of amh tell human"
 pub fn tell_human(
@@ -1159,7 +1173,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                     .map_err(|error| format!("amh: cannot read standard input: {error}"))?,
                 _ => return Err("amh: give TEXT or --file, not both".to_owned()),
             };
-            let lock = store.lock()?;
+            let mut lock = store.lock()?;
             let mut task = store.own(text("task_file"))?;
             if !writes_to_human(&settings, &task)? {
                 return Err(format!(
@@ -1183,7 +1197,13 @@ pub fn run(values: &Value) -> Result<u8, String> {
             .is_empty();
             if crate::zulip::enabled(&settings) && !flag("email") && !flag("urgent") && text("report_label").is_none() && !reports_to_channel {
                 let replaces: Vec<String> = many("replaces").into_iter().map(str::to_owned).collect();
-                match crate::zulip::unread_earlier(&settings, task.tag(), &replaces) {
+                // vl_collector_steer.md: "`amh tell human` delivers the message but sometimes hangs for more than 120 s": this Zulip check ran under the store lock, so one slow Zulip reply stalled every amh call.
+                // Checked without the lock, and given up after UNREAD_CHECK_S: the check only advises.
+                drop(lock);
+                let checked = unread_earlier_within(&settings, task.tag(), &replaces);
+                lock = store.lock()?;
+                task = store.own(text("task_file"))?;
+                match checked {
                     Ok(left) if !left.is_empty() => {
                         return Err(format!(
                             "amh: nothing sent, no item changed: the human has not read your earlier update(s), shown below (each starts with its ID, then its text quoted with >). Send ONE message holding only what is still current and needed from them and from this one, with --replaces zulip:ID for each of them. Drop what is outdated; do not copy old text verbatim.\n{}",
