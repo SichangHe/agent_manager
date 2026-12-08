@@ -245,7 +245,7 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
         }
         match send(settings, store, &address, &text) {
             Ok(to) => settle(&mut log, format!("turn reply of {address} sent to {to}")),
-            Err(error) if error.contains("already sent the human this exact message") => settle(
+            Err(error) if error.contains("already sent this exact message") => settle(
                 &mut log,
                 format!("turn reply of {address}: already sent with amh; no echo"),
             ),
