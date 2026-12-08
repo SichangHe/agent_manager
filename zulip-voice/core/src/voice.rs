@@ -11,11 +11,14 @@ use std::collections::{BTreeMap, VecDeque};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kw { Attention, Potato, Tornado, Tomato }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Timer { Empty = 0, End = 1, Command = 2, Choice = 3, Verify = 4, Pulse = 5 }
+pub enum Timer { Empty = 0, End = 1, Command = 2, Choice = 3, Verify = 4, Pulse = 5, PlayAck = 6 }
 const URGENT_POLL_MS: u64 = 1000;
 /// 🧑 2026-12-06 "the notice sounds like a phone ringing": at most one urgent notice per this gap; urgents arriving meanwhile collapse into one.
 pub const URGENT_GAP_MS: u64 = 30_000;
-const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse];
+/// 🧑 "Why does it not play after I switched agent? And it doesn't play even after I said resume": a `Play` the shell cannot carry out (nothing loaded to continue) left `playing` true for good: no earlier word was given when nothing starts, so the core waits this long for `ChunkStarted`, then says reading is not on and tries again.
+const PLAY_ACK_MS: u64 = 3000;
+const PLAY_TRIES: u8 = 3;
+const TIMERS: [Timer; 7] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand,
     /// Asked by a shell (`Ev::Cue`): a problem, nothing to read, a message changed, playback broke off, connection lost, rate limited, a notice, the app reloaded.
@@ -166,7 +169,9 @@ pub struct Core {
     /// The command offered by "did you mean ...?", run when the next utterance agrees; and whether "say help" was already said since voice control went on.
     suggest: Option<String>, hinted: bool,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>, last_urgent: Option<u64>,
-    armed: [bool; 6], armed_at: [u64; 6], armed_ms: [u64; 6],
+    armed: [bool; 7], armed_at: [u64; 7], armed_ms: [u64; 7],
+    /// Plays asked of the shell since a chunk last started (the snapshot does not keep it: a swap forgets the watch).
+    play_tries: u8,
     /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
     pending: BTreeMap<u64, u64>,
     /// Pending utterances whose clip was cut: the human is no longer speaking them, only the transcript is awaited.
@@ -196,6 +201,9 @@ impl Core {
     pub fn in_command(&self) -> bool { self.mode == Mode::Command }
     pub fn mode(&self) -> Mode { self.mode }
     pub fn suspended(&self) -> bool { self.suspended }
+    /// Whether the core believes a reading plays (the shell's `ChunkStarted` or its own `Play`, not yet ended).
+    pub fn playing(&self) -> bool { self.playing }
+    pub const PLAY_ACK_MS: u64 = PLAY_ACK_MS;
     pub fn choice_open(&self) -> bool { self.choice.is_some() }
     /// How many sessions were opened so far (a send needs one each).
     pub fn sessions_opened(&self) -> u64 { self.n_opened }
@@ -253,12 +261,12 @@ impl Core {
             Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))); } }
             Ev::Failed { utt } => { self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => {
-                self.playing = true; self.content = true;
+                self.playing = true; self.content = true; self.play_tries = 0; self.disarm(Timer::PlayAck);
                 // 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is pending or playing; the shell's chunk is paused and `Play` is queued behind the prompt
                 if self.sound_busy() { self.pause_msg(); if !self.user_held && !self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.chunk(); } }
             }
             // the shell's poll also reports a reading dropped while nothing played (a switch): that says nothing about the thread's unread messages
-            Ev::ChunkEnded { more } => { if self.playing || more || !self.arrived { self.content = more; } self.playing = false; }
+            Ev::ChunkEnded { more } => { self.disarm(Timer::PlayAck); if self.playing || more || !self.arrived { self.content = more; } self.playing = false; }
             Ev::MessageArrived { here } => { if here { self.content = true; } }
             Ev::ThreadChanged { name, playable } => self.on_thread(name, playable),
             Ev::Tap(t) => self.on_tap(t),
@@ -277,9 +285,12 @@ impl Core {
     fn log(&mut self, m: &str) { self.out.push(Act::Log(m.to_string())); }
     fn arm(&mut self, t: Timer, ms: u64) { self.armed[t as usize] = true; self.armed_at[t as usize] = self.now; self.armed_ms[t as usize] = ms; self.out.push(Act::StartTimer(t, ms)); }
     fn disarm(&mut self, t: Timer) { if std::mem::take(&mut self.armed[t as usize]) { self.out.push(Act::CancelTimer(t)); } }
-    fn disarm_all(&mut self) { for t in TIMERS { self.disarm(t); } }
-    fn pause_msg(&mut self) { if self.playing { self.playing = false; self.out.push(Act::Pause); } }
-    fn play(&mut self) { if self.cur_waiting { self.chunk(); return; } self.playing = true; self.resume_pending = false; self.want_play = false; self.out.push(Act::Play); }
+    /// Every timer of the sessions; the wait for a `Play`'s answer belongs to the reading and stays.
+    fn disarm_all(&mut self) { for t in TIMERS { if !matches!(t, Timer::PlayAck) { self.disarm(t); } } }
+    fn pause_msg(&mut self) { if self.playing { self.playing = false; self.disarm(Timer::PlayAck); self.out.push(Act::Pause); } }
+    /// Tells the shell to start reading; `ChunkStarted` must follow within `PLAY_ACK_MS`.
+    fn ask_play(&mut self, a: Act) { self.playing = true; self.out.push(a); self.arm(Timer::PlayAck, PLAY_ACK_MS); }
+    fn play(&mut self) { if self.cur_waiting { self.chunk(); return; } self.resume_pending = false; self.want_play = false; self.ask_play(Act::Play); }
     /// Queue a sound; the line plays one at a time, and reading is paused first.
     fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) { return; } self.jobs.push_back(Job::Sound(s)); self.stop_waiting(); self.pump(); }
     /// The waiting sound starts when the shell waits for audio and the line is empty and the human is silent (after `settle`, so a reading that starts first is not cut at once).
@@ -306,9 +317,9 @@ impl Core {
                     self.cur_spoken = matches!(sound, Sound::Say(_) | Sound::Announce(_));
                     self.out.push(Act::Sound { id, sound });
                 }
-                Some(Job::Chunk) => { self.gate_since = None; self.playing = true; self.user_held = false; self.out.push(Act::Play); }
+                Some(Job::Chunk) => { self.gate_since = None; self.user_held = false; self.ask_play(Act::Play); }
                 Some(Job::Then(a)) => {
-                    self.gate_since = None; if matches!(a, Act::Navigate(_) | Act::Play) { self.playing = true; self.user_held = false; } self.out.push(a); }
+                    self.gate_since = None; if matches!(a, Act::Navigate(_) | Act::Play) { self.user_held = false; self.ask_play(a); } else { self.out.push(a); } }
                 None => { self.gate_since = None; break; }   // nothing waits at the gate: its clock starts afresh with the next job
             }
         }
@@ -474,6 +485,13 @@ impl Core {
             Timer::Command => { if self.s.is_some() && !self.pending.is_empty() { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
             Timer::Choice => self.cancel_choice(),
             Timer::Verify => self.end_check_done(),
+            // guarantee: reading never stays stuck: a `Play` nothing answered is not reading; with something to read and nobody holding it, it is asked again (up to `PLAY_TRIES`; a `Resume` always asks)
+            Timer::PlayAck => {
+                if !self.playing { return; }
+                self.playing = false;
+                self.log("play: no chunk started within 3 s of the Play");
+                if self.play_tries < PLAY_TRIES { self.play_tries += 1; self.resume_pending = true; self.settle(); }
+            }
             Timer::Pulse => {
                 self.release_urgent();
                 let Some(s) = &self.s else { return };
@@ -872,7 +890,9 @@ impl R<'_> {
     fn f(&mut self) -> Option<f64> { Some(f64::from_bits(self.u()?)) }
     fn list<T>(&mut self, mut each: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> { let n = self.u()?; (0..n).map(|_| each(self)).collect() }
 }
-const SNAPSHOT_VERSION: u64 = 2;
+const SNAPSHOT_VERSION: u64 = 3;
+/// Version 2 (before `Timer::PlayAck`) is still loaded: it has one timer fewer.
+const SNAPSHOT_V2: u64 = 2;
 fn w_topic(w: &mut W, t: &Topic) { w.s(&t.name); w.u(t.max_id); w.u(t.unread as u64); w.o(t.prio.map(|p| p as u64)); w.b(t.closed); w.b(t.urgent); }
 fn r_topic(r: &mut R) -> Option<Topic> { Some(Topic { name: r.s()?, max_id: r.u()?, unread: r.u()? as u32, prio: r.o()?.map(|p| p as u32), closed: r.b()?, urgent: r.b()? }) }
 
@@ -897,7 +917,7 @@ impl Core {
         if let Some(c) = &self.choice { w.list(&c.names, |w, n| w.s(n)); w.b(c.confirm); }
         w.s(self.suggest.as_deref().unwrap_or("")); w.b(self.suggest.is_some()); w.b(self.hinted);
         w.u(self.next_id); w.list(&self.urgent, |w, t| w.s(t)); w.o(self.last_urgent);
-        for i in 0..6 { w.b(self.armed[i]); w.u(self.armed_at[i]); w.u(self.armed_ms[i]); }
+        for i in 0..7 { w.b(self.armed[i]); w.u(self.armed_at[i]); w.u(self.armed_ms[i]); }
         let pending: Vec<_> = self.pending.iter().collect(); w.list(&pending, |w, (u, t)| { w.u(**u); w.u(**t); });
         let clipped: Vec<_> = self.clipped.iter().collect(); w.list(&clipped, |w, u| w.u(**u));
         w.u(self.max_utt); w.u(self.floor_utt); w.list(&self.done_cmd, |w, u| w.u(*u)); w.s(&self.cur_thread);
@@ -905,13 +925,14 @@ impl Core {
         w.u(self.last_speech_ms); w.o(self.empty_closed_at); w.s(&self.last_reply.0); w.u(self.last_reply.1); for k in self.kw_ms { w.o(k); }
         w.u(self.now); w.u(self.n_opened); w.b(self.want_wait); w.b(self.arrived); w.u(self.empty_run as u64);
         w.list(&self.held_late, |w, (u, t, fin, q)| { w.u(*u); w.s(t); w.b(*fin); w.b(q.is_some()); let q = q.unwrap_or((0, 0.0, 0.0)); w.u(q.0); w.f(q.1); w.f(q.2); });
+        w.u(self.play_tries as u64);
         w.0.join("\x1f")
     }
 
     /// Restores a `save` at time `now`: `None` for a snapshot of another version or a damaged one (the caller keeps a fresh core). The actions returned start again the timers that were pending, with what remained of them.
     pub fn load(text: &str, now: u64) -> Option<(Core, Vec<Act>)> {
         let mut r = R(text.split('\x1f'));
-        if r.u()? != SNAPSHOT_VERSION { return None; }
+        let ver = r.u()?; if ver != SNAPSHOT_VERSION && ver != SNAPSHOT_V2 { return None; }
         let mut c = Core::new();
         c.cfg = Cfg { start: r.s()?, command: r.s()?, end: r.s()?, cancel: r.s()?, zh: r.list(|r| Some((r.s()?, r.s()?)))?, chinese_ui: r.b()?, autoplay: r.b()?, switch_confirm: r.b()?, long_silence_ms: r.u()? };
         c.topics = r.list(r_topic)?; c.all_threads = r.list(r_topic)?;
@@ -925,7 +946,7 @@ impl Core {
         if r.b()? { c.choice = Some(Choice { names: r.list(|r| r.s())?, confirm: r.b()? }); }
         let (sug, has) = (r.s()?, r.b()?); c.suggest = has.then_some(sug); c.hinted = r.b()?;
         c.next_id = r.u()?; c.urgent = r.list(|r| r.s())?; c.last_urgent = r.o()?;
-        for i in 0..6 { c.armed[i] = r.b()?; c.armed_at[i] = r.u()?; c.armed_ms[i] = r.u()?; }
+        for i in 0..if ver == SNAPSHOT_V2 { 6 } else { 7 } { c.armed[i] = r.b()?; c.armed_at[i] = r.u()?; c.armed_ms[i] = r.u()?; }
         c.pending = r.list(|r| Some((r.u()?, r.u()?)))?.into_iter().collect();
         c.clipped = r.list(|r| r.u())?.into_iter().collect();
         c.max_utt = r.u()?; c.floor_utt = r.u()?; c.done_cmd = r.list(|r| r.u())?; c.cur_thread = r.s()?;
@@ -933,6 +954,7 @@ impl Core {
         c.last_speech_ms = r.u()?; c.empty_closed_at = r.o()?; c.last_reply = (r.s()?, r.u()?); for i in 0..4 { c.kw_ms[i] = r.o()?; }
         let saved_now = r.u()?; c.n_opened = r.u()?; c.want_wait = r.b()?; c.arrived = r.b()?; c.empty_run = r.u()? as u32;
         c.held_late = r.list(|r| { let (u, t, fin, has, a, b, d) = (r.u()?, r.s()?, r.b()?, r.b()?, r.u()?, r.f()?, r.f()?); Some((u, t, fin, has.then_some((a, b, d)))) })?;
+        if ver != SNAPSHOT_V2 { c.play_tries = r.u()? as u8; }
         // the clock of the next shell is not the old one's: times kept in the state move by the difference, so "3 s ago" stays 3 s ago
         let shift = now as i64 - saved_now as i64;
         let mv = |t: u64| (t as i64 + shift).max(0) as u64;

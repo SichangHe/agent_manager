@@ -302,7 +302,7 @@ fn act_fields(a: &voice::Act) -> Vec<String> {
         StartTimer(t, ms) => vec![s("start_timer"), (*t as u8).to_string(), ms.to_string()], CancelTimer(t) => vec![s("cancel_timer"), (*t as u8).to_string()],
     }
 }
-fn timer_of(i: u32) -> Timer { [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse][(i as usize).min(5)] }
+fn timer_of(i: u32) -> Timer { [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck][(i as usize).min(6)] }
 
 fn parse_cfg(text: &str) -> voice::Cfg {
     let mut c = voice::Cfg::default();

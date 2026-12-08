@@ -10,12 +10,12 @@ const CHUNK_MS: u64 = 4000;
 const SWITCH_MS: u64 = 50;
 const LOAD_MS: u64 = 900;
 const SILENCE_FLAG_MS: u64 = 6000;
-const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse];
+const TIMERS: [Timer; 7] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck];
 
 enum Due { Timer(usize), Sound, Chunk, Later(usize) }
 
 struct Sh {
-    core: Core, now: u64, timers: [Option<u64>; 6], sound: Option<(u64, u64)>, chunk_end: Option<u64>, later: Vec<(u64, Ev, String)>,
+    core: Core, now: u64, timers: [Option<u64>; 7], sound: Option<(u64, u64)>, chunk_end: Option<u64>, later: Vec<(u64, Ev, String)>,
     topics: Vec<String>, unread: BTreeMap<String, u32>, cold: Vec<String>, current: String, prev: String, voice: bool, redirect: bool, shell_autoplay: bool,
     playing: bool, paused_mid: bool, out: Vec<String>, session: bool, speaking: BTreeMap<u64, u64>, quiet_since: u64, flagged: bool,
 }
@@ -160,7 +160,7 @@ fn main() {
     let path = std::env::args().nth(1).expect("usage: playtest script.pt");
     let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut cfg = Cfg::default();
-    let mut sh = Sh { core: Core::new(), now: 0, timers: [None; 6], sound: None, chunk_end: None, later: vec![], topics: vec![], unread: BTreeMap::new(), cold: vec![], current: String::new(), prev: String::new(), voice: true, redirect: false, shell_autoplay: true, playing: false, paused_mid: false, out: vec![], session: false, speaking: BTreeMap::new(), quiet_since: 0, flagged: false };
+    let mut sh = Sh { core: Core::new(), now: 0, timers: [None; 7], sound: None, chunk_end: None, later: vec![], topics: vec![], unread: BTreeMap::new(), cold: vec![], current: String::new(), prev: String::new(), voice: true, redirect: false, shell_autoplay: true, playing: false, paused_mid: false, out: vec![], session: false, speaking: BTreeMap::new(), quiet_since: 0, flagged: false };
     let mut events: Vec<(u64, usize, String)> = vec![];
     let mut errs = vec![];
     for (n, l) in src.lines().enumerate() {
