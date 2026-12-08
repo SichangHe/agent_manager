@@ -27,7 +27,7 @@ fn prompt(p: &Prompt) -> String {
     match p {
         Prompt::NoConn => "No connection.".into(), Prompt::Unrecognized(t) => format!("(shown: not a command: {t})"), Prompt::DidYouMean(c) => format!("Did you mean {c}?"), Prompt::TryHelp => "Say help for commands.".into(), Prompt::Help(t) => t.clone(), Prompt::NotCommand(t) => format!("That was not a command: {t}"), Prompt::Which => "Which agent?".into(),
         Prompt::SwitchTo(n) => format!("Switch to {}? (yes/no)", spoken(n)), Prompt::Choices(ns) => format!("Which one: {}?", ns.iter().enumerate().map(|(i, n)| format!("{}) {}", i + 1, spoken(n))).collect::<Vec<_>>().join(", ")),
-        Prompt::NoAgent(n) => format!("No agent called {n}."), Prompt::Paused => "Paused.".into(), Prompt::Playing => "Playing.".into(), Prompt::SendingLog => "Sending the log.".into(), Prompt::LogFailed => "The log was not sent.".into(),
+        Prompt::NoAgent(n) => format!("No agent called {n}."), Prompt::Paused => "Paused.".into(), Prompt::Playing => "Playing.".into(), Prompt::SendingLog => "Sending the log.".into(), Prompt::LogFailed => "The log was not sent.".into(), Prompt::MicLost(r) => format!("Microphone lost: {r}."),
         Prompt::Nav(n) => format!("(navigate {n:?})"), Prompt::Ignored(t) => format!("(ignored: {t})"), Prompt::Many(ps) => ps.iter().map(prompt).collect::<Vec<_>>().join(" "),
     }
 }

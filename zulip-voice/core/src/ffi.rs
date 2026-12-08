@@ -36,6 +36,10 @@ pub extern "C" fn vc_abi() -> u32 { ABI }
 #[no_mangle]
 pub extern "C" fn vs_owns_sounds() -> u32 { 1 }
 
+/// 1 when this library takes `MicLost` and `MicBack` (tags 24 and 25): a shell with an older library tells the human itself.
+#[no_mangle]
+pub extern "C" fn vs_mic_events() -> u32 { 1 }
+
 fn opt(x: f64) -> Option<i64> { if x.is_nan() { None } else { Some(x as i64) } }
 
 /// Pushes `v` and returns its handle.
@@ -270,7 +274,7 @@ pub unsafe extern "C" fn vs_redirect(h: u32, p: *const u8, len: u32) -> u32 {
 fn prompt_fields(p: &Prompt) -> String {
     let join = |k: &str, xs: &[String]| std::iter::once(k.to_string()).chain(xs.iter().cloned()).collect::<Vec<_>>().join("\u{1d}");
     match p {
-        Prompt::NoConn => "no_conn".into(), Prompt::Which => "which".into(), Prompt::Paused => "paused".into(), Prompt::Playing => "playing".into(), Prompt::SendingLog => "sending_log".into(), Prompt::LogFailed => "log_failed".into(),
+        Prompt::NoConn => "no_conn".into(), Prompt::Which => "which".into(), Prompt::Paused => "paused".into(), Prompt::Playing => "playing".into(), Prompt::SendingLog => "sending_log".into(), Prompt::LogFailed => "log_failed".into(), Prompt::MicLost(t) => join("mic_lost", &[t.clone()]),
         Prompt::NotCommand(t) => join("not_command", &[t.clone()]), Prompt::Unrecognized(t) => join("unrecognized", &[t.clone()]), Prompt::DidYouMean(t) => join("did_you_mean", &[t.clone()]), Prompt::TryHelp => "try_help".into(), Prompt::Help(t) => join("help", &[t.clone()]), Prompt::SwitchTo(n) => join("switch_to", &[spoken_name(n)]), Prompt::NoAgent(n) => join("no_agent", &[n.clone()]), Prompt::Ignored(t) => join("ignored", &[t.clone()]),
         Prompt::Choices(ns) => join("choices", &ns.iter().map(|n| spoken_name(n)).collect::<Vec<_>>()),
         Prompt::Nav(n) => join("nav", &[n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string(), (n.end as u8).to_string()]),
@@ -341,7 +345,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
         11 => voice::Ev::MessageArrived { here: a == 1.0 }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
         13 => voice::Ev::Tap(if a == 0.0 { Tap::SendDraft } else { Tap::TogglePause }),
         18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" }).collect()),
-        14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 => voice::Ev::Waiting(a == 1.0), 22 => voice::Ev::Announce(text), 23 => voice::Ev::ClipEnd { utt }, _ => voice::Ev::SoundDone(utt),
+        14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 => voice::Ev::Waiting(a == 1.0), 22 => voice::Ev::Announce(text), 23 => voice::Ev::ClipEnd { utt }, 24 => voice::Ev::MicLost { reason: text }, 25 => voice::Ev::MicBack, _ => voice::Ev::SoundDone(utt),
     };
     let acts = VOICES.with_borrow_mut(|l| l.get_mut(h as usize).map(|c| c.step(ev, now as u64))).unwrap_or_default();
     let out = acts.iter().map(|x| act_fields(x).join("\u{1f}")).collect::<Vec<_>>().join("\u{1e}");

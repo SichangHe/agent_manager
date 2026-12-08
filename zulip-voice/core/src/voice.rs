@@ -25,7 +25,7 @@ pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCo
     Error, Nothing, Updated, Interrupted, Disconnected, Limited, Notice, Reload }
 /// Spoken prompts, rendered (language, wording) by the shell. `Unrecognized` is only shown (toast and log), never spoken; `Help` carries its text, from the core's command table in the interface language.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, LogFailed, Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
+pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, LogFailed, MicLost(String), Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sound {
     Earcon(Earcon),
@@ -54,6 +54,8 @@ pub enum Ev {
     Onset { utt: u64 },
     /// The recorder cut the clip of `utt`: the speech is over (the transcript is still to come, ~1.5 s). A new `Onset` is new speech.
     ClipEnd { utt: u64 },
+    /// The microphone (the recorder) is lost for `reason`: voice control stays on, the human hears why once, and the shell recovers by itself. `MicBack`: it did.
+    MicLost { reason: String }, MicBack,
     Partial { utt: u64, text: String },
     Final { utt: u64, text: String, speech_ms: u64, no_speech: f64, logprob: f64 },
     /// The transcription of `utt` failed.
@@ -167,7 +169,7 @@ pub struct Core {
     /// Standby exactly when `s` is None; changed only through `mode::step`.
     mode: Mode, s: Option<Session>, choice: Option<Choice>,
     /// The command offered by "did you mean ...?", run when the next utterance agrees; and whether "say help" was already said since voice control went on.
-    suggest: Option<String>, hinted: bool,
+    suggest: Option<String>, hinted: bool, mic_lost: bool,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>, last_urgent: Option<u64>,
     armed: [bool; 7], armed_at: [u64; 7], armed_ms: [u64; 7],
     /// Plays asked of the shell since a chunk last started (the snapshot does not keep it: a swap forgets the watch).
@@ -201,6 +203,8 @@ impl Core {
     pub fn in_command(&self) -> bool { self.mode == Mode::Command }
     pub fn mode(&self) -> Mode { self.mode }
     pub fn suspended(&self) -> bool { self.suspended }
+    /// Whether voice control is on: only `VoiceOn` changes it, never a lost microphone.
+    pub fn voice_on(&self) -> bool { self.on }
     /// Whether the core believes a reading plays (the shell's `ChunkStarted` or its own `Play`, not yet ended).
     pub fn playing(&self) -> bool { self.playing }
     pub const PLAY_ACK_MS: u64 = PLAY_ACK_MS;
@@ -255,6 +259,8 @@ impl Core {
             Ev::Keyword { word, end_ms } => { self.last_final = None; self.on_keyword(word, end_ms) }
             Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }
             // 🧑 2026-12-06 "the pause before reading resumes after the end word is too long": noise clips each held reading until their transcript came back (~1.5 s each, ~15 s in all). Speech ends at the clip's end, so reading is held no longer than the speech.
+            Ev::MicLost { reason } => { if !std::mem::replace(&mut self.mic_lost, true) { self.log(&format!("microphone lost: {reason}")); self.say(Prompt::MicLost(reason)); } }
+            Ev::MicBack => { if std::mem::replace(&mut self.mic_lost, false) { self.earcon(Earcon::Ready); } }
             Ev::ClipEnd { utt } => { if self.pending.contains_key(&utt) { self.clipped.insert(utt); } }
             Ev::Partial { utt, text } => self.on_text(utt, text, false, None),
             // idempotent: the same final delivered again straight away (a shell retry) changes nothing
@@ -925,7 +931,7 @@ impl Core {
         w.u(self.last_speech_ms); w.o(self.empty_closed_at); w.s(&self.last_reply.0); w.u(self.last_reply.1); for k in self.kw_ms { w.o(k); }
         w.u(self.now); w.u(self.n_opened); w.b(self.want_wait); w.b(self.arrived); w.u(self.empty_run as u64);
         w.list(&self.held_late, |w, (u, t, fin, q)| { w.u(*u); w.s(t); w.b(*fin); w.b(q.is_some()); let q = q.unwrap_or((0, 0.0, 0.0)); w.u(q.0); w.f(q.1); w.f(q.2); });
-        w.u(self.play_tries as u64);
+        w.u(self.play_tries as u64); w.b(self.mic_lost);
         w.0.join("\x1f")
     }
 
@@ -954,7 +960,7 @@ impl Core {
         c.last_speech_ms = r.u()?; c.empty_closed_at = r.o()?; c.last_reply = (r.s()?, r.u()?); for i in 0..4 { c.kw_ms[i] = r.o()?; }
         let saved_now = r.u()?; c.n_opened = r.u()?; c.want_wait = r.b()?; c.arrived = r.b()?; c.empty_run = r.u()? as u32;
         c.held_late = r.list(|r| { let (u, t, fin, has, a, b, d) = (r.u()?, r.s()?, r.b()?, r.b()?, r.u()?, r.f()?, r.f()?); Some((u, t, fin, has.then_some((a, b, d)))) })?;
-        if ver != SNAPSHOT_V2 { c.play_tries = r.u()? as u8; }
+        if ver != SNAPSHOT_V2 { c.play_tries = r.u()? as u8; c.mic_lost = r.b().unwrap_or(false); }
         // the clock of the next shell is not the old one's: times kept in the state move by the difference, so "3 s ago" stays 3 s ago
         let shift = now as i64 - saved_now as i64;
         let mv = |t: u64| (t as i64 + shift).max(0) as u64;
