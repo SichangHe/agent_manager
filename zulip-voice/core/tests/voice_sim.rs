@@ -6,7 +6,7 @@
 use voice_core::grammar::{after_start, has_cancel_word, is_command_word, sounds_like, Topic};
 use voice_core::voice::{Act, Cfg, Core, Earcon, Ev, Kw, Sound, Tap, Timer};
 
-const TIMERS: [Timer; 6] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse];
+const TIMERS: [Timer; 7] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck];
 /// The longest an open session stays silent with nothing else playing: the beat is every 5 s, a `verifying` moment adds a little.
 const BEAT_GAP_MS: u64 = 9000;
 const EARCON_MS: u64 = 300;
@@ -14,7 +14,7 @@ const SAY_MS: u64 = 1500;
 const SWITCH_MS: u64 = 400;
 
 struct Env {
-    beat_since: Option<u64>, swap: bool, core: Core, now: u64, timers: [Option<u64>; 6], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
+    beat_since: Option<u64>, swap: bool, core: Core, now: u64, timers: [Option<u64>; 7], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
     playing: bool, content: bool, sent: Vec<String>, acts: Vec<(u64, Act)>, draft: String,
     opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>, mode: voice_core::mode::Mode, opened: u64,
     /// The human's speech as the shell reports it: utterance -> onset ms, until its transcript (or failure) arrives; and typing/dictating by hand.
@@ -28,12 +28,14 @@ struct Env {
     /// Guarantees: when the last urgent notice sounded; a switch since the last keyword (no command earcon may follow it); a delivered-twice final is being replayed (it must change nothing).
     /// Guarantee: utterances whose clip was cut and whose transcript is not back: they never count as speech.
     clipped: std::collections::BTreeSet<u64>,
+    /// Guarantee: reading never stays stuck. Plays the shell ignores (it has nothing it can start), and since when the core believes a reading plays that does not.
+    deaf: u32, stuck_since: Option<u64>,
     last_urgent_snd: Option<u64>, shown_thread: String, text_thread: Option<String>, switched: bool, dup: bool, sent_hi: u64,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { swap: false, beat_since: None, core: Core::new(), now: 1000, timers: [None; 6], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
+        let mut e = Env { swap: false, beat_since: None, core: Core::new(), now: 1000, timers: [None; 7], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -103,8 +105,9 @@ impl Env {
         }
         match a {
             Act::Play => {
+                self.stuck_since = None;   // each ask restarts the wait for its answer
                 if self.core.session_open() && !matches!(self.acts.iter().rev().nth(1), Some((_, Act::Navigate(_)))) && self.core.in_command() { self.err("Play inside a command session".into()); }
-                if self.content && !self.playing { if self.sound.is_some() { self.err("reading started over a sound".into()); } self.playing = true; q.push(Ev::ChunkStarted); }
+                if self.deaf > 0 { self.deaf -= 1; } else if self.content && !self.playing { if self.sound.is_some() { self.err("reading started over a sound".into()); } self.playing = true; q.push(Ev::ChunkStarted); }
             }
             Act::Navigate(_) => { if self.content { if self.sound.is_some() { self.err("navigation started reading over a sound".into()); } if !self.playing { q.push(Ev::ChunkStarted); } self.playing = true; } }
             Act::Pause => self.playing = false,
@@ -163,6 +166,8 @@ impl Env {
                 let since = *self.beat_since.get_or_insert(self.now);
                 if t.saturating_sub(since) > BEAT_GAP_MS { self.err(format!("no keep-alive beat for {} ms in an open session (since {since})", t - since)); self.beat_since = Some(t); }
             } else { self.beat_since = None; }
+            // Guarantee (2026-12-07): reading never stays stuck: a core that believes a reading plays while the shell plays nothing hears it within `PLAY_ACK_MS` and says reading is off
+            if self.core.playing() && !self.playing { let since = *self.stuck_since.get_or_insert(self.now); if t.saturating_sub(since) > Core::PLAY_ACK_MS + 1000 { self.err(format!("the core believes a reading plays, the shell plays nothing, since {since}")); self.stuck_since = Some(t); } } else { self.stuck_since = None; }
             self.now = self.now.max(t);
             match k {
                 0 => { self.timers[i] = None; self.ev(Ev::TimerFired(TIMERS[i])); }
@@ -408,6 +413,7 @@ fn replay(path: &str) {
             "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => { e.playing = false; e.ev(Ev::ChunkEnded { more: true }) }
             "reading-gone" => e.ev(Ev::ChunkEnded { more: false }),   // the shell's poll: the old reading was dropped while nothing plays
             "message" => e.ev(Ev::MessageArrived { here: true }),
+            "deaf" => e.deaf = num(arg) as u32,   // the shell ignores that many `Play`s (nothing loaded it can start)
             "voice" => e.ev(Ev::VoiceOn(arg == "1")),
             "urgent" => e.ev(Ev::Urgent { topic: arg.to_string() }),
             "typing" => e.ev(Ev::Dictating(arg == "1")),
@@ -743,4 +749,32 @@ fn chunk_started_over_a_sound_waits_in_the_queue() {
     assert!(!e.playing, "the chunk kept playing over a sound\n{}", e.acts());
     e.after(5000);
     assert!(e.playing, "reading did not go on after the sounds\n{}", e.acts()); e.ok();
+}
+
+/// 🧑 "Why does it not play after I switched agent? And it doesn't play even after I said resume. I see there are something to play." (nvim log 2026-12-07 16:47: switch by voice with autoplay left to the shell, then `Play` that the shell could not start; the core stayed on "already reading")
+#[test]
+fn play_the_shell_cannot_start_is_asked_again() {
+    let mut cfg = Cfg::default(); cfg.autoplay = false;
+    let mut e = Env::new(cfg, &["terminal_viz", "human_mgr"]); e.start();
+    e.kw(Kw::Potato); e.speak("switch to terminal viz"); e.after(5000);
+    assert!(!e.playing, "{}", e.acts());
+    e.deaf = 1;
+    e.kw(Kw::Potato); e.speak("resume"); e.after(3000);
+    assert!(!e.playing && e.core.playing(), "the first Play was to be ignored\n{}", e.acts());
+    e.after(6000);
+    assert!(e.playing, "no second Play after the first went unanswered\n{}", e.acts()); e.ok();
+}
+
+/// 'resume' always asks the shell to play, also when the core believes a reading plays
+#[test]
+fn resume_always_asks() {
+    let mut cfg = Cfg::default(); cfg.autoplay = false;
+    let mut e = Env::new(cfg, &["terminal_viz", "human_mgr"]); e.start();
+    e.deaf = 100;
+    e.kw(Kw::Potato); e.speak("resume"); e.after(15_000);
+    let asked = e.acts.iter().filter(|(_, a)| matches!(a, Act::Play)).count();
+    assert!(!e.core.playing(), "{}", e.acts());
+    e.deaf = 0;
+    e.kw(Kw::Potato); e.speak("resume"); e.after(3000);
+    assert!(e.playing && e.acts.iter().filter(|(_, a)| matches!(a, Act::Play)).count() > asked, "{}", e.acts()); e.ok();
 }

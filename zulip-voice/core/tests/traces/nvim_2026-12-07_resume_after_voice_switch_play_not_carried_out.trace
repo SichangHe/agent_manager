@@ -1,0 +1,16 @@
+# nvim log 2026-12-07 (neutral text): autoplay is left to the shell; "Switch next" lands on a thread with unread messages, the human says "resume", the core says "playing" and asks `Play`, but the shell has nothing loaded to continue and starts nothing; the core stayed on "already reading" for ever. It must hear after 3 s that nothing started and ask again until the shell starts (here its second try).
+cfg autoplay=0
+topics alpha|beta
+0 chunk-end
+1000 kw POTATO
+1100 onset 1
+2000 final 1 Switch next.
+2100 thread beta
+8000 deaf 1
+9000 kw POTATO
+9100 onset 2
+10000 final 2 Resume.
+expect act Say(Many([Playing]))
+expect actafter 10000 Play
+expect actafter 14000 Play
+expect noact autoplay is off: already
