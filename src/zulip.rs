@@ -761,19 +761,21 @@ pub fn send(
     // A rate limit passes within a minute: wait it out here rather than queue the message and deliver it minutes later, after newer ones.
     for wait_s in [5, 20, 40] {
         let Err(error) = &sent else { break };
-        // vl_collector_steer.md: "`amh tell human` ... sometimes hangs for more than 120 s": a definite refusal (e.g. "Server temporarily unavailable") is queued at once for the watcher's retry instead of sleeping 65 s here.
-        if !(is_rate_limited(error) || uncertain(error)) {
+        let limited = is_rate_limited(error);
+        if !(limited || uncertain(error)) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_secs(wait_s));
+        // pb_support: "make a POST that fails on 503 not repeat after the server actually saved it": post again only once the channel shows the message is missing; when the channel cannot be read, queue it.
         sent = match delivered(settings, &narrow, &content) {
-            Some(id) => Ok(json!({"id": id})),
-            None if uncertain(error) || is_rate_limited(error) =>
-            {
-                api(settings, "POST", "messages", &fields)
-            }
-            None => Err(error.clone()),
+            Ok(Some(id)) => Ok(json!({"id": id})),
+            Ok(None) => api(settings, "POST", "messages", &fields),
+            Err(_) => Err(error.clone()),
         };
+        // vl_collector_steer.md: "`amh tell human` ... sometimes hangs for more than 120 s": only a rate limit is waited out here; anything else is queued after one check, and the watcher retries it.
+        if !limited {
+            break;
+        }
     }
     let result = match sent {
         Ok(result) => result,
@@ -842,6 +844,8 @@ fn uncertain(error: &str) -> bool {
     error.contains("invalid Zulip response")
         || error.contains("error sending request")
         || (error.contains(" failed: ") && !error.contains("Zulip request failed"))
+        // pb_support: Zulip answered "Server temporarily unavailable" yet saved the message.
+        || error.contains("temporarily unavailable")
 }
 
 fn is_rate_limited(error: &str) -> bool {
@@ -910,10 +914,18 @@ pub fn drain_pending(settings: &Settings, state: &Path) -> Vec<String> {
             log.push(format!("Zulip pending {name}: no content; left in place"));
             continue;
         };
-        if delivered(settings, &narrow_for(&fields), &content).is_some() {
-            let _ = forget(&path);
-            log.push(format!("Zulip pending {name}: already delivered; removed"));
-            continue;
+        // pb_support: during the Dec 8 outage every retry was answered 503 yet saved, so pb-urgent got 4 copies; post again only when the channel shows the message missing.
+        match delivered(settings, &narrow_for(&fields), &content) {
+            Ok(Some(_)) => {
+                let _ = forget(&path);
+                log.push(format!("Zulip pending {name}: already delivered; removed"));
+                continue;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log.push(format!("Zulip pending {name}: cannot tell whether it arrived ({error}); left for the next pass"));
+                break;
+            }
         }
         match api(settings, "POST", "messages", &fields) {
             Ok(result) => {
@@ -1296,7 +1308,8 @@ fn recent_duplicate(state: &Path, tag: &str, subject: &str, body: &str) -> Resul
         }
         if entry["digest"] == digest.as_str() {
             return Err(format!(
-                "refused: this task already sent the human this exact message {} min ago; do not resend it. If it may not have arrived, ask your manager instead",
+                // pb_support: "don't count a failed send as sent": a failed send is queued and delivered by amh itself, so a resend would only add a copy; say so instead of claiming it was sent.
+                "refused: this task already sent this exact message {} min ago, or it failed and amh queued it, delivering it by itself once Zulip is back (`amh mail unread` shows it once arrived); do not resend it",
                 (now - at) / 60
             ));
         }
@@ -1336,7 +1349,8 @@ fn pending_match(
 }
 
 /// The ID of a recent message with exactly `content` in `narrow`, when an uncertain send did arrive.
-fn delivered(settings: &Settings, narrow: &Value, content: &str) -> Option<u64> {
+/// The ID of a recent message in `narrow` with `content`: `Ok(None)` when the channel shows it is missing, `Err` when the channel cannot be read.
+fn delivered(settings: &Settings, narrow: &Value, content: &str) -> Result<Option<u64>, String> {
     let recent = api(
         settings,
         "GET",
@@ -1348,21 +1362,22 @@ fn delivered(settings: &Settings, narrow: &Value, content: &str) -> Option<u64> 
             ("apply_markdown", "false".to_owned()),
             ("narrow", narrow.to_string()),
         ],
-    )
-    .ok()?;
-    recent["messages"]
-        .as_array()?
+    )?;
+    Ok(recent["messages"]
+        .as_array()
+        .ok_or("Zulip gave no messages")?
         .iter()
         .rev()
         .find(|message| message["content"].as_str().map(str::trim) == Some(content.trim()))
-        .and_then(|message| message["id"].as_u64())
+        .and_then(|message| message["id"].as_u64()))
 }
 
 #[cfg(test)]
 mod uncertain_tests {
     #[test]
     fn a_refusal_is_certain_and_a_lost_answer_is_not() {
-        assert!(!super::uncertain("Zulip request failed: \"Server temporarily unavailable\" (POST messages; this process made 8 Zulip calls in the last minute)"));
+        assert!(super::uncertain("Zulip request failed: \"Server temporarily unavailable\" (POST messages; this process made 8 Zulip calls in the last minute)"));
+        assert!(!super::uncertain("Zulip request failed: \"Invalid stream ID\""));
         assert!(super::uncertain("Zulip POST messages failed: timeout: global"));
         assert!(super::uncertain("invalid Zulip response: expected value"));
         assert!(super::is_rate_limited("Zulip request failed: \"API usage exceeded rate limit\""));
