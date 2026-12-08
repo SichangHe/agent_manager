@@ -43,7 +43,9 @@ impl Repo {
         let mut command = match bounded {
             true => {
                 let mut command = Command::new("timeout");
-                command.args(["300s", "git"]);
+                // A new machine's first fetch or push moves the whole history (66 MB took ~48 s on sapphire2, longer on a slow link): network steps get 30 min.
+                let network = matches!(args.first(), Some(&"fetch" | &"push" | &"ls-remote"));
+                command.args([if network { "1800s" } else { "300s" }, "git"]);
                 command
             }
             false => Command::new("git"),
@@ -306,7 +308,9 @@ fn publish(shared: &Repo, branch: &str, ours: String, outcome: &mut Outcome) -> 
                 .is_ok_and(|l| !l.is_empty())
         {
             return Err(format!(
-                "amh: git fetch failed: {}",
+                "amh: git fetch failed ({}{}): {}",
+                fetched.status,
+                if fetched.status.code() == Some(124) { ", timed out" } else { "" },
                 String::from_utf8_lossy(&fetched.stderr).trim()
             ));
         }
