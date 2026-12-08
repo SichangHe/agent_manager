@@ -1,0 +1,10 @@
+# nvim log 2026-12-07 (neutral text): "Switch next" by voice lands on a thread with unread messages and autoplay is on in the settings. The shell's own autoplay was skipped (the command session's reply was still open when the thread rendered from its cache), so nothing played. The core decides: after the announce, it sends Play.
+cfg autoplay=1
+topics alpha|beta
+0 chunk-end
+1000 kw POTATO
+1100 onset 1
+2000 final 1 Switch next.
+2100 thread beta
+expect act Announce
+expect actafter 2100 Play
