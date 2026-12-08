@@ -1,0 +1,8 @@
+# nvim log 2026-12-08: the recorder heard nothing for 10 s, the shell restarted it, the new one failed at once, and voice control went off with no word to the human.
+# Now the shell says MicLost (voice stays on, the reason is said once, a second report of the same loss is silent) and MicBack when it recovered.
+topics human_mgr|terminal_viz
+1000 miclost the recorder ended
+1100 miclost the recorder ended
+expectcount Say(MicLost 1
+3000 micback
+expectcount Earcon(Ready) 1

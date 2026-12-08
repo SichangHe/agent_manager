@@ -29,13 +29,13 @@ struct Env {
     /// Guarantee: utterances whose clip was cut and whose transcript is not back: they never count as speech.
     clipped: std::collections::BTreeSet<u64>,
     /// Guarantee: reading never stays stuck. Plays the shell ignores (it has nothing it can start), and since when the core believes a reading plays that does not.
-    deaf: u32, stuck_since: Option<u64>,
+    want_on: bool, deaf: u32, stuck_since: Option<u64>,
     last_urgent_snd: Option<u64>, shown_thread: String, text_thread: Option<String>, switched: bool, dup: bool, sent_hi: u64,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { swap: false, beat_since: None, core: Core::new(), now: 1000, timers: [None; 7], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
+        let mut e = Env { swap: false, beat_since: None, core: Core::new(), now: 1000, timers: [None; 7], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -53,6 +53,7 @@ impl Env {
             let words: Vec<&str> = text.split_whitespace().collect();
             if *utt > self.used_utt && self.core.session_open() && !self.core.in_command() && !words.is_empty() && words.iter().all(|w| plain(w)) && !self.typing { self.spoke_ms = Some(self.now); }
         }
+        if let Ev::VoiceOn(on) = &ev { self.want_on = *on; }
         if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); self.onset_at.clear(); self.end_kw = None; self.texts.clear(); self.used.clear(); self.opened_by.clear(); }
         match &ev { Ev::Onset { utt } => { if !self.typing && !(self.core.suspended() && !self.core.session_open()) { self.heard.insert(*utt, self.now); } } Ev::Final { utt, .. } | Ev::Failed { utt } => { self.heard.remove(utt); } Ev::Dictating(d) => self.typing = *d, _ => {} }
         if let Ev::ThreadChanged { name, .. } = &ev { self.shown_thread = name.clone(); }
@@ -70,6 +71,8 @@ impl Env {
                 Some((c2, _)) => { if c2.save() != snap { self.err("save then load lost state".into()); } if self.swap && !self.core.sound_busy() && self.sound.is_none() { self.core = c2; } }
                 None => self.err("a saved state was refused".into()),
             }
+            // Guarantee (2026-12-08): voice control never turns off by itself (a lost microphone included): only `VoiceOn` changes it
+            if self.core.voice_on() != self.want_on { self.err("voice control changed without VoiceOn".into()); }
             let open = self.core.session_open();
             if open && !self.was_open { self.opens += 1; if let Some((u, t)) = &trigger { if !self.core.in_command() && self.used.get(u) == Some(t) {
                     // text a send already used opens nothing, unless it has a start word after its last end word (the tail is new speech)
@@ -407,6 +410,8 @@ fn replay(path: &str) {
             "seg" => e.ev(Ev::Segment { start_ms: num(arg), text: text() }),
             "kw" => e.kw(match arg { "ATTENTION" => Kw::Attention, "POTATO" => Kw::Potato, "TORNADO" => Kw::Tornado, _ => Kw::Tomato }),
             "onset" => e.ev(Ev::Onset { utt: num(arg) }),
+            "miclost" => e.ev(Ev::MicLost { reason: arg.to_string() }),
+            "micback" => e.ev(Ev::MicBack),
             "clipend" => e.ev(Ev::ClipEnd { utt: num(arg) }),
             "partial" => e.ev(Ev::Partial { utt: num(arg), text: text() }),
             "final" => e.ev(Ev::Final { utt: num(arg), text: text(), speech_ms: 800, no_speech: 0.0, logprob: -0.1 }),
@@ -490,6 +495,7 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
             7 => e.ev(Ev::MessageArrived { here: r.below(2) == 0 }),
             8 => e.ev(Ev::Tap(if r.below(2) == 0 { Tap::SendDraft } else { Tap::TogglePause })),
             9 => e.ev(Ev::Dictating(r.below(3) == 0)),
+            12 if r.below(2) == 0 => { e.ev(Ev::MicLost { reason: "the recorder ended".into() }); e.after(r.below(3000)); if r.below(2) == 0 { e.ev(Ev::MicBack); } }
             12 => { e.ev(Ev::VoiceOn(false)); e.ev(Ev::VoiceOn(true)); }   // a new take: utterance ids restart
             10 | 11 => e.ev(Ev::Urgent { topic: r.pick(&["paper_writeup", "terminal_viz"]).to_string() }),
             13 | 14 => e.ev(Ev::LogDone { ok: r.below(2) == 0 }),
