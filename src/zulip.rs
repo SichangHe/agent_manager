@@ -761,12 +761,14 @@ pub fn send(
     // A rate limit passes within a minute: wait it out here rather than queue the message and deliver it minutes later, after newer ones.
     for wait_s in [5, 20, 40] {
         let Err(error) = &sent else { break };
+        // vl_collector_steer.md: "`amh tell human` ... sometimes hangs for more than 120 s": a definite refusal (e.g. "Server temporarily unavailable") is queued at once for the watcher's retry instead of sleeping 65 s here.
+        if !(is_rate_limited(error) || uncertain(error)) {
+            break;
+        }
         std::thread::sleep(std::time::Duration::from_secs(wait_s));
         sent = match delivered(settings, &narrow, &content) {
             Some(id) => Ok(json!({"id": id})),
-            None if error.contains("invalid Zulip response")
-                || error.contains("error sending request")
-                || is_rate_limited(error) =>
+            None if uncertain(error) || is_rate_limited(error) =>
             {
                 api(settings, "POST", "messages", &fields)
             }
@@ -833,6 +835,14 @@ fn narrow_for(fields: &[(&str, String)]) -> Value {
 }
 
 const PENDING_MAX_AGE_S: u64 = 24 * 3600;
+
+/// Whether a failed send may still have arrived: Zulip's answer was lost or unreadable, not a refusal.
+fn uncertain(error: &str) -> bool {
+    // `request` words a transport failure (timeout, lost connection) "Zulip METHOD PATH failed: ..." and Zulip's own refusal "Zulip request failed: ...".
+    error.contains("invalid Zulip response")
+        || error.contains("error sending request")
+        || (error.contains(" failed: ") && !error.contains("Zulip request failed"))
+}
 
 fn is_rate_limited(error: &str) -> bool {
     let error = error.to_lowercase();
@@ -1346,6 +1356,17 @@ fn delivered(settings: &Settings, narrow: &Value, content: &str) -> Option<u64> 
         .rev()
         .find(|message| message["content"].as_str().map(str::trim) == Some(content.trim()))
         .and_then(|message| message["id"].as_u64())
+}
+
+#[cfg(test)]
+mod uncertain_tests {
+    #[test]
+    fn a_refusal_is_certain_and_a_lost_answer_is_not() {
+        assert!(!super::uncertain("Zulip request failed: \"Server temporarily unavailable\" (POST messages; this process made 8 Zulip calls in the last minute)"));
+        assert!(super::uncertain("Zulip POST messages failed: timeout: global"));
+        assert!(super::uncertain("invalid Zulip response: expected value"));
+        assert!(super::is_rate_limited("Zulip request failed: \"API usage exceeded rate limit\""));
+    }
 }
 
 #[cfg(test)]
