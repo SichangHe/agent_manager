@@ -8,7 +8,7 @@ on:
     paths: [zulip-voice/core/**, .github/workflows/voice-core.yml]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read   # only `publish` writes
 concurrency:
   group: voice-core
   cancel-in-progress: true
@@ -39,9 +39,38 @@ jobs:
         with:
           name: ${{ matrix.target }}
           path: zulip-voice/core/${{ matrix.target }}-${{ matrix.lib }}
-  publish:
+  # 🧑 A core change must pass the nvim and web end-to-end runs against the NEW library before it publishes (2026-12-08: a plugin calling a function the released core lacked broke input and command mode).
+  # nvim: the public plugin's main branch, its whole suite and its playtests (tests/e2e), with this build as the voice core library.
+  e2e-nvim:
     needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: SichangHe/nvim_zulip, path: nvim_zulip}
+      - uses: actions/download-artifact@v4
+        with:
+          name: x86_64-unknown-linux-gnu
+          path: core-lib
+      - uses: rhysd/action-setup-vim@v1
+        with: {neovim: true, version: stable}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: nvim suite against the new core
+        working-directory: nvim_zulip
+        env:
+          ZULIP_VOICE_CORE_LIB: ${{ github.workspace }}/core-lib/x86_64-unknown-linux-gnu-libvoice_core.so
+        run: tests/all.sh && tests/e2e/all.sh
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: e2e-nvim-timelines, path: "/tmp/nvim.*/**/timeline.jsonl", retention-days: 7}
+  # web: the scenarios in chromium, webkit and firefox with the core built from this commit (v2/build.mjs compiles it to wasm).
+  e2e-web:
+    uses: ./.github/workflows/web-tests.yml
+    with: {suffix: -core-release}
+  publish:
+    needs: [build, e2e-nvim, e2e-web]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
