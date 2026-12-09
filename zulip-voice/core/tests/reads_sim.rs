@@ -1,0 +1,113 @@
+//! Mark-read policy: random event streams (hearing, cursor, hand marks, sending, arrivals, replacements, failures) checked against the guarantee
+//! "sending never marks unread messages read; only reading/hearing, cursor-past, or an explicit mark does".
+use std::collections::BTreeMap;
+use voice_core::reads::{Ev, Reads};
+
+struct Rng(u64);
+impl Rng { fn next(&mut self, n: u64) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 % n } }
+
+fn run(seed: u64) {
+    let mut rng = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+    let mut r = Reads::new();
+    let mut model: BTreeMap<u64, (u64, bool)> = BTreeMap::new();   // id -> (thread, read)
+    let (mut next, mut now) = (1u64, 1_000_000u64);
+    for step in 0..200 {
+        now += rng.next(4000);
+        let ids: Vec<u64> = model.keys().copied().collect();
+        let pick = |rng: &mut Rng| if ids.is_empty() { next + 5 } else { ids[rng.next(ids.len() as u64) as usize] };
+        match rng.next(9) {
+            0 | 1 => {   // an unread message arrives: sending alone must never read it
+                let thread = rng.next(3);
+                let text = format!("word{next}a word{next}b word{next}c");   // never similar to another: replacements have their own tests
+                let out = r.step(Ev::Arrived { id: next, thread, read: false, at: now, text: &text });
+                assert!(out.is_empty(), "seed {seed} step {step}: an arrival marked {out:?}");
+                model.insert(next, (thread, false)); next += 1;
+            }
+            2 => { let out = r.step(Ev::Sent); assert!(out.is_empty(), "seed {seed} step {step}: sending marked {out:?}"); }
+            3 | 4 | 5 => {
+                let id = pick(&mut rng);
+                let (what, out) = match rng.next(3) { 0 => ("heard", r.step(Ev::Heard(id))), 1 => ("past", r.step(Ev::CursorPast(id))), _ => ("hand", r.step(Ev::Hand(id))) };
+                let thread = model.get(&id).map(|m| m.0);
+                for &m in &out {
+                    let (t, read) = model.get(&m).copied().unwrap_or((u64::MAX, false));
+                    assert!(m <= id && (thread.is_none() && m == id || Some(t) == thread), "seed {seed} step {step}: {what} {id} marked {m} of another thread or later");
+                    assert!(!read, "seed {seed} step {step}: {m} marked twice");
+                }
+                if let Some(&(t, _)) = model.get(&id) {
+                    for (&m, &(mt, read)) in &model { if m <= id && mt == t && !read { assert!(out.contains(&m), "seed {seed} step {step}: {what} {id} left earlier {m} unread"); } }
+                }
+                for m in out { if let Some(e) = model.get_mut(&m) { e.1 = true; } }
+            }
+            6 => { let id = pick(&mut rng); r.step(Ev::ReadRemotely(id)); if let Some(e) = model.get_mut(&id) { e.1 = true; } }
+            7 => {   // a failed request: unread again, and still never marked by anything but a reason
+                let id = pick(&mut rng);
+                assert!(r.step(Ev::Unmarked(id)).is_empty());
+                if let Some(e) = model.get_mut(&id) { e.1 = false; }
+            }
+            _ => {   // delete: never marks unless it was a read message's replacement already there
+                let id = pick(&mut rng);
+                let out = r.step(Ev::Deleted { id, at: now });
+                for m in out { let e = model.get_mut(&m).expect("known"); assert!(!e.1 && m > id); e.1 = true; }
+                model.remove(&id);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_reasons_mark() {
+    let n: u64 = std::env::var("SIM_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    match std::env::var("SIM_SEED").ok().and_then(|s| s.parse().ok()) { Some(s) => run(s), None => (0..n).for_each(run) }
+}
+
+#[test]
+fn send_after_unread_arrivals_marks_nothing() {
+    let mut r = Reads::new();
+    for id in 1..=3 { assert!(r.step(Ev::Arrived { id, thread: 1, read: false, at: id, text: "a b c" }).is_empty()); }
+    assert!(r.step(Ev::Sent).is_empty());
+    assert_eq!(r.step(Ev::Heard(2)), vec![1, 2]);
+    assert_eq!(r.step(Ev::CursorPast(3)), vec![3]);
+}
+
+#[test]
+fn replacement_of_a_read_message_is_read() {
+    let mut r = Reads::new();
+    let t = "the build finished with two warnings today";
+    r.step(Ev::Known { id: 1, thread: 1, read: true, at: 0, text: t });
+    assert!(r.step(Ev::Deleted { id: 1, at: 100 }).is_empty());
+    assert_eq!(r.step(Ev::Arrived { id: 2, thread: 1, read: false, at: 200, text: "The build finished with two warnings today!" }), vec![2]);
+    // other text, other thread, or too late: unread
+    r.step(Ev::Known { id: 3, thread: 1, read: true, at: 0, text: t });
+    r.step(Ev::Deleted { id: 3, at: 100 });
+    assert!(r.step(Ev::Arrived { id: 4, thread: 1, read: false, at: 200, text: "something else entirely different here" }).is_empty());
+    assert!(r.step(Ev::Arrived { id: 5, thread: 2, read: false, at: 200, text: t }).is_empty());
+    assert!(r.step(Ev::Arrived { id: 6, thread: 1, read: false, at: 50_000, text: t }).is_empty());
+}
+
+#[test]
+fn replacement_that_came_before_the_deletion_is_read() {
+    let mut r = Reads::new();
+    let t = "the build finished with two warnings today";
+    r.step(Ev::Known { id: 1, thread: 1, read: true, at: 0, text: t });
+    assert!(r.step(Ev::Arrived { id: 2, thread: 1, read: false, at: 100, text: t }).is_empty());
+    assert_eq!(r.step(Ev::Deleted { id: 1, at: 200 }), vec![2]);
+}
+
+#[test]
+fn deleting_an_unread_message_leaves_its_replacement_unread() {
+    let mut r = Reads::new();
+    let t = "the build finished with two warnings today";
+    r.step(Ev::Known { id: 1, thread: 1, read: false, at: 0, text: t });
+    r.step(Ev::Deleted { id: 1, at: 100 });
+    assert!(r.step(Ev::Arrived { id: 2, thread: 1, read: false, at: 200, text: t }).is_empty());
+}
+
+#[test]
+fn a_failed_mark_asks_again() {
+    let mut r = Reads::new();
+    r.step(Ev::Known { id: 1, thread: 1, read: false, at: 0, text: "x" });
+    assert_eq!(r.step(Ev::CursorPast(1)), vec![1]);
+    assert!(r.step(Ev::CursorPast(1)).is_empty());
+    r.step(Ev::Unmarked(1));
+    assert_eq!(r.step(Ev::CursorPast(1)), vec![1]);
+}

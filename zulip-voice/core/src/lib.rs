@@ -4,6 +4,7 @@
 pub mod audio;
 pub mod conn;
 pub mod hold;
+pub mod marks;
 pub mod mode;
 #[cfg(not(verus_keep_ghost))]
 pub mod grammar;
@@ -11,6 +12,8 @@ pub mod zhpinyin;
 pub mod outbox;
 pub mod play;
 pub mod ratecap;
+#[cfg(not(verus_keep_ghost))]
+pub mod reads;
 pub mod sound;
 #[cfg(not(verus_keep_ghost))]
 pub mod send;

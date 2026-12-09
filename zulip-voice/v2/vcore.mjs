@@ -83,3 +83,17 @@ export function createSender(core) {
     return dec.decode(new Uint8Array(core.memory.buffer, core.snd_out(), n)).split(RS).map(rec => { const [kind, ...f] = rec.split(US); return {kind, f}; });
   };
 }
+
+/** The mark-read policy (`../core/src/reads.rs`): `(tag, {id, thread, read, at, text})` -> the ids to flag read. Tags are documented at `rd_step` in `../core/src/ffi.rs`. */
+export const READ = {known: 0, arrived: 1, deleted: 2, heard: 3, past: 4, hand: 5, sent: 6, remote: 7, unmarked: 8};
+export function createReadPolicy(core) {
+  const h = core.rd_new();
+  return (tag, {id = 0, thread = 0, read = false, at = 0, text = ''} = {}) => {
+    const bytes = enc.encode(text);
+    let ptr = 0;
+    if (bytes.length) { ptr = core.vs_alloc(bytes.length); new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes); }
+    const n = core.rd_step(h, tag, ptr, bytes.length, id, thread, read ? 1 : 0, at);
+    if (bytes.length) core.vs_free(ptr, bytes.length);
+    return n ? dec.decode(new Uint8Array(core.memory.buffer, core.rd_out(), n)).split(' ').map(Number) : [];
+  };
+}
