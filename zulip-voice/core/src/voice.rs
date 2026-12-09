@@ -298,7 +298,7 @@ impl Core {
             Ev::Segment { start_ms, text } => { if let Some(s) = &mut self.s { s.segs.push((start_ms, text)); } }
             Ev::LogDone { ok } => { if ok { self.earcon(Earcon::Done); } else { self.say(Prompt::LogFailed); } }
             Ev::Urgent { topic } => { if self.urgent.is_empty() { self.urgent.push(topic); } }
-            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = None; self.cur_urgent = None; self.cur_spoken = false; self.cur_waiting = false; self.pump(); } }
+            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = crate::sound::done(self.cur_sound, id); self.cur_urgent = None; self.cur_spoken = false; self.cur_waiting = false; self.pump(); } }
             Ev::Cue(e) => { if self.dictating || self.s.is_some() || self.speaking() { self.log(&format!("cue {e:?} not played: the human is in an input session")); } else { self.earcon(e); } }
             Ev::Announce(name) => { if !(self.dictating || self.s.is_some() || self.speaking()) { self.sound(Sound::Announce(name)); } }
             Ev::Waiting(on) => { self.want_wait = on; if !on { self.stop_waiting(); } }
@@ -343,7 +343,7 @@ impl Core {
     /// The waiting sound starts when the shell waits for audio and the line is empty and the human is silent (after `settle`, so a reading that starts first is not cut at once).
     fn start_waiting(&mut self) {
         if self.want_wait && self.cur_sound.is_none() && self.jobs.is_empty() && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && !self.speaking() {
-            self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id); self.cur_waiting = true; self.wait_id = id; self.out.push(Act::Sound { id, sound: Sound::Waiting });
+            self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id); self.cur_waiting = true; self.wait_id = id; self.out.push(Act::Sound { id, sound: Sound::Waiting });
         }
     }
     fn stop_waiting(&mut self) { if self.cur_waiting { self.cur_waiting = false; self.out.push(Act::StopSound); } }
@@ -359,7 +359,7 @@ impl Core {
                 // 🧑 2026-12-05 "nothing talks over me": reading or the announce of a switch waits for the human to stop speaking
                 Some(j) if self.speaking() && matches!(j, Job::Chunk | Job::Sound(Sound::Announce(_))) && self.gate_since.get_or_insert(self.now).saturating_add(GATE_MAX_MS) > self.now => { self.jobs.push_front(j); break; }
                 Some(Job::Sound(sound)) => {
-                    self.gate_since = None; self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = Some(id);
+                    self.gate_since = None; self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id);
                     self.cur_urgent = if let Sound::Urgent(t, _) = &sound { Some(t.clone()) } else { None };
                     self.cur_spoken = matches!(sound, Sound::Say(_) | Sound::Announce(_));
                     self.out.push(Act::Sound { id, sound });

@@ -11,6 +11,7 @@ pub mod zhpinyin;
 pub mod outbox;
 pub mod play;
 pub mod ratecap;
+pub mod sound;
 #[cfg(not(verus_keep_ghost))]
 pub mod send;
 pub mod stream;
