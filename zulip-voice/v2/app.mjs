@@ -248,23 +248,8 @@ async function loadRecent() {
     if (x.ok) for (const m of x.data.messages) model.add(ing(m));
   }
   model.markRead(reads.pending());
-  markReadBeforeOwnReplies();
 }
 
-/** 🧑 "threads that I've read ... have my message as the last message ... screws up the ordering": in every thread with a loaded message of the human's,
- * everything before the human's latest message counts as read (sent to Zulip too, so other clients agree). */
-/** The player still has (part of) message `id` to read: playback marks it read when it is heard, nothing else may (🧑 2026-11-29: a reply cut a message off mid-way). */
-const queuedForPlay = id => player.position().status !== 'idle' && (player.queuedMsgIds?.() ?? []).includes(id);
-function markReadBeforeOwnReplies() {
-  const ids = [];
-  for (const t of model.allTopics()) {
-    const mine = model.messages(t.name).filter(m => model.isMine(m) && !m.local).at(-1);
-    if (mine) ids.push(...model.unreadBefore(t.name, mine.id).filter(id => !queuedForPlay(id)));
-  }
-  if (!ids.length) return;
-  log('read', `${ids.length} message(s) before your own replies marked read`);
-  markRead(ids);
-}
 
 async function loadChannels() {
   const r = await zulip.call('GET', 'users/me/subscriptions');
@@ -374,8 +359,6 @@ function onTaskMessage(m) {
   if (!model.add(m)) return;
   if (model.isAgent(m) && /^urgent · /.test(m.subject) && m.subject !== current) showUrgent(m);
   else if (m.subject === urgentTopic && model.isMine(m)) hideUrgent();
-  // 🧑 "the threads that I replied to still show unread messages": a reply (from here, Neovim or Zulip) means everything before it in that thread was read
-  if (model.isMine(m)) { const before = model.unreadBefore(m.subject, m.id).filter(id => !queuedForPlay(id)); if (before.length) { log('read', `reply in ${m.subject}: ${before.length} earlier message(s) marked read`); markRead(before); renderUnread(); } }
   const stick = atBottom();
   if (m.subject === current) {
     appendMessage(m);
@@ -751,7 +734,6 @@ async function loadTopicUntilLoaded(topic) {
     if (r.ok) {
       for (const m of r.data.messages) model.add(ing(m));   // channel topics are keyed "channel · topic": adding the raw message made a second, unkeyed row
       model.markLoaded(topic);
-      { const mine = model.messages(topic).filter(x => model.isMine(x) && !x.local).at(-1); const before = mine ? model.unreadBefore(topic, mine.id).filter(id => !queuedForPlay(id)) : []; if (before.length) { log('read', `${topic}: ${before.length} message(s) before your last reply marked read`); markRead(before); } }   // threads replied to before the reply rule existed
       if (current !== topic) return;
       hasEarlier = !r.data.found_oldest && r.data.messages.length >= 40;
       const shown = els.size; loading = null; renderUnread();
