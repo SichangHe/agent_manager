@@ -1,0 +1,10 @@
+# 2026-12-08: the replacement arrives while the human is in a reply session: it is read from the chunk reached once the session ends, not over their speech.
+cfg autoplay=1
+threads a,5,2,,0,0
+100 thread a
+300 chunk-start
+2000 deleted 10 7 1
+2100 kw ATTENTION
+2200 message 11 7
+expect noactbefore 2300 ReadFrom
+expect actafter 2300 ReadFrom { id: 11, chunk: 1 }

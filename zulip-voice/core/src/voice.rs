@@ -11,14 +11,16 @@ use std::collections::{BTreeMap, VecDeque};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kw { Attention, Potato, Tornado, Tomato }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Timer { Empty = 0, End = 1, Command = 2, Choice = 3, Verify = 4, Pulse = 5, PlayAck = 6 }
+pub enum Timer { Empty = 0, End = 1, Command = 2, Choice = 3, Verify = 4, Pulse = 5, PlayAck = 6, Replace = 7 }
 const URGENT_POLL_MS: u64 = 1000;
 /// 🧑 2026-12-06 "the notice sounds like a phone ringing": at most one urgent notice per this gap; urgents arriving meanwhile collapse into one.
 pub const URGENT_GAP_MS: u64 = 30_000;
 /// 🧑 "Why does it not play after I switched agent? And it doesn't play even after I said resume": a `Play` the shell cannot carry out (nothing loaded to continue) left `playing` true for good: no earlier word was given when nothing starts, so the core waits this long for `ChunkStarted`, then says reading is not on and tries again.
 const PLAY_ACK_MS: u64 = 3000;
 const PLAY_TRIES: u8 = 3;
-const TIMERS: [Timer; 7] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck];
+/// How long reading waits for the replacement of a deleted message before it goes on with what comes after.
+pub const REPLACE_WAIT_MS: u64 = 4000;
+const TIMERS: [Timer; 8] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck, Timer::Replace];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand,
     /// Asked by a shell (`Ev::Cue`): a problem, nothing to read, a message changed, playback broke off, connection lost, rate limited, a notice, the app reloaded.
@@ -61,8 +63,10 @@ pub enum Ev {
     /// The transcription of `utt` failed.
     Failed { utt: u64 },
     ChunkStarted, ChunkEnded { more: bool },
-    /// A message arrived; `here`: in the thread being read.
-    MessageArrived { here: bool },
+    /// A message arrived; `here`: in the thread being read. `id` and `sender` (0: unknown) let the core tell a replacement from any other message.
+    MessageArrived { here: bool, id: u64, sender: u64 },
+    /// 🧑 "Playback cuts off mid-message while reading an agent's reply.": a message of the thread shown was deleted (an agent replaces a message by deleting it and posting the new text). `chunk`: the chunk of it being read, `None` when it was not being read. The shell has stopped its speech already.
+    MessageDeleted { id: u64, sender: u64, chunk: Option<u32> },
     /// The thread shown changed (any reason); `playable`: it has something to read.
     ThreadChanged { name: String, playable: bool },
     Tap(Tap),
@@ -86,6 +90,8 @@ pub enum Ev {
 pub enum Act {
     /// Start or resume reading (nothing when there is nothing to read).
     Play,
+    /// Read message `id` from chunk `chunk` (the shell clamps it to the message's last chunk), then the ones after it; sent only after `MessageDeleted` and the replacement's `MessageArrived`.
+    ReadFrom { id: u64, chunk: u32 },
     Pause,
     /// Play sound `id` now and report `SoundDone(id)`; never two at once, never over reading.
     Sound { id: u64, sound: Sound },
@@ -171,7 +177,13 @@ pub struct Core {
     /// The command offered by "did you mean ...?", run when the next utterance agrees; and whether "say help" was already said since voice control went on.
     suggest: Option<String>, hinted: bool, mic_lost: bool,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>, last_urgent: Option<u64>,
-    armed: [bool; 7], armed_at: [u64; 7], armed_ms: [u64; 7],
+    armed: [bool; 8], armed_at: [u64; 8], armed_ms: [u64; 8],
+    /// The message being read was deleted and its replacement may still come (`Timer::Replace`): `(id, sender, chunk reached)`.
+    replace: Option<(u64, u64, u32)>,
+    /// Where the next `Play` starts when it must read a given message: `(id, chunk)`; it goes out as `Act::ReadFrom`.
+    resume_at: Option<(u64, u32)>,
+    /// The latest message that arrived in the thread shown: `(id, sender, ms)`; a deletion that comes after its replacement finds it here (not kept in a snapshot).
+    last_arrival: Option<(u64, u64, u64)>,
     /// Plays asked of the shell since a chunk last started (the snapshot does not keep it: a swap forgets the watch).
     play_tries: u8,
     /// Utterances with speech began and no transcript yet: `utt -> onset ms`.
@@ -212,6 +224,8 @@ impl Core {
     /// How many sessions were opened so far (a send needs one each).
     pub fn sessions_opened(&self) -> u64 { self.n_opened }
     pub fn held(&self) -> bool { self.user_held }
+    /// A deleted message's replacement is awaited or about to be read: a shell starts no reading of its own meanwhile.
+    pub fn replacing(&self) -> bool { self.replace.is_some() || self.resume_at.is_some() }
     /// Two transcripts in a row had no words: only speech that began in the last `NOISY_SPEAKING_MS` counts as the human speaking.
     pub fn noisy_room(&self) -> bool { self.empty_run >= 2 }
     pub fn sound_busy(&self) -> bool { (self.cur_sound.is_some() && !self.cur_waiting) || !self.jobs.is_empty() }
@@ -268,12 +282,16 @@ impl Core {
             Ev::Failed { utt } => { self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => {
                 self.playing = true; self.content = true; self.play_tries = 0; self.disarm(Timer::PlayAck);
+                // a reading that starts ends the wait for a replacement: nothing is silent any more
+                if self.replace.take().is_some() { self.disarm(Timer::Replace); }
+                self.resume_at = None;
                 // 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is pending or playing; the shell's chunk is paused and `Play` is queued behind the prompt
                 if self.sound_busy() { self.pause_msg(); if !self.user_held && !self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.chunk(); } }
             }
             // the shell's poll also reports a reading dropped while nothing played (a switch): that says nothing about the thread's unread messages
             Ev::ChunkEnded { more } => { self.disarm(Timer::PlayAck); if self.playing || more || !self.arrived { self.content = more; } self.playing = false; }
-            Ev::MessageArrived { here } => { if here { self.content = true; } }
+            Ev::MessageArrived { here, id, sender } => { if here { self.content = true; if id > 0 { self.last_arrival = Some((id, sender, self.now)); } self.on_replacement(id, sender); } }
+            Ev::MessageDeleted { id, sender, chunk } => self.on_deleted(id, sender, chunk),
             Ev::ThreadChanged { name, playable } => self.on_thread(name, playable),
             Ev::Tap(t) => self.on_tap(t),
             Ev::TimerFired(t) => { if std::mem::take(&mut self.armed[t as usize]) { self.on_timer(t); } }
@@ -292,11 +310,34 @@ impl Core {
     fn arm(&mut self, t: Timer, ms: u64) { self.armed[t as usize] = true; self.armed_at[t as usize] = self.now; self.armed_ms[t as usize] = ms; self.out.push(Act::StartTimer(t, ms)); }
     fn disarm(&mut self, t: Timer) { if std::mem::take(&mut self.armed[t as usize]) { self.out.push(Act::CancelTimer(t)); } }
     /// Every timer of the sessions; the wait for a `Play`'s answer belongs to the reading and stays.
-    fn disarm_all(&mut self) { for t in TIMERS { if !matches!(t, Timer::PlayAck) { self.disarm(t); } } }
+    fn disarm_all(&mut self) { for t in TIMERS { if !matches!(t, Timer::PlayAck | Timer::Replace) { self.disarm(t); } } }
     fn pause_msg(&mut self) { if self.playing { self.playing = false; self.disarm(Timer::PlayAck); self.out.push(Act::Pause); } }
     /// Tells the shell to start reading; `ChunkStarted` must follow within `PLAY_ACK_MS`.
     fn ask_play(&mut self, a: Act) { self.playing = true; self.out.push(a); self.arm(Timer::PlayAck, PLAY_ACK_MS); }
-    fn play(&mut self) { if self.cur_waiting { self.chunk(); return; } self.resume_pending = false; self.want_play = false; self.ask_play(Act::Play); }
+    fn play(&mut self) { if self.cur_waiting { self.chunk(); return; } self.resume_pending = false; self.want_play = false; let a = self.play_act(); self.ask_play(a); }
+    /// What starts the reading: a replacement is read from the chunk its predecessor had reached (once), anything else resumes.
+    fn play_act(&mut self) -> Act { self.resume_at.take().map_or(Act::Play, |(id, chunk)| Act::ReadFrom { id, chunk }) }
+    /// 🧑 "Playback cuts off mid-message while reading an agent's reply.": reading never ends in silence when the message being read is deleted. The shell stopped the speech (the text is gone); the core waits `REPLACE_WAIT_MS` for a message of the same sender, which is read from the chunk reached, else reading goes on with what comes after.
+    fn on_deleted(&mut self, id: u64, sender: u64, chunk: Option<u32>) {
+        let Some(chunk) = chunk else { return };
+        self.playing = false; self.disarm(Timer::PlayAck);
+        self.replace = Some((id, sender, chunk)); self.resume_at = None;
+        self.log(&format!("message {id} being read was deleted at chunk {chunk}: waiting {REPLACE_WAIT_MS} ms for its replacement"));
+        self.arm(Timer::Replace, REPLACE_WAIT_MS);
+        if let Some((new, from, at)) = self.last_arrival { if from == sender && self.now.saturating_sub(at) <= REPLACE_WAIT_MS { self.on_replacement(new, from); } }   // the replacement came first
+    }
+    fn on_replacement(&mut self, id: u64, sender: u64) {
+        let Some((old, from, chunk)) = self.replace else { return };
+        if sender == 0 || sender != from || id <= old { return; }
+        self.replace = None; self.disarm(Timer::Replace);
+        self.log(&format!("message {id} replaces {old}: reading it from chunk {chunk}"));
+        self.resume_at = Some((id, chunk)); self.read_again();
+    }
+    /// Queues the reading unless the human holds it or is in a session or typing (then it comes back by itself with `resume_pending`).
+    fn read_again(&mut self) {
+        if self.playing { return; }   // something reads already (the shell's own player started one meanwhile)
+        if self.s.is_none() && !self.user_held && !self.suspended && !self.dictating { self.chunk(); } else { self.resume_pending = true; }
+    }
     /// Queue a sound; the line plays one at a time, and reading is paused first.
     fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) { return; } self.jobs.push_back(Job::Sound(s)); self.stop_waiting(); self.pump(); }
     /// The waiting sound starts when the shell waits for audio and the line is empty and the human is silent (after `settle`, so a reading that starts first is not cut at once).
@@ -323,7 +364,7 @@ impl Core {
                     self.cur_spoken = matches!(sound, Sound::Say(_) | Sound::Announce(_));
                     self.out.push(Act::Sound { id, sound });
                 }
-                Some(Job::Chunk) => { self.gate_since = None; self.user_held = false; self.ask_play(Act::Play); }
+                Some(Job::Chunk) => { self.gate_since = None; self.user_held = false; let a = self.play_act(); self.ask_play(a); }
                 Some(Job::Then(a)) => {
                     self.gate_since = None; if matches!(a, Act::Navigate(_) | Act::Play) { self.user_held = false; self.ask_play(a); } else { self.out.push(a); } }
                 None => { self.gate_since = None; break; }   // nothing waits at the gate: its clock starts afresh with the next job
@@ -356,7 +397,7 @@ impl Core {
     /// Reading resumes by itself when nothing else holds it.
     fn settle(&mut self) {
         let why = if !self.on { Some("voice control is off") } else if !(self.cfg.autoplay || self.resume_pending) { Some("autoplay is off") } else if !self.content { Some("nothing to read") }
-            else if self.playing { Some("already reading") } else if !self.idle() { Some("a sound or session is open") } else if self.speaking() { Some("the human is speaking") }
+            else if self.playing { Some("already reading") } else if self.replace.is_some() { Some("waiting for the replacement of a deleted message") } else if !self.idle() { Some("a sound or session is open") } else if self.speaking() { Some("the human is speaking") }
             else if self.switch_wait() { Some("switching") } else if self.suspended { Some("paused by voice") } else if self.user_held { Some("the human paused") } else if self.dictating { Some("the human is typing") } else { None };
         // 🧑 2026-12-05 19:33:05 reading did not start after "Switch back" and the log said nothing: after arriving on a thread the core says why it reads or not (once per reason)
         if self.arrived && self.last_why != why { self.last_why = why; self.log(&match why { None => format!("autoplay: reading {}", self.cur_thread), Some(w) => format!("autoplay: not reading {}: {w}", self.cur_thread) }); }
@@ -492,6 +533,11 @@ impl Core {
             Timer::Choice => self.cancel_choice(),
             Timer::Verify => self.end_check_done(),
             // guarantee: reading never stays stuck: a `Play` nothing answered is not reading; with something to read and nobody holding it, it is asked again (up to `PLAY_TRIES`; a `Resume` always asks)
+            Timer::Replace => {
+                if self.replace.take().is_none() { return; }
+                self.log("no replacement came: reading on with what comes after");
+                self.read_again();
+            }
             Timer::PlayAck => {
                 if !self.playing { return; }
                 self.playing = false;
@@ -808,6 +854,7 @@ impl Core {
         if let Some(s) = self.s.as_mut().filter(|_| self.mode != Mode::Command) { s.shown.clear(); }
         self.show();
         self.interrupt(); self.pause_msg();
+        self.replace = None; self.resume_at = None; self.disarm(Timer::Replace);
         // 🧑 2026-12-05 "after switching agents, it tends to stop playing for reasons I don't understand": a switch (any way) ends the spoken "pause" like it ends the hold: the new thread plays and voice commands work again
         self.content = playable; self.user_held = false; self.suspended = false; self.resume_pending &= self.want_play; self.arrived = playable; self.last_why = Some("");
         if let Some(c) = self.choice.take() { let _ = c; self.disarm(Timer::Choice); }
@@ -896,7 +943,9 @@ impl R<'_> {
     fn f(&mut self) -> Option<f64> { Some(f64::from_bits(self.u()?)) }
     fn list<T>(&mut self, mut each: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> { let n = self.u()?; (0..n).map(|_| each(self)).collect() }
 }
-const SNAPSHOT_VERSION: u64 = 3;
+const SNAPSHOT_VERSION: u64 = 4;
+/// Version 3 (before `Timer::Replace`) is still loaded: it has one timer fewer.
+const SNAPSHOT_V3: u64 = 3;
 /// Version 2 (before `Timer::PlayAck`) is still loaded: it has one timer fewer.
 const SNAPSHOT_V2: u64 = 2;
 fn w_topic(w: &mut W, t: &Topic) { w.s(&t.name); w.u(t.max_id); w.u(t.unread as u64); w.o(t.prio.map(|p| p as u64)); w.b(t.closed); w.b(t.urgent); }
@@ -923,7 +972,7 @@ impl Core {
         if let Some(c) = &self.choice { w.list(&c.names, |w, n| w.s(n)); w.b(c.confirm); }
         w.s(self.suggest.as_deref().unwrap_or("")); w.b(self.suggest.is_some()); w.b(self.hinted);
         w.u(self.next_id); w.list(&self.urgent, |w, t| w.s(t)); w.o(self.last_urgent);
-        for i in 0..7 { w.b(self.armed[i]); w.u(self.armed_at[i]); w.u(self.armed_ms[i]); }
+        for i in 0..8 { w.b(self.armed[i]); w.u(self.armed_at[i]); w.u(self.armed_ms[i]); }
         let pending: Vec<_> = self.pending.iter().collect(); w.list(&pending, |w, (u, t)| { w.u(**u); w.u(**t); });
         let clipped: Vec<_> = self.clipped.iter().collect(); w.list(&clipped, |w, u| w.u(**u));
         w.u(self.max_utt); w.u(self.floor_utt); w.list(&self.done_cmd, |w, u| w.u(*u)); w.s(&self.cur_thread);
@@ -932,13 +981,16 @@ impl Core {
         w.u(self.now); w.u(self.n_opened); w.b(self.want_wait); w.b(self.arrived); w.u(self.empty_run as u64);
         w.list(&self.held_late, |w, (u, t, fin, q)| { w.u(*u); w.s(t); w.b(*fin); w.b(q.is_some()); let q = q.unwrap_or((0, 0.0, 0.0)); w.u(q.0); w.f(q.1); w.f(q.2); });
         w.u(self.play_tries as u64); w.b(self.mic_lost);
+        w.b(self.replace.is_some()); let (a, b, c) = self.replace.unwrap_or_default(); w.u(a); w.u(b); w.u(c as u64);
+        w.b(self.resume_at.is_some()); let (a, b) = self.resume_at.unwrap_or_default(); w.u(a); w.u(b as u64);
+        w.b(self.last_arrival.is_some()); let (a, b, d) = self.last_arrival.unwrap_or_default(); w.u(a); w.u(b); w.u(d);
         w.0.join("\x1f")
     }
 
     /// Restores a `save` at time `now`: `None` for a snapshot of another version or a damaged one (the caller keeps a fresh core). The actions returned start again the timers that were pending, with what remained of them.
     pub fn load(text: &str, now: u64) -> Option<(Core, Vec<Act>)> {
         let mut r = R(text.split('\x1f'));
-        let ver = r.u()?; if ver != SNAPSHOT_VERSION && ver != SNAPSHOT_V2 { return None; }
+        let ver = r.u()?; if ver != SNAPSHOT_VERSION && ver != SNAPSHOT_V3 && ver != SNAPSHOT_V2 { return None; }
         let mut c = Core::new();
         c.cfg = Cfg { start: r.s()?, command: r.s()?, end: r.s()?, cancel: r.s()?, zh: r.list(|r| Some((r.s()?, r.s()?)))?, chinese_ui: r.b()?, autoplay: r.b()?, switch_confirm: r.b()?, long_silence_ms: r.u()? };
         c.topics = r.list(r_topic)?; c.all_threads = r.list(r_topic)?;
@@ -952,7 +1004,7 @@ impl Core {
         if r.b()? { c.choice = Some(Choice { names: r.list(|r| r.s())?, confirm: r.b()? }); }
         let (sug, has) = (r.s()?, r.b()?); c.suggest = has.then_some(sug); c.hinted = r.b()?;
         c.next_id = r.u()?; c.urgent = r.list(|r| r.s())?; c.last_urgent = r.o()?;
-        for i in 0..if ver == SNAPSHOT_V2 { 6 } else { 7 } { c.armed[i] = r.b()?; c.armed_at[i] = r.u()?; c.armed_ms[i] = r.u()?; }
+        for i in 0..match ver { SNAPSHOT_V2 => 6, SNAPSHOT_V3 => 7, _ => 8 } { c.armed[i] = r.b()?; c.armed_at[i] = r.u()?; c.armed_ms[i] = r.u()?; }
         c.pending = r.list(|r| Some((r.u()?, r.u()?)))?.into_iter().collect();
         c.clipped = r.list(|r| r.u())?.into_iter().collect();
         c.max_utt = r.u()?; c.floor_utt = r.u()?; c.done_cmd = r.list(|r| r.u())?; c.cur_thread = r.s()?;
@@ -961,12 +1013,17 @@ impl Core {
         let saved_now = r.u()?; c.n_opened = r.u()?; c.want_wait = r.b()?; c.arrived = r.b()?; c.empty_run = r.u()? as u32;
         c.held_late = r.list(|r| { let (u, t, fin, has, a, b, d) = (r.u()?, r.s()?, r.b()?, r.b()?, r.u()?, r.f()?, r.f()?); Some((u, t, fin, has.then_some((a, b, d)))) })?;
         if ver != SNAPSHOT_V2 { c.play_tries = r.u()? as u8; c.mic_lost = r.b().unwrap_or(false); }
+        if ver == SNAPSHOT_VERSION {
+            let (has, a, b, d) = (r.b()?, r.u()?, r.u()?, r.u()?); c.replace = has.then_some((a, b, d as u32));
+            let (has, a, b) = (r.b()?, r.u()?, r.u()?); c.resume_at = has.then_some((a, b as u32));
+            let (has, a, b, d) = (r.b()?, r.u()?, r.u()?, r.u()?); c.last_arrival = has.then_some((a, b, d));
+        }
         // the clock of the next shell is not the old one's: times kept in the state move by the difference, so "3 s ago" stays 3 s ago
         let shift = now as i64 - saved_now as i64;
         let mv = |t: u64| (t as i64 + shift).max(0) as u64;
         c.now = now;
         for t in c.pending.values_mut() { *t = mv(*t); }
-        c.last_speech_ms = mv(c.last_speech_ms); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_reply.1 = mv(c.last_reply.1);
+        c.last_speech_ms = mv(c.last_speech_ms); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_arrival = c.last_arrival.map(|(a, b, t)| (a, b, mv(t))); c.last_reply.1 = mv(c.last_reply.1);
         for k in c.kw_ms.iter_mut() { *k = k.map(mv); }
         if let Some(s) = &mut c.s { s.verify_at = mv(s.verify_at); s.opened = mv(s.opened); }
         let mut acts = vec![];

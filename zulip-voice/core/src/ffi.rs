@@ -40,6 +40,10 @@ pub extern "C" fn vs_owns_sounds() -> u32 { 1 }
 #[no_mangle]
 pub extern "C" fn vs_mic_events() -> u32 { 1 }
 
+/// 1 when this library decides what happens when the message being read is deleted (tag 26, tag 11 with ids, action `read_from`): a shell with an older library does not wait for a replacement.
+#[no_mangle]
+pub extern "C" fn vs_replaces() -> u32 { 1 }
+
 fn opt(x: f64) -> Option<i64> { if x.is_nan() { None } else { Some(x as i64) } }
 
 /// Pushes `v` and returns its handle.
@@ -252,7 +256,7 @@ pub unsafe extern "C" fn vs_load(h: u32, p: *const u8, len: u32, now: f64) -> u3
 /// Bits: 1 session open, 2 command mode, 4 suspended, 8 question open, 16 held by the human, 32 a sound is queued or playing.
 #[no_mangle]
 pub extern "C" fn vs_state(h: u32) -> u32 {
-    VOICES.with_borrow(|l| l.get(h as usize).map_or(0, |c| c.session_open() as u32 | (c.in_command() as u32) << 1 | (c.suspended() as u32) << 2 | (c.choice_open() as u32) << 3 | (c.held() as u32) << 4 | (c.sound_busy() as u32) << 5))
+    VOICES.with_borrow(|l| l.get(h as usize).map_or(0, |c| c.session_open() as u32 | (c.in_command() as u32) << 1 | (c.suspended() as u32) << 2 | (c.choice_open() as u32) << 3 | (c.held() as u32) << 4 | (c.sound_busy() as u32) << 5 | (c.replacing() as u32) << 6))
 }
 
 /// The thread list in the core's order (`rank_threads`), names separated by newlines, at `vs_out()`; returns the length.
@@ -293,7 +297,7 @@ fn act_fields(a: &voice::Act) -> Vec<String> {
     use voice::Act::*;
     let s = |x: &str| x.to_string();
     match a {
-        Play => vec![s("play")], Pause => vec![s("pause")], StopSound => vec![s("stop_sound")], Flush => vec![s("flush")], Log(t) => vec![s("log"), t.clone()], CaptureFrom(ms) => vec![s("capture_from"), ms.to_string()], UploadLog => vec![s("upload_log")], SwitchBack => vec![s("switch_back")], 
+        Play => vec![s("play")], ReadFrom { id, chunk } => vec![s("read_from"), id.to_string(), chunk.to_string()], Pause => vec![s("pause")], StopSound => vec![s("stop_sound")], Flush => vec![s("flush")], Log(t) => vec![s("log"), t.clone()], CaptureFrom(ms) => vec![s("capture_from"), ms.to_string()], UploadLog => vec![s("upload_log")], SwitchBack => vec![s("switch_back")], 
         Sound { id, sound: voice::Sound::Earcon(e) } => vec![s("sound"), id.to_string(), s("earcon"), s(earcon_name(*e))],
         Sound { id, sound: voice::Sound::Say(p) } => vec![s("sound"), id.to_string(), s("say"), prompt_fields(p)],
         Sound { id, sound: voice::Sound::Urgent(n, speak) } => vec![s("sound"), id.to_string(), s("urgent"), n.clone(), if *speak { s("1") } else { s("0") }],
@@ -306,7 +310,7 @@ fn act_fields(a: &voice::Act) -> Vec<String> {
         StartTimer(t, ms) => vec![s("start_timer"), (*t as u8).to_string(), ms.to_string()], CancelTimer(t) => vec![s("cancel_timer"), (*t as u8).to_string()],
     }
 }
-fn timer_of(i: u32) -> Timer { [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck][(i as usize).min(6)] }
+fn timer_of(i: u32) -> Timer { [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck, Timer::Replace][(i as usize).min(7)] }
 
 fn parse_cfg(text: &str) -> voice::Cfg {
     let mut c = voice::Cfg::default();
@@ -326,7 +330,7 @@ fn parse_cfg(text: &str) -> voice::Cfg {
 /// One event for voice core `h`; returns the output length (`vs_out`). Tags: 0 config (text `key=value` lines: start, command, end, cancel, zh `token:word;...`, chinese_ui, autoplay, switch_confirm, long_silence_ms),
 /// 1 topics (text lines `name<TAB>max_id`), 2 voice on (`a`), 3 dictating (`a`), 4 keyword (`a`: 0 attention, 1 potato, 2 tornado, 3 tomato; `b` the word's end time on the audio clock), 5 onset (`a` utt), 6 partial (`a` utt, text),
 /// 20 cue (text: an earcon name, `error`, `nothing`, `updated`, `interrupted`, `disconnected`, `limited`, `notice`, `reload`, `tick`, ...: queued like any sound, dropped while the human is in a session), 21 waiting (`a` 1 or 0: the waiting sound plays while the line is otherwise empty; action `sound ... waiting`, ended by `stop_sound`), 22 announce (text: a thread name; "Now on X" said),
-/// 7 final (`a` utt, text, `b` speech ms, `c` no-speech probability, `d` average logprob), 8 failed (`a` utt), 9 chunk started, 10 chunk ended (`a` more), 11 message arrived (`a` here),
+/// 7 final (`a` utt, text, `b` speech ms, `c` no-speech probability, `d` average logprob), 8 failed (`a` utt), 9 chunk started, 10 chunk ended (`a` more), 11 message arrived (`a` here, `b` id and `c` sender id of the message, 0 when unknown), 26 message deleted (`a` id, `b` sender id, `c` the chunk of it being read, negative when it was not being read; the shell has stopped its speech: the core waits 4 s for a replacement and answers `read_from` or `play`),
 /// 12 thread changed (text name, `a` playable), 13 tap (`a`: 0 send by hand, 1 toggle pause), 14 timer fired (`a`), 15 sound done (`a` id), 16 urgent (text topic), 17 segment (`a` start on the audio clock, text), 18 threads (text lines `name<TAB>max_id<TAB>unread<TAB>priority or empty<TAB>closed 0/1<TAB>urgent 0/1`; the core orders them, read them back with `vs_threads`), 19 log upload done (`a`: 1 ok, 0 failed), 23 clip cut (`a` utt: the speech is over, its transcript is still to come). 20 cue (text: an earcon name such as `error`, `nothing`, `updated`, `interrupted`, `disconnected`, `limited`, `notice`, `reload`, `tick`: queued like any sound, dropped while the human is in a session), 21 waiting (`a`: 1 or 0; the waiting sound plays while the line is otherwise empty, as action `sound ... waiting`, ended by `stop_sound`), 22 announce (text: a thread name; "Now on X" is said).
 /// # Safety
 /// `p` points at `len` readable bytes (or `len` is 0).
@@ -342,7 +346,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
         5 => voice::Ev::Onset { utt }, 6 => voice::Ev::Partial { utt, text },
         7 => voice::Ev::Final { utt, text, speech_ms: b as u64, no_speech: c, logprob: d },
         8 => voice::Ev::Failed { utt }, 9 => voice::Ev::ChunkStarted, 10 => voice::Ev::ChunkEnded { more: a == 1.0 },
-        11 => voice::Ev::MessageArrived { here: a == 1.0 }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
+        11 => voice::Ev::MessageArrived { here: a == 1.0, id: b as u64, sender: c as u64 }, 26 => voice::Ev::MessageDeleted { id: a as u64, sender: b as u64, chunk: (c >= 0.0).then_some(c as u32) }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
         13 => voice::Ev::Tap(if a == 0.0 { Tap::SendDraft } else { Tap::TogglePause }),
         18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" }).collect()),
         14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 => voice::Ev::Waiting(a == 1.0), 22 => voice::Ev::Announce(text), 23 => voice::Ev::ClipEnd { utt }, 24 => voice::Ev::MicLost { reason: text }, 25 => voice::Ev::MicBack, _ => voice::Ev::SoundDone(utt),

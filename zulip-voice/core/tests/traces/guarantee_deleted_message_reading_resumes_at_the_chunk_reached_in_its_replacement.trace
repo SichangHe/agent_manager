@@ -1,0 +1,10 @@
+# 2026-12-08 nvim: an agent replaces a message by deleting it and posting the new text. Reading the old one at chunk 3, message 10 (sender 7) is deleted; message 11 of the same sender arrives 1.2 s later and is read from chunk 3. A message of another sender is not its replacement.
+cfg autoplay=1
+threads a,5,2,,0,0
+100 thread a
+300 chunk-start
+2000 deleted 10 7 3
+2500 message 12 8
+3200 message 11 7
+expect actafter 3200 ReadFrom { id: 11, chunk: 3 }
+expect noact ReadFrom { id: 12
