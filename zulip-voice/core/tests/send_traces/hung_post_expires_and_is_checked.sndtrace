@@ -1,0 +1,14 @@
+# 2026-12-08 (web, guest_hees): a post nobody answers (the relay ignored a 54-part reply) stayed "Sending..." forever. Now it counts as "no answer" after its deadline: a typed post after 30 s, then it is checked, never posted twice blind
+submit 0 m1 a/t 0 1 a long reply
+> post m1
+> state m1 sending
+tick 29000 1
+tick 2000 1
+> expired m1 post
+> state m1 queued
+> timer 1500
+tick 1500 1
+> check m1
+> state m1 sending
+checked 100 m1 answered 5,1,1000000,a long reply
+> state m1 sent

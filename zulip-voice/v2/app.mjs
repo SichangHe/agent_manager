@@ -936,6 +936,7 @@ function sendStep(tag, fields, a, b) {
     else if (kind === 'state') localState(findLocal(f[0]), f[1]);
     else if (kind === 'timer') { clearTimeout(sendTimer); sendTimer = setTimeout(() => sendStep(1, [], Number(zulip.isOnline())), Number(f[0])); }
     else if (kind === 'persist') saveOutbox();
+    else if (kind === 'expired') log('send', `${f[0]}: ${f[1] === 'budget' ? 'out of time, failed (tap to retry)' : 'no answer to the ' + f[1] + ' in time'}`);
   }
 }
 function localState(l, name) {
@@ -1308,7 +1309,7 @@ if (handoff) {
   if (handoff.wasPlaying) setTimeout(resumeAfterPause, 300);   // playback carries on from the chunk it was in
   log('app', handoff.restored ? `swap not done, still on ${BUILD}: ${handoff.restored}` : `swapped in from ${handoff.build}${pausedItem ? `; paused at ${pausedItem.msgId}:${pausedItem.idx}` : ''}`);
 }
-window.__voice = {resumeAfterPause: () => resumeAfterPause(), model, player, events, voice, zulip, log, vctl, build: BUILD, cfg: () => ({...cfg, key: '…'}), current: () => current};
+window.__voice = {sendLocal: (text, items) => sendLocal(text, items), sendTick: () => sendStep(1, [], Number(zulip.isOnline())), resumeAfterPause: () => resumeAfterPause(), model, player, events, voice, zulip, log, vctl, build: BUILD, cfg: () => ({...cfg, key: '…'}), current: () => current};
 /** Tears this version down for a swap and returns what the next one resumes from. Each step is isolated: a failure is logged and the rest still runs. */
 function stop() {
   const wasPlaying = ['playing', 'loading'].includes(player.position().status) && !userHold;

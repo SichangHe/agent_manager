@@ -12,5 +12,10 @@ submit 10 m3 b/t 2 1 same
 submit 10 m4 a/t 2 1 other
 > post m4
 > state m4 sending
+posted 10 m3 delivered 3
+> state m3 sent
+posted 10 m4 delivered 4
+> state m4 sent
 submit 130000 m5 a/t 2 1 same
-> state m5 queued
+> post m5
+> state m5 sending
