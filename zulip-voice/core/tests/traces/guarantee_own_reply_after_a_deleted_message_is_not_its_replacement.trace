@@ -1,0 +1,10 @@
+# 2026-12-08: the message being read is deleted, and within 4 s a message of another sender arrives (the human's own reply, after the shell's local copy was dropped): it is no replacement, so nothing is read from it; after 4 s the core reads on (Play).
+cfg autoplay=1
+threads a,5,2,,0,0
+100 thread a
+300 chunk-start
+2000 deleted 10 7 2
+2500 message 11 9
+expect act StartTimer(Replace, 4000)
+expect actexact 6000 Play
+expect noact ReadFrom
