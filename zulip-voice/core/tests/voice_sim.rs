@@ -33,11 +33,13 @@ struct Env {
     /// Guarantee: a deleted message never leaves reading silent while unread messages remain. Since when the message being read is gone and nothing reads (calm time only).
     gap_since: Option<u64>,
     last_urgent_snd: Option<u64>, shown_thread: String, text_thread: Option<String>, switched: bool, dup: bool, sent_hi: u64,
+    /// Guarantee: after an end, no new session opens without a start keyword. Whether a start or command word (spotted or in a transcript) came since the last session ended.
+    start_seen: bool,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { swap: false, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 8], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
+        let mut e = Env { swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 8], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -66,6 +68,9 @@ impl Env {
         self.evn += 1;
         while let Some(ev) = q.pop() {
             let trigger = match &ev { Ev::Partial { utt, text } | Ev::Final { utt, text, .. } => { let t = voice_core::grammar::normalize(text); self.texts.insert(*utt, t.clone()); if self.core.session_open() { self.touched.insert(*utt); } Some((*utt, t)) } _ => None };
+            let ev_start = match &ev { Ev::Keyword { word: Kw::Attention | Kw::Potato, .. } => true, Ev::Partial { text, .. } | Ev::Final { text, .. } | Ev::Segment { text, .. } => text.split_whitespace().any(|w| sounds_like("attention", &[w]) || is_command_word(w, "potato")), _ => false };
+            if ev_start { self.start_seen = true; }
+            let by_timeout = matches!(ev, Ev::TimerFired(voice_core::voice::Timer::Empty));   // designed: speech within GRACE_MS of an empty session's timeout is the reply (`standby_final`)
             let acts = self.core.step(ev, self.now);
             for a in acts { self.apply(a, &mut q); }
             // Guarantee (2026-12-07): one queue owns all audio; message chunks count too: after every step a sound (the waiting ringback aside) and a chunk never play together
@@ -79,6 +84,8 @@ impl Env {
             // Guarantee (2026-12-08): voice control never turns off by itself (a lost microphone included): only `VoiceOn` changes it
             if self.core.voice_on() != self.want_on { self.err("voice control changed without VoiceOn".into()); }
             let open = self.core.session_open();
+            if open && !self.was_open && !self.start_seen { self.err("a session opened after an end without a start keyword".into()); }
+            if !open && self.was_open { self.start_seen = ev_start || by_timeout; }
             if open && !self.was_open { self.opens += 1; if let Some((u, t)) = &trigger { if !self.core.in_command() && self.used.get(u) == Some(t) {
                     // text a send already used opens nothing, unless it has a start word after its last end word (the tail is new speech)
                     let ws: Vec<&str> = t.split(' ').collect();
