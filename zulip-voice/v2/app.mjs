@@ -3,7 +3,7 @@ import {createLog} from './log.mjs';
 import {createLatency} from './latency.mjs';
 import {createZulip, createEvents, loadCore} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
-import {createSender} from './vcore.mjs';
+import {createSender, createReadPolicy, READ} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
@@ -13,7 +13,7 @@ import {$, toast, showBanner, hideBanner, bannerKind, flash, drawLevel} from './
 import {createReads} from './reads.mjs';
 import {createVoiceControl} from './voicecontrol.mjs';
 import {createDictation} from './dictation.mjs';
-import {rankTopics, similarText} from './grammar.mjs';
+import {rankTopics} from './grammar.mjs';
 import {t, applyStatic, onLangChange, setLang, getLang} from './i18n.mjs';
 
 const BUILD = 'v2.0';
@@ -63,8 +63,7 @@ function markActed(id) { if (id === null) return; acted.add(id); store.set(acted
 const locals = new Map();
 const els = new Map();
 const feed = $('feed');
-const reads = createReads({zulip, model, store, onChange: () => renderUnread()});
-const markRead = reads.markRead;
+const reads = createReads({zulip, model, store, onChange: () => renderUnread(), policy: createReadPolicy(core)});   // the core decides what counts as read
 
 // ---- channels: AMH plus the other subscribed channels the user includes (Settings). A non-AMH topic's key is "channel · topic". ----
 const channelNames = new Map(Object.entries(store.get('voice2-subs', {})).map(([id, n]) => [Number(id), n]));   // stream id -> name, from the subscriptions (cached)
@@ -101,7 +100,7 @@ const player = createPlayer({core, kept,
     const played = model.find(item.msgId), wasUnread = played && !played.flags?.includes('read');
     if (wasUnread && !pendingSwitch && parsed(played).switchTo && !hasActed(item.msgId)) pendingSwitch = {to: parsed(played).switchTo, msgId: item.msgId};   // also for messages played from the backlog after a reload
     log('read', `message ${item.msgId} finished${wasUnread ? '' : ' (was already read)'}`);
-    markRead([item.msgId]);
+    reads.mark(READ.heard, [item.msgId]);
     if (pendingSwitch?.msgId === item.msgId) runSwitch();
   },
   onIdle() { store.set('voice2-pos', null); nowMsgId = null; highlight(); $('jump').hidden = true; if (pendingSwitch && (pendingSwitch.msgId === null || model.find(pendingSwitch.msgId)?.flags?.includes('read'))) runSwitch(); else if (pendingSwitch) pendingSwitch = null; /* an unplayed message's directive does not fire */ maybeAutoplay(); },
@@ -201,7 +200,7 @@ feed.addEventListener('click', e => {
   const b = e.target.closest?.('button.mark-read'); if (!b) return;
   const id = +b.dataset.markRead; log('read', `marked read by hand: ${id}`);
   const playing = nowMsgId === id && player.position().status !== 'idle'; if (playing) player.stop();
-  markRead([id]); renderUnread(); toast(t('toast.markedRead'));
+  reads.mark(READ.hand, [id]); renderUnread(); toast(t('toast.markedRead'));
 });
 function renderUnread() {
   for (const [id, node] of els) { const m = model.messages(current).find(x => x.id === id); if (m && model.isAgent(m)) setUnread(node, !m.flags?.includes('read')); }
@@ -373,13 +372,13 @@ function onTaskMessage(m) {
 function onNewAgentMessage(m) {
   readFromStarted = null; vctl.messageArrived(m);   // the core knows by its ids whether it replaces a deleted message
   if (readFromStarted === m.id) return;
-  if (inheritReadFromDeleted(m)) return;
+  if (reads.arrived(m)) { log('app', `replacement ${m.id} of a read message with the same text: marked read`); return; }
   lat.begin('play:' + m.id, 'playback', performance.now() - Math.max(0, Date.now() - m.timestamp * 1000));   // starts at the server's timestamp
   lat.stage('play:' + m.id, 'to-client');
   const items = itemsOf(m);
   const p = parsed(m);
   if (p.switchTo && !hasActed(m.id) && !m.flags?.includes('read')) pendingSwitch = {to: p.switchTo, msgId: items.length ? m.id : null, sourceId: m.id};
-  if (!items.length) markRead([m.id]);
+  if (!items.length) reads.mark(READ.heard, [m.id]);   // nothing to hear
   else if (vctl.userSpeaking()) { /* stays unread; read after the user finishes */ }
   else if (autoplay || player.position().status !== 'idle') {
     if (!player.isUnlocked()) showBanner(t('toast.tapListen'), 'tap', () => { player.unlock(); maybeAutoplay(); });
@@ -414,9 +413,8 @@ function onMessageEdited(id, content) {
 function onMessageDeleted(id) {
   const m = model.find(id); if (!m) return;
   const wasReading = reading(id), topic = m.subject, chunk = Math.max(0, nowIdx);
-  if (model.isAgent(m)) { recentlyDeleted.push({topic, content: m.content, read: !!m.flags?.includes('read'), at: Date.now()}); if (recentlyDeleted.length > 10) recentlyDeleted.shift(); }
+  if (model.isAgent(m)) reads.deleted(m);   // the core counts a replacement of a read message read, also one already here
   model.remove(topic, id);
-  { const d = recentlyDeleted.at(-1); if (d && d.read && d.topic === topic) for (const x of model.unreadAgentMessages(topic)) if (x.id > id && Math.abs(Date.now() - x.timestamp * 1000) <= REPLACEMENT_WINDOW_MS && inheritReadFromDeleted(x)) break; }   // the replacement was already here
   els.get(id)?.remove(); els.delete(id); forgetReadState(id);
   log('app', `message ${id} deleted${wasReading ? ' while being read' : ''}`);
   player.removeFuture(id);
@@ -424,18 +422,6 @@ function onMessageDeleted(id) {
   renderUnread(); persist();
 }
 
-// ---- amh replaces a message by delete + new post: a replacement of an already-read message with (nearly) the same text is read too ----
-const recentlyDeleted = [];   // {topic, content, read, at}
-/** True (and the message is marked read) when `m` replaces a read predecessor deleted within the window with near-identical text. */
-function inheritReadFromDeleted(m) {
-  const now = Date.now(), pred = recentlyDeleted.find(d => d.topic === m.subject && d.read && Math.abs(now - d.at) <= REPLACEMENT_WINDOW_MS && similarText(d.content, m.content));
-  if (!pred) return false;
-  log('app', `replacement ${m.id} of a read message with the same text: marked read`);
-  const i = recentlyDeleted.indexOf(pred); recentlyDeleted.splice(i, 1);
-  reads.markOne(m.id);
-  return true;
-}
-const REPLACEMENT_WINDOW_MS = 10000;
 let readFromStarted = null;   // the id of the message the core just had read from a chunk
 /** The core's `read_from`: a replacement is read from the chunk its predecessor had reached (the last one when it is shorter), then what comes after. */
 function readFrom(id, chunk) {
@@ -495,11 +481,11 @@ function maybeAutoplay() {
   if (!autoplay || !current || vctl.userSpeaking() || player.position().status !== 'idle') return;   // never start speech while the user speaks
   // Forward only: anything older than the newest read message counts as read and is never played again.
   const newestRead = model.agentMessages(current).filter(m => m.flags?.includes('read')).at(-1);
-  if (newestRead) markRead(model.unreadAgentMessages(current).filter(m => m.id < newestRead.id).map(m => m.id));
+  if (newestRead) reads.mark(READ.hand, model.unreadAgentMessages(current).filter(m => m.id < newestRead.id).map(m => m.id));
   const unread = model.unreadAgentMessages(current);
   const speakable = unread.filter(m => itemsOf(m).some(pastWatermark));
-  markRead(unread.filter(m => !itemsOf(m).length).map(m => m.id));
-  { const stale = unread.filter(m => itemsOf(m).length && !speakable.includes(m) && m.id !== store.get('voice2-pos', null)?.msgId); if (stale.length) { log('read', `${stale.length} unread message(s) already fully started (watermark): marking read`); markRead(stale.map(m => m.id)); } }   // the last chunk started (watermark) but the player stopped or the page reloaded before it ended: it is never played again, so it must not stay unread (blue dot)
+  reads.mark(READ.heard, unread.filter(m => !itemsOf(m).length).map(m => m.id));
+  { const stale = unread.filter(m => itemsOf(m).length && !speakable.includes(m) && m.id !== store.get('voice2-pos', null)?.msgId); if (stale.length) { log('read', `${stale.length} unread message(s) already fully started (watermark): marking read`); reads.mark(READ.heard, stale.map(m => m.id)); } }   // the last chunk started (watermark) but the player stopped or the page reloaded before it ended: it is never played again, so it must not stay unread (blue dot)
   let pos = store.get('voice2-pos', null);
   if (pos && (model.find(pos.msgId)?.flags?.includes('read') || (pos.topic === current && !pastWatermark({msgId: pos.msgId, idx: pos.idx - 1})))) { store.set('voice2-pos', null); pos = null; }   // finished, or older than the watermark   // a finished message is never resumed
   const resumable = pos?.topic === current && model.find(pos.msgId) && itemsOf(model.find(pos.msgId), pos.idx).length;
@@ -526,7 +512,7 @@ function endOfQueue() {
   clearTimeout(burst?.timer); burst = null;
   player.stop(); nowMsgId = null; highlight();
   log('read', `end of messages: marking ${model.unreadAgentMessages(current).length} unread as read`);
-  markRead(model.agentMessages(current).map(m => m.id));
+  reads.mark(READ.hand, model.agentMessages(current).map(m => m.id).slice(-1));   // the newest: the core reads every earlier one
   store.set('voice2-pos', null);
   toast(t('toast.end'));
 }
@@ -694,7 +680,7 @@ function switchTopic(topic, confirmed = false) {
     if (real) {
       // 🧑 "correctly mark that redirection as already being read, which would make it so that it does not redirect again": every message of the urgent thread, on the server too
       const notices = model.unreadBefore(topic, Number.MAX_SAFE_INTEGER);
-      if (notices.length) markRead(notices);
+      if (notices.length) reads.mark(READ.hand, notices.slice(-1));
       zulip.call('POST', 'messages/flags/narrow', {anchor: 'newest', num_before: 1000, num_after: 0, narrow: topicQuery(topic), op: 'add', flag: 'read'});
       log('app', `urgent thread ${topic}: redirected to ${real}`);
       topic = real;
@@ -751,7 +737,7 @@ function runSwitch() {
   pendingSwitch = null;
   const id = msgId ?? sourceId ?? null;
   if (hasActed(id)) return;
-  if (id !== null) { markRead([id]); markActed(id); }   // read first, then act: the message is never unread when the switch happens
+  if (id !== null) { reads.mark(READ.heard, [id]); markActed(id); }   // read first, then act: the message is never unread when the switch happens
   const target = model.hasTopic(to) ? to : null;
   if (!target) return toast(t('toast.notFound', {name: to}));
   const from = current;
@@ -1012,7 +998,7 @@ feed.addEventListener('scroll', () => {
   scrollPastTimer = setTimeout(() => {   // an agent message fully above the viewport was scrolled past by hand: it counts as read
     const top = feed.getBoundingClientRect().top;
     const past = [...feed.querySelectorAll('.msg.agent.unread')].filter(n => n.getBoundingClientRect().bottom < top).map(n => +n.dataset.id);
-    if (past.length) markRead(past);
+    if (past.length) reads.mark(READ.past, past.slice(-1));
   }, 700);
 }, {passive: true});
 $('jump').onclick = () => { setFollow(true); scrollToNow(true); };

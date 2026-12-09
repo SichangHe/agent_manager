@@ -451,3 +451,36 @@ pub unsafe extern "C" fn snd_step(h: u32, tag: u32, p: *const u8, len: u32, a: f
     let out = SENDERS.with_borrow_mut(|l| l.get_mut(h as usize).map(|s| s.step(tag, &text, a, b, now as u64))).unwrap_or_default();
     SND_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
 }
+
+// ---- the mark-read policy (`reads.rs`) ----
+
+thread_local! {
+    static READS: RefCell<Vec<crate::reads::Reads>> = const { RefCell::new(Vec::new()) };
+    static RD_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+/// 1 when this library has the mark-read policy (`rd_*`); an older library lacks the symbol.
+#[no_mangle]
+pub extern "C" fn rd_new() -> u32 { READS.with(|r| add(r, crate::reads::Reads::new())) }
+#[no_mangle]
+pub extern "C" fn rd_out() -> *const u8 { RD_OUT.with_borrow(|o| o.as_ptr()) }
+/// One event for policy `h` (rules: `reads.rs`). Tags: 0 known (`id`, `thread`, `flag` read, `at` timestamp ms, text), 1 arrived (same, `at` now), 2 deleted (`id`, `at` now),
+/// 3 heard `id`, 4 cursor past `id`, 5 hand mark `id`, 6 sent, 7 read remotely `id`, 8 unmarked `id` (the request failed).
+/// Returns the output length (`rd_out`): the ids to flag read, separated by spaces; the shell sends nothing else.
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn rd_step(h: u32, tag: u32, p: *const u8, len: u32, id: f64, thread: f64, flag: u32, at: f64) -> u32 {
+    use crate::reads::Ev;
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    let (id, thread, read, at) = (id as u64, thread as u64, flag == 1, at as u64);
+    let ev = match tag {
+        0 => Ev::Known { id, thread, read, at, text: &text },
+        1 => Ev::Arrived { id, thread, read, at, text: &text },
+        2 => Ev::Deleted { id, at },
+        3 => Ev::Heard(id), 4 => Ev::CursorPast(id), 5 => Ev::Hand(id), 6 => Ev::Sent, 7 => Ev::ReadRemotely(id),
+        _ => Ev::Unmarked(id),
+    };
+    let ids = READS.with_borrow_mut(|l| l.get_mut(h as usize).map(|r| r.step(ev))).unwrap_or_default();
+    let out = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+    RD_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}
