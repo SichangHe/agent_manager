@@ -376,6 +376,12 @@ pub fn replacement(task: &Task, old: &str, root: &str, message: &str, open: &str
     )
 }
 
+thread_local! {
+    /// Set by `--dir` of `amh manager rotate` / `amh agent replace`: the fresh agent's working directory, in place of the old session's.
+    // 🤖 main_manager.md: "give 'amh manager rotate' (and 'amh agent replace') a --dir option" (🧑 "There should not be a agent scratch folder at all")
+    pub static NEW_DIR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The tool, model, effort, and folder a manager's replacement runs with: what was asked for, else what the old Omnigent session has.
 pub fn relaunch(
     session: &Value,
@@ -404,7 +410,10 @@ pub fn relaunch(
                 .ok_or("amh: the manager's session has no `model_override`; name it with an option of `amh manager rotate`")?,
         },
         kept(effort, "reasoning_effort")?,
-        kept(None, "workspace")?,
+        match NEW_DIR.with_borrow(Clone::clone) {
+            Some(dir) => dir,
+            None => kept(None, "workspace")?,
+        },
     ])
 }
 
