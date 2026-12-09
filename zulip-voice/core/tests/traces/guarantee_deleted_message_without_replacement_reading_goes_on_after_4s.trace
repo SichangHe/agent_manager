@@ -1,0 +1,9 @@
+# 2026-12-08: the message being read (at chunk 2) is deleted and nothing replaces it: after 4 s the core asks the shell to read on with what comes after (Play), never staying silent.
+cfg autoplay=1
+threads a,5,2,,0,0
+100 thread a
+300 chunk-start
+2000 deleted 10 7 2
+expect act StartTimer(Replace, 4000)
+expect actexact 6000 Play
+expect noact ReadFrom

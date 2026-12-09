@@ -6,7 +6,7 @@
 use voice_core::grammar::{after_start, has_cancel_word, is_command_word, sounds_like, Topic};
 use voice_core::voice::{Act, Cfg, Core, Earcon, Ev, Kw, Sound, Tap, Timer};
 
-const TIMERS: [Timer; 7] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck];
+const TIMERS: [Timer; 8] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck, Timer::Replace];
 /// The longest an open session stays silent with nothing else playing: the beat is every 5 s, a `verifying` moment adds a little.
 const BEAT_GAP_MS: u64 = 9000;
 const EARCON_MS: u64 = 300;
@@ -14,8 +14,8 @@ const SAY_MS: u64 = 1500;
 const SWITCH_MS: u64 = 400;
 
 struct Env {
-    beat_since: Option<u64>, swap: bool, core: Core, now: u64, timers: [Option<u64>; 7], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
-    playing: bool, content: bool, sent: Vec<String>, acts: Vec<(u64, Act)>, draft: String,
+    beat_since: Option<u64>, swap: bool, core: Core, now: u64, timers: [Option<u64>; 8], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
+    playing: bool, content: bool, msg: u64, sent: Vec<String>, acts: Vec<(u64, Act)>, draft: String,
     opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>, mode: voice_core::mode::Mode, opened: u64,
     /// The human's speech as the shell reports it: utterance -> onset ms, until its transcript (or failure) arrives; and typing/dictating by hand.
     heard: std::collections::BTreeMap<u64, u64>, typing: bool,
@@ -30,19 +30,24 @@ struct Env {
     clipped: std::collections::BTreeSet<u64>,
     /// Guarantee: reading never stays stuck. Plays the shell ignores (it has nothing it can start), and since when the core believes a reading plays that does not.
     want_on: bool, deaf: u32, stuck_since: Option<u64>,
+    /// Guarantee: a deleted message never leaves reading silent while unread messages remain. Since when the message being read is gone and nothing reads (calm time only).
+    gap_since: Option<u64>,
     last_urgent_snd: Option<u64>, shown_thread: String, text_thread: Option<String>, switched: bool, dup: bool, sent_hi: u64,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { swap: false, beat_since: None, core: Core::new(), now: 1000, timers: [None; 7], sound: None, later: vec![], playing: false, content: false, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
+        let mut e = Env { swap: false, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 8], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
         e
     }
+    /// Nothing the human or a sound does holds reading back (the deleted-message wait counts only such time).
+    fn calm(&self) -> bool { !self.core.session_open() && !self.core.suspended() && !self.core.held() && !self.core.speaking() && !self.typing && self.sound.is_none() && !self.core.sound_busy() && self.deaf == 0 && self.content }
     fn err(&mut self, m: String) { self.errs.push(format!("t={} {m}", self.now)); }
     fn ev(&mut self, ev: Ev) {
+        if let Ev::MessageDeleted { chunk: Some(_), .. } = &ev { self.gap_since = Some(self.now); }
         if let Ev::Onset { utt } = &ev { self.onset_at.insert(*utt, self.now); self.clipped.remove(utt); }
         if let Ev::ClipEnd { utt } = &ev { self.clipped.insert(*utt); }
         if let Ev::Final { utt, .. } | Ev::Failed { utt } = &ev { self.clipped.remove(utt); }
@@ -89,6 +94,7 @@ impl Env {
             if !reopened && m != self.mode && self.mode != voice_core::mode::Mode::Standby && m != voice_core::mode::Mode::Standby { self.err(format!("mode went {:?} -> {m:?}", self.mode)); }
             if (m == voice_core::mode::Mode::Standby) == open { self.err(format!("mode {m:?} with session_open {open}")); }
             self.mode = m;
+            if self.gap_since.is_some() && !self.calm() { self.gap_since = Some(self.now); }
             // guarantee: noise never holds reading beyond its speech: once every utterance the core waits for has had its clip cut, nobody is speaking, whatever the transcripts take
             if !open && self.core.speaking() && self.core.pending_utts().iter().all(|u| self.clipped.contains(u)) { self.err("reading held for speech whose clip was already cut".into()); }
         }
@@ -107,7 +113,8 @@ impl Env {
             self.last_urgent_snd = Some(self.now);
         }
         match a {
-            Act::Play => {
+            Act::Play | Act::ReadFrom { .. } => {
+                if let Act::ReadFrom { chunk, .. } = a { if chunk > 4 { self.err(format!("reading resumed at chunk {chunk}, past the chunk reached")); } }
                 self.stuck_since = None;   // each ask restarts the wait for its answer
                 if self.core.session_open() && !matches!(self.acts.iter().rev().nth(1), Some((_, Act::Navigate(_)))) && self.core.in_command() { self.err("Play inside a command session".into()); }
                 if self.deaf > 0 { self.deaf -= 1; } else if self.content && !self.playing { if self.sound.is_some() { self.err("reading started over a sound".into()); } self.playing = true; q.push(Ev::ChunkStarted); }
@@ -169,13 +176,19 @@ impl Env {
                 let since = *self.beat_since.get_or_insert(self.now);
                 if t.saturating_sub(since) > BEAT_GAP_MS { self.err(format!("no keep-alive beat for {} ms in an open session (since {since})", t - since)); self.beat_since = Some(t); }
             } else { self.beat_since = None; }
+            // Guarantee (2026-12-08): a deleted message never leaves reading silent while unread messages remain: within `REPLACE_WAIT_MS` and a moment the core reads the replacement or what comes after, unless the human holds, speaks, types or a sound plays (those restart the wait)
+            if let Some(since) = self.gap_since {
+                let calm = self.calm();
+                if self.playing { self.gap_since = None; } else if !calm { self.gap_since = Some(t); }
+                else if t.saturating_sub(since) > voice_core::voice::REPLACE_WAIT_MS + 500 { self.err(format!("a deleted message left reading silent since {since} with unread messages remaining")); self.gap_since = None; }
+            }
             // Guarantee (2026-12-07): reading never stays stuck: a core that believes a reading plays while the shell plays nothing hears it within `PLAY_ACK_MS` and says reading is off
             if self.core.playing() && !self.playing { let since = *self.stuck_since.get_or_insert(self.now); if t.saturating_sub(since) > Core::PLAY_ACK_MS + 1000 { self.err(format!("the core believes a reading plays, the shell plays nothing, since {since}")); self.stuck_since = Some(t); } } else { self.stuck_since = None; }
             self.now = self.now.max(t);
             match k {
                 0 => { self.timers[i] = None; self.ev(Ev::TimerFired(TIMERS[i])); }
                 1 => { let (id, _) = self.sound.take().unwrap_or_else(|| unreachable!()); self.ev(Ev::SoundDone(id)); }
-                _ => { let (_, e) = self.later.remove(i); if let Ev::ThreadChanged { .. } = e { self.playing = false; self.content = true; } self.ev(e); }
+                _ => { let (_, e) = self.later.remove(i); if let Ev::ThreadChanged { .. } = e { self.playing = false; self.content = true; self.gap_since = None; } self.ev(e); }
             }
         }
         self.now = self.now.max(until);
@@ -193,7 +206,7 @@ impl Env {
         utt
     }
     fn speak(&mut self, text: &str) { self.say(&[], text, 1200); }
-    fn start(&mut self) { self.content = true; self.ev(Ev::MessageArrived { here: true }); self.after(10); }
+    fn start(&mut self) { self.content = true; self.ev(Ev::MessageArrived { here: true, id: 0, sender: 0 }); self.after(10); }
     fn ok(&self) { assert!(self.errs.is_empty(), "{:#?}\n{}", self.errs, self.acts()); }
     fn acts(&self) -> String { self.acts.iter().map(|(t, a)| format!("{t} {a:?}")).collect::<Vec<_>>().join("\n") }
 }
@@ -395,7 +408,7 @@ fn replay(path: &str) {
         lines.next();
     }
     let names: Vec<&str> = topics.iter().map(String::as_str).collect();
-    let mut e = Env::new(cfg, &names); e.now = 0; e.content = true; e.ev(Ev::MessageArrived { here: true });
+    let mut e = Env::new(cfg, &names); e.now = 0; e.content = true; e.ev(Ev::MessageArrived { here: true, id: 0, sender: 0 });
     if !threads.is_empty() { e.ev(Ev::Threads(threads)); }
     let mut expects = vec![];
     for l in lines {
@@ -417,7 +430,9 @@ fn replay(path: &str) {
             "final" => e.ev(Ev::Final { utt: num(arg), text: text(), speech_ms: 800, no_speech: 0.0, logprob: -0.1 }),
             "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => { e.playing = false; e.ev(Ev::ChunkEnded { more: true }) }
             "reading-gone" => e.ev(Ev::ChunkEnded { more: false }),   // the shell's poll: the old reading was dropped while nothing plays
-            "message" => e.ev(Ev::MessageArrived { here: true }),
+            "message" => { let f: Vec<u64> = arg.split(' ').filter_map(|n| n.parse().ok()).collect(); e.content = true; e.ev(Ev::MessageArrived { here: true, id: f.first().copied().unwrap_or(0), sender: f.get(1).copied().unwrap_or(0) }) }
+            // the message being read (id, sender, chunk reached) was deleted: the shell stops its speech and tells the core
+            "deleted" => { let f: Vec<u64> = arg.split(' ').filter_map(|n| n.parse().ok()).collect(); e.playing = false; e.ev(Ev::MessageDeleted { id: f[0], sender: f[1], chunk: Some(f[2] as u32) }) }
             "deaf" => e.deaf = num(arg) as u32,   // the shell ignores that many `Play`s (nothing loaded it can start)
             "voice" => e.ev(Ev::VoiceOn(arg == "1")),
             "urgent" => e.ev(Ev::Urgent { topic: arg.to_string() }),
@@ -478,7 +493,7 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
     let mut dup_rng = Rng(seed.wrapping_mul(0xD1B54A32D192ED03) | 1);   // its own stream: injecting repeats must not change the events of a seed
     for _ in 0..120 {
         e.run_to(e.now + 1 + r.below(2500));
-        match r.below(21) {
+        match r.below(23) {
             0 => e.kw(match r.below(4) { 0 => Kw::Attention, 1 => Kw::Potato, 2 => Kw::Tornado, _ => Kw::Tomato }),
             1 | 2 | 3 | 4 | 5 => {
                 let text: Vec<&str> = (0..1 + r.below(7)).map(|_| r.pick(&WORDS)).collect();
@@ -492,7 +507,7 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
                 else if r.below(2) == 0 { e.ev(Ev::Failed { utt: u }); }
             }
             6 => { let more = r.below(2) == 0; e.playing = false; e.content = more; e.ev(Ev::ChunkEnded { more }); }
-            7 => e.ev(Ev::MessageArrived { here: r.below(2) == 0 }),
+            7 => { e.msg += 1; let id = e.msg; e.ev(Ev::MessageArrived { here: r.below(2) == 0, id, sender: 7 + r.below(2) }) }
             8 => e.ev(Ev::Tap(if r.below(2) == 0 { Tap::SendDraft } else { Tap::TogglePause })),
             9 => e.ev(Ev::Dictating(r.below(3) == 0)),
             12 if r.below(2) == 0 => { e.ev(Ev::MicLost { reason: "the recorder ended".into() }); e.after(r.below(3000)); if r.below(2) == 0 { e.ev(Ev::MicBack); } }
@@ -503,6 +518,12 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
             17 | 18 => e.ev(Ev::Waiting(r.below(2) == 0)),
             // the shell's own player starts the next chunk by itself, whatever the line holds
             19 | 20 => { if e.content && !e.core.session_open() && !e.core.held() && !e.core.suspended() { e.playing = true; e.ev(Ev::ChunkStarted); } }
+            // the message being read is deleted; its replacement comes within 6 s, or never
+            21 | 22 => if e.playing {
+                e.playing = false; e.msg += 1; let id = e.msg; e.msg += 1;
+                e.ev(Ev::MessageDeleted { id, sender: 7, chunk: Some(r.below(5) as u32) });
+                if r.below(3) > 0 { let at = e.now + r.below(6000); e.later.push((at, Ev::MessageArrived { here: true, id: id + 1, sender: 7 + r.below(2) })); }
+            }
             _ => {}
         }
         assert!(e.sent.len() as u64 <= e.core.sessions_opened(), "seed {seed}: more sends than sessions");

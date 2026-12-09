@@ -275,6 +275,22 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   console.log('ok core save and load');
 }
 
+{ // 🧑 "Playback cuts off mid-message while reading an agent's reply.": the core decides what follows a deleted message being read (the wasm core, as the page runs it)
+  const {createVoiceCore, TAG, STATE} = await import('../vcore.mjs');
+  const {loadCore} = await import('../zulip.mjs');
+  const c = createVoiceCore(await loadCore());
+  c.step(TAG.config, 'autoplay=1', 0, 0, 0, 0, 0); c.step(TAG.chunkStarted, '', 0, 0, 0, 0, 100);
+  const waiting = c.step(TAG.deleted, '', 10, 7, 3, 0, 2000);
+  assert.ok(waiting.some(a => a.kind === 'start_timer' && a.ms === 4000) && !waiting.some(a => a.kind === 'play'), 'it waits 4 s for a replacement');
+  assert.equal(c.state() & STATE.replacing, STATE.replacing);
+  assert.deepEqual(c.step(TAG.message, '', 1, 9, 8, 0, 2500).filter(a => a.kind === 'read_from'), [], 'another sender does not replace it');
+  assert.deepEqual(c.step(TAG.message, '', 1, 11, 7, 0, 3000).filter(a => a.kind === 'read_from'), [{kind: 'read_from', id: 11, chunk: 3}], 'the same sender is read from the chunk reached');
+  c.step(TAG.chunkStarted, '', 0, 0, 0, 0, 3100);
+  c.step(TAG.deleted, '', 11, 7, 1, 0, 4000);
+  assert.ok(c.step(TAG.timer, '', 7, 0, 0, 0, 8000).some(a => a.kind === 'play'), 'without a replacement reading goes on');
+  console.log('ok deleted message');
+}
+
 // ratecap: never more than `cap` starts in any window; low priority limited to lowCap and served after high
 {
   const {createRateCap} = await import('../ratecap.mjs');

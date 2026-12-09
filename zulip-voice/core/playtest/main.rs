@@ -10,12 +10,12 @@ const CHUNK_MS: u64 = 4000;
 const SWITCH_MS: u64 = 50;
 const LOAD_MS: u64 = 900;
 const SILENCE_FLAG_MS: u64 = 6000;
-const TIMERS: [Timer; 7] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck];
+const TIMERS: [Timer; 8] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck, Timer::Replace];
 
 enum Due { Timer(usize), Sound, Chunk, Later(usize) }
 
 struct Sh {
-    core: Core, now: u64, timers: [Option<u64>; 7], sound: Option<(u64, u64)>, chunk_end: Option<u64>, later: Vec<(u64, Ev, String)>,
+    core: Core, now: u64, timers: [Option<u64>; 8], sound: Option<(u64, u64)>, chunk_end: Option<u64>, later: Vec<(u64, Ev, String)>,
     topics: Vec<String>, unread: BTreeMap<String, u32>, cold: Vec<String>, current: String, prev: String, voice: bool, redirect: bool, shell_autoplay: bool,
     playing: bool, paused_mid: bool, out: Vec<String>, session: bool, speaking: BTreeMap<u64, u64>, quiet_since: u64, flagged: bool,
 }
@@ -60,7 +60,7 @@ impl Sh {
     }
     fn apply(&mut self, a: Act, q: &mut Vec<Ev>) {
         match a {
-            Act::Play => { self.line("CORE", "asks the shell to play".into()); self.start_reading("core Play", q); }
+            Act::Play | Act::ReadFrom { .. } => { self.line("CORE", "asks the shell to play".into()); self.start_reading("core Play", q); }
             Act::Pause => { if self.playing { self.playing = false; self.paused_mid = true; self.chunk_end = None; self.line("READ", "paused".into()); } }
             Act::Sound { id, ref sound } => {
                 if self.sound.is_some() { self.flag("two sounds at once".into()); }
@@ -112,9 +112,9 @@ impl Sh {
                     let cold = self.cold.contains(&self.current);
                     let playable = !cold && self.unread_here() > 0;
                     self.line("SHOW", format!("thread {} ({} unread{})", self.current, self.unread_here(), if cold { ", not loaded yet" } else { "" }));
-                    if cold { self.later.push((self.now + LOAD_MS, Ev::MessageArrived { here: true }, "loaded".into())); }
+                    if cold { self.later.push((self.now + LOAD_MS, Ev::MessageArrived { here: true, id: 0, sender: 0 }, "loaded".into())); }
                     let _ = ev; self.ev(Ev::ThreadChanged { name: name.to_string(), playable });
-                    if self.shell_autoplay && !cold { self.later.push((self.now + 50, Ev::MessageArrived { here: false }, "autoplay".into())); }
+                    if self.shell_autoplay && !cold { self.later.push((self.now + 50, Ev::MessageArrived { here: false, id: 0, sender: 0 }, "autoplay".into())); }
                 } else if tag == "loaded" {
                     self.cold.retain(|c| *c != self.current);
                     self.line("SHOW", format!("{} loaded", self.current)); self.ev(ev);
@@ -127,7 +127,7 @@ impl Sh {
     /// The shells start reading by themselves when a thread opens with unread messages and nothing holds it (web `maybeAutoplay`).
     fn shell_autoplay_try(&mut self) {
         if self.playing || self.unread_here() == 0 || self.core.held() || self.core.suspended() || self.session || !self.speaking.is_empty() { return; }
-        if self.sound.is_some() || self.core.sound_busy() { self.later.push((self.now + 200, Ev::MessageArrived { here: false }, "autoplay".into())); return; }
+        if self.sound.is_some() || self.core.sound_busy() { self.later.push((self.now + 200, Ev::MessageArrived { here: false, id: 0, sender: 0 }, "autoplay".into())); return; }
         let mut q = vec![]; self.start_reading("shell autoplay", &mut q); for e in q { self.ev(e); }
     }
     fn next_due(&self, until: u64) -> Option<(u64, u8, Due)> {
@@ -160,7 +160,7 @@ fn main() {
     let path = std::env::args().nth(1).expect("usage: playtest script.pt");
     let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut cfg = Cfg::default();
-    let mut sh = Sh { core: Core::new(), now: 0, timers: [None; 7], sound: None, chunk_end: None, later: vec![], topics: vec![], unread: BTreeMap::new(), cold: vec![], current: String::new(), prev: String::new(), voice: true, redirect: false, shell_autoplay: true, playing: false, paused_mid: false, out: vec![], session: false, speaking: BTreeMap::new(), quiet_since: 0, flagged: false };
+    let mut sh = Sh { core: Core::new(), now: 0, timers: [None; 8], sound: None, chunk_end: None, later: vec![], topics: vec![], unread: BTreeMap::new(), cold: vec![], current: String::new(), prev: String::new(), voice: true, redirect: false, shell_autoplay: true, playing: false, paused_mid: false, out: vec![], session: false, speaking: BTreeMap::new(), quiet_since: 0, flagged: false };
     let mut events: Vec<(u64, usize, String)> = vec![];
     let mut errs = vec![];
     for (n, l) in src.lines().enumerate() {
@@ -181,7 +181,7 @@ fn main() {
     let autoplay_on = cfg.autoplay;
     sh.ev(Ev::Config(cfg)); sh.ev(Ev::Topics(ts)); sh.ev(Ev::VoiceOn(sh.voice));
     sh.line("START", format!("on {}, {} unread, voice {}, autoplay {}", sh.current, sh.unread_here(), if sh.voice { "on" } else { "off" }, if autoplay_on { "on" } else { "off" }));
-    if sh.unread_here() > 0 { sh.ev(Ev::MessageArrived { here: true }); }
+    if sh.unread_here() > 0 { sh.ev(Ev::MessageArrived { here: true, id: 0, sender: 0 }); }
     let mut utt = 0u64;
     let mut end = 0;
     for (t, n, rest) in events {
@@ -201,7 +201,7 @@ fn main() {
             "partial" => { sh.ev(Ev::Partial { utt, text: arg.to_string() }); }
             "final" => { sh.speaking.remove(&utt); sh.line("HUMAN", format!("transcript \"{arg}\"")); sh.ev(Ev::Final { utt, text: arg.to_string(), speech_ms: 1200, no_speech: 0.0, logprob: -0.1 }); }
             "silence" => { sh.line("HUMAN", format!("is silent for {arg} ms")); let ms: u64 = arg.parse().unwrap_or(0); sh.run_to(t + ms); end = end.max(t + ms); }
-            "message" => { let to = if arg.is_empty() { sh.current.clone() } else { arg.to_string() }; *sh.unread.entry(to.clone()).or_insert(0) += 1; sh.line("AGENT", format!("new message in {to}")); let here = to == sh.current; sh.ev(Ev::MessageArrived { here }); if here { sh.shell_autoplay_try(); } }
+            "message" => { let to = if arg.is_empty() { sh.current.clone() } else { arg.to_string() }; *sh.unread.entry(to.clone()).or_insert(0) += 1; sh.line("AGENT", format!("new message in {to}")); let here = to == sh.current; sh.ev(Ev::MessageArrived { here, id: 0, sender: 0 }); if here { sh.shell_autoplay_try(); } }
             "urgent" => { sh.line("AGENT", format!("urgent message in {arg}")); sh.ev(Ev::Urgent { topic: arg.to_string() }); }
             "tap" => { sh.line("HUMAN", format!("taps {arg}")); sh.ev(Ev::Tap(if arg == "send" { Tap::SendDraft } else { Tap::TogglePause })); }
             "click" => { sh.line("HUMAN", format!("clicks thread {arg}")); sh.drop_play(); sh.change_thread(arg.to_string(), 50); }

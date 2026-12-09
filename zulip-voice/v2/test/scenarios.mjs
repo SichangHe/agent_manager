@@ -135,6 +135,32 @@ scenarios.endOfQueueResumeDoesNotReplay = async ctx => {
   assert.equal(errs, false, 'a TypeError was reported');
 };
 
+// 🧑 "Playback cuts off mid-message while reading an agent's reply.": an agent replaces a message by deleting it and posting the new text. The core decides (the same rule as nvim):
+// the reading stops, waits 4 s for a message of the same sender, reads it from the chunk reached; with none it goes on with the next message.
+scenarios.deletedMessageIsReplacedAtTheChunkReached = async ctx => {
+  const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 700}});
+  await app.unlock();
+  const id = fake.post({topic: 'alpha', content: report('First draft of the answer')});
+  await app.waitFor('chunk 1 playing', () => /audio\s+start \d+:1\b/.test(window.__voice.log.text()));
+  fake.remove(id);
+  await app.waitFor('the message is stopped', () => window.__voice.player.snapshot().status === 'idle');
+  const id2 = fake.post({topic: 'alpha', content: report('Second draft of the answer')});
+  await app.waitFor('the replacement is read from the chunk reached', n => window.__voice.log.text().includes(`replacement ${n} read from chunk`), id2, 8000);
+  await app.waitFor('it plays', () => window.__voice.player.snapshot().status === 'playing');
+};
+scenarios.deletedMessageWithoutReplacementReadsOn = async ctx => {
+  const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 5000}});
+  await app.unlock();
+  const id = fake.post({topic: 'alpha', content: report('Draft to be deleted')});
+  const next = fake.post({topic: 'alpha', content: report('The message after it')});   // older than the 4 s window when the first is deleted: not a replacement
+  await app.waitFor('chunk 1 playing', () => /audio\s+start \d+:1\b/.test(window.__voice.log.text()));
+  fake.remove(id);
+  await app.waitFor('the message is stopped', () => window.__voice.player.snapshot().status === 'idle');
+  await sleep(2500);
+  assert.equal((await app.player()).status === 'playing', false, 'reading went on before the 4 s wait');
+  await app.waitFor('reading goes on with the next message', n => new RegExp(`audio\\s+start ${n}:`).test(window.__voice.log.text()), next, 8000);
+};
+
 // 🧑 2026-12-02 "the live swap waits for idle and the human is never idle" (log 18:43: the phone stayed on the old build with idle=false): a newer build swaps in within seconds
 // whatever the app is doing, and carries the playback, the dictation and the voice session across.
 scenarios.swapWhilePlaying = async ctx => {
