@@ -1,0 +1,8 @@
+# 2026-12-09 an urgent notice during a reading plays at the next chunk boundary (the shell reports the end of a chunk and the start of the next at once), not after the whole queue
+topics human_mgr|terminal_viz
+50 chunk-start
+300 urgent terminal_viz
+5000 chunk-end
+5001 chunk-start
+expect noactbefore 5000 Urgent
+expect actafter 5000 Urgent
