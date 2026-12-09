@@ -306,16 +306,19 @@ scenarios.ownUnreadAtRegistrationIsNotUnread = async ctx => {
   assert.ok(fake.messages.filter(m => m.sender_id === HUMAN).every(m => fake.isRead(m.id)), 'the human\'s own messages stay unread on the server');
 };
 
-// (c) 2026-11-28 4d01756: a reply of the human's marks the thread's earlier agent messages read (here: replayed from a recorded sequence).
-scenarios.replyMarksEarlierRead = async ctx => {
-  const {fake, app} = await world(ctx, {topic: 'beta', seed: fake => fake.post({topic: 'beta', content: report('Else'), unread: false})});
+// 🧑 2026-12-08 "Sending a message now marks everything read. That's incorrect.": a reply of the human's (here from another client) marks nothing read, in its thread or in others.
+// It replaces (c) 2026-11-28 4d01756, which asserted the opposite.
+scenarios.replyMarksNothingRead = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'beta', seed: fake => fake.post({topic: 'beta', content: report('Else')})});
   const steps = [{at: 0, do: 'post', topic: 'alpha', content: report('One')}, {at: 100, do: 'post', topic: 'alpha', content: report('Two')}];
   await fake.replay(steps);
   await app.waitFor('two unread in alpha', () => window.__voice.model.unreadAgentMessages('alpha').length === 2);
   await fake.replay([{at: 0, do: 'post', sender: HUMAN, topic: 'alpha', content: 'reply from the neovim client'}]);
-  await app.waitFor('alpha read', () => window.__voice.model.unreadAgentMessages('alpha').length === 0);
-  await sleep(300);
-  assert.ok(fake.messages.filter(m => m.subject === 'alpha').every(m => fake.isRead(m.id)), 'earlier messages are not read on the server');
+  await sleep(1500);
+  const others = fake.messages.filter(m => m.sender_id !== HUMAN && ['alpha', 'beta'].includes(m.subject));
+  assert.ok(others.length >= 3);
+  assert.deepEqual(others.filter(m => fake.isRead(m.id)).map(m => m.subject + ':' + m.id), [], 'a reply marked messages read on the server');
+  assert.equal(await app.page.evaluate(() => window.__voice.model.unreadAgentMessages('alpha').length), 2, 'a reply marked alpha read in the page');
 };
 
 // (d) 2026-11-29 a229bdf: a connection drop while waiting for audio keeps the waiting sound on and playback resumes by itself on reconnect (it used to stop and need a tap).
