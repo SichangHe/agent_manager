@@ -9,7 +9,7 @@ const {HUMAN, BOT, RELAY_BOT, AMH, RELAY} = IDS;
 const RAW = new Set(['content', 'topic', 'to', 'type', 'anchor', 'op', 'flag', 'queue_id']);   // everything else is JSON when it parses (`narrow`, `messages`, numbers)
 export const parseValue = (k, v) => { if (RAW.has(k)) return v; try { return JSON.parse(v); } catch { return v; } };
 
-export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms}.wav`} = {}) {
+export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = ms => `/_audio/${ms}.wav`} = {}) {
   const messages = [], events = [], calls = [], polls = [];   // polls: every `events` request {at, queue}   // calls: every API call except events: {at, method, path}
   const pollers = new Set();
   const routing = {priorities: {}, closed: []};
@@ -50,6 +50,7 @@ export function createFake({ttsMsPerChunk = 1500, audioUrl = ms => `/_audio/${ms
   const relayRequests = [];   // every request message the relay answered: {op, ...}
   function relayAnswer(req) {
     relayRequests.push(req);
+    if (req.op === 'send' && req.items.length > maxSendParts) return;   // the real relay ignores a request that fails validation (2026-12-08: 54 parts, no answer)
     const reply = fields => post({sender: RELAY_BOT, stream: RELAY, topic: 'result', content: JSON.stringify({voice: 1, op: 'result', id: req.id, timings: {queueMs: 1, workMs: 1}, ...fields}), unread: false});
     if (req.op === 'tts') {
       const durationMs = req.texts.length * ttsMsPerChunk;

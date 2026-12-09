@@ -7,6 +7,19 @@ const URL_TTL_MS = 50000;
 const PREPARED_TTL_MS = 6 * 3600000;
 const newId = prefix => prefix + '_' + Array.from(crypto.getRandomValues(new Uint8Array(9)), b => b.toString(16).padStart(2, '0')).join('');
 
+const MAX_PARTS_SENT = 30;   // the relay's own cap is 40 parts per `send` and it answers a request over it with nothing (a 54-part reply stayed "Sending..." for ever on 2026-12-08)
+/** At most `MAX_PARTS_SENT` parts: finished transcripts next to each other become one text piece (clips still to transcribe stay apart, they are the relay's to join in order). */
+export function packParts(items) {
+  if (items.length <= MAX_PARTS_SENT) return items;
+  const out = [];
+  for (const item of items) {
+    const last = out.at(-1);
+    if (last && typeof last.text === 'string' && typeof item.text === 'string') out[out.length - 1] = {text: (last.text.trimEnd() + ' ' + item.text.trimStart()).trim()};
+    else out.push(item);
+  }
+  return out;
+}
+
 export function createVoice({zulip, cfg, log, onDelay}) {
   const pending = new Map();
   const bundles = new Map();
@@ -97,7 +110,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
       if (up.ok) i.uri = up.data.uri;
     }));
     if (items.some(i => i.blob && !i.uri)) return {ok: false, error: t('err.upload')};
-    const wire = items.map(i => i.blob ? {uri: i.uri} : {text: i.text});
+    const wire = packParts(items).map(i => i.blob ? {uri: i.uri} : {text: i.text});
     const r = await request('send', {topic, ...(streamId ? {streamId} : {}), ...(cancelWord ? {cancelWord} : {}), ...(commandWord ? {commandWord} : {}), ...(zhWords && Object.keys(zhWords).length ? {zhWords} : {}), ...(lang === 'zh' ? {lang} : {}), items: wire, attachment: wire.filter(i => i.uri).map(i => `[audio](${i.uri})`).join(' ')}, 90000, sendId, true);
     return r.ok ? {ok: true, messageId: r.result.messageId, empty: !!r.result.empty, discarded: r.result.discarded} : r;
   }

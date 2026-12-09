@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {parseAgentMessage, messageChunks, speechPieces, speechText, splitSentences} from '../text.mjs';
 import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
+import {packParts} from '../voice.mjs';
 import {commandKey, createGapMonitor, feedMessage, restartPreroll} from '../kws.mjs';
 
 const real = '[terminal_viz] Zulip voice: Claude agent now steering\n\nGot these three.\n"Why does autoplay turn off by itself?" The code switches it off.\n\n- first point, e.g. this one\n- second `code` point with **bold**\n\n```js\nconst x = 1;\n```\nSee [docs](https://example.com/a/b) now.\n[switch: other_task.md]';
@@ -322,6 +323,16 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   // guarantee: a frame is never dropped, muted or not (the spotter is never deaf: muted audio waits in the ring, a restart replays it); muted audio is never decoded
   { const m = feedMessage(1, new Float32Array(4), false, true, true); assert.equal(m.ringOnly, true); assert.equal(m.own, true); assert.equal(m.cmd, false); const u = feedMessage(2, new Float32Array(4), false, true); assert.equal(u.ringOnly, false); assert.equal(u.cmd, true); }
   console.log('ok kws rebuild key and late-frame monitor');
+}
+{   // 2026-12-08: a 54-part reply was ignored by the relay (cap 40 parts) and stayed "Sending..." for ever
+  const long = Array.from({length: 54}, (_, i) => ({text: `Sentence ${i + 1}.`}));
+  const packed = packParts(long);
+  assert.ok(packed.length <= 30, 'long reply not packed');
+  assert.equal(packed.map(p => p.text).join(' '), long.map(p => p.text).join(' '), 'packing changed the words');
+  const mixed = [...long.slice(0, 31), {blob: 'a'}, ...long.slice(31, 40), {blob: 'b'}];
+  assert.deepEqual(packParts(mixed).filter(p => p.blob).map(p => p.blob), ['a', 'b'], 'a clip still to transcribe was merged or moved');
+  assert.deepEqual(packParts(long.slice(0, 5)), long.slice(0, 5), 'a short reply was changed');
+  console.log('ok long replies are packed under the relay cap');
 }
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers

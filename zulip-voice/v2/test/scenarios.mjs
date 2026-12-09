@@ -871,6 +871,41 @@ scenarios.switchReadsWithoutWaitingForPrerender = async ctx => {
   const ms = Date.now() - t0;
   assert.ok(ms < 1500, `first audio ${ms} ms after the switch (no service pre-render exists)`);
 };
+// 🧑 2026-12-08 "Why is it just stuck at pending": a long dictation made 54 parts; the relay (cap 40 parts) ignored the request, and the send stayed "Sending..." for ever, blocking every later send.
+// The parts are packed (finished transcripts join), so a long reply is one request the relay accepts.
+scenarios.longDictationIsPackedAndSent = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.unlock();
+  const words = Array.from({length: 54}, (_, i) => `Sentence number ${i + 1}.`);
+  await app.page.evaluate(words => window.__voice.sendLocal('long', words.map(text => ({text}))), words);
+  await app.waitFor('the long reply is posted', () => document.querySelectorAll('.msg.mine.sending, .msg.mine.failed').length === 0, undefined, 15000);
+  const sent = fake.relayRequests.filter(r => r.op === 'send');
+  assert.equal(sent.length, 1, `${sent.length} send requests`);
+  assert.ok(sent[0].items.length <= 40, `${sent[0].items.length} parts in one request`);
+  assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.content.includes('Sentence number 54.') && m.content.includes('Sentence number 1.')), 'the long reply never reached the topic');
+};
+
+// 🧑 2026-12-08 guarantee: a send ends as sent or failed-with-retry (never "Sending..." for ever), whatever the relay does. The clock of the page jumps (the core counts online time from the page's `Date.now`).
+scenarios.sendTheRelayNeverAnswersEndsFailedWithRetry = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.unlock();
+  await app.page.evaluate(() => { const real = Date.now.bind(Date); window.__skew = 0; Date.now = () => real() + window.__skew; });
+  fake.holdRelay(true);   // a relay that takes the request and never answers
+  await app.page.evaluate(() => window.__voice.sendLocal('hello', [{text: 'hello there'}]));
+  await app.waitFor('the send is out', () => document.querySelectorAll('.msg.mine.sending').length === 1);
+  for (let i = 0; i < 12 && !(await app.page.evaluate(() => document.querySelector('.msg.mine.failed'))); i++) {
+    await app.page.evaluate(() => { window.__skew += 100000; window.__voice.sendTick(); });
+    await sleep(2000);
+  }
+  assert.ok(await app.page.evaluate(() => document.querySelector('.msg.mine.failed')), 'a send nobody answered never ended as failed');
+  assert.ok(await app.page.evaluate(() => [...document.querySelectorAll('.msg.mine.failed button')].some(b => b.textContent === 'Retry')), 'no retry button on the failed send');
+  // a later send is not blocked by it, and the retry works once the relay answers
+  fake.holdRelay(false);
+  await app.page.evaluate(() => [...document.querySelectorAll('.msg.mine.failed button')].find(b => b.textContent === 'Retry').click());
+  await app.waitFor('the retried send is posted', () => document.querySelectorAll('.msg.mine.sending, .msg.mine.failed').length === 0, undefined, 15000);
+  assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.content.includes('hello there')), 'the retried reply never reached the topic');
+};
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];
