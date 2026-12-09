@@ -66,10 +66,10 @@ assert.ok(parseRequest(req({}), 1, 5));
 assert.equal(parseRequest(req({}), 2, 5), null, 'other sender');
 assert.equal(parseRequest(req({}), 1, 6), null, 'other channel');
 assert.equal(parseRequest({...req({}), subject: 'stt'}, 1, 5), null, 'topic must equal op');
-assert.equal(parseRequest(req({text: ' '}), 1, 5), null, 'empty text');
+assert.equal(parseRequest(req({text: ' '}), 1, 5).invalid, 'invalid tts request', 'empty text gets an error');
 assert.equal(parseRequest(req({id: 'short'}), 1, 5), null, 'bad id');
 assert.ok(parseRequest(req({ids: ['a', 'b']}, 'ack'), 1, 5));
-assert.equal(parseRequest(req({ids: [1]}, 'ack'), 1, 5), null);
+assert.ok(parseRequest(req({ids: [1]}, 'ack'), 1, 5).invalid);
 
 // a generated 3 s, 24 kHz, 16-bit mono WAV: the unit test needs no live TTS worker
 const pcmBytes = 24000 * 2 * 3, wav = Buffer.alloc(44 + pcmBytes);

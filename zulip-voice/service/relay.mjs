@@ -27,7 +27,7 @@ const HUMAN_CLEANUP_PER_MIN = 5;   // the human key is shared with the phone (20
 const HUMAN_RESERVE = 120;         // and none at all once fewer calls than this are left in the window
 const ID_PATTERN = /^[a-zA-Z0-9_-]{8,100}$/;
 const OPS = ['stt', 'tts', 'ack', 'ping', 'log', 'send'];
-const MAX_SEND_ITEMS = 40;
+const MAX_SEND_ITEMS = 1000;   // a long dictation is many clips: 54 at 40 was dropped silently and the client resent it forever
 const MAX_LOG_REQUEST_CHARS = 9500;
 const LOG_ROTATE_BYTES = 100 * 1024 * 1024;
 const LOG_MAX_AGE_MS = 14 * 86400000;
@@ -35,21 +35,23 @@ const GUEST_MAX_INFLIGHT = 20;   // one guest cannot fill the queue of the human
 const GUEST_LOG_ROTATE_BYTES = 1024 * 1024;
 const GUEST_PRIORITY_PENALTY = 0.5;   // the human's explicit requests run before a guest's, a guest's before the human's pre-rendering
 
-/** The validated request in a channel message, or null when it is not a request from the human. */
+/** The validated request in a channel message; null when it is not a request from the human; with `invalid` (the reason) when its fields fail validation. */
 export function parseRequest(message, humanId, streamId) {
   if (message.type !== 'stream' || message.stream_id !== streamId || message.sender_id !== humanId) return null;
   let request;
   try { request = JSON.parse(message.content); } catch { return null; }
   if (request?.voice !== 1 || !ID_PATTERN.test(request.id) || !OPS.includes(request.op) || message.subject !== request.op) return null;
+  const invalid = {...request, invalid: `invalid ${request.op} request`};   // a request whose fields fail validation gets an error result, never silence
+  if (request.op === 'send' && Array.isArray(request.items) && request.items.length > MAX_SEND_ITEMS) return {...invalid, invalid: `send has ${request.items.length} items; at most ${MAX_SEND_ITEMS}`};
   if (request.op === 'tts' && request.texts !== undefined) {
-    if (!Array.isArray(request.texts) || !request.texts.length || request.texts.length > (request.proactive ? MAX_TAIL_BATCH : MAX_BATCH) || request.texts.some(t => typeof t !== 'string' || !t.trim()) || request.texts.join('').length > (request.proactive ? 4 * MAX_TEXT_CHARS : MAX_TEXT_CHARS)) return null;
-  } else if (request.op === 'tts' && (typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_TEXT_CHARS)) return null;
-  if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return null;
-  if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return null;
-  if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return null;
-  if (request.op === 'send' && request.zhWords !== undefined && (typeof request.zhWords !== 'object' || request.zhWords === null || Object.entries(request.zhWords).some(([k, v]) => !['start', 'command', 'end', 'cancel'].includes(k) || typeof v !== 'string' || v.length > 20))) return null;
-  if (request.op === 'log' && (typeof request.text !== 'string' || request.text.length > MAX_LOG_REQUEST_CHARS)) return null;
-  if (request.op === 'ack' && !(request.ids ?? [request.id]).every(id => typeof id === 'string')) return null;
+    if (!Array.isArray(request.texts) || !request.texts.length || request.texts.length > (request.proactive ? MAX_TAIL_BATCH : MAX_BATCH) || request.texts.some(t => typeof t !== 'string' || !t.trim()) || request.texts.join('').length > (request.proactive ? 4 * MAX_TEXT_CHARS : MAX_TEXT_CHARS)) return invalid;
+  } else if (request.op === 'tts' && (typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_TEXT_CHARS)) return invalid;
+  if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return invalid;
+  if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return invalid;
+  if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return invalid;
+  if (request.op === 'send' && request.zhWords !== undefined && (typeof request.zhWords !== 'object' || request.zhWords === null || Object.entries(request.zhWords).some(([k, v]) => !['start', 'command', 'end', 'cancel'].includes(k) || typeof v !== 'string' || v.length > 20))) return invalid;
+  if (request.op === 'log' && (typeof request.text !== 'string' || request.text.length > MAX_LOG_REQUEST_CHARS)) return invalid;
+  if (request.op === 'ack' && !(request.ids ?? [request.id]).every(id => typeof id === 'string')) return invalid;
   return request;
 }
 
@@ -525,6 +527,11 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       if (!tenant || tenant.disabled) return;
       const request = parseRequest(message, tenant.userId, tenant.relayId);
       if (!request) return;
+      if (request.invalid) {
+        console.log(`${request.op} id=${request.id} rejected: ${request.invalid}`);
+        if (request.op !== 'ack') await api.call('POST', 'messages', {type: 'stream', to: tenant.relayId, topic: request.op, content: JSON.stringify({voice: 1, id: request.id, op: 'result', of: request.op, error: 'Rejected: ' + request.invalid})}).catch(error => console.log('reject reply failed: ' + error.message));
+        return;
+      }
       if (!tenant.human && !internal && (request.proactive || request.messageId !== undefined || request.messageIds !== undefined || request.spans !== undefined)) return;
       const rid = keyOf(tenant, request.id);
       if (request.op === 'ack') {
