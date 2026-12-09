@@ -2032,6 +2032,13 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 store.save(&task)?;
             }
             let started_s = crate::replies::now_s();
+            let dir = match text("dir") {
+                Some(dir) if !std::path::Path::new(dir).is_absolute() || !std::path::Path::new(dir).is_dir() => {
+                    return Err(format!("amh: --dir {dir}: give an existing absolute directory"));
+                }
+                dir => dir.map(str::to_owned),
+            };
+            work::NEW_DIR.with_borrow_mut(|new| *new = dir);
             let new = agents::replace(
                 &settings,
                 &store,
@@ -2039,7 +2046,9 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 message,
                 text("tool").map(|tool| (tool, "", "")),
                 "on the human's order",
-            )?;
+            );
+            work::NEW_DIR.with_borrow_mut(|new| *new = None);
+            let new = new?;
             if human_started(false) {
                 owe_first_reply(&store, &new, started_s);
             }
@@ -2299,7 +2308,16 @@ pub fn run(values: &Value) -> Result<u8, String> {
         ("manager", "rotate") => {
             let (tool, model, effort) = (text("tool"), text("model"), text("effort"));
             let started_s = crate::replies::now_s();
-            let new = agents::rotate(&settings, &store, need("who"), tool, model, effort)?;
+            let dir = match text("dir") {
+                Some(dir) if !std::path::Path::new(dir).is_absolute() || !std::path::Path::new(dir).is_dir() => {
+                    return Err(format!("amh: --dir {dir}: give an existing absolute directory"));
+                }
+                dir => dir.map(str::to_owned),
+            };
+            work::NEW_DIR.with_borrow_mut(|new| *new = dir);
+            let new = agents::rotate(&settings, &store, need("who"), tool, model, effort);
+            work::NEW_DIR.with_borrow_mut(|new| *new = None);
+            let new = new?;
             if human_started(false) {
                 owe_first_reply(&store, &new, started_s);
             }

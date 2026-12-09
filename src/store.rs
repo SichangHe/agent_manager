@@ -1407,11 +1407,18 @@ impl Store {
         let _phase = Phase::new("own");
         let from_launch =
             crate::request::var("OMO_AGENT_TASK_FILE").filter(|name| !name.is_empty());
-        if let Some(name) = named
-            .filter(|name| !name.is_empty())
-            .or(from_launch.as_deref())
-        {
+        if let Some(name) = named.filter(|name| !name.is_empty()) {
             return self.load(name);
+        }
+        // The task named at launch, unless the session has since moved on (a rotated or replaced manager keeps its old OMO_AGENT_TASK_FILE):
+        // 🤖 main_manager.md: "my 'amh tell manager' just reached main_manager_agy.md (a closed worker)". A closed task, or one another session now runs, yields to the address.
+        if let Some(name) = from_launch.as_deref() {
+            let launched = self.load(name)?;
+            let mine = launched.is_active()
+                && omnigent::own_address().map_or(true, |at| at == launched.address());
+            if mine {
+                return Ok(launched);
+            }
         }
         let address = omnigent::own_address()?;
         // The task last found at this address, checked: one row read instead of scanning every active row for the address (4–7 ms in each command that names no task file).
