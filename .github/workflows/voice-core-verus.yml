@@ -1,0 +1,31 @@
+# Verus proofs of the voice core. No secrets; read-only.
+name: voice-core-verus
+on:
+  push:
+    paths: [zulip-voice/core/**, .github/workflows/voice-core-verus.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verus:
+    runs-on: ubuntu-22.04
+    env:
+      VERUS_TAG: release/0.2026.03.17.a96bad0
+      VERUS_DIR: ${{ github.workspace }}/.verus
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: .verus
+          key: verus-0.2026.03.17.a96bad0-x86-linux
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$VERUS_DIR"
+          curl -fsSL -o /tmp/verus.zip "https://github.com/verus-lang/verus/releases/download/$VERUS_TAG/verus-0.2026.03.17.a96bad0-x86-linux.zip"
+          unzip -q /tmp/verus.zip -d "$VERUS_DIR"
+      - run: rustup toolchain install 1.94.0 --profile minimal
+      - working-directory: zulip-voice/core
+        run: |
+          "$VERUS_DIR/verus-x86-linux/verus" --crate-type=lib src/lib.rs | tee /tmp/out
+          grep -q ", 0 errors" /tmp/out

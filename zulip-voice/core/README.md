@@ -7,6 +7,7 @@ The logic of the voice web app (`../v2`, as WASM) and nvim_zulip (as a native li
 
 - `src/ratecap.rs`: per-key Zulip call cap. Verus proves at most `cap` starts in any window
 - `src/outbox.rs`: one outgoing message. Verus proves one request in flight at a time, check before re-posting after an unknown outcome, final states stay, nothing goes out offline
+- `src/sound.rs`: the one sound slot. Verus proves a start never replaces the playing sound and only its own `SoundDone` frees it
 - `src/ffi.rs`: the one C ABI (handles, numbers as `f64`) for the web app (WASM: `../v2/zulip.mjs`, `../v2/app.mjs`, `../v2/player.mjs`) and nvim_zulip (native, LuaJIT FFI: its `lua/zulip/core.lua`); not verified, Verus skips it. Bump `ABI` on any signature change
 - `src/conn.rs`: the event queue connection (mirrors `createEvents` in `../v2/zulip.mjs`). Verus proves one request in flight, polls only with a queue from its latest event id, event id never goes back, no request before backoff ends, a lost queue triggers re-register + resync
 - `tests/conn_sim.rs`: seeded simulation of the connection with lost answers, outages, expired queues, kicks, stalls, 429s; checks in-order gapless events per queue and catching up + Live once calm
