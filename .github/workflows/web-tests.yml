@@ -8,10 +8,13 @@ on:
   pull_request:
     paths: [zulip-voice/**, .github/workflows/web-tests.yml]
   workflow_dispatch:
+  workflow_call:   # voice-core.yml runs it against the core it is about to publish, before it publishes
+    inputs:
+      suffix: {type: string, default: ''}   # keeps the caller's run apart from the push run of the same commit
 permissions:
   contents: read
 concurrency:
-  group: web-tests-${{ github.sha }}   # per commit: a newer push must not cancel the run deploy.sh waits for
+  group: web-tests-${{ github.sha }}${{ inputs.suffix }}   # per commit: a newer push must not cancel the run deploy.sh waits for
   cancel-in-progress: false
 env:
   PLAYWRIGHT_VERSION: 1.57.0

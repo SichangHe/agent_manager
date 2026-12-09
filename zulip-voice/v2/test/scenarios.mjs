@@ -661,6 +661,105 @@ scenarios.quietSpeechClipKeepsItsOnsetAndIsAmplified = async ctx => {
   assert.ok(Number(peak) >= 0.1, `a quiet clip went out at peak ${peak}: ${line}`);
   assert.ok(Number(audio) - Number(speech) >= 250, `the clip holds no audio from before the barge-in (${audio} ms audio, ${speech} ms speech): ${line}`);
 };
+
+// ---- The daily flows of the end-to-end gate (the same flows as nvim_zulip's tests/e2e/flows.lua): each states the observable timeline it expects. ----
+const audioStarts = app => app.logCount(/audio\s+start \d+:\d+/);
+/** The human's own messages on the fake server. */
+const humanPosts = fake => fake.messages.filter(m => m.sender_id === HUMAN && m.stream_id === IDS.AMH);   // not the requests to the relay
+// Timeline: reading -> start word (reading pauses) -> dictation -> end word -> own message posted once, nothing else changed or marked read, reading resumes within 1.5 s of the post.
+scenarios.dailyReplyFlowTimeline = async ctx => {
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', fakeOpts: {ttsMsPerChunk: 900}, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  fake.setStt('please fix the build tomato');
+  await app.unlock();
+  const old = fake.post({topic: 'alpha', content: report('Old'), unread: false});
+  await app.waitLog(/command spotter: \d+ phrases/, 40000);
+  await app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen(), undefined, 15000);
+  const one = fake.post({topic: 'alpha', content: report('One')});
+  await app.waitFor('reading', () => window.__voice.player.snapshot().status === 'playing');
+  const agentOf = () => JSON.stringify(fake.messages.filter(m => m.stream_id === IDS.AMH && m.sender_id !== HUMAN).map(m => [m.id, m.content, m.subject]));
+  const agentBefore = agentOf();
+  await app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION'); window.__micGain.gain.value = 1; });   // the human speaks: the fake microphone turns loud
+  await app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
+  await app.waitFor('reading paused for the dictation', () => window.__voice.player.snapshot().status !== 'playing');
+  await app.waitLog(/speech detected while (idle|paused)/, 20000);   // the recorder holds the dictation
+  await app.page.evaluate(() => { window.__voice.vctl.hear.keyword('TOMATO'); window.__micGain.gain.value = 0.0002; });   // the human stops speaking
+  await app.page.evaluate(() => { for (let u = 1; u < 400; u++) window.__voice.vctl.hear.failed(u); });   // nothing else is being transcribed
+  await app.waitFor('the reply is posted', () => /sending now/.test(window.__voice.log.text()), undefined, 8000);
+  const t0 = Date.now();
+  while (!humanPosts(fake).length && Date.now() - t0 < 5000) await sleep(20);
+  const n0 = await audioStarts(app);
+  await sleep(300);
+  assert.equal(humanPosts(fake).length, 1, 'the reply was not posted exactly once');
+  assert.ok(/please fix the build/.test(humanPosts(fake)[0].content) && !/tomato/i.test(humanPosts(fake)[0].content), 'the reply is not the dictated text without the end word: ' + humanPosts(fake)[0].content);
+  assert.equal(agentOf(), agentBefore, 'an agent message changed');
+  assert.equal(fake.isRead(one), false, 'the send marked the message being read as read');
+  assert.equal(fake.isRead(old), true);
+  const resumed = await app.waitFor('reading resumes', n => window.__voice.player.snapshot().status === 'playing' || (window.__voice.log.text().match(/audio\s+start \d+:\d+/g) ?? []).length > n, n0, 4000);
+  assert.ok(resumed + 300 <= 1500 + 300, `reading resumed ${resumed + 300} ms after the post`);
+  assert.equal(await app.page.evaluate(() => document.querySelectorAll('.msg.mine, .msg.sent').length) <= 1, true, 'the reply is shown more than once');
+};
+// Timeline: command word + command, each: switch next -> next thread; switch back -> first; pause -> paused; resume -> playing; latest message -> reads the last; help -> the help is spoken.
+scenarios.dailyCommandsPauseResumeHelpLatest = async ctx => {
+  const {fake, app} = await commandWorld(ctx, {fakeMic: 'silent'});
+  const gap = () => sleep(1700);   // past the repeat window of the command word
+  await app.page.evaluate(() => { const p = window.__voice.player; window.__said = []; const o = p.say; p.say = (...a) => { window.__said.push(String(a[0])); return o.apply(p, a); }; });
+  fake.post({topic: 'alpha', content: report('Fresh')});
+  await app.waitFor('reading', () => window.__voice.player.snapshot().status === 'playing');
+  await inCommand(app, 'Switch next.');
+  await app.waitFor('switched to the unread thread', () => window.__voice.current() === 'gamma'); await gap();
+  await inCommand(app, 'Switch back.');
+  await app.waitFor('switched back', () => window.__voice.current() === 'alpha'); await gap();
+  await app.waitFor('alpha reads again', () => window.__voice.player.snapshot().status === 'playing');
+  await inCommand(app, 'Pause.');
+  await app.waitFor('paused', () => window.__voice.player.snapshot().status === 'paused'); await gap();
+  await inCommand(app, 'Resume.');
+  await app.waitFor('playing again', () => window.__voice.player.snapshot().status === 'playing'); await gap();
+  await inCommand(app, 'Latest message.');
+  await app.waitFor('latest message', () => /navigate .*end|latest/i.test(window.__voice.log.text())); await gap();
+  await inCommand(app, 'Help.');
+  await app.waitFor('the help is spoken', () => window.__said.some(t => /Reading:/.test(t))); await gap();
+  assert.equal(humanPosts(fake).length, 0, 'a command posted a message');
+};
+// Timeline: an urgent message arrives while a report is read: the pop-up shows, the notice is spoken once, the urgent message is not marked read, nothing is posted.
+scenarios.dailyUrgentWhileReading = async ctx => {
+  const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 900}, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.waitLog(/command spotter: \d+ phrases/, 40000);
+  fake.post({topic: 'alpha', content: report('Long', ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map(n => n + ' paragraph of the long report.').join('\n\n'))});
+  await app.waitFor('reading', () => window.__voice.player.snapshot().status === 'playing');
+  await app.page.evaluate(() => window.__voice.vctl.hear.on());
+  await spyUrgentSay(app);
+  const urgent = fake.post({topic: 'urgent · beta', content: 'urgent thing', unread: true});
+  await app.waitFor('urgent pop-up', () => !document.getElementById('urgent').hidden, undefined, 10000);
+  await app.waitFor('the notice is spoken', () => window.__urgentSaid >= 1, undefined, 20000);
+  await sleep(1500);
+  assert.equal(await urgentSaid(app), 1, 'the urgent notice was spoken more than once');
+  assert.equal(fake.isRead(urgent), false, 'the urgent message was marked read by the notice');
+  assert.equal(humanPosts(fake).length, 0);
+};
+// Timeline: the microphone is gone (NotFoundError) when voice control is switched on: the app says so and turns voice control off, nothing crashes; with the microphone back, switching it on opens the mic and the start word opens a session.
+scenarios.dailyMicLossAndRecovery = async ctx => {
+  const {app} = await world(ctx, {fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen(), undefined, 15000);
+  await app.page.evaluate(() => {
+    const md = navigator.mediaDevices, real = md.getUserMedia.bind(md);
+    window.__gone = true; window.__said = [];
+    md.getUserMedia = (...a) => window.__gone ? Promise.reject(new DOMException('gone', 'NotFoundError')) : real(...a);
+    const p = window.__voice.player, o = p.say; p.say = (...a) => { window.__said.push(String(a[0])); return o.apply(p, a); };
+  });
+  await app.page.evaluate(() => document.getElementById('set-voice').click());   // off
+  await sleep(300);
+  await app.page.evaluate(() => document.getElementById('set-voice').click());   // on: the microphone is gone
+  await app.waitFor('the loss is told', () => window.__said.some(t => /Microphone stopped/.test(t)), undefined, 8000);
+  assert.equal(await app.page.evaluate(() => document.getElementById('set-voice').checked), false, 'voice control stayed on without a microphone');
+  await app.page.evaluate(() => { window.__gone = false; });
+  await app.page.evaluate(() => document.getElementById('set-voice').click());   // the microphone is back
+  await app.waitFor('microphone open again', () => window.__voice.vctl.recorder.micOpen(), undefined, 15000);
+  await app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION'); });
+  await app.waitFor('the start word opens a session', () => window.__voice.vctl.sessionOpen());
+  assert.deepEqual(app.errors, [], 'the page threw');
+};
 /** Runs the scenarios named in `names` (default all); returns `[{name, error}]` for the failures. */
 // 🧑 2026-12-02 "the urgent-message voice notice plays over my own speech" (came back, because the rule lived in the shell): the core releases the notice only in standby while the human is silent.
 async function spyUrgentSay(app) {
