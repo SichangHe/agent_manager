@@ -3,7 +3,7 @@ import {createLog} from './log.mjs';
 import {createLatency} from './latency.mjs';
 import {createZulip, createEvents, loadCore} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
-import {createSender, createReadPolicy, READ} from './vcore.mjs';
+import {createSender, createReadPolicy, createPlan, appPolicy, READ} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
@@ -63,7 +63,10 @@ function markActed(id) { if (id === null) return; acted.add(id); store.set(acted
 const locals = new Map();
 const els = new Map();
 const feed = $('feed');
-const reads = createReads({zulip, model, store, onChange: () => renderUnread(), policy: createReadPolicy(core)});   // the core decides what counts as read
+const policy = appPolicy(core), plan = createPlan(core);
+const planMsgs = () => model.agentMessages(current).map(m => ({id: m.id, mine: false, read: !!m.flags?.includes('read'), chunks: itemsOf(m).length}));
+const itemsFor = queue => queue.flatMap(({msgId, idx}) => { const m = model.find(msgId); return m ? itemsOf(m, idx) : []; });
+const reads = createReads({zulip, model, store, core, onChange: () => renderUnread(), policy: createReadPolicy(core)});   // the core decides what counts as read
 
 // ---- channels: AMH plus the other subscribed channels the user includes (Settings). A non-AMH topic's key is "channel · topic". ----
 const channelNames = new Map(Object.entries(store.get('voice2-subs', {})).map(([id, n]) => [Number(id), n]));   // stream id -> name, from the subscriptions (cached)
@@ -89,8 +92,7 @@ if (cache) {   // an older build cached channel-topic messages twice (also witho
   for (const list of Object.values(cache.msgs ?? {})) for (const m of list) if (m.t0 !== undefined) keyInfo.set(m.subject, {streamId: m.stream_id, topic: m.t0}); model.restore(cache); current ??= cache.current; }
 
 const player = createPlayer({core, kept,
-  log, voice, mayPlay: () => !player.saying() && !vctl.sessionOpen() && !dictation.active() &&   // 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt ("Now on X", "Back 2", urgent) is made or spoken
-    (tapForce || midMessage || !vctl.userSpeaking()),   // 🧑 "it randomly stops in the middle of agent playback": background speech never holds the next chunk of a message already being read, only the start of a new one   // a play tap overrides 'you are talking' (background speech kept the player held: 🧑 2026-11-29 log), never an open input session budgetTight: () => !!zulip.rateLimitedForMs() || zulip.lowBudget() || zulip.callsLastMinute() > 30,
+  log, voice, mayPlay: () => policy.mayPlay({saying: player.saying(), sessionOpen: vctl.sessionOpen(), dictating: dictation.active(), tapForce, midMessage, speaking: vctl.userSpeaking()}),   // the core decides (`app.rs`): 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is made or spoken; 🧑 "it randomly stops in the middle of agent playback": background speech holds only the start of a new message; a play tap overrides it
   onItemStart(item) { userHold = false; midMessage = !item.last; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); if (burst?.pending) return; store.set('voice2-pos', {topic: current, msgId: item.msgId, idx: item.idx}); store.set('voice2-last', {topic: current, msgId: item.msgId, idx: item.idx}); if (after(item, watermark())) store.set(wmKey(current), {msgId: item.msgId, idx: item.idx}); pausedItem = {topic: current, msgId: item.msgId, idx: item.idx}; const before = model.unreadAgentMessages(current).filter(m => m.id < item.msgId).map(m => m.id); if (before.length) markRead(before); nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
   onItemEnd(item) {
     if (!item) return;   // 🧑 2026-12-02 "TypeError: undefined is not an object (evaluating 'item.last')": the queue was replaced before the end of the old one was reported
@@ -299,17 +301,12 @@ async function onInit(state, isResync) {
   persist();
 }
 
-/** Forward-only read state on load: everything older than the newest read agent message is read (one call, also covers backlog beyond the loaded history). */
+/** Forward-only read state on load (the core: everything older than the newest read agent message is read; the server-side call also covers the backlog beyond the loaded history). */
 async function catchUpReadMark(serverUnread) {
-  const agents = model.agentMessages(current);
-  const newestRead = agents.filter(m => m.flags?.includes('read')).at(-1);
-  if (!newestRead) return;
-  const earlier = agents.filter(m => m.id < newestRead.id && !m.flags?.includes('read'));
-  if (!earlier.length && serverUnread <= model.unreadAgentMessages(current).length) return;
-  model.markRead(earlier.map(m => m.id));
+  const r = await reads.catchUp(current, serverUnread, anchor => zulip.call('POST', 'messages/flags/narrow', {anchor, num_before: 1000, num_after: 0, narrow: topicQuery(current), op: 'add', flag: 'read'}));
+  if (!r) return;
   renderUnread();
-  const r = await zulip.call('POST', 'messages/flags/narrow', {anchor: newestRead.id, num_before: 1000, num_after: 0, narrow: topicQuery(current), op: 'add', flag: 'read'});
-  log('read', `watermark at ${newestRead.id}: ${r.ok ? 'ok' : r.error}`);
+  log('read', `watermark at ${r.anchor}: ${r.result.ok ? 'ok' : r.result.error}`);
 }
 
 function renderFeedKeepingScroll() { const stick = atBottom(); if (!els.size || !feed.querySelector('.msg')) renderFeed(); if (stick) feed.scrollTop = feed.scrollHeight; $('agent-name').textContent = current ?? t('agent.choose'); }
@@ -354,7 +351,7 @@ $('urgent').onclick = e => { if (e.target.closest('#urgent-close')) { hideUrgent
 document.addEventListener('pointerdown', () => { try { if (globalThis.Notification?.permission === 'default') Notification.requestPermission(); } catch { /* not supported */ } }, {once: true});
 
 function onTaskMessage(m) {
-  if (model.isMine(m) && !m.flags?.includes('read')) { m = {...m, flags: [...(m.flags ?? []), 'read']}; zulip.call('POST', 'messages/flags', {messages: [m.id], op: 'add', flag: 'read'}); }   // own messages are never unread
+  if (model.isMine(m) && !m.flags?.includes('read')) { reads.own(m); m = {...m, flags: [...(m.flags ?? []), 'read']}; }   // own messages are never unread: the core flags it alone
   if (!model.add(m)) return;
   if (model.isAgent(m) && /^urgent · /.test(m.subject) && m.subject !== current) showUrgent(m);
   else if (m.subject === urgentTopic && model.isMine(m)) hideUrgent();
@@ -436,8 +433,7 @@ function playFrom(m, idx = 0) {
   if (m.subject !== current) { log('app', `not playing ${m.id}: its thread ${m.subject} is not the one on screen (${current})`); return; }
   setFollow(true);
   player.unlock();
-  const later = model.agentMessages(current).filter(x => x.id > m.id);
-  player.play([...itemsOf(m, idx), ...later.flatMap(x => itemsOf(x))], 0);
+  player.play(itemsFor(plan.queue(planMsgs(), m.id, idx, false)), 0);
 }
 
 /** Forward-only watermark per topic: the newest (message, chunk) ever started. Autoplay never queues anything at or before it. */
@@ -450,19 +446,21 @@ let pausedItem = null;
 // 🧑 "I need a way to pause the. Play, so I can think": a spoken pause holds until "resume"/"play" or until something plays again; ending a voice session no longer undoes it.
 let userHold = false, tapForce = false, midMessage = false;   // midMessage: a message is being read and has chunks left   // tapForce: the user tapped play; cleared by a pause tap or when an input session opens
 function holdPlayback(on) { userHold = on; if (on) tapForce = false; log('app', on ? 'playback held by pause' : 'playback hold released'); }
-const PLAY_QUIET_MS = 800;
+function gateCtx() {
+  const status = player.position().status;
+  return {userHold, sessionOpen: vctl.sessionOpen(), speaking: vctl.userSpeaking(), dictating: dictation.active(), autoplay, hasThread: !!current, idle: status === 'idle', paused: status === 'paused', pausedAcrossSwap: pausedAcrossSwap(), replacing: vctl.replacing(), micQuietMs: vctl.micQuietMs(), soundLeftMs: vctl.soundLeftMs?.() ?? 0};
+}
 function resumeAfterPause() {
-  if (userHold) { log('app', 'held by pause: not resuming'); return; }
-  if (vctl.sessionOpen() || vctl.userSpeaking() || vctl.micQuietMs() < PLAY_QUIET_MS) { clearTimeout(resumeAfterPause.t); resumeAfterPause.t = setTimeout(resumeAfterPause, 250); return; }   // 🧑 playback began over the human's speech: it starts only after the mic has been quiet
-  { const wait = vctl.soundLeftMs?.() ?? 0; if (wait > 0 && wait < 3000) { clearTimeout(resumeAfterPause.t); resumeAfterPause.t = setTimeout(resumeAfterPause, wait + 60); return; } }   // let a chime finish first
+  const gate = policy.resumeGate(gateCtx());   // the core decides (`app.rs`): a hold stays, the mic must be quiet 🧑 "playback began over the human's speech", a chime finishes first
+  if (gate < 0) { log('app', 'held by pause: not resuming'); return; }
+  if (gate > 0) { clearTimeout(resumeAfterPause.t); resumeAfterPause.t = setTimeout(resumeAfterPause, gate); return; }
   player.unlock(); setFollow(true); if (nowMsgId !== null) scrollToNow();
   const st = player.position().status;
   if (st === 'paused') { player.resume(); return; }
   const m = pausedItem && model.find(pausedItem.msgId);
   if (st === 'idle' && m && !m.flags?.includes('read') && pausedItem.topic === current) {
     log('app', `resume paused item ${pausedItem.msgId}:${pausedItem.idx}`);
-    const later = model.agentMessages(current).filter(x => x.id > m.id && !x.flags?.includes('read')).flatMap(x => itemsOf(x));
-    player.play([...itemsOf(m, pausedItem.idx), ...later], 0);
+    player.play(itemsFor(plan.queue(planMsgs(), m.id, pausedItem.idx, true)), 0);
     return;
   }
   maybeAutoplay();
@@ -474,36 +472,25 @@ function pausedAcrossSwap() {
   return !!m && !m.flags?.includes('read');
 }
 function maybeAutoplay() {
-  if (pausedAcrossSwap()) return;
-  { const wait = vctl.soundLeftMs?.() ?? 0; if (wait > 0 && wait < 3000) { clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, wait + 60); return; } }   // a chime (e.g. cancel) is still playing: reading starts after it, never over it
-  if (vctl.replacing()) return;   // a deleted message's replacement is awaited or about to be read: the core starts it
-  if (autoplay && current && player.position().status === 'idle' && !vctl.userSpeaking() && vctl.micQuietMs() < PLAY_QUIET_MS) { clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, 250); return; }
-  if (!autoplay || !current || vctl.userSpeaking() || player.position().status !== 'idle') return;   // never start speech while the user speaks
-  // Forward only: anything older than the newest read message counts as read and is never played again.
-  const newestRead = model.agentMessages(current).filter(m => m.flags?.includes('read')).at(-1);
-  if (newestRead) reads.mark(READ.hand, model.unreadAgentMessages(current).filter(m => m.id < newestRead.id).map(m => m.id));
-  const unread = model.unreadAgentMessages(current);
-  const speakable = unread.filter(m => itemsOf(m).some(pastWatermark));
-  reads.mark(READ.heard, unread.filter(m => !itemsOf(m).length).map(m => m.id));
-  { const stale = unread.filter(m => itemsOf(m).length && !speakable.includes(m) && m.id !== store.get('voice2-pos', null)?.msgId); if (stale.length) { log('read', `${stale.length} unread message(s) already fully started (watermark): marking read`); reads.mark(READ.heard, stale.map(m => m.id)); } }   // the last chunk started (watermark) but the player stopped or the page reloaded before it ended: it is never played again, so it must not stay unread (blue dot)
-  let pos = store.get('voice2-pos', null);
-  if (pos && (model.find(pos.msgId)?.flags?.includes('read') || (pos.topic === current && !pastWatermark({msgId: pos.msgId, idx: pos.idx - 1})))) { store.set('voice2-pos', null); pos = null; }   // finished, or older than the watermark   // a finished message is never resumed
-  const resumable = pos?.topic === current && model.find(pos.msgId) && itemsOf(model.find(pos.msgId), pos.idx).length;
-  if (!speakable.length && !resumable) {
+  const gate = policy.autoplayGate(gateCtx());   // the core decides (`app.rs`): never over a chime, a replacement, speech or a swap-held pause
+  if (gate > 0) { clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, gate); return; }
+  if (gate < 0) return;
+  // The core picks what plays (`plan.rs`): forward only (anything older than the newest read message counts as read and is never played again), nothing at or before the watermark, a saved position resumes exactly where listening stopped.
+  const saved = store.get('voice2-pos', null);
+  const a = plan.autoplay(planMsgs(), saved, saved?.topic === current, !!model.find(saved?.msgId)?.flags?.includes('read'), watermark());
+  if (a.markHand.length) reads.mark(READ.hand, a.markHand);
+  if (a.markHeard.length) { log('read', `${a.markHeard.length} unread message(s) empty or already fully started (watermark): marking read`); reads.mark(READ.heard, a.markHeard); }   // the last chunk started (watermark) but the player stopped or the page reloaded before it ended: it is never played again, so it must not stay unread (blue dot)
+  if (a.clearPos) store.set('voice2-pos', null);
+  if (!a.queue.length) {
     hideBanner();
     // 🧑 "after I've just switched agent, [I need to know] whether I'm expecting something to play or not": nothing to play here -> the end-of-queue sound and a note
     if (switchedTo === current && model.isLoaded(current)) { switchedTo = null; log('audio', `switched to ${current}: nothing to play`); vctl.cue('nothing'); toast(t('toast.nothingNew')); }
     return;
   }
   if (switchedTo === current) switchedTo = null;   // something will play: that is the answer
-  if (!player.isUnlocked()) { showBanner(t('toast.tapListenN', {n: speakable.length}), 'tap', () => { player.unlock(); maybeAutoplay(); }); return; }
+  if (!player.isUnlocked()) { showBanner(t('toast.tapListenN', {n: a.queue.length - (a.resumed ? 1 : 0)}), 'tap', () => { player.unlock(); maybeAutoplay(); }); return; }
   hideBanner();
-  const at = pos?.topic === current ? model.find(pos.msgId) : null;
-  if (at && itemsOf(at, pos.idx).length) {   // resume exactly where listening stopped, then continue forward
-    player.play([...itemsOf(at, pos.idx), ...model.agentMessages(current).filter(m => m.id > at.id && !m.flags?.includes('read')).flatMap(m => itemsOf(m))], 0);
-    return;
-  }
-  player.play(speakable.flatMap(m => itemsOf(m).filter(pastWatermark)), 0);
+  player.play(itemsFor(a.queue), 0);
 }
 
 /** Skipped past the last chunk: stop, mark everything read, play nothing. */
@@ -516,7 +503,6 @@ function endOfQueue() {
   store.set('voice2-pos', null);
   toast(t('toast.end'));
 }
-const RESTART_AFTER_S = 2;
 const SKIP_DEBOUNCE_MS = 350;
 let burst = null;   // taps within SKIP_DEBOUNCE_MS of each other: `{msgId, idx, pending, timer}`
 /**
@@ -525,30 +511,14 @@ let burst = null;   // taps within SKIP_DEBOUNCE_MS of each other: `{msgId, idx,
  */
 function jump(direction, whole = false, noRestart = false, defer = false) {
   const agents = model.agentMessages(current);
-  const flat = agents.flatMap(m => itemsOf(m));
-  if (!flat.length) return toast(t('toast.noAgentMsgs'));
   const from = burst ?? (nowMsgId === null ? null : {msgId: nowMsgId, idx: nowIdx});
-  const at = from ? flat.findIndex(it => it.msgId === from.msgId && it.idx === from.idx) : -1;
-  let target;
-  // 🧑 "It wraps back when skipping next from the end ... Skipping forward at the end should just run out instead of wrapping to the beginning": when idle, forward used to fall back
-  // to the first chunk (or first message) whenever the last heard position was unknown; it now goes only to an unread chunk or past the last heard one, else reading ends.
   const heard = store.get('voice2-last', null);
-  const hi = heard?.topic === current ? flat.findIndex(it => it.msgId === heard.msgId && it.idx === heard.idx) : -1;
-  const firstUnread = flat.find(it => !model.find(it.msgId)?.flags?.includes('read'));
-  if (whole) {
-    const mi = from ? agents.findIndex(m => m.id === from.msgId) : -1;
-    const m = from ? agents[mi + direction + (direction < 0 && from.idx > 0 && !burst && !noRestart ? 1 : 0)]
-      : direction < 0 ? agents.at(-1)
-      : firstUnread ? agents.find(a => a.id === firstUnread.msgId) : hi >= 0 ? agents[agents.findIndex(a => a.id === flat[hi].msgId) + 1] : null;
-    target = m && itemsOf(m)[0];
-  } else if (at < 0) {   // idle: previous replays the last heard chunk, next goes to the first unheard one
-    if (direction < 0) target = hi >= 0 ? flat[hi] : flat.at(-1);
-    else target = firstUnread ?? (hi >= 0 ? flat[hi + 1] : null);
-  }
-  else if (direction < 0 && !burst && !noRestart && player.currentTime() > RESTART_AFTER_S) target = flat[at];
-  else target = flat[at + direction];
-  if (!target && direction > 0) { endOfQueue(); return; }   // skipping past the last chunk ends reading: nothing plays, nothing wraps around
-  if (!target) return toast(t('toast.noEarlier'));
+  // 🧑 "It wraps back when skipping next from the end ... Skipping forward at the end should just run out instead of wrapping to the beginning": the core (`plan.rs` `jump`) goes only to an unread chunk or past the last heard one, else reading ends.
+  const r = plan.jump(planMsgs(), {whole, dir: direction, playedMs: player.currentTime() * 1000, from, burst: !!burst, noRestart, heard: heard?.topic === current ? heard : null});
+  if (r.kind === 'nothing') return toast(t('toast.noAgentMsgs'));
+  if (r.kind === 'end') { endOfQueue(); return; }   // skipping past the last chunk ends reading: nothing plays, nothing wraps around
+  if (r.kind === 'noEarlier') return toast(t('toast.noEarlier'));
+  const target = r;
   const play = () => playFrom(agents.find(m => m.id === target.msgId), target.idx);
   if (burst) clearTimeout(burst.timer);
   const pending = !!burst || defer;
@@ -577,7 +547,7 @@ setInterval(() => {
   const waiting = wanted && !vctl.sessionOpen() && !dictation.active();
   if (vctl.sessionOpen()) tapForce = false;   // the override lasts until the next input session
   // 🧑 "it randomly stopped again": a new message held at its start because of background speech stayed paused for a minute; it starts once that speech is over
-  if (status === 'paused' && !userHold && autoplay && !vctl.sessionOpen() && !dictation.active() && !vctl.userSpeaking() && vctl.micQuietMs() >= PLAY_QUIET_MS) { log('audio', 'hold for speech over: continuing'); player.resume(); }   // not silenced by background speech: only an open input session or dictation mutes it
+  if (policy.holdOver(gateCtx())) { log('audio', 'hold for speech over: continuing'); player.resume(); }   // not silenced by background speech: only an open input session or dictation mutes it
   if (!waiting) { waitingSinceMs = 0; ambientStops = 0; askWaiting(false); return; }
   waitingSinceMs ||= Date.now();
   if (player.ambientKeep()) { ambientStops++; log('audio', 'waiting sound had stopped by itself: restarted'); }
@@ -850,7 +820,7 @@ const vctl = createVoiceControl({
   current: () => current, topicOf, dictating: () => dictation.active(), onClip: (...a) => dictation.onClip(...a), onLevel: drawLevel,
 });
 const dictation = createDictation({
-  log, player, voice, recorder: () => vctl.recorder, draft: draftEl, autosize, saveDraft, send, sendLocal, resumeAfterPause, holdPlayback, maybeAutoplay,
+  policy, log, player, voice, recorder: () => vctl.recorder, draft: draftEl, autosize, saveDraft, send, sendLocal, resumeAfterPause, holdPlayback, maybeAutoplay,
   voiceDown: () => voiceState.ok === false, isLive: () => events.info().state === 'live',
 });
 $('composer').onsubmit = event => {

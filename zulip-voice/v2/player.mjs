@@ -7,18 +7,10 @@
  * Status: `idle` (nothing queued), `loading` (waiting for audio data), `playing`, `paused`, `blocked` (needs a tap), `error` (will retry).
  */
 import {speechLang} from './i18n.mjs';
+import {pace as createPace} from './vcore.mjs';
 const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
-const AHEAD = 2;
 const URL_FRESH_MS = 25000;
-const WARM_CHUNKS = 2, WARM_KEEP = 6;   // chunks of a warmed thread rendered ahead in one request; warmed requests kept in memory
-const BATCH_CHUNKS = 12, BATCH_CHUNKS_TIGHT = 20;
-// 🧑 log 2026-12-05 "it gets stuck when playing ... for a particular thread": 12 long chunks (~110 s of audio) took the M1's CPU speech 29 s + queue, past the 25 s
-// request timeout, so the same batch was asked for again and again. A batch also stops at this much text (~10 s of rendering), whatever its chunk count.
-const BATCH_CHARS = 900, BATCH_CHARS_TIGHT = 1800;   // 🧑 "you should dynamically adjust. And. Produce larger pieces as suitable": chunks per on-demand request; the most the service accepts when the request budget is tight
 const N_SLOTS = 6;      // audio elements, each holding one downloaded bundle: the client's audio cache (bytes themselves cannot be read cross-origin)
-const WARM_AHEAD = 3;
-const HEARD_FRACTION = 0.8;
-const RESUME_BACKUP_MS = 2000;
 
 /**
  * `core`: the Rust core (WASM, `../core/src/play.rs`, Verus-checked) that makes every playback decision; this file does the audio I/O.
@@ -33,6 +25,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   for (const el of [...audio.slotEls, audio.say, audio.ear, audio.ambient]) Object.assign(el, {preload: 'auto', playsInline: true});
   const slots = audio.slotEls.slice(0, N_SLOTS).map(el => ({used: 0, el, index: -1, ready: false, bundleId: null, chunk: null}));
   let items = [], index = -1, active = null, status = 'idle', unlocked = audio.unlocked, error = '';
+  const pace = createPace(core), {ahead: AHEAD, warmChunks: WARM_CHUNKS, warmKeep: WARM_KEEP, warmAhead: WARM_AHEAD} = pace;   // the core's numbers (`../core/src/pace.rs`: batch sizes, what counts as heard, where a resume seeks, how far ahead to prepare)
   const h = core.play_new();   // this player's state in the core
   // 🧑 2026-11-30 "The command response is overlapped with playback ... It should be an actor, and the actor should have an internal queue of things, but also drain its queue immediately when requests for cancellation arrive."
   // 🧑 2026-12-06 "the core owns every sound ... shells only play what the core tells them, and report when it finished": the core's one queue (`../core/src/voice.rs`, `Act::Sound`) decides
@@ -86,9 +79,9 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     if (bundleOf(first) || list !== items) return null;
     const flying = batches.find(b => b.msgId === first.msgId && first.idx >= b.from && first.idx <= b.to);   // prefetching the next chunks must not post a request of its own: the batch in flight covers them
     if (flying) return flying.done;
-    const group = [], max = budgetTight() ? BATCH_CHUNKS_TIGHT : BATCH_CHUNKS, maxChars = budgetTight() ? BATCH_CHARS_TIGHT : BATCH_CHARS;
-    let chars = 0;
-    for (let j = i; j < list.length && group.length < max && (group.length === 0 || chars + list[j].text.length <= maxChars) && list[j].msgId === first.msgId && list[j].idx === first.idx + group.length && !bundleOf(list[j]); j++) { group.push(list[j]); chars += list[j].text.length; }
+    const run = [];   // the chunks of this message that follow and have no audio yet
+    for (let j = i; j < list.length && list[j].msgId === first.msgId && list[j].idx === first.idx + run.length && !bundleOf(list[j]); j++) run.push(list[j]);
+    const group = run.slice(0, pace.batch(run.map(g => g.text.length), budgetTight() ? 1 : 0));   // 🧑 "you should dynamically adjust. And. Produce larger pieces as suitable": the core sizes the batch; 🧑 log 2026-12-05 "it gets stuck when playing ... for a particular thread": a batch stops at about 10 s of rendering
     const batch = {msgId: first.msgId, from: first.idx, to: first.idx + group.length - 1};
     batch.done = (async () => {
       const r = await voice.ttsBatch(group.map(g => g.text));
@@ -264,7 +257,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     let seekMs = seekNext; seekNext = undefined;
     if (bundle && slot.bundleId === variantId(bundle.part)) {
       if (seekMs !== undefined && !slot.el.paused) { const cur = slot.el.currentTime * 1000; if (cur >= seekMs - 120 && cur < bundle.endMs - 25) seekMs = cur; }   // already inside this chunk: keep playing, do not jump back
-      if (pausedMs !== null && seekMs !== undefined && pausedMs - RESUME_BACKUP_MS < bundle.endMs) seekMs = Math.max(seekMs, pausedMs - RESUME_BACKUP_MS);
+      if (pausedMs !== null && seekMs !== undefined) seekMs = pace.resumeSeek(seekMs, pausedMs, bundle.endMs);
       slot.chunk = {endMs: bundle.endMs};
     }
     pausedMs = null;
@@ -430,7 +423,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       if (status !== 'playing' && status !== 'loading' && status !== 'blocked' && status !== 'error') return;
       const b = status === 'playing' && items[index] ? bundleOf(items[index]) : null;
       pausedMs = b && active ? active.el.currentTime * 1000 : null;
-      const done = !!b && pausedMs >= b.startMs + HEARD_FRACTION * (b.endMs - b.startMs) && pausedMs < b.endMs - 25;   // past the chunk's end: resume plays on from the audio clock and the boundary timer catches up
+      const done = !!b && pace.heardDone(pausedMs, b.startMs, b.endMs);   // past the chunk's end: resume plays on from the audio clock and the boundary timer catches up
       feed(PAUSE, done ? 1 : 0);
     },
     resume() { if (core.pl_paused_done(h)) { pausedMs = null; if (active) active.chunk = null; } feed(RESUME); },

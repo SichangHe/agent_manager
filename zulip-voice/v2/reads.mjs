@@ -1,14 +1,16 @@
-/** Read flags: marked locally at once, queued (persisted) and flushed to Zulip; survives reloads and offline periods. */
-import {READ} from './vcore.mjs';
+/** Read flags: marked locally at once, queued by the core (`../core/src/flags.rs`: batching, one request in flight, retry, what survives a reload) and sent to Zulip. */
+import {READ, FLAGQ, createFlagQueue} from './vcore.mjs';
 const KEY = 'voice2-readq';
 
-export function createReads({zulip, model, store, onChange, policy}) {
-  const queue = new Set(store.get(KEY, []));
-  let flushing = false;
-  const save = () => store.set(KEY, [...queue]);
-
-  const recent = new Map();   // id -> when this page marked it read: Zulip echoes the flag back, which must not look like a read on another device
-  const note = ids => { const now = Date.now(); for (const id of ids) recent.set(id, now); for (const [k, t] of recent) if (now - t > 300000) recent.delete(k); };
+export function createReads({zulip, model, store, onChange, policy, core}) {
+  const fq = createFlagQueue(core);
+  let pending = [], wake = null;
+  /** Does what the core's queue says: send the ids, keep the persisted list, run its timer. */
+  function run(out) {
+    pending = out.persist; store.set(KEY, pending);
+    clearTimeout(wake); wake = out.wakeMs === null ? null : setTimeout(() => run(fq.step(FLAGQ.tick)), out.wakeMs);
+    if (out.send.length) zulip.call('POST', 'messages/flags', {messages: out.send, op: 'add', flag: 'read'}).then(r => run(fq.step(FLAGQ.sent, [], r.ok)));
+  }
   /** The core decides what is read (`../core/src/reads.rs`); this page tells it what it knows, then flags exactly the ids it returns. */
   const threads = new Map(), known = new Map();   // topic key -> number; message id -> read as the core knows it
   const thread = key => threads.get(key) ?? (threads.set(key, threads.size + 1), threads.size);
@@ -23,9 +25,8 @@ export function createReads({zulip, model, store, onChange, policy}) {
   function apply(ids) {
     if (!ids.length) return ids;
     for (const id of ids) known.set(id, true);
-    model.markRead(ids); note(ids);
-    for (const id of ids) queue.add(id);
-    save(); onChange(); flush();
+    model.markRead(ids);
+    run(fq.step(FLAGQ.add, ids)); onChange();
     return ids;
   }
   /** `tag`: `READ.heard` (played to its end), `READ.past` (scrolled past), `READ.hand` (marked by hand or command). Each also reads every earlier unread message of its thread. */
@@ -38,18 +39,20 @@ export function createReads({zulip, model, store, onChange, policy}) {
   function arrived(m) { sync(m.subject); return apply(policy(READ.arrived, {id: m.id, thread: thread(m.subject), read: !!m.flags?.includes('read'), at: Date.now(), text: m.content})).includes(m.id); }
   /** An agent message was deleted (call before it leaves the model); returns the ids of a replacement already here that the core counts read. */
   function deleted(m) { sync(m.subject); known.delete(m.id); return apply(policy(READ.deleted, {id: m.id, at: Date.now()})); }
-  async function flush() {
-    if (flushing || !queue.size) return;
-    flushing = true;
-    const ids = [...queue];
-    const r = await zulip.call('POST', 'messages/flags', {messages: ids, op: 'add', flag: 'read'});
-    if (r.ok) { for (const id of ids) queue.delete(id); save(); }
-    flushing = false;
-    if (queue.size && r.ok) flush();   // ids added while this call was in flight (the last message ends moments after the previous one) go out now, not 15 s later
-  }
+  const flush = () => run(fq.step(FLAGQ.flush));
   /** No longer ours to send (read elsewhere, or deleted). */
-  function forget(ids) { for (const id of ids) queue.delete(id); save(); }
-  setInterval(flush, 15000);
+  function forget(ids) { run(fq.step(FLAGQ.forget, ids)); }
+  /** The human's own message: never unread, flagged alone. `m.flags` says whether the server already has it read. */
+  function own(m) { const ids = apply(policy(READ.own, {id: m.id, thread: thread(m.subject), read: !!m.flags?.includes('read'), at: m.timestamp * 1000})); return ids.length > 0; }
+  /** Forward-only read state on load: the core reads everything older than the newest read message of `topic`; its server-side catch-up (one call, also covering the backlog beyond the loaded history) goes to the anchor it names. */
+  async function catchUp(topic, serverUnread, narrow) {
+    sync(topic);
+    const ids = apply(policy(READ.catchUp, {id: serverUnread, thread: thread(topic)})), anchor = policy.anchor();
+    if (anchor === null) return null;
+    return {ids, anchor, result: await narrow(anchor)};
+  }
+  const restored = store.get(KEY, []);
+  if (restored.length) run(fq.step(FLAGQ.restore, restored));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flush(); });
-  return {mark, arrived, deleted, flush, mine: id => recent.has(id), forget, has: id => queue.has(id), pending: () => [...queue], size: () => queue.size};
+  return {mark, arrived, deleted, own, catchUp, flush, mine: fq.ours, forget, has: id => pending.includes(id), pending: () => pending, size: () => pending.length};
 }

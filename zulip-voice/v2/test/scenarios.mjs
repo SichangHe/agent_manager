@@ -59,7 +59,7 @@ scenarios.replyMidPlaybackKeepsReading = async ctx => {
   assert.equal(fake.isRead(id), false, 'the message the player still has queued was marked read by the reply');
   await app.waitFor('every chunk started', n => (window.__voice.log.text().match(/audio\s+start \d+:\d+/g) ?? []).length >= n, queued, 20000);
   await app.waitFor('message read at the end', () => window.__voice.player.snapshot().status === 'idle');
-  await sleep(500);   // the read flag goes out after the last chunk
+  for (let i = 0; i < 50 && !fake.isRead(id); i++) await sleep(100);   // the core's flag queue sends the batch 1.5 s after the last id
   assert.equal(fake.isRead(id), true, 'read once heard');
 };
 

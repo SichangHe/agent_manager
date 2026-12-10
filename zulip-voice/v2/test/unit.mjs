@@ -152,11 +152,53 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   m.markUnread([7], {7: 'a'}); assert.equal(m.topics()[0].unread, 2);
 }
 
-{ // playback never starts over the human's speech (source-level guards; behaviour is covered by e2e)
+{ // the core's policy through the WASM exports the page uses (`../core/src/{app,plan,pace,flags}.rs`; the rules themselves are tested in the core)
+  const {loadCore} = await import('../zulip.mjs');
+  const {appPolicy, createPlan, createFlagQueue, FLAGQ, pace} = await import('../vcore.mjs');
+  const core = await loadCore(), policy = appPolicy(core), plan = createPlan(core), pc = pace(core);
+  // playback never starts over the human's speech
+  const idle = {autoplay: true, hasThread: true, idle: true, micQuietMs: 5000};
+  assert.equal(policy.resumeGate({micQuietMs: 5000}), 0);
+  assert.equal(policy.resumeGate({micQuietMs: 100}), 250);
+  assert.equal(policy.resumeGate({sessionOpen: true, micQuietMs: 5000}), 250);
+  assert.equal(policy.resumeGate({userHold: true, micQuietMs: 5000}), -1);
+  assert.equal(policy.autoplayGate(idle), 0);
+  assert.equal(policy.autoplayGate({...idle, micQuietMs: 100}), 250);
+  assert.equal(policy.autoplayGate({...idle, soundLeftMs: 1000}), 1060);
+  assert.equal(policy.autoplayGate({...idle, replacing: true}), -1);
+  assert.equal(policy.autoplayGate({...idle, speaking: true}), -1);
+  assert.equal(policy.mayPlay({speaking: true}), false);
+  assert.equal(policy.mayPlay({speaking: true, midMessage: true}), true);
+  assert.equal(policy.mayPlay({sessionOpen: true, tapForce: true}), false);
+  assert.equal(policy.holdOver({paused: true, autoplay: true, micQuietMs: 900}), true);
+  // dictation
+  assert.equal(policy.draft(' hi ', [{state: 'done', text: 'one'}, {state: 'pending'}]), 'hi one …');
+  assert.equal(policy.finish([{state: 'done'}, {state: 'pending'}], {stopping: true, sendAfter: true, draftHasText: true}), null);
+  assert.deepEqual(policy.finish([{state: 'done'}], {stopping: true, sendAfter: true, draftHasText: true, wasPlaying: true}), {offerRetry: false, send: true, then: 'resume'});
+  assert.deepEqual(policy.finish([{state: 'failed'}], {stopping: true, sendAfter: true, draftHasText: true}), {offerRetry: true, send: false, then: 'autoplay'});
+  assert.equal(policy.clipRetryMs(1), 1000); assert.equal(policy.clipRetryMs(12), null);
+  // which message plays next
+  const msgs = [{id: 1, mine: false, read: true, chunks: 2}, {id: 2, mine: true, read: true, chunks: 1}, {id: 3, mine: false, read: false, chunks: 3}];
+  assert.deepEqual(plan.queue(msgs, 1, 1), [{msgId: 1, idx: 1}, {msgId: 3, idx: 0}]);
+  const a = plan.autoplay(msgs, null, false, false, {msgId: 3, idx: 0});
+  assert.deepEqual(a.queue, [{msgId: 3, idx: 1}]);
+  assert.deepEqual(plan.jump(msgs, {from: {msgId: 3, idx: 2}}), {kind: 'end'});
+  assert.deepEqual(plan.jump(msgs, {whole: true, dir: -1, from: {msgId: 3, idx: 0}}), {kind: 'to', msgId: 1, idx: 0});
+  // batches and resume numbers
+  assert.equal(pc.batch(new Array(30).fill(100), 0), 9); assert.equal(pc.batch(new Array(30).fill(100), 1), 18); assert.equal(pc.batch([], 0), 0);
+  assert.equal(pc.heardDone(1800, 1000, 2000), true); assert.equal(pc.heardDone(1975, 1000, 2000), false);
+  assert.equal(pc.resumeSeek(500, 5000, 9000), 3000);
+  // read flags: one request after the quiet gap, kept until answered
+  const q = createFlagQueue(core);
+  assert.deepEqual(q.step(FLAGQ.add, [5, 6]).send, []);
+  assert.deepEqual(q.step(FLAGQ.flush).send, [5, 6]);
+  assert.deepEqual(q.step(FLAGQ.sent, [], false).persist, [5, 6]);
+  assert.equal(q.ours(5), true);
+}
+
+{ // playback never starts over the human's speech (source-level guard on the recorder only)
   const {readFileSync} = await import('node:fs');
-  const app = readFileSync(new URL('../app.mjs', import.meta.url), 'utf8'), vc = readFileSync(new URL('../voicecontrol.mjs', import.meta.url), 'utf8');
-  assert.match(app, /function resumeAfterPause\(\) \{[^]*?vctl\.sessionOpen\(\)[^]*?micQuietMs\(\) < PLAY_QUIET_MS/);
-  assert.match(app, /function maybeAutoplay\(\) \{[^]*?micQuietMs\(\) < PLAY_QUIET_MS/);
+  const vc = readFileSync(new URL('../voicecontrol.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(vc, /END_WORD_QUIET_MS/);   // an on-device end word sends at once
 }
 

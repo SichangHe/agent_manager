@@ -111,3 +111,30 @@ fn a_failed_mark_asks_again() {
     r.step(Ev::Unmarked(1));
     assert_eq!(r.step(Ev::CursorPast(1)), vec![1]);
 }
+
+/// Trace of web `app.mjs` (2026-12-10): an own message is flagged alone ("own messages are never unread"), the unread ones before it stay unread.
+#[test]
+fn own_message_marks_only_itself() {
+    let mut r = Reads::new();
+    for id in 1..=2 { r.step(Ev::Arrived { id, thread: 1, read: false, at: id, text: "a b c" }); }
+    assert_eq!(r.step(Ev::Own { id: 3, thread: 1, read: false, at: 3 }), vec![3]);
+    assert!(r.step(Ev::Own { id: 4, thread: 1, read: true, at: 4 }).is_empty(), "the server already says it is read");
+    assert_eq!(r.step(Ev::Heard(2)), vec![1, 2]);
+}
+
+/// Trace of web `catchUpReadMark` (2026-12-10): everything older than the newest read message is read, the server's own catch-up goes to it; nothing when all is consistent.
+#[test]
+fn catch_up_reads_what_is_older_than_the_newest_read() {
+    let mut r = Reads::new();
+    r.step(Ev::Known { id: 1, thread: 1, read: false, at: 0, text: "x" });
+    r.step(Ev::Known { id: 2, thread: 1, read: true, at: 0, text: "x" });
+    r.step(Ev::Known { id: 3, thread: 1, read: false, at: 0, text: "x" });
+    r.step(Ev::Known { id: 9, thread: 2, read: false, at: 0, text: "x" });
+    assert_eq!(r.step(Ev::CatchUp { thread: 1, server_unread: 1 }), vec![1]);
+    assert_eq!(r.anchor(), Some(2));
+    assert!(r.step(Ev::CatchUp { thread: 1, server_unread: 1 }).is_empty());
+    assert_eq!(r.anchor(), None, "nothing earlier and the server agrees");
+    assert_eq!(r.step(Ev::CatchUp { thread: 1, server_unread: 5 }), Vec::<u64>::new());
+    assert_eq!(r.anchor(), Some(2), "the server counts more unread than are loaded: its catch-up covers the backlog");
+    assert!(r.step(Ev::CatchUp { thread: 3, server_unread: 5 }).is_empty(), "no read message in the thread: nothing to anchor");
+}

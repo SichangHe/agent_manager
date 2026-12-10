@@ -1,0 +1,107 @@
+//! Playback and dictation policy of the web app (`v2/app.mjs` `mayPlay`, `resumeAfterPause`, `maybeAutoplay`, the hold-for-speech check; `v2/dictation.mjs`), as pure functions of what the shell observed.
+//! The shell reads its DOM, recorder and timers into `Ctx`, asks, and does exactly what comes back.
+//! Guarantees (tests in `tests/app_policy.rs`):
+//! - nothing starts while a prompt is made or spoken, an input session is open or the human dictates; background speech holds only the start of a new message, never the next chunk of one being read (a play tap overrides it)
+//! - a pause by the human holds until they resume: no gate lets playback go on by itself (`UserHold`)
+//! - a dictation never sends with a clip missing: a failed clip keeps the draft and offers a retry
+//! - playback that dictation paused is resumed after it, not restarted by autoplay
+
+/// What the shell observed. `mic_quiet_ms`: since the microphone last heard speech; `sound_left_ms`: what a chime has left.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Ctx {
+    pub user_hold: bool,
+    pub session_open: bool,
+    pub speaking: bool,
+    pub dictating: bool,
+    pub saying: bool,
+    pub tap_force: bool,
+    pub mid_message: bool,
+    pub replacing: bool,
+    pub autoplay: bool,
+    pub has_thread: bool,
+    pub idle: bool,
+    pub paused: bool,
+    pub paused_across_swap: bool,
+    pub mic_quiet_ms: u64,
+    pub sound_left_ms: u64,
+}
+
+/// Quiet the microphone must have been before playback may start (🧑 "playback began over the human's speech": it starts only after the mic has been quiet).
+pub const PLAY_QUIET_MS: u64 = 800;
+/// Look again after this long while something still blocks.
+pub const RECHECK_MS: u64 = 250;
+/// A chime with less than this left is waited for; a longer one is not (it is a waiting sound, not a chime).
+pub const CHIME_WAIT_MAX_MS: u64 = 3000;
+const CHIME_SLACK_MS: u64 = 60;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Gate { Go, No, Recheck(u64) }
+
+/// May message audio start (the player's `may_play`)?
+pub fn may_play(c: &Ctx) -> bool {
+    !c.saying && !c.session_open && !c.dictating && (c.tap_force || c.mid_message || !c.speaking)
+}
+
+fn chime(c: &Ctx) -> Option<Gate> { (c.sound_left_ms > 0 && c.sound_left_ms < CHIME_WAIT_MAX_MS).then(|| Gate::Recheck(c.sound_left_ms + CHIME_SLACK_MS)) }
+
+/// After a pause (a tap, a voice session or dictation ended): continue what was paused.
+pub fn resume_gate(c: &Ctx) -> Gate {
+    if c.user_hold { return Gate::No; }
+    if c.session_open || c.speaking || c.mic_quiet_ms < PLAY_QUIET_MS { return Gate::Recheck(RECHECK_MS); }
+    chime(c).unwrap_or(Gate::Go)
+}
+
+/// Should autoplay look for something to read now?
+pub fn autoplay_gate(c: &Ctx) -> Gate {
+    if c.paused_across_swap { return Gate::No; }
+    if let Some(g) = chime(c) { return g; }
+    if c.replacing { return Gate::No; }
+    if c.autoplay && c.has_thread && c.idle && !c.speaking && c.mic_quiet_ms < PLAY_QUIET_MS { return Gate::Recheck(RECHECK_MS); }
+    if !c.autoplay || !c.has_thread || c.speaking || !c.idle { return Gate::No; }
+    Gate::Go
+}
+
+/// Reading was held at its start because of background speech (🧑 "it randomly stopped again"): it continues once that speech is over. Only an open input session or dictation mutes it.
+pub fn hold_over(c: &Ctx) -> bool {
+    c.paused && !c.user_hold && c.autoplay && !c.session_open && !c.dictating && !c.speaking && c.mic_quiet_ms >= PLAY_QUIET_MS
+}
+
+// ---- dictation ----
+
+pub const CLIP_TRIES: u32 = 12;
+/// Wait before the next try of a clip's transcription after `failed` failures so far (1, 2, ...): 1 s more each time up to 8 s; `None` once `CLIP_TRIES` tries have failed.
+pub fn clip_retry_ms(failed: u32) -> Option<u64> { (failed < CLIP_TRIES).then(|| (1000 * failed as u64).min(8000)) }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Clip { Pending, Done, Failed }
+
+/// The draft while dictating: what was typed before, then each finished clip's text, `…` while one is pending.
+pub fn draft_text(base: &str, parts: &[(Clip, &str)]) -> String {
+    let mut v: Vec<&str> = vec![base.trim()];
+    v.extend(parts.iter().filter(|p| p.0 == Clip::Done).map(|p| p.1));
+    let joined = v.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    if parts.iter().any(|p| p.0 == Clip::Pending) { joined + " …" } else { joined }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Then { Resume, Autoplay, Nothing }
+
+/// What the dictation did when it began: reading is paused when it was playing or loading, and resumed afterwards, else autoplay looks again.
+pub fn after_dictation(was_playing: bool) -> Then { if was_playing { Then::Resume } else { Then::Autoplay } }
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// Not yet: still recording, or a clip is being transcribed.
+    Wait,
+    Done { offer_retry: bool, send: bool, then: Then },
+}
+
+/// The dictation stopped (`stopping`) and clips may still be pending: finished when none is. It sends the draft only when asked to, when it has text, and when no clip failed.
+pub fn finish(stopping: bool, parts: &[Clip], send_after: bool, draft_has_text: bool, was_playing: bool) -> Finish {
+    if !stopping || parts.contains(&Clip::Pending) { return Finish::Wait; }
+    let failed = parts.contains(&Clip::Failed);
+    Finish::Done { offer_retry: failed, send: send_after && draft_has_text && !failed, then: after_dictation(was_playing) }
+}
+
+/// "Send" while dictating goes at once: nothing to send (no text, no clip) resumes what was paused, else the send is done and the same follows.
+pub fn send_now(has_content: bool, was_playing: bool) -> Then { if has_content { after_dictation(was_playing) } else if was_playing { Then::Resume } else { Then::Nothing } }

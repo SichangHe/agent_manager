@@ -2,7 +2,11 @@
 //! Pure state machines: events in, actions out; no I/O, no clock, no randomness.
 #[cfg(not(verus_keep_ghost))]
 pub mod audio;
+#[cfg(not(verus_keep_ghost))]
+pub mod app;
 pub mod conn;
+#[cfg(not(verus_keep_ghost))]
+pub mod flags;
 pub mod hold;
 pub mod marks;
 pub mod mode;
@@ -10,6 +14,9 @@ pub mod mode;
 pub mod grammar;
 pub mod zhpinyin;
 pub mod outbox;
+#[cfg(not(verus_keep_ghost))]
+pub mod plan;
+pub mod pace;
 pub mod play;
 pub mod ratecap;
 #[cfg(not(verus_keep_ghost))]
