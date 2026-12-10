@@ -1,8 +1,11 @@
-"""Round trip: line -> speech_clean -> Kokoro (CPU, the audio-service.py `Speech.speak` path) -> WAV -> faster-whisper (int8, CPU) -> normalized diff.
+"""Round trip: line -> Kokoro (CPU, the audio-service.py `Speech.render` path: cleanup, voice runs, G2P, pauses) -> WAV -> faster-whisper (int8, CPU) -> normalized diff.
 usage: run.py lines.jsonl out.jsonl [--workers 4] [--threads 3] [--model small] [--wav-dir DIR]
-Input line: {"id", "text", "lang"?: "en"|"zh", "expected"?: spoken form}. Output adds clean, heard, norm_expected, norm_heard, err (WER, CER for zh), ops (diff), tts_s, stt_s.
+Input line: {"id", "text", "expected"?: spoken form}. Output adds:
+- clean, heard, norm_expected, norm_heard, err (WER; Han characters count one by one, so CER for Chinese), ops (diff), audio_s, tts_s, stt_s;
+- runs: per voice run {voice, text, s (seconds), lid, p}: `lid` is Whisper's language guess for that run's audio alone, `p` its probability;
+- silences: the inner silences of 300 ms or more, in ms.
 Each worker loads Kokoro + Whisper once and keeps them warm for its shard. Run under cpu-run LOW; never starts the zulip-voice services."""
-import argparse, difflib, importlib.util, io, json, multiprocessing as mp, os, re, sys, time
+import argparse, difflib, importlib.util, json, multiprocessing as mp, os, re, sys, time
 ZV = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ZV)
 HAN = "㐀-鿿"
@@ -27,6 +30,20 @@ def edit_ops(ref, hyp):
             ops.append([" ".join(r[i1:i2]), " ".join(h[j1:j2])]); errs += max(i2 - i1, j2 - j1)
     return errs / max(1, len(r)), ops
 
+def silences_ms(samples, hz, level=0.01, min_ms=300):
+    """Lengths of the inner stretches quieter than `level` that last `min_ms` or more."""
+    import numpy as np
+    loud = np.flatnonzero(np.abs(samples) > level)
+    gaps = np.diff(loud) * 1000 // hz
+    return [int(g) for g in gaps if g >= min_ms]
+
+def to_stt_hz(samples):
+    """24 kHz samples as 16 kHz: doubled, low-passed at 8 kHz (windowed sinc), every third kept."""
+    import numpy as np
+    up = np.zeros(samples.size * 2, dtype=np.float32); up[::2] = samples
+    n = np.arange(-48, 49)
+    return np.convolve(up, (np.sinc(n / 3) / 3 * np.hamming(n.size) * 2).astype(np.float32), "same")[::3]
+
 def load_speech(threads):
     import torch
     torch.set_num_threads(threads)
@@ -50,19 +67,23 @@ def worker(args):
     out = []
     for row in shard:
         cleaned = mod.speech_clean.clean(mod.speech_clean.split_paragraph_mark(row["text"])[0])
-        t0 = time.time(); wav = speech.speak(row["text"]); t1 = time.time()
+        t0 = time.time(); samples, runs = speech.render(row["text"]); t1 = time.time()
         rec = dict(row, clean=cleaned)
-        if isinstance(wav, str):
-            rec.update(error=wav)
+        if not samples.any():
+            rec.update(error="No speech produced for this text.")
         else:
-            if a.wav_dir: open(os.path.join(a.wav_dir, f"{row['id']}.wav"), "wb").write(wav)
-            audio, sr = sf.read(io.BytesIO(wav), dtype="float32")
-            lang = row.get("lang") or ("zh" if re.search(f"[{HAN}]", cleaned) else "en")
-            segs, _ = stt.transcribe(audio, language=lang, beam_size=1, vad_filter=False, condition_on_previous_text=False)
+            if a.wav_dir: sf.write(os.path.join(a.wav_dir, f"{row['id']}.wav"), samples, mod.SAMPLE_RATE_HZ, subtype="PCM_16")
+            lang = "zh" if re.search(f"[{HAN}]", cleaned) else "en"
+            segs, _ = stt.transcribe(to_stt_hz(samples), language=lang, beam_size=1, vad_filter=False, condition_on_previous_text=False)
             heard = " ".join(s.text.strip() for s in segs).strip(); t2 = time.time()
             ref = normalize(row.get("expected") or cleaned, lang); hyp = normalize(heard, lang)
             err, ops = edit_ops(ref, hyp)
-            rec.update(heard=heard, norm_expected=ref, norm_heard=hyp, err=round(err, 3), ops=ops, audio_s=round(len(audio) / sr, 2), tts_s=round(t1 - t0, 2), stt_s=round(t2 - t1, 2))
+            heard_runs = []
+            for voice, text, start, end in runs:
+                lid, p, _ = stt.detect_language(to_stt_hz(samples[start:end])) if end > start else ("", 0.0, None)
+                heard_runs.append({"voice": voice, "text": text, "s": round((end - start) / mod.SAMPLE_RATE_HZ, 2), "lid": lid, "p": round(p, 2)})
+            rec.update(heard=heard, norm_expected=ref, norm_heard=hyp, err=round(err, 3), ops=ops, runs=heard_runs, silences=silences_ms(samples[: runs[-1][3]] if runs else samples, mod.SAMPLE_RATE_HZ),
+                       audio_s=round(len(samples) / mod.SAMPLE_RATE_HZ, 2), tts_s=round(t1 - t0, 2), stt_s=round(t2 - t1, 2))
         out.append(rec)
     return out
 
