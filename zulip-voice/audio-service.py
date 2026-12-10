@@ -91,15 +91,16 @@ class Speech:
         if self.device == "cuda":
             torch.cuda.synchronize()
 
-    def speak(self, text: str) -> bytes | str:
-        """Return a mono WAV or an error, without retaining conversation text."""
-        chunks, last_speech = [], False
+    def render(self, text: str) -> tuple[np.ndarray, list[tuple[str, str, int, int]]]:
+        """The speech samples of `text` and, per run, `(voice, run text, first sample, end sample)` (the round-trip harness checks each run's language)."""
+        chunks, last_speech, runs = [], False, []
         text, paragraph = speech_clean.split_paragraph_mark(text)
         pauses = speech_clean.load_config()
         question_samples = SAMPLE_RATE_HZ * pauses["question_ms"] // 1000  # extra silence after a sentence that is a question
         tail_extra = 0  # ... of the last sentence of the previous run
         for chinese, run in split_chinese(speech_clean.clean(text)):
             pipeline, voice = (self.tts_zh, ZH_VOICE) if chinese else (self.tts, "af_heart")
+            start = sum(c.size for c in chunks)
             # "fix": one Kokoro call per clause so 。！？；：，、 each get their own pause (Kokoro itself cuts only at ASCII .!?)
             parts = zh_g2p.clauses(run) if chinese and ZH_G2P == "fix" else [(run, 0)]
             for part, pause_ms in parts:
@@ -115,21 +116,21 @@ class Speech:
                 chunks.append(np.zeros(RUN_PAUSE_SAMPLES + SAMPLE_RATE_HZ * pause_ms // 1000 + (question_samples if asked and last_speech else 0), dtype=np.float32))
                 tail_extra = question_samples if asked and last_speech else 0
                 last_speech = False
+            runs.append((voice, run, start, sum(c.size for c in chunks[:-1])))
         if chunks:
             chunks.pop()
             # 🧑 "give me some room to think after each question": a question gets question_ms of silence, the end of a paragraph or bullet paragraph_ms (the longer one when both)
             tail = max(CHUNK_TAIL_SAMPLES, tail_extra, SAMPLE_RATE_HZ * pauses["paragraph_ms"] // 1000 if paragraph else 0)
             chunks.append(np.zeros(tail, dtype=np.float32))  # the relay joins chunks back to back: this is the gap between them
-        if not any(c.size for c in chunks):
+        return np.concatenate(chunks or [np.zeros(0, dtype=np.float32)]), runs
+
+    def speak(self, text: str) -> bytes | str:
+        """Return a mono WAV or an error, without retaining conversation text."""
+        samples = self.render(text)[0]
+        if not samples.any():
             return "No speech produced for this text."
         output = io.BytesIO()
-        sf.write(
-            output,
-            np.concatenate(chunks),
-            SAMPLE_RATE_HZ,
-            format="WAV",
-            subtype="PCM_16",
-        )
+        sf.write(output, samples, SAMPLE_RATE_HZ, format="WAV", subtype="PCM_16")
         return output.getvalue()
 
     def load_qwen3(self) -> None:
