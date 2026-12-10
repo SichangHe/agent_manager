@@ -3,17 +3,13 @@ import {DOMAIN_PROMPT, DOMAIN_PROMPT_ZH} from './text.mjs';
 import {t, getLang} from './i18n.mjs';
 import {$, toast, showBanner, hideBanner} from './chrome.mjs';
 
-const joinText = (base, parts) => [base.trim(), ...parts].filter(Boolean).join(' ');
-
-/** ctx: {log, player, voice, recorder(), draft, autosize(), saveDraft(), voiceDown(), isLive(), resumeAfterPause(), maybeAutoplay(), send(), sendLocal(text, items)} */
+/** ctx: {policy (`../core/src/app.rs`: the draft text, when it is finished, what follows, the retry delay), log, player, voice, recorder(), draft, autosize(), saveDraft(), voiceDown(), isLive(), resumeAfterPause(), maybeAutoplay(), send(), sendLocal(text, items)} */
 export function createDictation(ctx) {
   const {log, player, voice, draft} = ctx;
   let dict = null;   // `{base, parts, stopping, sendAfter, cancelled, wasPlaying, sentAway}`
 
   function sync() {
-    const done = dict.parts.filter(p => p.state === 'done').map(p => p.text);
-    const pending = dict.parts.some(p => p.state === 'pending');
-    draft.value = joinText(dict.base, done) + (pending ? ' …' : '');
+    draft.value = ctx.policy.draft(dict.base, dict.parts);
     ctx.autosize();
     draft.scrollTop = draft.scrollHeight;
   }
@@ -57,12 +53,14 @@ export function createDictation(ctx) {
     part.state = 'pending';
     (async () => {
       let r;
-      for (let attempt = 0; attempt < 12; attempt++) {
+      for (let failed = 1; ; failed++) {
         r = await voice.stt(part.blob, getLang() === 'zh' ? DOMAIN_PROMPT_ZH : (part.speechMs ?? 9e9) >= 1500 ? DOMAIN_PROMPT : undefined);   // domain words bias reply dictation only
         if (r.ok) break;
-        log('stt', `clip attempt ${attempt + 1} failed: ${r.error}`);
+        log('stt', `clip attempt ${failed} failed: ${r.error}`);
+        const wait = ctx.policy.clipRetryMs(failed);
+        if (wait === null) break;
         for (let waited = 0; waited < 20000 && !ctx.isLive(); waited += 500) await new Promise(res => setTimeout(res, 500));
-        await new Promise(res => setTimeout(res, Math.min(1000 * (attempt + 1), 8000)));
+        await new Promise(res => setTimeout(res, wait));
       }
       return r;
     })().then(r => {
@@ -88,6 +86,8 @@ export function createDictation(ctx) {
     if (send && !cancel) { sendNow(dict); return; }   // no waiting for transcripts
     maybeFinish();
   }
+  /** What follows a dictation: reading goes on where it was paused, or autoplay looks again. */
+  const follow = then => { if (then === 'resume') ctx.resumeAfterPause(); else if (then === 'autoplay') ctx.maybeAutoplay(); };
   /** Send now: finished transcripts go as text, unfinished clips as uploads for the service to transcribe; the UI is free at once. */
   function sendNow(finished) {
     finished.sentAway = true;
@@ -98,22 +98,25 @@ export function createDictation(ctx) {
     const preview = [prefix, ...finished.parts.map(p => p.state === 'done' ? p.text : '…')].filter(Boolean).join(' ');
     setRecordingUi(false);
     dict = null; draft.value = ''; ctx.autosize(); ctx.saveDraft();
-    if (!items.some(i => i.blob || i.text.trim())) { if (finished.wasPlaying) ctx.resumeAfterPause(); return; }
-    const local = ctx.sendLocal(preview || '…', items);
-    log('send', `voice send ${local.sendId}: ${items.length} parts, ${items.filter(i => i.blob).length} still to transcribe`);
-    if (finished.wasPlaying) ctx.resumeAfterPause(); else ctx.maybeAutoplay();
+    const hasContent = items.some(i => i.blob || i.text.trim());
+    if (hasContent) {
+      const local = ctx.sendLocal(preview || '…', items);
+      log('send', `voice send ${local.sendId}: ${items.length} parts, ${items.filter(i => i.blob).length} still to transcribe`);
+    }
+    follow(ctx.policy.sendNow(hasContent, finished.wasPlaying));
   }
 
   function maybeFinish() {
-    if (!dict?.stopping || dict.parts.some(p => p.state === 'pending')) return;
+    const finish = dict && ctx.policy.finish(dict.parts, {stopping: dict.stopping, sendAfter: dict.sendAfter, draftHasText: !!draft.value.trim(), wasPlaying: dict.wasPlaying});
+    if (!finish) return;
     const finished = dict;
     setRecordingUi(false);
     dict = null;
     ctx.autosize(); ctx.saveDraft();
-    if (finished.parts.some(p => p.state === 'failed')) { showFailedClips(finished); finished.parts = finished.parts.filter(p => p.state === 'failed'); }
-    // Never send with a clip missing: a failed clip keeps the draft and offers a retry.
-    if (finished.sendAfter && draft.value.trim() && !finished.parts.some(p => p.state === 'failed')) ctx.send();
-    if (finished.wasPlaying) ctx.resumeAfterPause(); else ctx.maybeAutoplay();
+    // The core decides: never send with a clip missing; a failed clip keeps the draft and offers a retry.
+    if (finish.offerRetry) { showFailedClips(finished); finished.parts = finished.parts.filter(p => p.state === 'failed'); }
+    if (finish.send) ctx.send();
+    follow(finish.then);
   }
 
   /** For a live swap: what the next version resumes from. This version's pending transcripts are dropped (the next one redoes them from the clips). */

@@ -464,7 +464,8 @@ pub extern "C" fn rd_new() -> u32 { READS.with(|r| add(r, crate::reads::Reads::n
 #[no_mangle]
 pub extern "C" fn rd_out() -> *const u8 { RD_OUT.with_borrow(|o| o.as_ptr()) }
 /// One event for policy `h` (rules: `reads.rs`). Tags: 0 known (`id`, `thread`, `flag` read, `at` timestamp ms, text), 1 arrived (same, `at` now), 2 deleted (`id`, `at` now),
-/// 3 heard `id`, 4 cursor past `id`, 5 hand mark `id`, 6 sent, 7 read remotely `id`, 8 unmarked `id` (the request failed).
+/// 3 heard `id`, 4 cursor past `id`, 5 hand mark `id`, 6 sent, 7 read remotely `id`, 8 unmarked `id` (the request failed),
+/// 9 own message (`id`, `thread`, `flag` read, `at`: marks it alone), 10 catch-up of `thread` (`id` is the server's unread count; marks what is older than the newest read message, `rd_anchor` says where the server-side catch-up goes).
 /// Returns the output length (`rd_out`): the ids to flag read, separated by spaces; the shell sends nothing else.
 /// # Safety
 /// `p` points at `len` readable bytes (or `len` is 0).
@@ -478,9 +479,165 @@ pub unsafe extern "C" fn rd_step(h: u32, tag: u32, p: *const u8, len: u32, id: f
         1 => Ev::Arrived { id, thread, read, at, text: &text },
         2 => Ev::Deleted { id, at },
         3 => Ev::Heard(id), 4 => Ev::CursorPast(id), 5 => Ev::Hand(id), 6 => Ev::Sent, 7 => Ev::ReadRemotely(id),
+        9 => Ev::Own { id, thread, read, at },
+        10 => Ev::CatchUp { thread, server_unread: id },
         _ => Ev::Unmarked(id),
     };
     let ids = READS.with_borrow_mut(|l| l.get_mut(h as usize).map(|r| r.step(ev))).unwrap_or_default();
     let out = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
     RD_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
 }
+
+/// The id up to which the shell also asks the server to read the whole thread, after the last `rd_step` (tag 10); `NaN` when no call is needed.
+#[no_mangle]
+pub extern "C" fn rd_anchor(h: u32) -> f64 { READS.with_borrow(|l| l.get(h as usize).and_then(|r| r.anchor())).map_or(f64::NAN, |x| x as f64) }
+
+// ---- flag batching (`flags.rs`) ----
+
+thread_local! {
+    static FLAGS: RefCell<Vec<crate::flags::Flags>> = const { RefCell::new(Vec::new()) };
+    static FQ_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+#[no_mangle]
+pub extern "C" fn fq_new() -> u32 { FLAGS.with(|r| add(r, crate::flags::Flags::new())) }
+#[no_mangle]
+pub extern "C" fn fq_out() -> *const u8 { FQ_OUT.with_borrow(|o| o.as_ptr()) }
+/// 1 when this id was flagged by this client lately (Zulip's echo of it is not a read on another device).
+#[no_mangle]
+pub extern "C" fn fq_ours(h: u32, id: f64, now: f64) -> u32 { FLAGS.with_borrow(|l| l.get(h as usize).is_some_and(|f| f.ours(id as u64, now as u64))) as u32 }
+/// One event for the read-flag queue `h` (rules: `flags.rs`). Tags: 0 add ids (`p`: ids separated by spaces), 1 tick, 2 flush now, 3 request answered (`ok` 1 or 0), 4 forget ids, 5 restore ids.
+/// Returns the output length (`fq_out`): three lines, the ids to send in one request now (space separated, maybe empty), the ms after which to send a tick (`-` for none), every id not yet confirmed (to persist).
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn fq_step(h: u32, tag: u32, p: *const u8, len: u32, ok: u32, now: f64) -> u32 {
+    use crate::flags::Ev;
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    let ids: Vec<u64> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    let ev = match tag { 0 => Ev::Add(ids), 1 => Ev::Tick, 2 => Ev::Flush, 3 => Ev::Sent { ok: ok == 1 }, 4 => Ev::Forget(ids), _ => Ev::Restore(ids) };
+    let join = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+    let out = FLAGS.with_borrow_mut(|l| l.get_mut(h as usize).map(|f| f.step(ev, now as u64))).unwrap_or_default();
+    let text = format!("{}\n{}\n{}", join(&out.send), out.wake_ms.map_or("-".to_string(), |m| m.to_string()), join(&out.persist));
+    FQ_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(text.as_bytes()); o.len() as u32 })
+}
+
+// ---- playback numbers (`pace.rs`) and which message plays next (`plan.rs`) ----
+
+/// How many of the chunks go into one speech request: `p` holds their text lengths, separated by spaces; `mode`: 0 service, 1 service with a tight request budget, 2 local speech, 3 local speech for the chunk played at once.
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn pace_batch(p: *const u8, len: u32, mode: u32) -> u32 {
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    let lens: Vec<u32> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    let (chunks, chars) = crate::pace::batch_params(mode);
+    crate::pace::batch_len(&lens, chunks, chars) as u32
+}
+/// 1 when a chunk spanning `start..end` ms, paused at `paused` ms, was mostly heard (a resume moves on to the next chunk).
+#[no_mangle]
+pub extern "C" fn pace_heard_done(paused: f64, start: f64, end: f64) -> u32 {
+    let (s, e) = (start.max(0.0) as u64, (end.max(0.0) as u64).min(1_000_000_000_000));
+    crate::pace::heard_done(paused.max(0.0) as u64, s.min(e), e) as u32
+}
+/// Where a resume seeks (ms): asked for `seek`, paused at `paused`, the chunk ends at `end`.
+#[no_mangle]
+pub extern "C" fn pace_resume_seek(seek: f64, paused: f64, end: f64) -> f64 { crate::pace::resume_seek(seek.max(0.0) as u64, paused.max(0.0) as u64, end.max(0.0) as u64) as f64 }
+/// A pacing constant: 0 `AHEAD`, 1 `WARM_CHUNKS`, 2 `WARM_KEEP`, 3 `WARM_AHEAD`.
+#[no_mangle]
+pub extern "C" fn pace_const(which: u32) -> f64 {
+    use crate::pace::*;
+    (match which { 0 => AHEAD, 1 => WARM_CHUNKS, 2 => WARM_KEEP, _ => WARM_AHEAD }) as f64
+}
+
+thread_local! { static PLAN_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
+#[no_mangle]
+pub extern "C" fn plan_out() -> *const u8 { PLAN_OUT.with_borrow(|o| o.as_ptr()) }
+/// Which message plays next (`plan.rs`). Input text (`p`, `len`): a header line, then one line per message of the thread `id mine read chunks` (`mine`, `read` 0 or 1). `-` means none.
+/// - `Q id idx unread_only`: the queue that starts at chunk `idx` of message `id`; output one `id idx` line per message to play
+/// - `A pos_id pos_idx pos_here pos_read wm_id wm_idx`: what autoplay does; output `Q id idx` lines, `H ids` (mark read by hand), `D ids` (mark heard), `C` (forget the saved position), `R` (it resumes there)
+/// - `J whole dir played_ms from_id from_idx burst no_restart heard_id heard_idx anchor`: a skip; output `To id idx`, `End`, `NoEarlier` or `Nothing`
+/// Returns the output length (`plan_out`).
+/// # Safety
+/// `p` points at `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn plan_step(p: *const u8, len: u32) -> u32 {
+    use crate::plan::{self, At, Jump, Msg, Skip};
+    let text = String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned();
+    let mut lines = text.lines();
+    let head: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
+    let msgs: Vec<Msg> = lines.filter_map(|l| {
+        let n: Vec<u64> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        (n.len() == 4).then(|| Msg { id: n[0], mine: n[1] == 1, read: n[2] == 1, chunks: n[3] as u32 })
+    }).collect();
+    let num = |i: usize| head.get(i).and_then(|x| x.parse::<i64>().ok());
+    let at = |i: usize| num(i).zip(num(i + 1)).map(|(a, b)| -> At { (a as u64, b) });
+    let ids = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+    let pairs = |q: &[(u64, u32)], tag: &str| q.iter().map(|(a, b)| format!("{tag}{a} {b}\n")).collect::<String>();
+    let out = match head.first().copied() {
+        Some("Q") => pairs(&plan::queue(&msgs, num(1).unwrap_or(0) as u64, num(2).unwrap_or(0) as u32, num(3) == Some(1)), ""),
+        Some("A") => {
+            let a = plan::autoplay(&msgs, at(1), num(3) == Some(1), num(4) == Some(1), at(5));
+            format!("{}H {}\nD {}\n{}{}", pairs(&a.queue, "Q "), ids(&a.mark_hand), ids(&a.mark_heard), if a.clear_pos { "C\n" } else { "" }, if a.resumed { "R\n" } else { "" })
+        }
+        Some("J") => {
+            let s = Skip { whole: num(1) == Some(1), dir: num(2).unwrap_or(1) as i32, played_ms: num(3).unwrap_or(0).max(0) as u64, from: at(4), burst: num(6) == Some(1), no_restart: num(7) == Some(1), heard: at(8), anchor: num(10).map(|x| x as u64) };
+            match plan::jump(&msgs, &s) { Jump::To(a, b) => format!("To {a} {b}"), Jump::End => "End".into(), Jump::NoEarlier => "NoEarlier".into(), Jump::Nothing => "Nothing".into() }
+        }
+        _ => String::new(),
+    };
+    PLAN_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}
+
+// ---- playback and dictation policy of the web app (`app.rs`) ----
+
+fn app_ctx(bits: u32, mic_quiet_ms: f64, sound_left_ms: f64) -> crate::app::Ctx {
+    let b = |i: u32| bits >> i & 1 == 1;
+    crate::app::Ctx { user_hold: b(0), session_open: b(1), speaking: b(2), dictating: b(3), saying: b(4), tap_force: b(5), mid_message: b(6), replacing: b(7), autoplay: b(8), has_thread: b(9), idle: b(10), paused: b(11), paused_across_swap: b(12),
+        mic_quiet_ms: mic_quiet_ms.max(0.0) as u64, sound_left_ms: sound_left_ms.max(0.0) as u64 }
+}
+/// A playback decision (`app.rs`). `bits`: 0 user hold, 1 session open, 2 speaking, 3 dictating, 4 saying, 5 tap force, 6 mid message, 7 replacing, 8 autoplay, 9 has thread, 10 idle, 11 paused, 12 paused across swap.
+/// `kind` 0 `may_play`: 1 or 0. 1 `resume_gate`, 2 `autoplay_gate`: -1 not now, 0 go, otherwise look again after that many ms. 3 `hold_over`: 1 or 0.
+#[no_mangle]
+pub extern "C" fn app_gate(kind: u32, bits: u32, mic_quiet_ms: f64, sound_left_ms: f64) -> f64 {
+    use crate::app::*;
+    let c = app_ctx(bits, mic_quiet_ms, sound_left_ms);
+    let gate = |g: Gate| match g { Gate::Go => 0.0, Gate::No => -1.0, Gate::Recheck(ms) => ms as f64 };
+    match kind { 0 => may_play(&c) as u32 as f64, 1 => gate(resume_gate(&c)), 2 => gate(autoplay_gate(&c)), _ => hold_over(&c) as u32 as f64 }
+}
+
+thread_local! { static APP_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
+#[no_mangle]
+pub extern "C" fn app_out() -> *const u8 { APP_OUT.with_borrow(|o| o.as_ptr()) }
+fn clip_states(states: &str) -> Vec<crate::app::Clip> { use crate::app::Clip::*; states.chars().map(|c| match c { '0' => Pending, '1' => Done, _ => Failed }).collect() }
+/// The draft of a dictation (`app.rs` `draft_text`): `p` is the text typed before, then each clip as a state digit (0 pending, 1 done, 2 failed) and its text, all separated by `\x1f`. Returns the length of the text in `app_out`.
+/// # Safety
+/// `p` points at `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn dict_draft(p: *const u8, len: u32) -> u32 {
+    let text = String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned();
+    let mut fields = text.split('\x1f');
+    let base = fields.next().unwrap_or("");
+    let parts: Vec<(crate::app::Clip, &str)> = fields.map(|f| (clip_states(&f[..1.min(f.len())])[0], f.get(1..).unwrap_or(""))).collect();
+    let out = crate::app::draft_text(base, &parts);
+    APP_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}
+fn then_code(t: crate::app::Then) -> u32 { match t { crate::app::Then::Nothing => 0, crate::app::Then::Resume => 1, crate::app::Then::Autoplay => 2 } }
+/// Is the dictation finished (`app.rs` `finish`)? `states`: one digit per clip (0 pending, 1 done, 2 failed). `flags`: bit 0 stopping, 1 send after, 2 draft has text, 3 was playing.
+/// Returns 0 to wait, else 1 + 2 if a retry is offered + 4 if the draft is sent + 8 times what follows (1 resume reading, 2 autoplay).
+/// # Safety
+/// `p` points at `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn dict_finish(p: *const u8, len: u32, flags: u32) -> u32 {
+    use crate::app::Finish;
+    let states = String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned();
+    match crate::app::finish(flags & 1 == 1, &clip_states(&states), flags & 2 == 2, flags & 4 == 4, flags & 8 == 8) {
+        Finish::Wait => 0,
+        Finish::Done { offer_retry, send, then } => 1 + 2 * offer_retry as u32 + 4 * send as u32 + 8 * then_code(then),
+    }
+}
+/// What follows a send made while dictating (`app.rs` `send_now`): 0 nothing, 1 resume reading, 2 autoplay.
+#[no_mangle]
+pub extern "C" fn dict_send_now(has_content: u32, was_playing: u32) -> u32 { then_code(crate::app::send_now(has_content == 1, was_playing == 1)) }
+/// Wait before the next try of a clip's transcription after `failed` failures (1, 2, ...), in ms; -1 when it gives up.
+#[no_mangle]
+pub extern "C" fn dict_retry_ms(failed: u32) -> f64 { crate::app::clip_retry_ms(failed).map_or(-1.0, |m| m as f64) }

@@ -29,13 +29,17 @@ pub enum Ev<'a> {
     ReadRemotely(u64),
     /// The mark of `id` did not reach the server: unread again, so the next move asks again.
     Unmarked(u64),
+    /// A message the human wrote (`read`: the server already says so): never unread, so it alone is marked, nothing before it (web `app.mjs`: "own messages are never unread").
+    Own { id: u64, thread: u64, read: bool, at: u64 },
+    /// The thread was loaded and the server counts `server_unread` unread messages in it: everything older than the newest read message is read (forward only; web `catchUpReadMark`). `anchor` says where the server's own catch-up goes: it covers the backlog beyond the loaded history.
+    CatchUp { thread: u64, server_unread: u64 },
 }
 
 struct Msg { thread: u64, read: bool, at: u64, text: String }
 struct Gone { thread: u64, at: u64, text: String }
 
 #[derive(Default)]
-pub struct Reads { msgs: BTreeMap<u64, Msg>, gone: Vec<Gone> }
+pub struct Reads { msgs: BTreeMap<u64, Msg>, gone: Vec<Gone>, anchor: Option<u64> }
 
 fn similar(a: &str, b: &str) -> bool {
     let words = |t: &str| normalize(t).split(' ').filter(|w| w.chars().count() > 2).map(str::to_string).collect::<HashSet<_>>();
@@ -48,8 +52,12 @@ fn similar(a: &str, b: &str) -> bool {
 impl Reads {
     pub fn new() -> Self { Self::default() }
 
+    /// After `CatchUp`: the id up to which the shell also asks the server to mark the whole thread read (`POST /messages/flags/narrow`, anchor, `num_before`, nothing after); none when no call is needed.
+    pub fn anchor(&self) -> Option<u64> { self.anchor }
+
     /// The ids to flag read now (each at most once until `Unmarked`).
     pub fn step(&mut self, ev: Ev) -> Vec<u64> {
+        self.anchor = None;
         match ev {
             Ev::Known { id, thread, read, at, text } => { self.put(id, thread, read, at, text); vec![] }
             Ev::Arrived { id, thread, read, at, text } => {
@@ -69,6 +77,18 @@ impl Reads {
             Ev::CursorPast(id) => self.fill(Why::CursorPast, id),
             Ev::Hand(id) => self.fill(Why::Hand, id),
             Ev::Sent => self.mark(Why::Sent, vec![]),
+            Ev::Own { id, thread, read, at } => {
+                self.put(id, thread, read, at, "");
+                if read { vec![] } else { self.mark(Why::Own, vec![id]) }
+            }
+            Ev::CatchUp { thread, server_unread } => {
+                let Some(newest) = self.msgs.iter().filter(|(_, m)| m.thread == thread && m.read).map(|(&id, _)| id).max() else { return vec![] };
+                let earlier: Vec<u64> = self.msgs.iter().filter(|(&id, m)| m.thread == thread && !m.read && id < newest).map(|(&id, _)| id).collect();
+                let unread_here = self.msgs.values().filter(|m| m.thread == thread && !m.read).count() as u64;
+                if earlier.is_empty() && server_unread <= unread_here { return vec![]; }
+                self.anchor = Some(newest);
+                self.mark(Why::Watermark, earlier)
+            }
             Ev::ReadRemotely(id) => { if let Some(m) = self.msgs.get_mut(&id) { m.read = true; } vec![] }
             Ev::Unmarked(id) => { if let Some(m) = self.msgs.get_mut(&id) { m.read = false; } self.mark(Why::Failed, vec![]) }
         }

@@ -85,10 +85,10 @@ export function createSender(core) {
 }
 
 /** The mark-read policy (`../core/src/reads.rs`): `(tag, {id, thread, read, at, text})` -> the ids to flag read. Tags are documented at `rd_step` in `../core/src/ffi.rs`. */
-export const READ = {known: 0, arrived: 1, deleted: 2, heard: 3, past: 4, hand: 5, sent: 6, remote: 7, unmarked: 8};
+export const READ = {known: 0, arrived: 1, deleted: 2, heard: 3, past: 4, hand: 5, sent: 6, remote: 7, unmarked: 8, own: 9, catchUp: 10};
 export function createReadPolicy(core) {
   const h = core.rd_new();
-  return (tag, {id = 0, thread = 0, read = false, at = 0, text = ''} = {}) => {
+  const policy = (tag, {id = 0, thread = 0, read = false, at = 0, text = ''} = {}) => {
     const bytes = enc.encode(text);
     let ptr = 0;
     if (bytes.length) { ptr = core.vs_alloc(bytes.length); new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes); }
@@ -96,4 +96,79 @@ export function createReadPolicy(core) {
     if (bytes.length) core.vs_free(ptr, bytes.length);
     return n ? dec.decode(new Uint8Array(core.memory.buffer, core.rd_out(), n)).split(' ').map(Number) : [];
   };
+  policy.anchor = () => { const a = core.rd_anchor(h); return Number.isNaN(a) ? null : a; };
+  return policy;
 }
+/** Runs `fn(ptr, len)` on `text` copied into the core's memory. */
+function withText(core, text, fn) {
+  const bytes = enc.encode(text);
+  const ptr = core.vs_alloc(bytes.length || 1);
+  try { new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes); return fn(ptr, bytes.length); } finally { core.vs_free(ptr, bytes.length || 1); }
+}
+const readOut = (core, out, n) => dec.decode(new Uint8Array(core.memory.buffer, out(), n));
+
+/** Which message plays next (`../core/src/plan.rs`): `msgs` is `[{id, mine, read, chunks}]` of the thread shown. */
+export function createPlan(core) {
+  const run = (head, msgs) => withText(core, [head, ...msgs.map(m => `${m.id} ${m.mine ? 1 : 0} ${m.read ? 1 : 0} ${m.chunks}`)].join('\n'), (p, n) => readOut(core, core.plan_out, core.plan_step(p, n)));
+  const at = a => a ? `${a.msgId} ${a.idx}` : '- -', num = x => x ?? '-';
+  const pairs = (text, tag = '') => text.split('\n').filter(l => l.startsWith(tag) && /\d$/.test(l)).map(l => l.slice(tag.length).split(' ').map(Number)).map(([msgId, idx]) => ({msgId, idx}));
+  return {
+    /** The queue starting at chunk `idx` of message `id`: `[{msgId, idx}]`, one per message, the first from `idx`. */
+    queue: (msgs, id, idx = 0, unreadOnly = false) => pairs(run(`Q ${id} ${idx} ${unreadOnly ? 1 : 0}`, msgs)),
+    /** What autoplay does idle: `{queue, markHand, markHeard, clearPos, resumed}`. `pos`, `wm`: `{msgId, idx}` or null. */
+    autoplay(msgs, pos, posHere, posRead, wm) {
+      const out = run(`A ${at(pos)} ${posHere ? 1 : 0} ${posRead ? 1 : 0} ${at(wm)}`, msgs), line = tag => (out.split('\n').find(l => l.startsWith(tag + ' ')) ?? '').slice(2).split(' ').filter(Boolean).map(Number);
+      return {queue: pairs(out, 'Q '), markHand: line('H'), markHeard: line('D'), clearPos: /^C$/m.test(out), resumed: /^R$/m.test(out)};
+    },
+    /** A skip: `{kind: 'to', msgId, idx} | 'end' | 'noEarlier' | 'nothing'`. */
+    jump(msgs, {whole = false, dir = 1, playedMs = 0, from = null, burst = false, noRestart = false, heard = null, anchor = null}) {
+      const out = run(`J ${whole ? 1 : 0} ${dir} ${Math.round(playedMs)} ${at(from)} ${burst ? 1 : 0} ${noRestart ? 1 : 0} ${at(heard)} ${num(anchor)}`, msgs), f = out.split(' ');
+      return f[0] === 'To' ? {kind: 'to', msgId: +f[1], idx: +f[2]} : {kind: {End: 'end', NoEarlier: 'noEarlier'}[f[0]] ?? 'nothing'};
+    },
+  };
+}
+
+/** Batching of the read-flag requests (`../core/src/flags.rs`). `step(tag, ids, ok)` -> `{send, wakeMs, persist}`. */
+export const FLAGQ = {add: 0, tick: 1, flush: 2, sent: 3, forget: 4, restore: 5};
+export function createFlagQueue(core) {
+  const h = core.fq_new();
+  return {
+    step(tag, ids = [], ok = false) {
+      const n = withText(core, ids.join(' '), (p, len) => core.fq_step(h, tag, p, len, ok ? 1 : 0, Date.now()));
+      const [send, wake, persist] = readOut(core, core.fq_out, n).split('\n'), nums = t => t.split(' ').filter(Boolean).map(Number);
+      return {send: nums(send), wakeMs: wake === '-' ? null : Number(wake), persist: nums(persist)};
+    },
+    ours: id => core.fq_ours(h, id, Date.now()) === 1,
+  };
+}
+
+/** Numbers of playback (`../core/src/pace.rs`). */
+export const pace = core => ({
+  /** How many of the chunks with these text lengths go into one request; `mode`: 0 service, 1 tight budget, 2 local, 3 local for the chunk played now. */
+  batch: (lens, mode) => withText(core, lens.join(' '), (p, n) => core.pace_batch(p, n, mode)),
+  heardDone: (pausedMs, startMs, endMs) => core.pace_heard_done(pausedMs, startMs, endMs) === 1,
+  resumeSeek: (seekMs, pausedMs, endMs) => core.pace_resume_seek(seekMs, pausedMs, endMs),
+  ahead: core.pace_const(0), warmChunks: core.pace_const(1), warmKeep: core.pace_const(2), warmAhead: core.pace_const(3),
+});
+/** Playback and dictation policy (`../core/src/app.rs`). */
+const GATE_BITS = ['userHold', 'sessionOpen', 'speaking', 'dictating', 'saying', 'tapForce', 'midMessage', 'replacing', 'autoplay', 'hasThread', 'idle', 'paused', 'pausedAcrossSwap'];
+export const appPolicy = core => {
+  const gate = (kind, c) => core.app_gate(kind, GATE_BITS.reduce((b, k, i) => b | (c[k] ? 1 << i : 0), 0), c.micQuietMs ?? 0, c.soundLeftMs ?? 0);
+  return {
+    mayPlay: c => gate(0, c) === 1,
+    /** `-1` not now, `0` go, else look again after that many ms. */
+    resumeGate: c => gate(1, c), autoplayGate: c => gate(2, c),
+    holdOver: c => gate(3, c) === 1,
+    /** `parts`: `[{state: 'pending' | 'done' | 'failed', text}]`. */
+    draft: (base, parts) => withText(core, [base, ...parts.map(p => CLIP[p.state] + (p.text ?? ''))].join(US), (p, n) => readOut(core, core.app_out, core.dict_draft(p, n))),
+    /** `null` to wait, else `{offerRetry, send, then: 'nothing' | 'resume' | 'autoplay'}`. */
+    finish: (parts, {stopping, sendAfter, draftHasText, wasPlaying}) => {
+      const r = withText(core, parts.map(p => CLIP[p.state]).join(''), (p, n) => core.dict_finish(p, n, (stopping ? 1 : 0) | (sendAfter ? 2 : 0) | (draftHasText ? 4 : 0) | (wasPlaying ? 8 : 0)));
+      return r === 0 ? null : {offerRetry: !!(r & 2), send: !!(r & 4), then: THEN[r >> 3]};
+    },
+    sendNow: (hasContent, wasPlaying) => THEN[core.dict_send_now(hasContent ? 1 : 0, wasPlaying ? 1 : 0)],
+    /** ms to wait before the next transcription try after `failed` failures (1, 2, ...); null: give up. */
+    clipRetryMs: failed => { const ms = core.dict_retry_ms(failed); return ms < 0 ? null : ms; },
+  };
+};
+const CLIP = {pending: '0', done: '1', failed: '2'}, THEN = ['nothing', 'resume', 'autoplay'];
