@@ -71,6 +71,26 @@ pub fn topic_task(settings: &Settings, stream: &str, topic: &str) -> Option<Stri
     Some(format!("{prefix}{tail}.md"))
 }
 
+/// Where the guest agent leaves what a topic's new agent must know first: `WORKDIR/topics/TOPIC/CONTEXT.md`, named by the topic as the guest wrote it.
+// 🤖 guest_hees.md: "the first agent answered before I could send it the context ... a new topic agent could read a context file the lobby agent prepares before it answers"
+pub fn context_file(settings: &Settings, topic: &str) -> std::path::PathBuf {
+    Path::new(settings::get(settings, "guest.workdir")).join("topics").join(topic.trim().replace('/', "_")).join("CONTEXT.md")
+}
+
+/// The goal of a topic's dedicated agent; the topic's context file, when the guest agent prepared one, is part of it, so the first answer already knows it.
+pub fn topic_goal_with_context(settings: &Settings, stream: &str, topic: &str) -> String {
+    let file = context_file(settings, topic);
+    let goal = topic_goal(stream, topic);
+    match std::fs::read_to_string(&file) {
+        Ok(text) if !text.trim().is_empty() => format!(
+            "{goal}\nWhat the guest agent prepared for this topic ({}), to use from your first answer:\n\n{}\n",
+            file.display(),
+            text.trim()
+        ),
+        _ => format!("{goal}- Before each answer, read {} if it exists: the guest agent writes there what you must know about this topic\n", file.display()),
+    }
+}
+
 /// The goal of a topic's dedicated agent.
 pub fn topic_goal(stream: &str, topic: &str) -> String {
     format!(

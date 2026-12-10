@@ -722,7 +722,7 @@ fn ensure_guest_agent(settings: &Settings, store: &Store, address: &str, topic: 
         false => settings::get(settings, "main_manager"),
     };
     let goal = match topic {
-        Some((_, stream, subject)) => guest::topic_goal(stream, subject),
+        Some((_, stream, subject)) => guest::topic_goal_with_context(settings, stream, subject),
         None => guest::goal(address),
     };
     let new = NewTask {
