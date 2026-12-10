@@ -703,22 +703,39 @@ fn route_mail(
 
 /// Reuse the guest agent when it is alive; otherwise start one under the main manager.
 // 🧑 "Make it lazy. Make the watcher start an agent. If there's no agent for that guest or reuse an agent if they already exist."
-fn ensure_guest_agent(settings: &Settings, store: &Store, address: &str) -> Result<(), String> {
-    let name = guest::task_name(settings);
+fn ensure_guest_agent(settings: &Settings, store: &Store, address: &str, topic: Option<(&str, &str, &str)>) -> Result<(), String> {
+    let name = match topic {
+        Some((task, _, _)) => task.to_owned(),
+        None => guest::task_name(settings),
+    };
     if store.contains(&name)? && agents::has_live_agent(settings, &store.load(&name)?) {
         return Ok(());
     }
+    // A topic's agent reports to the guest agent, which oversees the guests; else to the main manager.
+    let lobby = guest::task_name(settings);
+    let lobby_at = match topic.is_some() && store.contains(&lobby)? {
+        true => store.load(&lobby)?.address().to_owned(),
+        false => String::new(),
+    };
+    let manager = match lobby_at.starts_with(omnigent::PREFIX) {
+        true => lobby_at.as_str(),
+        false => settings::get(settings, "main_manager"),
+    };
+    let goal = match topic {
+        Some((_, stream, subject)) => guest::topic_goal(stream, subject),
+        None => guest::goal(address),
+    };
     let new = NewTask {
         account: None,
         name: &name,
         workdir: settings::get(settings, "guest.workdir"),
-        goal: &guest::goal(address),
-        manager: settings::get(settings, "main_manager"),
+        goal: &goal,
+        manager,
         tool: None,
         model: None,
         effort: None,
         as_manager: false,
-        long_running: false,
+        long_running: topic.is_some(),
         email: None,
         lines: None,
     };
@@ -732,7 +749,12 @@ fn store_guest_mail(
     address: &str,
     mail: &mail::Parsed,
     stored: &str,
+    topic: Option<(&str, &str, &str)>,
 ) -> Result<(), String> {
+    let target = match topic {
+        Some((task, _, _)) => task.to_owned(),
+        None => guest::task_name(settings),
+    };
     let mail_dir = guest::mail_dir(settings);
     let key = format!("guest:{mail_dir}/{stored}");
     {
@@ -743,9 +765,8 @@ fn store_guest_mail(
         {
             return Ok(());
         }
-        let name = guest::task_name(settings);
-        if store.contains(&name)? {
-            let task = store.load(&name)?;
+        if store.contains(&target)? {
+            let task = store.load(&target)?;
             let source = format!("{}{mail_dir}/{stored})", guest::SOURCE);
             if task.body.lines().any(|line| line == source) {
                 store.receive_mail(&key, &task)?;
@@ -766,7 +787,7 @@ fn store_guest_mail(
         fs::write(folder.join(&name), data).map_err(failed)?;
         saved.push(name);
     }
-    ensure_guest_agent(settings, store, address)?;
+    ensure_guest_agent(settings, store, address, topic)?;
     write_private(
         &folder.join(stored),
         &guest::stored_text(mail, &mail_dir, &saved),
@@ -774,7 +795,7 @@ fn store_guest_mail(
     .map_err(failed)?;
     let _lock = store.lock()?;
     let _site = crate::store::Phase::new("watch.line724");
-    let mut task = store.load(&guest::task_name(settings))?;
+    let mut task = store.load(&target)?;
     guest::queue(&mut task, &mail_dir, stored);
     store.receive_mail(&key, &task).map(|_| ())
 }
@@ -803,7 +824,9 @@ fn take_in_guest_zulip(settings: &Settings, store: &Store) -> Result<(), String>
                 images,
                 ..mail::Parsed::default()
             };
-            store_guest_mail(settings, store, &all, &parsed, &guest::stored_name(settings, &format!("z{id}")))?;
+            let task = guest::topic_task(settings, &stream, &parsed.subject);
+            let topic = task.as_deref().map(|task| (task, stream.as_str(), parsed.subject.as_str()));
+            store_guest_mail(settings, store, &all, &parsed, &guest::stored_name(settings, &format!("z{id}")), topic)?;
             cursor = id;
             store.set_record(&key, &cursor.to_string())?;
         }
@@ -831,7 +854,7 @@ fn take_in_guest_mail(
             if !guest::verified(&mail, address) {
                 println!("guest mail uid {uid} rejected: the sender is not verified as {address}");
             } else {
-                store_guest_mail(settings, store, &all, &mail, &stored)
+                store_guest_mail(settings, store, &all, &mail, &stored, None)
                     .map_err(IntakeError::Other)?;
             }
             mailbox.mark_read(&uid).map_err(IntakeError::Connection)?;
