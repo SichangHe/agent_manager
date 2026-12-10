@@ -148,6 +148,16 @@ fn owe_first_reply(store: &Store, address: &str, since_s: i64) {
     }
 }
 
+/// Told after a plain `tell human` that asks something: only the urgent channel reaches the human's phone.
+const ASK_HINT: &str = "amh: this message asks the human something but is not urgent, so it does not reach their phone. If you cannot go on without the answer, also ask it with `amh todo ask-human 'THE QUESTION'` (posted as urgent) and wait for the ID it prints.\n";
+
+/// Whether an update asks the human something: a question mark (ASCII or full-width) outside quoted lines.
+fn asks_the_human(body: &str) -> bool {
+    body.lines()
+        .filter(|line| !line.trim_start().starts_with('>'))
+        .any(|line| line.contains('?') || line.contains('？'))
+}
+
 /// What to wait on instead of someone.
 // 🧑 "Let's disallow blocking on someone. First they need to create a task and let that someone own it, and block on this task"
 const WAIT_HOW: &str = "amh: wait only on a task file (OTHER.md), an item ID (NAME.md#N), or a date (--until 2026-11-20). To wait on the human, give them an item with `amh todo ask-human 'WHAT YOU NEED'` and wait for the ID it prints; to wait on another agent, add an item to its task with `amh task give OTHER.md 'WHAT YOU NEED'` and wait for that item. Without a dependency, do not block: keep the item open.";
@@ -1263,6 +1273,10 @@ pub fn run(values: &Value) -> Result<u8, String> {
             )?;
             say(&receipt);
             say(&reminder);
+            // 🧑 "I want agents to send messages that would unblock me ... as urgent messages": a question in a plain update does not reach the human's phone.
+            if !flag("urgent") && text("report_label").is_none() && asks_the_human(&body) {
+                say(ASK_HINT);
+            }
             let _lock = store.lock()?;
             // 🧑 stock news watch "is not really urgent": PB urgent reports no longer lift their task to the top.
             // 🧑 via human_mgr.md: "Something re-ranks verus_quiz to one above whatever I put first": a task with its own channel ([zulip.task_streams], e.g. verus-quiz, which pushes to the phone) is not lifted either; the human's ranking holds.
