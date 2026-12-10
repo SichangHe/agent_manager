@@ -826,7 +826,15 @@ fn take_in_guest_zulip(settings: &Settings, store: &Store) -> Result<(), String>
             };
             let task = guest::topic_task(settings, &stream, &parsed.subject);
             let topic = task.as_deref().map(|task| (task, stream.as_str(), parsed.subject.as_str()));
-            store_guest_mail(settings, store, &all, &parsed, &guest::stored_name(settings, &format!("z{id}")), topic)?;
+            let stored = guest::stored_name(settings, &format!("z{id}"));
+            // A topic whose agent cannot be started falls back to the guest agent, so one bad topic never stalls the guests' intake.
+            if let Err(error) = store_guest_mail(settings, store, &all, &parsed, &stored, topic) {
+                if topic.is_none() {
+                    return Err(error);
+                }
+                log(&format!("guest topic {:?} in {stream}: its own agent failed ({error}); given to the guest agent", parsed.subject));
+                store_guest_mail(settings, store, &all, &parsed, &stored, None)?;
+            }
             cursor = id;
             store.set_record(&key, &cursor.to_string())?;
         }
