@@ -48,7 +48,10 @@ pub fn topic_task(settings: &Settings, stream: &str, topic: &str) -> Option<Stri
     if topic.is_empty() || lobby.split(',').any(|t| t.trim().eq_ignore_ascii_case(topic)) {
         return None;
     }
-    let who = stream.strip_prefix("guest-").unwrap_or(stream);
+    // Task file names stay under 25 characters (`.md` included): the guest's name, the last 4 characters of the guest's id, and the topic.
+    let who: String = stream.strip_prefix("guest-").unwrap_or(stream).chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    let prefix = format!("{}_{who}_", name(settings).chars().take(5).collect::<String>());
+    let room = 21usize.saturating_sub(prefix.chars().count()).max(7);
     let mut slug = String::new();
     for c in topic.chars() {
         if c.is_ascii_alphanumeric() {
@@ -57,16 +60,15 @@ pub fn topic_task(settings: &Settings, stream: &str, topic: &str) -> Option<Stri
             slug.push('_');
         }
     }
-    let slug: String = slug.trim_matches('_').chars().take(30).collect();
-    // A topic that is not plain ASCII (e.g. Chinese) gets a short hash, so two topics never share a task.
+    let slug: String = slug.trim_matches('_').chars().take(room).collect();
+    let slug = slug.trim_end_matches('_').to_owned();
+    // A topic that is not plain ASCII (e.g. Chinese) is named by a short hash, so two topics never share a task.
     let plain = topic.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_');
-    let hash = || format!("{:08x}", topic.bytes().fold(0x811c9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x01000193)));
-    let tail = match (slug.is_empty(), plain) {
-        (true, _) => format!("t{}", hash()),
-        (false, true) => slug,
-        (false, false) => format!("{slug}_{}", hash()),
+    let tail = match plain && !slug.is_empty() {
+        true => slug,
+        false => format!("t{:06x}", topic.bytes().fold(0x811c9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x01000193)) & 0xffffff),
     };
-    Some(format!("guest_{}_{who}_{tail}.md", name(settings)))
+    Some(format!("{prefix}{tail}.md"))
 }
 
 /// The goal of a topic's dedicated agent.
@@ -418,9 +420,12 @@ mod tests {
         let s = set(&[("guest.name", "hees")]);
         assert_eq!(topic_task(&s, "guest-1935618556", "general chat"), None);
         assert_eq!(topic_task(&s, "guest-1935618556", "聊天"), None);
-        assert_eq!(topic_task(&s, "guest-1935618556", "The Book"), Some("guest_hees_1935618556_the_book.md".to_owned()));
+        assert_eq!(topic_task(&s, "guest-1935618556", "The Book"), Some("hees_8556_the_book.md".to_owned()));
         let zh = topic_task(&s, "guest-1935618556", "书").unwrap();
-        assert!(zh.starts_with("guest_hees_1935618556_t") && zh.ends_with(".md"), "{zh}");
+        assert!(zh.starts_with("hees_8556_t") && zh.ends_with(".md"), "{zh}");
+        for topic in ["a very long topic name about many things", "书", "The Book"] {
+            assert!(topic_task(&s, "guest-1935618556", topic).unwrap().chars().count() < 25, "{topic}");
+        }
         assert_ne!(zh, topic_task(&s, "guest-1935618556", "书2").unwrap());
     }
 }
