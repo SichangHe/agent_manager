@@ -594,7 +594,14 @@ fn merge_file(
         return union(dir, base, mine, other);
     }
     let body = union(dir, bb, mb, ob)?;
-    let mut merged = merge_frontmatter(path, bf, mf, of, &String::from_utf8_lossy(&body), notes);
+    // Another machine's task: its frontmatter is that machine's to write, so origin's wins.
+    let elsewhere = MACHINE.get().is_some_and(|me| {
+        [mf, of].iter().any(|front| machine_of(&String::from_utf8_lossy(front)).is_some_and(|name| name != me))
+    });
+    let mut merged = match elsewhere && !of.is_empty() {
+        true => of.to_vec(),
+        false => merge_frontmatter(path, bf, mf, of, &String::from_utf8_lossy(&body), notes),
+    };
     merged.extend(body);
     Ok(merged)
 }
