@@ -1123,15 +1123,18 @@ async function sendLog(label) {
   const text = log.text() + '\n--- status ---\n' + debugStatus();
   const r = await voice.sendLog(label, text);
   log('app', `log ${r.ok ? 'sent' : 'NOT sent, kept for the next connection'} (${label}): ${r.ok ? 'ok' : r.error}`);
-  if (!r.ok) store.set('voice2-unsent-log', {label, text: text.slice(-18000), at: Date.now()}); else store.set('voice2-unsent-log', null);
+  // the kept text is the same text, so its parts are the same and a retry resumes after the delivered ones
+  if (!r.ok) store.set('voice2-unsent-log', {label, text: text.slice(-18000), at: Date.now(), done: r.done ?? 0, tries: 0}); else store.set('voice2-unsent-log', null);
   return r;
 }
+const KEPT_LOG_TRIES = 5;
 async function sendKeptLog() {
   const kept = store.get('voice2-unsent-log', null);
   if (!kept || !cfg.relayStreamId) return;
   store.set('voice2-unsent-log', null);
-  const r = await voice.sendLog(`unsent from ${new Date(kept.at).toISOString()}: ${kept.label}`, kept.text);
-  if (!r.ok) store.set('voice2-unsent-log', kept); else log('app', 'a log kept from an earlier failure was sent');
+  if ((kept.tries ?? 0) >= KEPT_LOG_TRIES) { log('app', `a kept log was dropped after ${KEPT_LOG_TRIES} tries`); return; }
+  const r = await voice.sendLog(`unsent from ${new Date(kept.at).toISOString()}: ${kept.label}`, kept.text, kept.done ?? 0);
+  if (!r.ok) store.set('voice2-unsent-log', {...kept, done: Math.max(kept.done ?? 0, r.done ?? 0), tries: (kept.tries ?? 0) + 1}); else log('app', 'a log kept from an earlier failure was sent');
 }
 setInterval(() => { if (events.info().state === 'live') sendKeptLog(); }, 30000);
 $('dbg-send').onclick = async () => toast((await sendLog('manual')).ok ? t('toast.sent') : t('toast.sendFailed'));
