@@ -6,6 +6,10 @@ Done: voice control (`voice.rs`), the hold policy of nvim's player (`hold.rs`), 
 
 ## What the human asked
 
+- 2026-12-11 problem/status cues: `earcon` turns error, nothing, updated, interrupted, disconnected, limited, notice and reload into `Prompt::Notice` sentences in the configured language; existing wire key `help` carries literal core text, so released shells already speak it through the sound queue
+  - ready, command, done, cancel, empty, tick and session pulses remain tones
+  - regressions: `problem_cues_are_sentences_through_the_sound_queue`, `cue_waits_its_turn_and_reading_goes_on`, `waiting_sound_yields_to_everything`
+
 - 🧑 Dec 2: "As I said before. Everything should be in the Rust core and call. Interfaces to use the web UI or NeoVim. I O and. Tools like S T T. The Rust core should also be. Mostly pure, so that we can hook it up into a simulation. environment to do simulation tests. And we can catch bugs that way,"
 - 🧑 Nov 29: "Rust core design: the core sends actions over a channel that the shells carry out (e.g. after a chunk plays, move the cursor to its end)"
 - 🧑 Nov 30: "Web + Neovim share almost all code; only I/O and 'tool use' (notifications, audio, UI) differ per shell, e.g. a generic notify action → web banner / Neovim notification"

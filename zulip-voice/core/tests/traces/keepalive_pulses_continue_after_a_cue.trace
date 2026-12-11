@@ -2,5 +2,5 @@
 topics human_mgr|terminal_viz
 1000 kw ATTENTION
 3000 cue updated
-expect noact Earcon(Updated)
+expect noact Say(Notice("The message was updated."))
 expect actafter 6000 Earcon(PulseInput)

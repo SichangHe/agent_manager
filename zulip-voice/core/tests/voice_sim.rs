@@ -733,7 +733,7 @@ fn cue_waits_its_turn_and_reading_goes_on() {
     assert!(e.playing);
     e.ev(Ev::Cue(Earcon::Updated)); e.ev(Ev::Cue(Earcon::Interrupted));
     e.after(5000);
-    assert_eq!(sounds(&e), ["Earcon(Updated)", "Earcon(Interrupted)"], "{}", e.acts());
+    assert_eq!(sounds(&e), ["Say(Notice(\"The message was updated.\"))", "Say(Notice(\"Playback was interrupted.\"))"], "{}", e.acts());
     assert!(e.playing, "reading did not go on\n{}", e.acts()); e.ok();
 }
 /// A cue while the human is in a session or speaking is dropped (the screen shows it instead).
@@ -743,7 +743,7 @@ fn cue_is_dropped_in_a_session() {
     e.kw(Kw::Attention); e.after(100);
     e.ev(Ev::Cue(Earcon::Error));
     e.after(500);
-    assert!(!sounds(&e).iter().any(|s| s.contains("Error")), "{}", e.acts()); e.ok();
+    assert!(!sounds(&e).iter().any(|s| s.contains("Something went wrong")), "{}", e.acts()); e.ok();
 }
 /// The waiting sound plays on an empty line, never holds reading or other sounds (a cue cuts it first), comes back after them and ends when the shell says so.
 #[test]
@@ -754,7 +754,7 @@ fn waiting_sound_yields_to_everything() {
     e.after(3000);
     e.ev(Ev::Cue(Earcon::Disconnected));
     e.after(2000);
-    assert_eq!(sounds(&e), ["Waiting", "Earcon(Disconnected)", "Waiting"], "{}", e.acts());
+    assert_eq!(sounds(&e), ["Waiting", "Say(Notice(\"The connection was lost.\"))", "Waiting"], "{}", e.acts());
     e.ev(Ev::Waiting(false)); e.after(100);
     assert!(e.sound.is_none(), "the waiting sound did not stop\n{}", e.acts()); e.ok();
 }

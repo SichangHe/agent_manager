@@ -3,5 +3,5 @@ topics human_mgr|terminal_viz
 1000 kw ATTENTION
 2000 cue interrupted
 3000 message
-expect noact Earcon(Interrupted)
+expect noact Say(Notice("Playback was interrupted."))
 expect act cue Interrupted not played
