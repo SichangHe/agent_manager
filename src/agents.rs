@@ -63,7 +63,7 @@ pub fn problems(
     let mut found = Vec::new();
     for task in store.active()? {
         // Another machine checks and revives its own agents.
-        if !work::expects_agent(&task) || crate::remote::task_elsewhere(settings, &task) {
+        if !work::expects_agent(&task) || crate::remote::task_elsewhere(settings, &task) || crate::remote::task_retired(settings, &task) {
             continue;
         }
         let (state, evidence) = omnigent::status(settings, task.address());
@@ -79,7 +79,7 @@ pub fn follow_moves(settings: &Settings, store: &Store) -> Result<Vec<String>, S
     let mut followed = Vec::new();
     for task in store.active()? {
         let old = task.address().to_owned();
-        if !old.starts_with(omnigent::PREFIX) || crate::remote::task_elsewhere(settings, &task) {
+        if !old.starts_with(omnigent::PREFIX) || crate::remote::task_elsewhere(settings, &task) || crate::remote::task_retired(settings, &task) {
             continue;
         }
         let chain = omnigent::moves(settings, &old);

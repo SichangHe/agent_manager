@@ -30,9 +30,20 @@ pub fn machine(settings: &Settings) -> Option<String> {
 // 🧑 "amh should deliver based on which machine the agent is on"
 pub fn task_elsewhere(settings: &Settings, task: &crate::tasks::Task) -> bool {
     match (machine(settings), task.field("machine")) {
-        (Some(me), Some(theirs)) => !theirs.is_empty() && theirs != me,
+        (Some(me), Some(theirs)) => !theirs.is_empty() && theirs != me && !retired(settings, theirs),
         _ => false,
     }
+}
+
+/// Whether machine `name` is listed in `zulip.retired_machines` (comma-separated): its agents are gone for good.
+// 🧑 "Shut down all activities on exxact after the next reboot" / "Assume all agents on exxact is permanently dead"
+pub fn retired(settings: &Settings, name: &str) -> bool {
+    crate::settings::get(settings, "zulip.retired_machines").split(',').any(|listed| listed.trim() == name)
+}
+
+/// Whether task `task` ran on a retired machine: its agent is gone, so its messages go to its manager and nobody revives it.
+pub fn task_retired(settings: &Settings, task: &crate::tasks::Task) -> bool {
+    task.field("machine").is_some_and(|name| !name.is_empty() && retired(settings, name))
 }
 
 /// Whether task file `name` exists here and runs on this machine.
