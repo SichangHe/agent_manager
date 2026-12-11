@@ -67,3 +67,10 @@ manager reports
 - `report_sink.TAG = "FILE"`: `amh tell manager` from a worker of the task with tag TAG, and that worker's closing notice, are appended to FILE and do not wake the manager; for workers started by a script
     - the watcher's failure reports still wake the manager
     - so do `amh tell manager --blocked` and `--done`, and a worker's own close
+
+## Guarantee: a question to the human is never lost
+
+- `amh tell human` never refuses a message that asks something (`?`/`？` outside quotes); the unread-merge gate applies only to plain updates
+- when it does refuse a plain update, the error repeats the refused text, so it cannot vanish
+- `--replaces` keeps any earlier message that asks something, and the merge reminder never lists one (`zulip::protected`, `zulip::mergeable`)
+- origin: human_mgr.md, 2026-12-10 16:27 PST: a question was refused by the gate ("nothing sent") and never re-sent

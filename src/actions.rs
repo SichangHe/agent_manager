@@ -151,13 +151,6 @@ fn owe_first_reply(store: &Store, address: &str, since_s: i64) {
 /// Told after a plain `tell human` that asks something: only the urgent channel reaches the human's phone.
 const ASK_HINT: &str = "amh: this message asks the human something but is not urgent, so it does not reach their phone. If you cannot go on without the answer, also ask it with `amh todo ask-human 'THE QUESTION'` (posted as urgent) and wait for the ID it prints.\n";
 
-/// Whether an update asks the human something: a question mark (ASCII or full-width) outside quoted lines.
-fn asks_the_human(body: &str) -> bool {
-    body.lines()
-        .filter(|line| !line.trim_start().starts_with('>'))
-        .any(|line| line.contains('?') || line.contains('？'))
-}
-
 /// What to wait on instead of someone.
 // 🧑 "Let's disallow blocking on someone. First they need to create a task and let that someone own it, and block on this task"
 const WAIT_HOW: &str = "amh: wait only on a task file (OTHER.md), an item ID (NAME.md#N), or a date (--until 2026-11-20). To wait on the human, give them an item with `amh todo ask-human 'WHAT YOU NEED'` and wait for the ID it prints; to wait on another agent, add an item to its task with `amh task give OTHER.md 'WHAT YOU NEED'` and wait for that item. Without a dependency, do not block: keep the item open.";
@@ -1205,7 +1198,8 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 &format!("zulip.report_streams.{}", mail::bare(text("subject").unwrap_or_default()).trim()),
             )
             .is_empty();
-            if crate::zulip::enabled(&settings) && !flag("email") && !flag("urgent") && text("report_label").is_none() && !reports_to_channel {
+            // A question is never held back: a refused question was lost (human_mgr.md, Dec 10 16:27).
+            if crate::zulip::enabled(&settings) && !flag("email") && !flag("urgent") && text("report_label").is_none() && !reports_to_channel && !crate::zulip::asks_the_human(&body) {
                 let replaces: Vec<String> = many("replaces").into_iter().map(str::to_owned).collect();
                 // vl_collector_steer.md: "`amh tell human` delivers the message but sometimes hangs for more than 120 s": this Zulip check ran under the store lock, so one slow Zulip reply stalled every amh call.
                 // Checked without the lock, and given up after UNREAD_CHECK_S: the check only advises.
@@ -1216,8 +1210,9 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 match checked {
                     Ok(left) if !left.is_empty() => {
                         return Err(format!(
-                            "amh: nothing sent, no item changed: the human has not read your earlier update(s), shown below (each starts with its ID, then its text quoted with >). Send ONE message holding only what is still current and needed from them and from this one, with --replaces zulip:ID for each of them. Drop what is outdated; do not copy old text verbatim.\n{}",
-                            left.join("\n")
+                            "amh: nothing sent, no item changed: the human has not read your earlier update(s), shown below (each starts with its ID, then its text quoted with >). Send ONE message holding only what is still current and needed from them and from this one, with --replaces zulip:ID for each of them. Drop what is outdated; do not copy old text verbatim.\n{}\nYour refused text, nothing of it was sent (keep every question in it):\n{}",
+                            left.join("\n"),
+                            body
                         ));
                     }
                     Ok(_) => {}
@@ -1274,7 +1269,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             say(&receipt);
             say(&reminder);
             // 🧑 "I want agents to send messages that would unblock me ... as urgent messages": a question in a plain update does not reach the human's phone.
-            if !flag("urgent") && text("report_label").is_none() && asks_the_human(&body) {
+            if !flag("urgent") && text("report_label").is_none() && crate::zulip::asks_the_human(&body) {
                 say(ASK_HINT);
             }
             let _lock = store.lock()?;
