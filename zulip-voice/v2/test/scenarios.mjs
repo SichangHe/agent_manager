@@ -321,6 +321,24 @@ scenarios.replyMarksNothingRead = async ctx => {
   assert.equal(await app.page.evaluate(() => window.__voice.model.unreadAgentMessages('alpha').length), 2, 'a reply marked alpha read in the page');
 };
 
+// 🧑 2026-12-10 "the agent's message that previously played gets played again" after a send: amh deletes a heard message and reposts it under a new id (changed footer, Chinese text, short text).
+// The repost stays read in the page and on the server, and is never played; the human's reply changes nothing else.
+scenarios.heardMessageRepostedAfterSendIsNotReplayed = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha'});
+  const heard = ['The build finished with two warnings today and the tests pass.\n\nPending: one item', '构建完成了两个警告请查看结果然后告诉我下一步怎么做 待办一项', 'All done now.'];
+  const again = ['The build finished with two warnings today and the tests pass.\n\nPending: two items', '构建完成了两个警告请查看结果然后告诉我下一步怎么做 待办两项', 'All done now.'];
+  for (let i = 0; i < heard.length; i++) {
+    const id = fake.post({topic: 'alpha', content: heard[i], unread: false});
+    await app.waitFor('shown', t => document.body.textContent.includes(t), heard[i].slice(0, 12));
+    await fake.replay([{at: 0, do: 'post', sender: HUMAN, topic: 'alpha', content: 'reply ' + i}]);
+    fake.remove(id);
+    const id2 = fake.post({topic: 'alpha', content: again[i]});
+    await sleep(1200);
+    assert.equal(await app.page.evaluate(() => window.__voice.model.unreadAgentMessages('alpha').length), 0, `repost ${i} of a heard message is unread`);
+    assert.ok(!/audio\s+start/.test(await app.page.evaluate(() => window.__voice.log.text())), `repost ${i} was played`);
+  }
+};
+
 // (d) 2026-11-29 a229bdf: a connection drop while waiting for audio keeps the waiting sound on and playback resumes by itself on reconnect (it used to stop and need a tap).
 scenarios.dropWhileLoadingResumesOnReconnect = async ctx => {
   const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 500}});
