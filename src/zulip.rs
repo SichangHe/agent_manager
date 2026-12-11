@@ -433,6 +433,25 @@ pub fn unread_earlier(settings: &Settings, tag: &str, skip: &[String]) -> Result
         .collect())
 }
 
+/// Whether an update asks the human something: a question mark (ASCII or full-width) outside quoted lines.
+pub fn asks_the_human(body: &str) -> bool {
+    body.lines()
+        .filter(|line| !line.trim_start().starts_with('>'))
+        .any(|line| line.contains('?') || line.contains('？'))
+}
+
+/// Whether bot message `id` is one `--replaces` must keep: the human replied after it, or it asks a question.
+fn protected(settings: &Settings, id: u64) -> Result<bool, String> {
+    if answered(settings, id)? {
+        return Ok(true);
+    }
+    match api(settings, "GET", &format!("messages/{id}"), &[("apply_markdown", "false".to_owned())]) {
+        Err(error) if error.contains("Invalid message") => Ok(false),
+        Err(error) => Err(error),
+        Ok(message) => Ok(asks_the_human(message["message"]["content"].as_str().unwrap_or_default())),
+    }
+}
+
 /// The task's updates newer than the human's last message in the topic and not yet read, newest first.
 ///
 /// Updates before the human's last message were answered and are never merged; the first read update ends the search, since reading a topic reads what came before.
@@ -480,6 +499,10 @@ fn mergeable(
         }
         if !unread_by_human(settings, id)? {
             break;
+        }
+        // A question is never merged away.
+        if asks_the_human(message["content"].as_str().unwrap_or_default()) {
+            continue;
         }
         earlier.push((key, without_header(message["content"].as_str().unwrap_or_default(), tag)));
     }
@@ -983,7 +1006,7 @@ pub fn replace(settings: &Settings, ids: &[String]) -> Result<(), String> {
         let id = aliases.get(id).unwrap_or(id);
         if let Some(id) = id.strip_prefix("zulip:") {
             let id: u64 = id.parse().map_err(|_| "invalid Zulip replacement ID")?;
-            if answered(settings, id)? {
+            if protected(settings, id)? {
                 kept.push(format!("zulip:{id}"));
                 continue;
             }
@@ -1003,7 +1026,7 @@ pub fn replace(settings: &Settings, ids: &[String]) -> Result<(), String> {
         else {
             continue;
         };
-        match answered(settings, id) {
+        match protected(settings, id) {
             Ok(true) => {
                 forget(&path)?;
                 kept.push(format!("zulip:{id}"));
@@ -1028,7 +1051,7 @@ pub fn replace(settings: &Settings, ids: &[String]) -> Result<(), String> {
     }
     if !kept.is_empty() {
         failures.push(format!(
-            "kept {} because the human replied after it; replacement cannot delete these messages",
+            "kept {} because the human replied after it or it asks a question; replacement cannot delete these messages",
             kept.join(", ")
         ));
     }
@@ -1386,6 +1409,13 @@ mod uncertain_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn questions_are_detected_outside_quotes() {
+        assert!(super::asks_the_human("Push them now?"));
+        assert!(super::asks_the_human("要不要推？"));
+        assert!(!super::asks_the_human("> was it sent?\nDone."));
+    }
+
     #[test]
     fn identical_send_within_window_is_refused() -> Result<(), String> {
         let dir = std::env::temp_dir().join(format!("amh-dup-{}", std::process::id()));

@@ -8,3 +8,12 @@ Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 - cause (belief, not confirmed by log text; the copied log holds only timing, a delete_message right after each human POST): amh replaces a message by deleting it and posting a new one; the repost under a new id was unread unless word-set Jaccard >= 0.8 over words longer than 2 letters, which fails for Chinese text, short texts and a changed footer
 - fix: `reads.rs` `similar` also compares character pairs; amh itself never deletes a message the human replied after (`zulip.rs` `answered`)
 - kept fixed by: DESIGN.md guarantee "A message the human heard is never played again unless they ask", test `human_send_then_repost_of_a_heard_message_stays_read`
+
+## amh
+
+### Question to the human silently not delivered (2026-12-10)
+
+- symptom, the human: "I don't think I received that question. Something is wrong."
+- cause: at 16:27:41 PST human_mgr.md's `amh tell human` (asking whether to push the Nov 3 meeting follow-ups) exited 1, "nothing sent, no item changed: the human has not read your earlier update(s)", because of the unread-merge gate (`src/actions.rs`, in `amh-actions.log`). Nothing was posted or deleted; the agent did not re-send that text, and later guessed the question had gone out.
+- fix: questions bypass the gate; a refusal echoes the refused text; `--replaces` and the merge reminder never touch a message that asks something
+- test: `zulip::tests::questions_are_detected_outside_quotes` (full suite passes)
