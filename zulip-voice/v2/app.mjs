@@ -272,7 +272,7 @@ async function loadTopics(unreadByTopic) {
 }
 
 async function onInit(state, isResync) {
-  if (cfg.relayStreamId) voice.backfill();
+  if (cfg.relayStreamId) { voice.backfill(); voice.catchUp(); }   // results posted while the queue was being re-registered
   const unread = new Map(), idsByTopic = new Map();
   await loadChannels();
   // the human's own messages are never unread: Zulip lists them as unread when posted through the API without read_by_sender; ids carry no sender, so ask for them when a topic's sender_ids includes the human
