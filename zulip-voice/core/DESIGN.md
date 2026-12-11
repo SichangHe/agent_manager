@@ -221,6 +221,11 @@ Guarantees added (a guarantee not marked Verus is sim or test):
 
 ## Behavior still in the shells (2026-12-10)
 
+- 2026-12-11 audit correction: nvim migration is incomplete
+  - nvim commit `6ca8c6f`: "Revert decf169 (core next-message order, batch size, flag batching in nvim): 'previous message' loaded nothing and chunks after 'next message' were cut to ~0.3 s (human log Dec 10 16:14). Back to the shell logic until fixed with an e2e test"
+  - restored shell behavior: next-message order in `conversation.lua`, batch sizes in `player.lua`, read-flag batching; `plan.lua` and `flags.lua` removed
+  - next: replay previous-message and next-message cutoffs end to end before reconnecting these core policies
+
 Read: web `player.mjs`, `app.mjs`, `dictation.mjs`, `service/relay.mjs`; nvim `player.lua`, `conversation.lua`, `voice.lua`. Not moved, with the reason:
 - the cursor and the list of items inside a running reading, and stepping inside it (nvim `player.step_chunk`, `step_message`; web `player.mjs` index): the item list is the player's own buffers and audio elements; the next target of an idle skip is the core's
 - when a shell prefetches and warms (`ahead`, `warm_*` are core numbers; the request budget and cache are the shell's) and which speech engine renders (platform)
