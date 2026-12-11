@@ -392,6 +392,158 @@ fn union(dir: &Path, base: &[u8], mine: &[u8], other: &[u8]) -> Result<Vec<u8>, 
     Ok(merged.stdout)
 }
 
+/// Top-level `key: value` fields of a frontmatter, each with its continuation lines, in order; the `---` lines are dropped.
+fn fields(front: &[u8]) -> Vec<(String, String)> {
+    let text = String::from_utf8_lossy(front);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in text.lines().filter(|l| *l != "---") {
+        match line.split_once(':') {
+            Some((key, _)) if !line.starts_with([' ', '-']) => {
+                out.push((key.to_owned(), format!("{line}\n")))
+            }
+            _ => match out.last_mut() {
+                Some((_, value)) => value.push_str(&format!("{line}\n")),
+                None => out.push((String::new(), format!("{line}\n"))),
+            },
+        }
+    }
+    out
+}
+
+/// The JSON array inside a `request_records: '...'` field, keyed by request id.
+fn records(field: &str) -> Option<Vec<(String, serde_json::Value)>> {
+    let quoted = field.trim_end().split_once(": ")?.1;
+    let inner = quoted
+        .strip_prefix('\'')?
+        .strip_suffix('\'')?
+        .replace("''", "'");
+    let list: Vec<serde_json::Value> = serde_json::from_str(&inner).ok()?;
+    list.into_iter()
+        .map(|r| Some((r.get("id")?.as_str()?.to_owned(), r)))
+        .collect()
+}
+
+/// Three-way merge of request records by id: a record changed on one side takes that change; changed on both, a resolved one wins, else the local one.
+fn merge_records(base: &str, mine: &str, other: &str, body: &str) -> Option<String> {
+    let (b, m, o) = (
+        records(base).unwrap_or_default(),
+        records(mine)?,
+        records(other)?,
+    );
+    let find = |list: &[(String, serde_json::Value)], id: &str| {
+        list.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone())
+    };
+    let mut ids: Vec<String> = m.iter().map(|(k, _)| k.clone()).collect();
+    ids.extend(
+        o.iter()
+            .map(|(k, _)| k.clone())
+            .filter(|k| find(&m, k).is_none()),
+    );
+    let mut out = Vec::new();
+    for id in ids {
+        let (bv, mv, ov) = (find(&b, &id), find(&m, &id), find(&o, &id));
+        let pick = match (mv, ov) {
+            (Some(mv), Some(ov)) if bv.as_ref() == Some(&mv) => Some(ov),
+            (Some(mv), Some(ov)) if bv.as_ref() == Some(&ov) || mv == ov => Some(mv),
+            (Some(mv), Some(ov)) => Some(
+                if mv["resolved_at"].is_null() && !ov["resolved_at"].is_null() {
+                    ov
+                } else {
+                    mv
+                },
+            ),
+            // Gone on one side: dropped only if the log records its removal, since a machine that never loaded the record also lacks it.
+            (Some(v), None) | (None, Some(v)) => {
+                let text = v["text"].as_str().unwrap_or_default();
+                (!body.contains(&format!("removed open item: {text}"))).then_some(v)
+            }
+            (None, None) => None,
+        };
+        out.extend(pick);
+    }
+    let json = serde_json::to_string(&out).ok()?.replace('\'', "''");
+    Some(format!("request_records: '{json}'\n"))
+}
+
+/// Three-way merge of a list field's `- item` lines: items either side added stay, items either side removed go.
+fn merge_list(key: &str, base: &str, mine: &str, other: &str) -> String {
+    let items = |v: &str| v.lines().skip(1).map(str::to_owned).collect::<Vec<_>>();
+    let (b, m, o) = (items(base), items(mine), items(other));
+    let mut out = format!("{key}:\n");
+    for line in m.iter().filter(|l| o.contains(l) || !b.contains(l)) {
+        out.push_str(&format!("{line}\n"));
+    }
+    for line in o.iter().filter(|l| !b.contains(l) && !m.contains(l)) {
+        out.push_str(&format!("{line}\n"));
+    }
+    out
+}
+
+/// Field-by-field three-way merge of frontmatters, so both machines' changes survive.
+fn merge_frontmatter(
+    path: &str,
+    base: &[u8],
+    mine: &[u8],
+    other: &[u8],
+    body: &str,
+    notes: &mut Vec<String>,
+) -> Vec<u8> {
+    if mine == base || mine.is_empty() {
+        return other.to_vec();
+    }
+    if other == base || other.is_empty() || mine == other {
+        return mine.to_vec();
+    }
+    let (b, m, o) = (fields(base), fields(mine), fields(other));
+    let get = |list: &[(String, String)], key: &str| {
+        list.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    };
+    let mut keys: Vec<String> = m.iter().map(|(k, _)| k.clone()).collect();
+    keys.extend(
+        o.iter()
+            .map(|(k, _)| k.clone())
+            .filter(|k| get(&m, k).is_none()),
+    );
+    let mut out = String::from("---\n");
+    for key in keys {
+        let (bv, mv, ov) = (get(&b, &key), get(&m, &key), get(&o, &key));
+        let value = match (mv, ov) {
+            (Some(mv), Some(ov)) if mv == ov || bv.as_ref() == Some(&ov) => Some(mv),
+            (Some(mv), Some(ov)) if bv.as_ref() == Some(&mv) => Some(ov),
+            (Some(mv), Some(ov)) => Some(if key == "request_records" {
+                merge_records(bv.as_deref().unwrap_or(""), &mv, &ov, body).unwrap_or_else(|| {
+                    notes.push(format!(
+                        "{path}: unreadable request_records; kept the local ones"
+                    ));
+                    mv
+                })
+            } else if key == "request_next" {
+                let n = |v: &str| {
+                    v.split_once(": ")
+                        .and_then(|(_, n)| n.trim().parse::<u64>().ok())
+                        .unwrap_or(0)
+                };
+                format!("request_next: {}\n", n(&mv).max(n(&ov)))
+            } else if mv.trim_end() == format!("{key}:")
+                || mv.contains("\n  - ")
+                || mv.contains("\n- ")
+            {
+                merge_list(&key, bv.as_deref().unwrap_or(""), &mv, &ov)
+            } else {
+                notes.push(format!(
+                    "{path}: both sides changed {key}; kept the local value, origin's was dropped"
+                ));
+                mv
+            }),
+            (Some(v), None) | (None, Some(v)) => (bv.as_ref() != Some(&v)).then_some(v),
+            (None, None) => None,
+        };
+        out.push_str(&value.unwrap_or_default());
+    }
+    out.push_str("---\n");
+    out.into_bytes()
+}
+
 /// Merge two edits of a file: the body by union; the frontmatter, which a union would corrupt with duplicate keys, from the local side when both changed it.
 fn merge_file(
     dir: &Path,
@@ -409,16 +561,9 @@ fn merge_file(
     if mf.is_empty() && of.is_empty() {
         return union(dir, base, mine, other);
     }
-    let front = if mf == bf {
-        of
-    } else {
-        if of != bf && of != mf {
-            notes.push(format!("{path}: both sides changed the frontmatter; kept the local one, origin's change was dropped"));
-        }
-        mf
-    };
-    let mut merged = front.to_vec();
-    merged.extend(union(dir, bb, mb, ob)?);
+    let body = union(dir, bb, mb, ob)?;
+    let mut merged = merge_frontmatter(path, bf, mf, of, &String::from_utf8_lossy(&body), notes);
+    merged.extend(body);
     Ok(merged)
 }
 
@@ -928,5 +1073,94 @@ mod tests {
         assert!(log.contains("start of this machine"), "{out:?} {log}");
         assert!(String::from_utf8_lossy(&git(&["show", "machine-x:a.md"]).stdout).contains("hi"), "{out:?} {log}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod frontmatter_tests {
+    use super::*;
+
+    fn rec(id: &str, resolved: bool) -> String {
+        let r = if resolved { "\"x\"" } else { "null" };
+        format!("{{\"id\":\"{id}\",\"resolved_at\":{r},\"text\":\"it''s {id}\"}}")
+    }
+
+    fn doc(status: &str, next: u32, recs: &[String], items: &[&str]) -> String {
+        let mut s = format!(
+            "---\nstatus: {status}\nrequest_next: {next}\nrequest_records: '[{}]'\npending_task_items:\n",
+            recs.join(",")
+        );
+        for i in items {
+            s.push_str(&format!("  - '{i}'\n"));
+        }
+        s + "---\nbody\n"
+    }
+
+    /// Both machines' new records survive; a record dropped on one side stays unless the log says it was removed.
+    #[test]
+    fn both_sides_keep_their_records() {
+        let (r1, r4, r5) = (rec("t#1", false), rec("t#4", false), rec("t#5", false));
+        let base = doc(
+            "running",
+            2,
+            &[r1.clone(), r4.clone(), r5.clone()],
+            &["one"],
+        );
+        let mine = doc(
+            "running",
+            3,
+            &[rec("t#1", true), rec("t#2", false)],
+            &["two"],
+        );
+        let other = doc(
+            "blocked",
+            4,
+            &[r1, rec("t#3", false), r4, r5],
+            &["one", "three"],
+        );
+        let mut notes = Vec::new();
+        let front = |d: &String| split_frontmatter(d.as_bytes()).0.to_vec();
+        let got = merge_frontmatter(
+            "t.md",
+            &front(&base),
+            &front(&mine),
+            &front(&other),
+            "(removed open item: it's t#4)\n",
+            &mut notes,
+        );
+        let want = doc(
+            "blocked",
+            4,
+            &[
+                rec("t#1", true),
+                rec("t#2", false),
+                rec("t#3", false),
+                rec("t#5", false),
+            ],
+            &["two", "three"],
+        );
+        assert_eq!(
+            String::from_utf8(got).unwrap(),
+            want.trim_end_matches("body\n")
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    #[ignore]
+    fn real_files() {
+        let read = |k: &str| fs::read(std::env::var(k).unwrap()).unwrap();
+        let (b, m, o) = (read("FM_B"), read("FM_M"), read("FM_O"));
+        let mut notes = Vec::new();
+        let got = merge_frontmatter(
+            "x",
+            split_frontmatter(&b).0,
+            split_frontmatter(&m).0,
+            split_frontmatter(&o).0,
+            &String::from_utf8_lossy(&[split_frontmatter(&m).1, split_frontmatter(&o).1].concat()),
+            &mut notes,
+        );
+        fs::write(std::env::var("FM_OUT").unwrap(), got).unwrap();
+        eprintln!("{notes:?}");
     }
 }
