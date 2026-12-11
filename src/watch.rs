@@ -913,6 +913,7 @@ fn delivery_text(
 /// Try to deliver one message: to the target, else to the fallback manager.
 fn attempt(
     settings: &Settings,
+    store: &Store,
     task: &Task,
     plan: &Plan,
     text: &str,
@@ -978,6 +979,22 @@ fn attempt(
             trace,
         ),
         None => Err("no manager to fall back to".to_owned()),
+    };
+    // A retired machine's task whose manager was there too: the main manager takes its mail.
+    // (oak_main_manager.md) "when the manager is also on exxact, send the mail to oak_main_manager.md"
+    let second = match second {
+        Err(_) if crate::remote::task_retired(settings, task) => {
+            let main = settings::get(settings, "main_manager");
+            let main = match main.starts_with(omnigent::PREFIX) {
+                true => main.to_owned(),
+                false => store
+                    .load(main)
+                    .map(|manager| manager.address().to_owned())
+                    .unwrap_or_default(),
+            };
+            omnigent::send_now_traced(settings, &main, &decide::rerouted(task, &error, text), trace)
+        }
+        second => second,
     };
     match second {
         Ok(()) => Outcome::Rerouted { error },
@@ -1070,6 +1087,7 @@ fn deliver_block(
     let sent_s = crate::replies::now_s();
     let outcome = attempt(
         settings,
+        store,
         task,
         plan,
         &text,
