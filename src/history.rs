@@ -455,7 +455,10 @@ fn merge_records(base: &str, mine: &str, other: &str, body: &str) -> Option<Stri
             // Gone on one side: dropped only if the log records its removal, since a machine that never loaded the record also lacks it.
             (Some(v), None) | (None, Some(v)) => {
                 let text = v["text"].as_str().unwrap_or_default();
-                (!body.contains(&format!("removed open item: {text}"))).then_some(v)
+                {
+                    let gone = |end: &str| body.contains(&format!("removed open item: {text}{end}"));
+                    (text.is_empty() || !(gone(")") || gone("; evidence:"))).then_some(v)
+                }
             }
             (None, None) => None,
         };
@@ -524,9 +527,9 @@ fn merge_frontmatter(
                         .unwrap_or(0)
                 };
                 format!("request_next: {}\n", n(&mv).max(n(&ov)))
-            } else if mv.trim_end() == format!("{key}:")
-                || mv.contains("\n  - ")
-                || mv.contains("\n- ")
+            } else if [&mv, &ov]
+                .iter()
+                .all(|v| v.lines().next() == Some(format!("{key}:").as_str()))
             {
                 merge_list(&key, bv.as_deref().unwrap_or(""), &mv, &ov)
             } else {
