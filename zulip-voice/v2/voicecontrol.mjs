@@ -197,7 +197,7 @@ export function createVoiceControl(ctx) {
   const recorder = createRecorder({
     kept: ctx.kept,
     pieceMsPerAudioS: () => voice.sttMsPerAudioS(),
-    log, pieceTight: () => zulip.lowBudget() || zulip.callsLastMinute() > PIECE_TIGHT_CALLS_PER_MIN, partialReady: () => !pieceBusy && !zulip.rateLimitedForMs() && !zulip.lowBudget() && zulip.callsLastMinute() < PIECE_MAX_CALLS_PER_MIN, onClip: ctx.onClip, onLevel: ctx.onLevel, onBarge, onCommandClip,
+    log, pieceTight: () => zulip.lowBudget() || zulip.callsLastMinute() > PIECE_TIGHT_CALLS_PER_MIN, partialReady: () => !pieceBusy && !zulip.rateLimitedForMs() && !zulip.lowBudget() && zulip.callsLastMinute() < PIECE_MAX_CALLS_PER_MIN, onClip: ctx.onClip, onLevel: ctx.onLevel, onBarge, onCommandClip, onDropped,
     onSpeechOnset: (prerollS = 0.6) => { if (!kwsSpotter.ready()) return; kwsSpotter.restart(prerollS); if (bits() & (STATE.command | STATE.choice)) kwsSpotter.restartCommands(prerollS); },
     onKwsAudio: (samples, ownSound, muted) => { kwsSpotter.feed(samples, ownSound, !!(bits() & (STATE.command | STATE.choice)), muted); },
     onEarcon: kind => { if (suspended() && kind !== 'command' && kind !== 'tick') return; player.earcon(EARCON_NOTES[kind], EARCON_NOTE_S, EARCON_GAIN[kind] ?? 0.45); try { navigator.vibrate?.(kind === 'cancel' ? [60, 40, 60] : 0); } catch { /* unsupported (iOS) */ } if (lastHitAt && Date.now() - lastHitAt < 1500) log('lat', `local hit -> ${kind} sound started in ${Date.now() - lastHitAt}ms`); },
@@ -237,6 +237,13 @@ export function createVoiceControl(ctx) {
     log('vc', `speech detected while ${player.position().status}${sessionOpen() ? ' (session open)' : ''}; on-device spotter ${kwsSpotter.ready() ? 'ready' : kwsSpotter.state().status}`);
     utterancePending = true; clearTimeout(utteranceTimer); utteranceTimer = setTimeout(utteranceDone, 6000);
     vs(TAG.onset, '', lastOnsetUtt);
+  }
+  /** The recorder dropped the clip of the speech just reported (under 250 ms of speech): the core hears that it is over, else it counts the human as speaking (no waiting sound, reading held). */
+  function onDropped() {
+    if (lastOnsetUtt === null || lastOnsetUtt === undefined || (bits() & (STATE.session | STATE.choice))) return;
+    const utt = lastOnsetUtt; lastOnsetUtt = null;
+    log('vc', `speech ${utt} was too short for a clip: over`);
+    vs(TAG.failed, '', utt); utteranceDone();
   }
   const utteranceDone = () => { utterancePending = false; clearTimeout(utteranceTimer); vcUi(); if (!userSpeaking()) ctx.maybeAutoplay(); };
   /** The utterance a clip or growing piece belongs to: the onset it follows, or a new one. */

@@ -96,7 +96,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
       if (String(p.content ?? '').length > 10000) return {status: 400, body: {result: 'error', msg: 'Message length exceeds maximum', code: 'BAD_REQUEST'}};   // Zulip's limit
       const toRelay = Number(p.to) === RELAY;
       const id = post({sender: HUMAN, stream: Number(p.to), topic: p.topic, content: p.content, unread: !toRelay && p.read_by_sender !== 'true'});
-      if (toRelay) { const req = JSON.parse(p.content); if (holding) held.push(req); else setTimeout(() => relayAnswer(req), 10); }
+      if (toRelay) { const req = JSON.parse(p.content); if (holding && (typeof holding !== 'function' || holding(req))) held.push(req); else setTimeout(() => relayAnswer(req), 10); }
       return ok({id});
     }
     if (method === 'POST' && path === 'messages/flags') { setRead(p.messages, p.op === 'add'); return ok({messages: p.messages}); }
@@ -135,7 +135,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
   return {
     relayRequests,
     handle, post, setRead, edit, remove, setFault, clearFault, replay, messages, calls, polls,
-    /** While held, the relay answers no request (a slow or dead relay); `holdRelay(false)` delivers the kept answers. */
+    /** While held, the relay answers no request (a slow or dead relay); `holdRelay(req => bool)` holds only the requests it picks; `holdRelay(false)` delivers the kept answers. */
     setStt: text => { sttText = text; },
     holdRelay: on => { holding = on; if (!on) for (const req of held.splice(0)) relayAnswer(req); },
     expireQueue: () => { queueId = null; },

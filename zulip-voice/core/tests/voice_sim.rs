@@ -772,6 +772,44 @@ fn waiting_sound_stops_for_speech_and_reading() {
     assert!(e.playing && e.sound.is_none(), "{}", e.acts()); e.ok();
 }
 
+/// 🧑 2026-12-10 "It doesn't do the loading sound, especially after switching. Threads or after I finished voice input, and it's loading the next message. This is another regression."
+/// The web recorder sends an onset after 180 ms of sound and drops the clip when it holds under 250 ms of speech (a cough, a clank, a breath after the reply): no clip end and no
+/// transcript followed, and the core counted the human as speaking for `PENDING_MAX_MS` (30 s), so the waiting sound never started while the next message loaded.
+#[test]
+fn waiting_sound_plays_after_speech_whose_clip_was_dropped() {
+    let mut e = env();
+    e.ev(Ev::ThreadChanged { name: "beta".into(), playable: true }); e.after(2000);
+    e.ev(Ev::Onset { utt: 7 }); e.after(300);   // a short burst; its clip is dropped: nothing more about utterance 7 ever comes
+    e.ev(Ev::Waiting(true));   // the next message's audio is loading
+    e.after(voice_core::voice::WAIT_SPEECH_HOLD_MS + 1500);
+    assert_eq!(e.sound.map(|(id, _)| e.acts.iter().any(|(_, a)| matches!(a, Act::Sound { id: i, sound: Sound::Waiting } if *i == id))), Some(true), "no waiting sound while loading after a dropped clip\n{}", e.acts());
+    e.ok();
+}
+/// After a voice switch the core itself holds reading while the human (or a noise) speaks: the human waits for the next message, so the waiting sound plays then too,
+/// and stops when reading starts.
+#[test]
+fn waiting_sound_plays_while_reading_is_held_for_speech() {
+    let mut e = env();
+    e.ev(Ev::Onset { utt: 7 }); e.after(200);   // a noise right after the switch command; its clip is dropped
+    e.ev(Ev::ThreadChanged { name: "beta".into(), playable: true });
+    e.after(voice_core::voice::WAIT_SPEECH_HOLD_MS + 1500);
+    assert!(!e.playing, "{}", e.acts());
+    assert!(sounds(&e).iter().any(|s| s == "Waiting"), "silence while reading was held for speech\n{}", e.acts());
+    e.after(voice_core::voice::STANDBY_SPEECH_MAX_MS);
+    let wait_stop = e.acts.iter().rposition(|(_, a)| matches!(a, Act::StopSound));
+    let play = e.acts.iter().rposition(|(_, a)| matches!(a, Act::Play));
+    assert!(matches!((wait_stop, play), (Some(s), Some(p)) if s < p), "reading did not start after the speech was over, or the waiting sound stayed over it\n{}", e.acts()); e.ok();
+}
+/// The same dropped clip never holds the core's own reading for 30 s: outside a session speech with no clip end is over after `STANDBY_SPEECH_MAX_MS`.
+#[test]
+fn dropped_clip_does_not_hold_reading_for_long() {
+    let mut e = env();
+    e.ev(Ev::Onset { utt: 7 }); e.after(200);
+    assert!(e.core.speaking());
+    e.after(voice_core::voice::STANDBY_SPEECH_MAX_MS + 1000);
+    assert!(!e.core.speaking(), "speech whose clip never came still counts after {} ms\n{}", voice_core::voice::STANDBY_SPEECH_MAX_MS, e.acts()); e.ok();
+}
+
 /// Message chunks are jobs of the one queue: a chunk the shell's player starts while a sound plays is paused in the same step, and plays after the sound.
 #[test]
 fn chunk_started_over_a_sound_waits_in_the_queue() {
