@@ -44,9 +44,16 @@ pub struct Reads { msgs: BTreeMap<u64, Msg>, gone: Vec<Gone>, anchor: Option<u64
 fn similar(a: &str, b: &str) -> bool {
     let words = |t: &str| normalize(t).split(' ').filter(|w| w.chars().count() > 2).map(str::to_string).collect::<HashSet<_>>();
     let (x, y) = (words(a), words(b));
-    if x.is_empty() || y.is_empty() { return false; }
-    let n = x.intersection(&y).count();
-    n as f64 / (x.len() + y.len() - n) as f64 >= 0.8
+    if !x.is_empty() && !y.is_empty() {
+        let n = x.intersection(&y).count();
+        if n as f64 / (x.len() + y.len() - n) as f64 >= 0.8 { return true; }
+    }
+    // Text without spaces (Chinese), short texts and a changed footer: character pairs, the smaller text mostly inside the other.
+    if x.len().min(y.len()) >= 3 { return false; }   // enough words: the word test above decides
+    let pairs = |t: &str| { let c: Vec<char> = normalize(t).chars().filter(|c| !c.is_whitespace()).collect(); c.windows(2).map(|w| (w[0], w[1])).collect::<HashSet<_>>() };
+    let (p, q) = (pairs(a), pairs(b));
+    let small = p.len().min(q.len());
+    small >= 8 && p.intersection(&q).count() as f64 / small as f64 >= 0.9 && p.len().max(q.len()) <= small * 2
 }
 
 impl Reads {

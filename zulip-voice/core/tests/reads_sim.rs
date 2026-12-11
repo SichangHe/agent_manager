@@ -138,3 +138,17 @@ fn catch_up_reads_what_is_older_than_the_newest_read() {
     assert_eq!(r.anchor(), Some(2), "the server counts more unread than are loaded: its catch-up covers the backlog");
     assert!(r.step(Ev::CatchUp { thread: 3, server_unread: 5 }).is_empty(), "no read message in the thread: nothing to anchor");
 }
+
+/// 2026-12-10 "the agent message that previously played gets played again" after the human sent a reply: amh deleted its last message and reposted it (footer changed, or no spaces to split words).
+#[test]
+fn human_send_then_repost_of_a_heard_message_stays_read() {
+    let mut r = Reads::new();
+    let a = "构建完成了两个警告请查看结果然后告诉我下一步怎么做 待办一项";
+    r.step(Ev::Known { id: 1, thread: 1, read: true, at: 0, text: a });
+    r.step(Ev::Sent);
+    r.step(Ev::Own { id: 2, thread: 1, read: true, at: 500 });
+    assert!(r.step(Ev::Deleted { id: 1, at: 1000 }).is_empty());
+    assert_eq!(r.step(Ev::Arrived { id: 3, thread: 1, read: false, at: 1500, text: "构建完成了两个警告请查看结果然后告诉我下一步怎么做 待办两项" }), vec![3]);
+    // a different message is still unread
+    assert!(r.step(Ev::Arrived { id: 6, thread: 1, read: false, at: 91_000, text: "something else entirely different here" }).is_empty());
+}
