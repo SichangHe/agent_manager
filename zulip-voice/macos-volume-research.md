@@ -28,6 +28,15 @@ reversible diagnosis
   - Bluetooth profile explanation still needs a successfully retrieved source
 - no diagnosis confirmed and no settings changed remotely
 
+application source check
+- works-stt `Recorder.swift` already configures `enableAdvancedDucking: false, duckingLevel: .min`
+  - [source, MicrophoneCapture.attempt](https://github.com/SichangHe/works-stt/blob/main/Sources/WSTTCore/Recorder.swift)
+  - same source documents: "`WSTT_NO_AEC=1` turns echo cancellation off even where it is asked for."
+- next diagnostic: compare the same output with the recorder started under `WSTT_NO_AEC=1`
+  - removes voice processing temporarily; restart without the variable to restore
+  - installed binary version and whether capture actually runs on the Mac remain unverified
+- inference: source-level advanced ducking is already disabled; another identical patch would accomplish nothing
+
 research gaps
 - browser search helper refused its connection; reported to manager
 - Apple Bluetooth audio article returned HTTP 429
