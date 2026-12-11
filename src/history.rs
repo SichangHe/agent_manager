@@ -438,7 +438,11 @@ fn merge_file(
     if mf.is_empty() && of.is_empty() {
         return union(dir, base, mine, other);
     }
-    let front = if mf == bf {
+    // Another machine's task: its frontmatter is that machine's to write, so origin's wins.
+    let elsewhere = MACHINE.get().is_some_and(|me| {
+        [mf, of].iter().any(|front| machine_of(&String::from_utf8_lossy(front)).is_some_and(|name| name != me))
+    });
+    let front = if mf == bf || (elsewhere && !of.is_empty()) {
         of
     } else {
         if of != bf && of != mf {
