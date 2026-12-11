@@ -138,15 +138,15 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     const xs = sttTimes.filter(t => t.audioS >= 2).slice(-8).map(t => t.work / t.audioS).sort((p, r) => p - r);
     return xs.length >= 3 ? Math.max(20, xs[xs.length >> 1]) : 100;
   }
-  /** `{ok: true, text}` for a WAV blob. */
-  async function stt(blob, prompt, kws, {patient = false, lang} = {}) {
+  /** `{ok: true, text}` for a WAV blob. `noise`: the clip is a background-noise snippet for the relay to keep (7 days) instead of transcribing; the text is empty. */
+  async function stt(blob, prompt, kws, {patient = false, lang, noise = false} = {}) {
     const form = new FormData();
     form.append('file', blob, `dictation-${Date.now()}.wav`);
     const upload = () => zulip.call('POST', 'user_uploads', form, {timeoutMs: 30000});
     const up = await (patient ? patiently(upload) : upload());
     if (!up.ok) return {ok: false, error: up.error};
     for (let attempt = 0; attempt < 3; attempt++) {
-      const r = await request('stt', {uri: up.data.uri, attachment: `[audio](${up.data.uri})`, ...(prompt ? {prompt} : {}), ...(kws ? {kws: true} : {}), ...(lang ? {lang} : {})}, 60000, undefined, patient);
+      const r = await request('stt', {uri: up.data.uri, attachment: `[audio](${up.data.uri})`, ...(prompt ? {prompt} : {}), ...(kws ? {kws: true} : {}), ...(lang ? {lang} : {}), ...(noise ? {noise: true} : {})}, 60000, undefined, patient);
       if (r.ok) { sttTimes.push({at: Date.now(), roundTrip: r.totalMs, work: r.result.timings?.workMs ?? 0, audioS: (blob.size - 44) / 32000}); if (sttTimes.length > 30) sttTimes.shift(); }
       if (r.ok) return {ok: true, text: r.result.text.trim(), timings: {...r.result.timings, roundTripMs: r.totalMs}, noSpeechProb: r.result.noSpeechProb, avgLogprob: r.result.avgLogprob, kws: r.result.kws};
       if (attempt === 2) return r;
