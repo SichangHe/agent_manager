@@ -440,6 +440,11 @@ pub fn asks_the_human(body: &str) -> bool {
         .any(|line| line.contains('?') || line.contains('？'))
 }
 
+/// Whether an earlier update may be merged away and listed in the merge reminder: never a question.
+fn mergeable_content(content: &str) -> bool {
+    !asks_the_human(content)
+}
+
 /// Whether bot message `id` is one `--replaces` must keep: the human replied after it, or it asks a question.
 fn protected(settings: &Settings, id: u64) -> Result<bool, String> {
     if answered(settings, id)? {
@@ -448,7 +453,7 @@ fn protected(settings: &Settings, id: u64) -> Result<bool, String> {
     match api(settings, "GET", &format!("messages/{id}"), &[("apply_markdown", "false".to_owned())]) {
         Err(error) if error.contains("Invalid message") => Ok(false),
         Err(error) => Err(error),
-        Ok(message) => Ok(asks_the_human(message["message"]["content"].as_str().unwrap_or_default())),
+        Ok(message) => Ok(!mergeable_content(message["message"]["content"].as_str().unwrap_or_default())),
     }
 }
 
@@ -500,8 +505,7 @@ fn mergeable(
         if !unread_by_human(settings, id)? {
             break;
         }
-        // A question is never merged away.
-        if asks_the_human(message["content"].as_str().unwrap_or_default()) {
+        if !mergeable_content(message["content"].as_str().unwrap_or_default()) {
             continue;
         }
         earlier.push((key, without_header(message["content"].as_str().unwrap_or_default(), tag)));
@@ -1409,6 +1413,12 @@ mod uncertain_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replaces_and_the_merge_reminder_never_take_a_question() {
+        assert!(!super::mergeable_content("[t]\nShould agents push them now?"));
+        assert!(super::mergeable_content("[t]\nPushed 3 repos."));
+    }
+
     #[test]
     fn questions_are_detected_outside_quotes() {
         assert!(super::asks_the_human("Push them now?"));
