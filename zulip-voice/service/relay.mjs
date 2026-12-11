@@ -21,6 +21,7 @@ const COALESCE_MS = 3000;        // messages arriving within this window of the 
 const ORPHAN_SWEEP_MS = 1000 * Number(process.env.VOICE_ORPHAN_SWEEP_S || 300);   // listing 500 messages and attachments costs 3+ calls; deletes are capped below
 const MAX_DELETES_PER_SWEEP = 40;
 const CLEANUP_RESERVE_CALLS = 100;   // Zulip calls kept for live traffic (stt, send, ping); cleanup waits below this
+const KEEP_MS = 7 * 86400000;   // kept STT clips and noise snippets
 const SWEEP_INTERVAL_MS = 3600000;   // cleanup runs once an hour: at about 100 KB per clip even 500 clips an hour stay far below the 100 MB cap, and deletes are the main Zulip API cost
 const EARLY_SWEEP_FRACTION = 0.8;    // ...unless the stored clips pass this share of the cap
 const HUMAN_CLEANUP_PER_MIN = 5;   // the human key is shared with the phone (200 calls/min): cleanup may use only a trickle of it, per relay
@@ -46,7 +47,7 @@ export function parseRequest(message, humanId, streamId) {
   if (request.op === 'tts' && request.texts !== undefined) {
     if (!Array.isArray(request.texts) || !request.texts.length || request.texts.length > (request.proactive ? MAX_TAIL_BATCH : MAX_BATCH) || request.texts.some(t => typeof t !== 'string' || !t.trim()) || request.texts.join('').length > (request.proactive ? 4 * MAX_TEXT_CHARS : MAX_TEXT_CHARS)) return invalid;
   } else if (request.op === 'tts' && (typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_TEXT_CHARS)) return invalid;
-  if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return invalid;
+  if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.noise !== undefined && typeof request.noise !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return invalid;
   if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return invalid;
   if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return invalid;
   if (request.op === 'send' && request.zhWords !== undefined && (typeof request.zhWords !== 'object' || request.zhWords === null || Object.entries(request.zhWords).some(([k, v]) => !['start', 'command', 'end', 'cancel'].includes(k) || typeof v !== 'string' || v.length > 20))) return invalid;
@@ -278,6 +279,13 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
 
   async function transcribe(request, result, tenant = human) {
     const audio = await (tenant.human ? api : tenant.api).download(request.uri);   // a guest's clip is fetched with the guest's own key: Zulip refuses any upload that guest cannot see
+    // Noise-suppression data (terminal_viz, 2026-12-10): the human's clips are kept KEEP_MS in keep/clips; a `noise: true` request (the web app's noisy-room
+    // detector, at most 5 s of noise only) goes to keep/noise and is not transcribed.
+    if (tenant.human) {
+      const kind = request.noise ? 'noise' : 'clips';
+      await keepClip(kind, request.id, audio).catch(error => console.log(`keep ${kind} failed: ${error.message}`));
+      if (request.noise) { result.text = ''; result.noise = true; return `noise kept bytes=${audio.length}`; }
+    }
     const t = now();
     const sttCall = () => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.lang === 'en' || request.lang === 'zh' ? {'X-Lang': request.lang} : {}), ...(request.kws ? {'X-Kws': '1'} : {})}, signal: AbortSignal.timeout(15000)});
     const response = await sttCall().catch(() => sttCall());   // one retry: the single-threaded speech service can drop a connection under load
@@ -414,6 +422,23 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   }
 
   /** Drops client-log entries older than 14 days or at/before the watermark in `client.log.analyzed` (see `mark-analyzed.mjs`). */
+  /** Saves one clip as keep/<kind>/<ISO time>_<id> (mode 600); `pruneKept` deletes it after KEEP_MS. */
+  async function keepClip(kind, id, bytes) {
+    const dir = resolve(stateDir, 'keep', kind);
+    await mkdir(dir, {recursive: true, mode: 0o700});
+    await writeFile(resolve(dir, `${new Date(now()).toISOString().replace(/:/g, '')}_${String(id).replace(/[^\w-]/g, '')}`), bytes, {mode: 0o600});
+  }
+
+  async function pruneKept() {
+    for (const kind of ['clips', 'noise']) {
+      const dir = resolve(stateDir, 'keep', kind);
+      for (const name of await readdir(dir).catch(() => [])) {
+        const path = resolve(dir, name);
+        if (now() - (await stat(path).then(s => s.mtimeMs, () => now())) > KEEP_MS) await unlink(path).catch(() => {});
+      }
+    }
+  }
+
   async function pruneLogs() {
     const mark = Date.parse(await readFile(resolve(stateDir, 'client.log.analyzed'), 'utf8').catch(() => '')) || 0;
     for (const [dir, name] of tenants.flatMap(t => ['client.log', 'client.log.1'].map(n => [t.dir, n]))) {
@@ -680,7 +705,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       }
       await save();
       lastOrphanMs = now(); await this.sweepOrphans();
-      if (now() - lastPruneMs > 3600000) { lastPruneMs = now(); await pruneLogs().catch(error => console.log('log prune failed: ' + error.message)); }
+      if (now() - lastPruneMs > 3600000) { lastPruneMs = now(); await pruneLogs().catch(error => console.log('log prune failed: ' + error.message)); await pruneKept().catch(error => console.log('keep prune failed: ' + error.message)); }
     },
   };
 }
