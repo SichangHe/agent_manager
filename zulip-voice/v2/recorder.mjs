@@ -129,7 +129,7 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
     let sum = 0;
     for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
     const level = Math.sqrt(sum / frame.length);
-    const speaking = level > Math.max(MIN_LEVEL, noise * (backoff ? BACKOFF_MARGIN : NOISE_MARGIN));
+    const speaking = level > Math.max(MIN_LEVEL, noise * (backoff && !replyMode ? BACKOFF_MARGIN : NOISE_MARGIN));
     if (!speaking) noise = noise * 0.98 + level * 0.02; else lastSpeechAt = performance.now();
     onLevel?.(Math.min(1, level * 8));
     if (!capturing && !frames.length) {   // voice control: only sustained speech (not echo blips) barges in
@@ -279,6 +279,8 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
     /** Throws away the open piece without sending it (its text is already known). */
     drop() { frames = []; speechMs = silentMs = clipMs = 0; emittedSpeechMs = 0; lastEmitSettled = false; },
     /** Noisy-room mode: higher level and longer duration needed to start a start-word clip. */
+    // 🧑 2026-12-10 "it randomly got rid of my input": echo of our own playback set the noisy-room backoff, the stricter detection then missed the human's reply and the
+    // empty session timed out. The backoff only guards standby (start-word clips); an open session always listens at the normal margin.
     setBackoff(on) { backoff = on; },
     /** True while an utterance is being recorded (speech since the last clip cut): the user is talking right now. */
     /** A clip is open and had speech within `ms`: an empty session must not close over it (a pause in a piece is not the end of speech). */
