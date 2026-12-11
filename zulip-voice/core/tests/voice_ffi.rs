@@ -8,6 +8,25 @@ fn step(h: u32, tag: u32, text: &str, a: f64, now: f64) -> String {
     }
 }
 #[test]
+fn problem_cues_are_sentences_through_the_sound_queue() {
+    for (cue, sentence) in [
+        ("nothing", "There is nothing new to play here."),
+        ("error", "Something went wrong."),
+        ("updated", "The message was updated."),
+        ("interrupted", "Playback was interrupted."),
+        ("disconnected", "The connection was lost."),
+        ("limited", "The service is rate limited. Please wait."),
+        ("notice", "There is a new notification."),
+        ("reload", "The app was reloaded."),
+    ] {
+        let h = vs_new();
+        step(h, 2, "", 1.0, 0.0);
+        let out = step(h, 20, cue, 0.0, 100.0);
+        assert!(out.contains(&format!("say\u{1f}help\u{1d}{sentence}")), "{cue}: {out:?}");
+        assert!(!out.contains("\u{1f}earcon\u{1f}"), "{cue}: {out:?}");
+    }
+}
+#[test]
 fn keyword_then_transcript_sends_once() {
     let h = vs_new();
     step(h, 0, "autoplay=1\nzh=attention:启动口令", 0.0, 0.0);

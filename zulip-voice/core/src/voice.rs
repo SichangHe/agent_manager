@@ -27,7 +27,7 @@ pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCo
     Error, Nothing, Updated, Interrupted, Disconnected, Limited, Notice, Reload }
 /// Spoken prompts, rendered (language, wording) by the shell. `Unrecognized` is only shown (toast and log), never spoken; `Help` carries its text, from the core's command table in the interface language.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, LogFailed, MicLost(String), Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
+pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), Notice(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, LogFailed, MicLost(String), Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sound {
     Earcon(Earcon),
@@ -347,7 +347,24 @@ impl Core {
         }
     }
     fn stop_waiting(&mut self) { if self.cur_waiting { self.cur_waiting = false; self.out.push(Act::StopSound); } }
-    fn earcon(&mut self, e: Earcon) { self.sound(Sound::Earcon(e)); }
+    // 🧑 "all the problems should be sentences instead of. Beeping"
+    fn earcon(&mut self, e: Earcon) {
+        let words = match e {
+            Earcon::Error => Some(("Something went wrong.", "出错了。")),
+            Earcon::Nothing => Some(("There is nothing new to play here.", "这里没有新的消息可播放。")),
+            Earcon::Updated => Some(("The message was updated.", "消息已更新。")),
+            Earcon::Interrupted => Some(("Playback was interrupted.", "播放中断了。")),
+            Earcon::Disconnected => Some(("The connection was lost.", "连接断开了。")),
+            Earcon::Limited => Some(("The service is rate limited. Please wait.", "服务请求过于频繁，请稍等。")),
+            Earcon::Notice => Some(("There is a new notification.", "有新通知。")),
+            Earcon::Reload => Some(("The app was reloaded.", "应用已重新加载。")),
+            _ => None,
+        };
+        match words {
+            Some((en, zh)) => self.say(Prompt::Notice(if self.cfg.chinese_ui { zh } else { en }.into())),
+            None => self.sound(Sound::Earcon(e)),
+        }
+    }
     fn say(&mut self, p: Prompt) { self.sound(Sound::Say(p)); }
     /// Runs `a` once the sounds queued before it are done (a navigation waits for its spoken confirmation).
     /// Queue a reading: message chunks play only when the line before them is done (the same queue as sounds).

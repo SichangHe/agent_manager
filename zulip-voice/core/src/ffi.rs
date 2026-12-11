@@ -280,6 +280,8 @@ fn prompt_fields(p: &Prompt) -> String {
     match p {
         Prompt::NoConn => "no_conn".into(), Prompt::Which => "which".into(), Prompt::Paused => "paused".into(), Prompt::Playing => "playing".into(), Prompt::SendingLog => "sending_log".into(), Prompt::LogFailed => "log_failed".into(), Prompt::MicLost(t) => join("mic_lost", &[t.clone()]),
         Prompt::NotCommand(t) => join("not_command", &[t.clone()]), Prompt::Unrecognized(t) => join("unrecognized", &[t.clone()]), Prompt::DidYouMean(t) => join("did_you_mean", &[t.clone()]), Prompt::TryHelp => "try_help".into(), Prompt::Help(t) => join("help", &[t.clone()]), Prompt::SwitchTo(n) => join("switch_to", &[spoken_name(n)]), Prompt::NoAgent(n) => join("no_agent", &[n.clone()]), Prompt::Ignored(t) => join("ignored", &[t.clone()]),
+        // Released shells already render `help` as literal core-supplied text.
+        Prompt::Notice(t) => join("help", std::slice::from_ref(t)),
         Prompt::Choices(ns) => join("choices", &ns.iter().map(|n| spoken_name(n)).collect::<Vec<_>>()),
         Prompt::Nav(n) => join("nav", &[n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string(), (n.end as u8).to_string()]),
         Prompt::Many(ps) => join("many", &[ps.iter().map(prompt_fields).collect::<Vec<_>>().join("\u{1c}")]),

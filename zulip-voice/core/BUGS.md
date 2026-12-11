@@ -1,6 +1,15 @@
 # Bugs the human reported
+(authored by agents unless marked 🧑)
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
+
+## Problem tones are quiet and ambiguous
+- symptom: "The notification sound for nothing to play is very low volume and hard to hear. And it's unclear what it means. It should be a sentence."
+- date: 2026-12-11
+- cause: status cues used distinct tone sequences rather than words
+- fix: core `earcon` turns problem/status cues into `Notice` sentences; existing wire key `help` carries literal core text, already rendered by both released shells
+- kept fixed by: `problem_cues_are_sentences_through_the_sound_queue` tests the C ABI used by both shells
+- deployment: pending client and core release
 
 ## Heard message played again after a send
 - symptom: "I was talking about the agent's message that previously played. Getting played again." (earlier: "[the voice app] does not reliably [play] every time I send a message. It replaces the last message that's already [there].")
