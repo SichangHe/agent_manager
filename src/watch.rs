@@ -919,6 +919,15 @@ fn attempt(
     reply: Option<&str>,
     trace: Option<&omnigent::DeliveryTrace<'_>>,
 ) -> Outcome {
+    // A task that runs on another machine gets its messages there, through the agents' channel under its tag.
+    // 🧑 "amh should deliver based on which machine the agent is on"
+    if crate::remote::task_elsewhere(settings, task) {
+        let tag = task.name.trim_end_matches(".md");
+        return match crate::remote::post(settings, tag, text) {
+            Ok(_) => Outcome::Delivered,
+            Err(error) => Outcome::Unreachable { error, second: "not tried: the task runs on another machine".to_owned() },
+        };
+    }
     let (mut state, mut evidence) = omnigent::status(settings, &plan.target);
     // The human's message to an agent that waits on a question it was sent is the answer to that question.
     if let ("stuck", Some(reply)) = (state, reply) {
@@ -1888,6 +1897,9 @@ fn commit_once(settings: &Settings, store: &Store) -> Duration {
     // A failed run says nothing about oversize files or merges, so their records stay as they are; one failure streak is told once.
     let mut notices: Vec<(&str, String, String)> = Vec::new();
     // Building the commit needs only the task files to stay still, which the export lock gives; the store lock stays free for commands (130–200 ms under it before).
+    if let Some(machine) = crate::remote::machine(settings) {
+        crate::history::set_machine(&machine);
+    }
     match crate::history::commit_and_push(&store.root, || store.export_lock()) {
         Ok(done) => {
             let oversize = oversize_notice(&done.oversize);
@@ -1967,7 +1979,7 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
             let text = post["content"].as_str().unwrap_or_default();
             // A request to start a task beside one of this machine's tasks: start it here and answer its manager.
             if let Some(request) = text.strip_prefix(crate::remote::START_MARK) {
-                if store.contains(&format!("{topic}.md"))? {
+                if crate::remote::here(settings, store, &format!("{topic}.md"))? {
                     let manager = serde_json::from_str::<serde_json::Value>(request.trim())
                         .ok()
                         .and_then(|value| value["manager"].as_str().map(str::to_owned))
@@ -2047,6 +2059,10 @@ fn agent_post_target(settings: &Settings, store: &Store, topic: &str) -> Result<
         true => store.active_mentioning(&[topic.to_owned()])?.into_iter().find(|task| task.address() == topic),
         false => store.load(&format!("{topic}.md")).ok(),
     };
+    // A task that runs on another machine is that machine's to deliver, even though the shared work logs hold it here too.
+    if task.as_ref().is_some_and(|task| crate::remote::task_elsewhere(settings, task)) {
+        return Ok(None);
+    }
     let task = task.filter(|task| task.status() != "done" && task.address().starts_with(omnigent::PREFIX));
     Ok(match task {
         Some(task) => Some(task.address().to_owned()),

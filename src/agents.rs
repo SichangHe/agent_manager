@@ -62,7 +62,8 @@ pub fn problems(
 ) -> Result<Vec<(Task, Problem, String)>, String> {
     let mut found = Vec::new();
     for task in store.active()? {
-        if !work::expects_agent(&task) {
+        // Another machine checks and revives its own agents.
+        if !work::expects_agent(&task) || crate::remote::task_elsewhere(settings, &task) {
             continue;
         }
         let (state, evidence) = omnigent::status(settings, task.address());
@@ -78,7 +79,7 @@ pub fn follow_moves(settings: &Settings, store: &Store) -> Result<Vec<String>, S
     let mut followed = Vec::new();
     for task in store.active()? {
         let old = task.address().to_owned();
-        if !old.starts_with(omnigent::PREFIX) {
+        if !old.starts_with(omnigent::PREFIX) || crate::remote::task_elsewhere(settings, &task) {
             continue;
         }
         let chain = omnigent::moves(settings, &old);
@@ -151,6 +152,25 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String>
     })
 }
 
+/// The `getagentsmd` program: from PATH, else where the human's dotfiles install it (`~/.config/bin`), since the watcher's service PATH may lack it.
+// 🧑 on amh failing to start agents with "`getagentsmd` failed: No such file or directory": "That is a bug in amh, so amh needs to be fixed"
+fn getagentsmd() -> std::path::PathBuf {
+    let on_path = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .map(|dir| dir.join("getagentsmd"))
+        .find(|file| file.is_file());
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    on_path
+        .or_else(|| {
+            [".config/bin/getagentsmd", ".local/bin/getagentsmd"]
+                .iter()
+                .map(|rel| home.join(rel))
+                .find(|file| file.is_file())
+        })
+        .unwrap_or_else(|| "getagentsmd".into())
+}
+
 /// Run one `getagentsmd` command and return what it printed.
 fn shown(args: &[&str]) -> Result<(String, String), String> {
     let command = ["getagentsmd"]
@@ -160,7 +180,7 @@ fn shown(args: &[&str]) -> Result<(String, String), String> {
         .collect::<Vec<_>>()
         .join(" ");
     let failed = |why: &dyn std::fmt::Display| format!("amh: `{command}` failed: {why}");
-    let mut child = Command::new("getagentsmd")
+    let mut child = Command::new(getagentsmd())
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -17,6 +17,32 @@ const PUSH_TRIES: usize = 3;
 const SYNC_TRIES: usize = 3;
 const PATHSPEC: [&str; 2] = ["*.md", ":(exclude)amh_views"];
 
+/// This machine's name (`remote::machine`); task files whose `machine:` names another machine are never committed here.
+// 🧑 "each machine writes only its own tasks (those with its machine:) into work_logs, all on branch main"
+static MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Set this machine's name once, before the first commit.
+pub fn set_machine(name: &str) {
+    let _ = MACHINE.set(name.to_owned());
+}
+
+/// The `machine:` of a task file's frontmatter, if any.
+fn machine_of(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("---\n")?;
+    let front = &rest[..rest.find("\n---\n").unwrap_or(rest.len())];
+    front.lines().find_map(|line| line.strip_prefix("machine: ")).map(str::trim).filter(|name| !name.is_empty())
+}
+
+/// Whether `path` is another machine's task file, by its frontmatter here or at `head`.
+fn others(shared: &Repo, head: &str, path: &str) -> bool {
+    let Some(me) = MACHINE.get() else {
+        return false;
+    };
+    let theirs = |text: &str| machine_of(text).is_some_and(|name| name != me);
+    fs::read_to_string(shared.root.join(path)).is_ok_and(|text| theirs(&text))
+        || shared.text(&["show", &format!("{head}:{path}")]).is_ok_and(|text| theirs(&text))
+}
+
 /// What one run did.
 #[derive(Debug, Default, PartialEq)]
 pub struct Outcome {
@@ -251,6 +277,9 @@ fn own_commit(
     paths.retain(|path| !ignored.contains(path));
     let mut keep = Vec::new();
     for path in paths {
+        if others(shared, head, &path) {
+            continue;
+        }
         match fs::symlink_metadata(shared.root.join(&path)) {
             Ok(meta) if !meta.is_file() => {}
             Ok(meta) if meta.len() > MAX_BYTES => outcome.oversize.push((path, meta.len())),

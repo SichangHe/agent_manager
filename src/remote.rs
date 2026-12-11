@@ -25,6 +25,21 @@ pub fn machine(settings: &Settings) -> Option<String> {
     Some(user.strip_suffix("-bot").unwrap_or(user).to_owned())
 }
 
+/// Whether task `task` runs on another machine: its `machine:` names a machine other than this one.
+/// Work logs shared on one branch hold every machine's tasks, so having the task file does not make it local.
+// 🧑 "amh should deliver based on which machine the agent is on"
+pub fn task_elsewhere(settings: &Settings, task: &crate::tasks::Task) -> bool {
+    match (machine(settings), task.field("machine")) {
+        (Some(me), Some(theirs)) => !theirs.is_empty() && theirs != me,
+        _ => false,
+    }
+}
+
+/// Whether task file `name` exists here and runs on this machine.
+pub fn here(settings: &Settings, store: &crate::store::Store, name: &str) -> Result<bool, String> {
+    Ok(store.contains(name)? && !task_elsewhere(settings, &store.load(name)?))
+}
+
 /// Whether this machine is the main one: it takes the human's messages and email, and posts no task here claims.
 /// With no `zulip.main_bot`, every machine is (one machine alone).
 pub fn is_main(settings: &Settings) -> bool {
@@ -36,7 +51,7 @@ pub fn is_main(settings: &Settings) -> bool {
 
 /// The topic for task file `who` when this machine has no such task and the agents' channel is on: the task's tag.
 pub fn topic_for(settings: &Settings, store: &crate::store::Store, who: &str) -> Result<Option<String>, String> {
-    if stream(settings).is_none() || !who.ends_with(".md") || store.contains(who)? {
+    if stream(settings).is_none() || !who.ends_with(".md") || here(settings, store, who)? {
         return Ok(None);
     }
     Ok(Some(who.trim_end_matches(".md").to_owned()))
@@ -146,8 +161,9 @@ pub fn thread_elsewhere(settings: &Settings, store: &crate::store::Store, tag: &
     let Some(stream) = stream(settings) else {
         return Ok(false);
     };
-    if store.contains(&format!("{tag}.md"))? {
-        return Ok(false);
+    let name = format!("{tag}.md");
+    if store.contains(&name)? {
+        return Ok(task_elsewhere(settings, &store.load(&name)?));
     }
     let latest = |channel: serde_json::Value, count: &str| -> Result<Vec<serde_json::Value>, String> {
         let narrow = serde_json::json!([{"operator":"stream","operand":channel},{"operator":"topic","operand":tag}]);
