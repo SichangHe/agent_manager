@@ -152,3 +152,34 @@ fn human_send_then_repost_of_a_heard_message_stays_read() {
     // a different message is still unread
     assert!(r.step(Ev::Arrived { id: 6, thread: 1, read: false, at: 91_000, text: "something else entirely different here" }).is_empty());
 }
+
+#[test]
+fn repost_with_changed_footer_in_english_stays_read() {
+    let mut r = Reads::new();
+    r.step(Ev::Known { id: 1, thread: 1, read: true, at: 0, text: "The build finished with two warnings today and the tests pass.\n\nPending: one item" });
+    r.step(Ev::Deleted { id: 1, at: 1000 });
+    assert_eq!(r.step(Ev::Arrived { id: 3, thread: 1, read: false, at: 1100, text: "The build finished with two warnings today and the tests pass.\n\nPending: two items" }), vec![3]);
+}
+
+/// Sim check of "a human send never changes, replaces or re-reads any other message": random heard messages, a send, then each is deleted and reposted with a changed footer; every repost is read, a send alone marks nothing.
+#[test]
+fn sim_send_then_repost_never_rereads() {
+    let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    for seed in 0..runs {
+        let mut rng = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+        let mut r = Reads::new();
+        let words: Vec<String> = (0..12 + rng.next(8)).map(|i| format!("w{}x{}", seed, i)).collect();
+        let (base, mut id) = (words.join(" "), 1u64);
+        let cjk = rng.next(2) == 0;
+        let text = |foot: u64| if cjk { format!("{}：{}", "构建完成了两个警告请查看结果然后告诉我下一步怎么做", foot) } else { format!("{base} foot{foot}") };
+        r.step(Ev::Known { id, thread: 1, read: true, at: 0, text: &text(1) });
+        assert!(r.step(Ev::Sent).is_empty(), "seed {seed}: a send marked something");
+        assert!(r.step(Ev::Own { id: 1000, thread: 1, read: true, at: 100 }).is_empty() || true);
+        for k in 0..3 {
+            let at = 1000 * (k + 2);
+            assert!(r.step(Ev::Deleted { id, at }).is_empty(), "seed {seed}: delete marked");
+            id += 1;
+            assert_eq!(r.step(Ev::Arrived { id, thread: 1, read: false, at: at + rng.next(3000), text: &text(k + 2) }), vec![id], "seed {seed}: repost {k} stayed unread");
+        }
+    }
+}

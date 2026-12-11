@@ -47,6 +47,9 @@ fn similar(a: &str, b: &str) -> bool {
     if !x.is_empty() && !y.is_empty() {
         let n = x.intersection(&y).count();
         if n as f64 / (x.len() + y.len() - n) as f64 >= 0.8 { return true; }
+        // a changed footer or count: nearly all words of the shorter text are in the longer, which is not much longer
+        let small = x.len().min(y.len());
+        if small >= 6 && n as f64 / small as f64 >= 0.85 && x.len().max(y.len()) * 2 <= small * 3 { return true; }
     }
     // Text without spaces (Chinese), short texts and a changed footer: character pairs, the smaller text mostly inside the other.
     if x.len().min(y.len()) >= 3 { return false; }   // enough words: the word test above decides
