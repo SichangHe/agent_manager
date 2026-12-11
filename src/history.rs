@@ -21,9 +21,20 @@ const PATHSPEC: [&str; 2] = ["*.md", ":(exclude)amh_views"];
 // 🧑 "each machine writes only its own tasks (those with its machine:) into work_logs, all on branch main"
 static MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// Set this machine's name once, before the first commit.
-pub fn set_machine(name: &str) {
+/// Machines whose agents are gone for good (`zulip.retired_machines`): this machine writes their task files.
+static RETIRED: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Set this machine's name once, before the first commit, and the retired machines.
+pub fn set_machine(name: &str, retired: &str) {
     let _ = MACHINE.set(name.to_owned());
+    if let Ok(mut list) = RETIRED.write() {
+        *list = retired.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect();
+    }
+}
+
+/// Whether a task file's `machine:` names a live machine other than this one.
+fn foreign(name: &str) -> bool {
+    MACHINE.get().is_some_and(|me| name != me) && !RETIRED.read().is_ok_and(|list| list.iter().any(|n| n == name))
 }
 
 /// The `machine:` of a task file's frontmatter, if any.
@@ -35,10 +46,7 @@ fn machine_of(text: &str) -> Option<&str> {
 
 /// Whether `path` is another machine's task file, by its frontmatter here or at `head`.
 fn others(shared: &Repo, head: &str, path: &str) -> bool {
-    let Some(me) = MACHINE.get() else {
-        return false;
-    };
-    let theirs = |text: &str| machine_of(text).is_some_and(|name| name != me);
+    let theirs = |text: &str| machine_of(text).is_some_and(foreign);
     fs::read_to_string(shared.root.join(path)).is_ok_and(|text| theirs(&text))
         || shared.text(&["show", &format!("{head}:{path}")]).is_ok_and(|text| theirs(&text))
 }
@@ -595,9 +603,7 @@ fn merge_file(
     }
     let body = union(dir, bb, mb, ob)?;
     // Another machine's task: its frontmatter is that machine's to write, so origin's wins.
-    let elsewhere = MACHINE.get().is_some_and(|me| {
-        [mf, of].iter().any(|front| machine_of(&String::from_utf8_lossy(front)).is_some_and(|name| name != me))
-    });
+    let elsewhere = [mf, of].iter().any(|front| machine_of(&String::from_utf8_lossy(front)).is_some_and(foreign));
     let mut merged = match elsewhere && !of.is_empty() {
         true => of.to_vec(),
         false => merge_frontmatter(path, bf, mf, of, &String::from_utf8_lossy(&body), notes),

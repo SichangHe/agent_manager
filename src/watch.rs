@@ -928,7 +928,10 @@ fn attempt(
             Err(error) => Outcome::Unreachable { error, second: "not tried: the task runs on another machine".to_owned() },
         };
     }
-    let (mut state, mut evidence) = omnigent::status(settings, &plan.target);
+    let (mut state, mut evidence) = match crate::remote::task_retired(settings, task) {
+        true => ("missing", "its machine is retired (zulip.retired_machines)".to_owned()),
+        false => omnigent::status(settings, &plan.target),
+    };
     // The human's message to an agent that waits on a question it was sent is the answer to that question.
     if let ("stuck", Some(reply)) = (state, reply) {
         let waiting = omnigent::pending_questions(settings, &plan.target).unwrap_or_default();
@@ -1898,7 +1901,7 @@ fn commit_once(settings: &Settings, store: &Store) -> Duration {
     let mut notices: Vec<(&str, String, String)> = Vec::new();
     // Building the commit needs only the task files to stay still, which the export lock gives; the store lock stays free for commands (130–200 ms under it before).
     if let Some(machine) = crate::remote::machine(settings) {
-        crate::history::set_machine(&machine);
+        crate::history::set_machine(&machine, settings::get(settings, "zulip.retired_machines"));
     }
     match crate::history::commit_and_push(&store.root, || store.export_lock()) {
         Ok(done) => {
