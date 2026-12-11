@@ -421,6 +421,48 @@ fn union(dir: &Path, base: &[u8], mine: &[u8], other: &[u8]) -> Result<Vec<u8>, 
     Ok(merged.stdout)
 }
 
+/// The local frontmatter `mine` with origin's (`other`) requests it lacks added: records by ID (an ID both sides used for different requests keeps the local one),
+/// their `pending_task_items` lines, and the larger `request_next`; `None` when either side has no request records.
+// (via oak_main_manager.md) merges kept oak's human.md frontmatter and dropped exxact's new requests for the human.
+fn combine_requests(mine: &[u8], other: &[u8]) -> Option<Vec<u8>> {
+    let (mine, other) = (String::from_utf8_lossy(mine), String::from_utf8_lossy(other));
+    let records = |front: &str| -> Option<Vec<serde_json::Value>> {
+        let line = front.lines().find_map(|line| line.strip_prefix("request_records: '"))?;
+        serde_json::from_str(&line.strip_suffix('\'')?.replace("''", "'")).ok()
+    };
+    let items = |front: &str| -> Vec<String> {
+        front.lines().skip_while(|line| *line != "pending_task_items:").skip(1).take_while(|line| line.starts_with("  ")).map(str::to_owned).collect()
+    };
+    let next = |front: &str| front.lines().find_map(|line| line.strip_prefix("request_next: ")).and_then(|n| n.trim().parse::<u64>().ok());
+    let (mut ours, theirs) = (records(&mine)?, records(&other)?);
+    let added: Vec<serde_json::Value> = theirs.into_iter().filter(|record| !ours.iter().any(|own| own["id"] == record["id"])).collect();
+    if added.is_empty() {
+        return None;
+    }
+    ours.extend(added);
+    let encoded = format!("request_records: '{}'", serde_json::to_string(&ours).ok()?.replace('\'', "''"));
+    let mut lines: Vec<String> = Vec::new();
+    let mut extra: Vec<String> = items(&other).into_iter().filter(|item| !items(&mine).contains(item)).collect();
+    let top = next(&mine).max(next(&other));
+    let mut in_items = false;
+    for line in mine.lines() {
+        if in_items && !line.starts_with("  ") {
+            lines.append(&mut extra);
+            in_items = false;
+        }
+        match line {
+            _ if line.starts_with("request_records: '") => lines.push(encoded.clone()),
+            _ if line.starts_with("request_next: ") => lines.push(format!("request_next: {}", top.unwrap_or_default())),
+            "pending_task_items:" => {
+                in_items = true;
+                lines.push(line.to_owned());
+            }
+            _ => lines.push(line.to_owned()),
+        }
+    }
+    Some((lines.join("\n") + "\n").into_bytes())
+}
+
 /// Merge two edits of a file: the body by union; the frontmatter, which a union would corrupt with duplicate keys, from the local side when both changed it.
 fn merge_file(
     dir: &Path,
@@ -442,8 +484,14 @@ fn merge_file(
     let elsewhere = MACHINE.get().is_some_and(|me| {
         [mf, of].iter().any(|front| machine_of(&String::from_utf8_lossy(front)).is_some_and(|name| name != me))
     });
+    let combined;
     let front = if mf == bf || (elsewhere && !of.is_empty()) {
         of
+    } else if of != bf && of != mf && let Some(both) = combine_requests(mf, of) {
+        // A file every machine writes (human.md): keep the local frontmatter, adding origin's requests it lacks.
+        notes.push(format!("{path}: both sides changed the frontmatter; kept the local one and added origin's requests it lacked"));
+        combined = both;
+        &combined
     } else {
         if of != bf && of != mf {
             notes.push(format!("{path}: both sides changed the frontmatter; kept the local one, origin's change was dropped"));
@@ -709,6 +757,15 @@ fn sync_file(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_frontmatter_keeps_both_sides_requests() {
+        let mine = b"---\nstatus: x\nrequest_next: 3\nrequest_records: '[{\"id\":\"h.md#1\",\"text\":\"a\"}]'\npending_task_items:\n  - 'a'\n---\n";
+        let other = b"---\nstatus: y\nrequest_next: 4\nrequest_records: '[{\"id\":\"h.md#1\",\"text\":\"a\"},{\"id\":\"h.md#3\",\"text\":\"it''s b\"}]'\npending_task_items:\n  - 'a'\n  - 'it''s b'\n---\n";
+        let both = String::from_utf8(super::combine_requests(mine, other).unwrap()).unwrap();
+        assert_eq!(both, "---\nstatus: x\nrequest_next: 4\nrequest_records: '[{\"id\":\"h.md#1\",\"text\":\"a\"},{\"id\":\"h.md#3\",\"text\":\"it''s b\"}]'\npending_task_items:\n  - 'a'\n  - 'it''s b'\n---\n");
+        assert!(super::combine_requests(mine, mine).is_none());
+    }
+
     use super::*;
 
     fn sh(dir: &Path, args: &[&str]) -> String {
