@@ -68,7 +68,7 @@ fn task_start_resolves_parent_before_launch_without_native_identity()
         ),
     ] {
         let mut command = workspace.command(&args);
-        command.args(flags).env("PATH", "/usr/bin:/bin");
+        command.args(flags).env("PATH", "/usr/bin:/bin").env("HOME", &root);
         if let Some(native) = native {
             command.env("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", native);
         }
