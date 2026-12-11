@@ -152,8 +152,8 @@ export function createVoice({zulip, cfg, log, onDelay}) {
 
   /** Sends debug text (tail-truncated) to the service's bounded `client.log`, then removes the request message from Zulip. */
   let logInFlight = null;
-  async function sendLog(label, text) {
-    if (zulip.rateLimitedForMs()) return {ok: false, error: t('err.rateLimited')};   // a log is the biggest request there is: never while limited
+  async function sendLog(label, text, from = 0) {
+    if (zulip.rateLimitedForMs()) return {ok: false, error: t('err.rateLimited'), done: from};   // a log is the biggest request there is: never while limited
     if (logInFlight) return logInFlight;
     // 🧑 2026-12-02 "send log does nothing" (no log reached the relay after 20:34Z): a part of 9000 characters, JSON-escaped (every quote and newline doubles), went past Zulip's 10000-character
     // message limit, so every log failed. Parts are cut by their encoded size now.
@@ -164,11 +164,13 @@ export function createVoice({zulip, cfg, log, onDelay}) {
       parts.push(tail.slice(at, end)); at = end;
     }
     logInFlight = (async () => {
-      for (const [i, part] of parts.entries()) {   // numbered parts, appended by the service in order
-        const r = await request('log', {label: parts.length > 1 ? `${label} part ${i + 1}/${parts.length}` : label, text: part}, 15000);
-        if (!r.ok) return r;
+      // 🧑 2026-12-10 (via voice_m1): one guest sent the same 'unsent' part 1/3 67 times: a failed log was re-sent from part 1 each time. `done` is the number of
+      // parts delivered, so a retry resumes after them (`from`) and never re-sends a delivered part.
+      for (let i = from; i < parts.length; i++) {   // numbered parts, appended by the service in order
+        const r = await request('log', {label: parts.length > 1 ? `${label} part ${i + 1}/${parts.length}` : label, text: parts[i]}, 30000);
+        if (!r.ok) return {...r, done: i};
       }
-      return {ok: true};
+      return {ok: true, done: parts.length};
     })().finally(() => { logInFlight = null; });
     return logInFlight;
   }
