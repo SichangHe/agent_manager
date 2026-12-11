@@ -52,6 +52,17 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     log('relay', `backfilled ${bundles.size} prepared messages`);
   }
 
+  /** Results this client missed (posted while its event queue was being re-registered, or an event that never came): reads the newest relay messages and hands them to `onMessage`.
+   * 🧑 2026-12-10 (via voice_m1): one guest re-sent the same log part 67 times; the relay had posted every result, the client never saw them. */
+  let catchingUp = null;
+  function catchUp() {
+    if (!pending.size || catchingUp) return catchingUp;
+    catchingUp = zulip.call('GET', 'messages', {narrow: [{operator: 'stream', operand: cfg.relayStreamId}], anchor: 'newest', num_before: 60, num_after: 0, apply_markdown: false})
+      .then(r => { if (r.ok) { const before = pending.size; for (const m of r.data.messages) onMessage(m); if (pending.size < before) log('relay', `caught up ${before - pending.size} missed result(s)`); } })
+      .finally(() => { catchingUp = null; });
+    return catchingUp;
+  }
+
   /** Runs `fn` again after each Zulip 429, waiting for the time Zulip asked (Retry-After / X-RateLimit-Reset), for at most `maxMs`: a reply must never be dropped because of the rate limit. */
   async function patiently(fn, maxMs = 150000) {
     const started = Date.now();
@@ -69,6 +80,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     const post = () => zulip.call('POST', 'messages', {type: 'stream', to: cfg.relayStreamId, topic: op, content: JSON.stringify({voice: 1, id, op, ...fields})});
     const posted = await (patient ? patiently(post) : post());
     if (!posted.ok) { pending.delete(id); return {ok: false, error: posted.error}; }
+    for (const at of [8000, timeoutMs - 3000]) if (at > 0 && at < timeoutMs) setTimeout(() => { if (pending.has(id)) catchUp(); }, at);   // a missed result is read back before giving up
     setTimeout(() => { if (pending.delete(id)) giveUp(null); }, timeoutMs);
     const postedMs = performance.now() - sentMs;
     const result = await waiting;
@@ -180,5 +192,5 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     return r.ok ? {ok: true, ...r.result, totalMs: r.totalMs} : r;
   }
 
-  return {sttStats, sttMsPerAudioS, onMessage, backfill, sendVoice, bundleFor, chunkIndex, ttsBatch, preparedEntries: () => [...bundles.values()].flat(), sendLog, stt, clipUrl, ping, gateClear: () => zulip.gateClear(), limitedMs: () => zulip.rateLimitedForMs(), callsLastMinute: () => zulip.callsLastMinute(), preparedCount: () => bundles.size, pendingCount: () => pending.size};
+  return {sttStats, sttMsPerAudioS, onMessage, backfill, catchUp, sendVoice, bundleFor, chunkIndex, ttsBatch, preparedEntries: () => [...bundles.values()].flat(), sendLog, stt, clipUrl, ping, gateClear: () => zulip.gateClear(), limitedMs: () => zulip.rateLimitedForMs(), callsLastMinute: () => zulip.callsLastMinute(), preparedCount: () => bundles.size, pendingCount: () => pending.size};
 }
