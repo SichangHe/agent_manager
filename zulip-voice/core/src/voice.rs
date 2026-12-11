@@ -151,6 +151,10 @@ const SWITCH_WINDOW_MS: u64 = 3000;
 /// Reading of the old thread stays quiet this long after a voice switch, waiting for the new thread (then it resumes: the switch went nowhere).
 const SWITCH_WAIT_MS: u64 = 1500;
 pub const PENDING_MAX_MS: u64 = 30_000;
+/// Outside a session a clip is cut after at most 10 s of audio (web `MAX_CLIP_S`): speech with no clip end or transcript after this long is over (its clip was dropped).
+pub const STANDBY_SPEECH_MAX_MS: u64 = 12_000;
+/// The waiting sound holds off this long after speech began (an onset cuts it at once), then plays again unless a session opened.
+pub const WAIT_SPEECH_HOLD_MS: u64 = 3000;
 const DUP_MS: u64 = 120_000;
 const MIN_SPEECH_MS: u64 = 250;
 const MAX_NO_SPEECH: f64 = 0.6;
@@ -198,6 +202,8 @@ pub struct Core {
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
     cur_urgent: Option<String>, cur_spoken: bool, gate_since: Option<u64>, want_wait: bool, cur_waiting: bool, wait_id: u64,
     arrived: bool, last_why: Option<&'static str>,
+    /// Reading is due and held only until the human's speech or a switch settles: the human waits for the next message (the waiting sound plays).
+    held_for_speech: bool,
     /// Consecutive transcripts with no words: a noisy room, whose onsets must not hold reading for ever.
     empty_run: u32,
     /// Transcripts of speech that began after the end word, held until the reply has gone.
@@ -341,8 +347,12 @@ impl Core {
     /// Queue a sound; the line plays one at a time, and reading is paused first.
     fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) { return; } self.jobs.push_back(Job::Sound(s)); self.stop_waiting(); self.pump(); }
     /// The waiting sound starts when the shell waits for audio and the line is empty and the human is silent (after `settle`, so a reading that starts first is not cut at once).
+    /// It also plays while the core holds reading that is due for the human's speech or a switch (🧑 2026-12-10: after a switch or a reply, silence until reading began).
+    /// Silent here: no speech began in the last `WAIT_SPEECH_HOLD_MS` without its clip ending. An onset cuts the sound at once; speech that goes on longer outside a session is not
+    /// someone talking to the app (no start word, else a session is open), so the sound comes back (🧑 2026-12-10 no loading sound after a switch or after voice input).
     fn start_waiting(&mut self) {
-        if self.want_wait && self.cur_sound.is_none() && self.jobs.is_empty() && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && !self.speaking() {
+        if !self.want_wait && !self.held_for_speech { self.stop_waiting(); }
+        if (self.want_wait || self.held_for_speech) && self.cur_sound.is_none() && self.jobs.is_empty() && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && !self.speech_recent() {
             self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id); self.cur_waiting = true; self.wait_id = id; self.out.push(Act::Sound { id, sound: Sound::Waiting });
         }
     }
@@ -418,6 +428,7 @@ impl Core {
             else if self.switch_wait() { Some("switching") } else if self.suspended { Some("paused by voice") } else if self.user_held { Some("the human paused") } else if self.dictating { Some("the human is typing") } else { None };
         // 🧑 2026-12-05 19:33:05 reading did not start after "Switch back" and the log said nothing: after arriving on a thread the core says why it reads or not (once per reason)
         if self.arrived && self.last_why != why { self.last_why = why; self.log(&match why { None => format!("autoplay: reading {}", self.cur_thread), Some(w) => format!("autoplay: not reading {}: {w}", self.cur_thread) }); }
+        self.held_for_speech = matches!(why, Some("the human is speaking") | Some("switching"));
         if why.is_none() { self.arrived = false; self.play(); }
     }
     fn switch_wait(&self) -> bool { self.switching && self.voice_switch.is_some_and(|t| self.now.saturating_sub(t) < SWITCH_WAIT_MS) }
@@ -512,11 +523,16 @@ impl Core {
     /// The human is speaking: speech began and its transcript is not back. In a noisy room (two transcripts in a row without words) only speech that began moments ago counts.
     /// The utterances with speech and no transcript yet (for the sim's guarantee check).
     pub fn pending_utts(&self) -> Vec<u64> { self.pending.keys().copied().collect() }
+    /// 🧑 2026-12-10 "It doesn't do the loading sound, especially after switching. Threads or after I finished voice input": outside a session, speech whose clip never came
+    /// (the web recorder drops a 180-250 ms burst after its onset; a cough, a clank) is over after `STANDBY_SPEECH_MAX_MS`, not after `PENDING_MAX_MS`: it held the waiting sound and reading for 30 s.
     pub fn speaking(&self) -> bool {
-        let live = self.pending.iter().filter(|(u, _)| !self.clipped.contains(u));
+        let standby = self.s.is_none() && self.choice.is_none();
+        let live = self.pending.iter().filter(|(u, t)| !self.clipped.contains(u) && !(standby && self.now.saturating_sub(**t) >= STANDBY_SPEECH_MAX_MS));
         if self.empty_run >= 2 { return live.into_iter().any(|(_, t)| self.now.saturating_sub(*t) < NOISY_SPEAKING_MS); }
         live.into_iter().next().is_some()
     }
+    /// Speech began moments ago and its clip has not ended: the waiting sound holds off.
+    fn speech_recent(&self) -> bool { self.pending.iter().any(|(u, t)| !self.clipped.contains(u) && self.now.saturating_sub(*t) < WAIT_SPEECH_HOLD_MS) }
     fn has_pending(&self) -> bool { self.pending.keys().any(|u| *u > self.floor_utt && !self.s.as_ref().is_some_and(|s| s.after.contains(u))) }
     fn note_transcript_end(&mut self) { if self.s.is_some() && !self.has_pending() { self.arm_session_timer(); } }
 

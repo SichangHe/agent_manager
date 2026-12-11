@@ -924,6 +924,49 @@ scenarios.sendTheRelayNeverAnswersEndsFailedWithRetry = async ctx => {
   assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.content.includes('hello there')), 'the retried reply never reached the topic');
 };
 
+// 🧑 2026-12-10 "when it plays. It doesn't do the loading sound, especially after switching. Threads or after I finished voice input, and it's loading the next message": the waiting sound
+// must actually play (not only be asked for) while the next message's audio loads after a voice switch and after a reply is sent.
+const ambientWithin = (app, ms) => app.waitFor('the waiting sound plays', () => window.__voice.player.ambientOn(), undefined, ms);
+scenarios.loadingSoundAfterVoiceSwitch = async ctx => {
+  const {fake, app} = await commandWorld(ctx);
+  await app.page.evaluate(() => { window.__micGain.gain.value = 0; });   // the human is silent after the command (the fake microphone's tone is speech without end)
+  await sleep(1500);
+  fake.holdRelay(req => req.op === 'tts' && !JSON.stringify(req).includes('Now on'));   // the message's speech is slow; the prompt is not
+  await inCommand(app, 'Switch to gamma.');
+  await app.waitFor('switched to gamma', () => window.__voice.current() === 'gamma');
+  await ambientWithin(app, 6000);
+  fake.holdRelay(false);
+  await app.waitFor('gamma plays', () => /audio\s+start \d+:0/.test(window.__voice.log.text()), undefined, 20000);
+  await app.waitFor('waiting sound off', () => !window.__voice.player.ambientOn(), undefined, 3000);
+};
+// The cause found: a short sound (a cough, a clank, a breath after the reply) gave the core an onset whose clip the recorder dropped (under 250 ms of speech); nothing else followed,
+// the core counted the human as speaking for 30 s and refused the waiting sound. The stray onset is replayed here as the core saw it.
+scenarios.loadingSoundAfterStraySpeech = async ctx => {
+  const {fake, app} = await commandWorld(ctx);
+  await app.page.evaluate(() => { window.__micGain.gain.value = 0; });
+  await sleep(1500);
+  fake.holdRelay(req => req.op === 'tts' && !JSON.stringify(req).includes('Now on'));
+  await inCommand(app, 'Switch to gamma.');
+  await app.waitFor('switched to gamma', () => window.__voice.current() === 'gamma');
+  await app.page.evaluate(() => window.__voice.vctl.hear.onset(9999));   // speech began; its clip never comes
+  await ambientWithin(app, 6000);   // reading is held for the speech, or loading: either way the human hears that something is coming
+  await app.waitFor('loading gamma', () => window.__voice.player.snapshot().status === 'loading', undefined, 20000);
+  await ambientWithin(app, 3000);
+  fake.holdRelay(false);
+  await app.waitFor('gamma plays', () => /audio\s+start \d+:0/.test(window.__voice.log.text()), undefined, 20000);
+};
+scenarios.loadingSoundAfterVoiceReply = async ctx => {
+  const {fake, app} = await endWordWorld(ctx, 'please fix the build tomato');
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
+  await app.page.evaluate(() => { for (let u = 1; u < 400; u++) window.__voice.vctl.hear.failed(u); });
+  await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 6000);
+  await app.page.evaluate(() => { window.__micGain.gain.value = 0; for (let u = 1; u < 400; u++) window.__voice.vctl.hear.failed(u); });   // the human stopped talking
+  fake.holdRelay(true);
+  fake.post({topic: 'alpha', content: report('Answer')});
+  await ambientWithin(app, 8000);
+  fake.holdRelay(false);
+};
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];

@@ -3,6 +3,21 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## No loading sound after a switch or after voice input
+- symptom: "It doesn't do the loading sound, especially after switching. Threads or after I finished voice input, and it's loading the next message. This is another regression."
+- date: 2026-12-10
+- cause (code fact; not confirmed by a log of the incident, none was uploaded after Dec 7): a short sound (180-250 ms: a cough, a clank, a breath after the reply) made the web recorder report an onset, then it dropped the clip (under `MIN_SPEECH_MS`), and nothing else followed. The core counted the human as speaking for `PENDING_MAX_MS` (30 s). That held its autoplay ("the human is speaking") and refused the waiting sound, which has required `!speaking()` since e10c92a (Dec 6). The shell rule from before that commit (7208e63) had no such check.
+- fix: core `speaking()` lets standby speech with no clip end last at most `STANDBY_SPEECH_MAX_MS`. The waiting sound waits only `WAIT_SPEECH_HOLD_MS` after an onset, and it also plays while the core holds reading that is due for speech or a switch (`held_for_speech`). The web recorder reports a dropped clip (`onDropped` -> `Failed`).
+- kept fixed by: core tests `waiting_sound_plays_after_speech_whose_clip_was_dropped`, `waiting_sound_plays_while_reading_is_held_for_speech`, `dropped_clip_does_not_hold_reading_for_long`; web scenarios `loadingSoundAfterStraySpeech` (fails on the old core), `loadingSoundAfterVoiceSwitch`, `loadingSoundAfterVoiceReply`
+- deployment: pending web deploy and voice-core release
+
+## Cut off randomly
+- symptom: "I've been cut off randomly several times."
+- date: 2026-12-10
+- cause (belief, no log covers it): two candidates, both already reverted or fixed before this entry. (1) Input: echo of playback set the noisy-room backoff, and the stricter detection missed the reply (354a448, deployed Dec 10 16:44 PST as web 2038190810). (2) Neovim playback: with decf169, chunks after "next message" were cut to about 0.3 s (human log Dec 10 16:14), reverted in nvim_zulip 6ca8c6f.
+- fix: those two commits
+- kept fixed by: missing. No test replays either case yet.
+
 ## Problem tones are quiet and ambiguous
 - symptom: "The notification sound for nothing to play is very low volume and hard to hear. And it's unclear what it means. It should be a sentence."
 - date: 2026-12-11
