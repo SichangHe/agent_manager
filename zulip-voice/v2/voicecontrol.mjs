@@ -22,6 +22,7 @@ const MODE_BANNER_MS = 3500;   // 🧑 "You should. Show the indicator for still
 const LATE_HIT_WAIT_MS = 600;   // the on-device spotter can report a start word up to ~0.5 s after the clip ended; a clip is never judged keyword-less before that
 const PIECE_MAX_CALLS_PER_MIN = 30, PIECE_TIGHT_CALLS_PER_MIN = 15;   // live refreshes of the growing piece stop when Zulip calls this minute pass this
 const UPLOADS_PER_MIN = 8, EMPTY_RUN_BACKOFF = 3, BACKOFF_MS = 60000;
+const NOISE_SNIPPET_MAX_MS = 5000;
 const EN_HINT = 'The speaker is talking in English.';   // names no control word, so noise cannot echo one back
 const EARCON_KIND = {ready: 'ready', command: 'command', done: 'done', cancel: 'cancel', empty: 'empty', tick: 'tick', pulse_input: 'pulseInput', pulse_command: 'pulseCommand', error: 'error', nothing: 'nothing', updated: 'updated', interrupted: 'interrupted', disconnected: 'disconnected', limited: 'limited', notice: 'notice', reload: 'reload'};
 const COMMAND_TAGS = {POSITIVE: 'positive', NEGATIVE: 'negative', NUMBER_ONE: 'number one', NUMBER_TWO: 'number two', NUMBER_THREE: 'number three', CANCEL: 'cancel', SKIP_FORWARD: 'skip forward', SKIP_BACKWARD: 'skip backward'};
@@ -249,9 +250,14 @@ export function createVoiceControl(ctx) {
   function finalText(utt, text, speechMs, noSpeech, logprob) { vs(TAG.threads, threadLines()); vs(TAG.final, text, utt, speechMs, noSpeech, logprob); }
 
   /** Every start-word clip costs a Zulip upload plus messages: cap them, and back off in a noisy room instead of exhausting the rate limit. */
-  function noteStartResult(useful) {
+  /** 🧑 "the web app uploads short (<=5 s) background-noise snippets when the noisy-room detector fires". Off with `voice2-noise-keep` false; the relay keeps them 7 days for the noise-suppression evaluation, never transcribes them. */
+  function keepNoise(blob, ms = 0) {
+    if (!blob || ms > NOISE_SNIPPET_MAX_MS || (store.get('voice2-noise-keep', null) ?? true) === false) return;
+    voice.stt(blob, undefined, false, {noise: true}).then(r => log('vc', r.ok ? 'noise snippet kept by the relay' : `noise snippet not kept: ${r.error}`));
+  }
+  function noteStartResult(useful, blob, ms) {
     emptyRun = useful ? 0 : emptyRun + 1;
-    if (emptyRun >= EMPTY_RUN_BACKOFF && Date.now() > backoffUntil) { backoffUntil = Date.now() + BACKOFF_MS; recorder.setBackoff(true); log('vc', `noisy room: ${emptyRun} useless clips in a row, stricter detection for 60 s`); setTimeout(() => { recorder.setBackoff(false); emptyRun = 0; }, BACKOFF_MS); }
+    if (emptyRun >= EMPTY_RUN_BACKOFF && Date.now() > backoffUntil) { backoffUntil = Date.now() + BACKOFF_MS; recorder.setBackoff(true); keepNoise(blob, ms); log('vc', `noisy room: ${emptyRun} useless clips in a row, stricter detection for 60 s`); setTimeout(() => { recorder.setBackoff(false); emptyRun = 0; }, BACKOFF_MS); }
   }
   async function onCommandClip(blob, meta = {}) {
     if (ctx.dictating() || (suspended() && !sessionOpen())) return;
@@ -294,7 +300,7 @@ export function createVoiceControl(ctx) {
     vs(TAG.threads, threadLines());
     const before = bits();
     vs(final ? TAG.final : TAG.partial, r.text, utt, meta.speechMs ?? 0, r.noSpeechProb ?? 0, r.avgLogprob ?? 0);
-    if (standby) noteStartResult(!!(bits() & (STATE.session | STATE.choice)) || !!(before ^ bits()));
+    if (standby) noteStartResult(!!(bits() & (STATE.session | STATE.choice)) || !!(before ^ bits()), blob, meta.ms);
   }
   /** Speech within 3 s after an empty session closed is uploaded as the reply even without a hit (the core decides). */
   let emptyClosedAt = 0;

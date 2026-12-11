@@ -1403,6 +1403,8 @@ scenarios.noisyRoomUploads = async () => {
     await L.sleep(70000);
     const log = await c.page.evaluate(() => window.__voice.log.text());
     const uploads = (log.match(/http +POST user_uploads/g) || []).length;
+    const backoffs = (log.match(/noisy room/g) || []).length, kept = (log.match(/noise snippet kept/g) || []).length;
+    assert.ok(backoffs === 0 || kept > 0, `the noisy-room detector fired ${backoffs}x but no noise snippet was sent to the relay`);
     return {uploadsIn70s: uploads, droppedByCap: (log.match(/dropped a clip without uploading/g) || []).length, backoffs: (log.match(/noisy room/g) || []).length, speechDetected: (log.match(/speech detected/g) || []).length};
   } finally { await c.close(); await srv2.close(); }
 };
