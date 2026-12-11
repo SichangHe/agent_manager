@@ -1380,6 +1380,27 @@ pub fn run(values: &Value) -> Result<u8, String> {
             }
             String::new()
         }
+        // 🤖 guest_hees.md: it "needs to open new guest topics with a welcome message from bot A so their per-topic agents start, but has no way to post in a topic".
+        ("tell", "guest") if text("topic").is_some() => {
+            let task = store.own(text("task_file"))?;
+            if task.name != guest::task_name(&settings) {
+                return Err(format!("amh: only {} opens guest topics", guest::task_name(&settings)));
+            }
+            let (channel, topic) = need("topic")
+                .split_once(':')
+                .map(|(c, t)| (c.trim(), t.trim()))
+                .filter(|(c, t)| !c.is_empty() && !t.is_empty())
+                .ok_or("amh: --topic takes CHANNEL:TOPIC, e.g. guest-1935618556:书")?;
+            if !crate::zulip::guest_streams(&settings).iter().any(|s| s == channel) {
+                return Err(format!("amh: {channel} is not a guest channel (guest.zulip_streams)"));
+            }
+            if !many("image").is_empty() {
+                return Err("amh: images in Zulip posts to guests are not supported yet; describe them in words".to_owned());
+            }
+            let body = fs::read_to_string(need("file")).map_err(|e| format!("amh: cannot read {}: {e}", need("file")))?;
+            let id = crate::zulip::post_in(&settings, channel, topic, &body).map_err(|e| format!("amh: {e}"))?;
+            format!("Posted in {channel}, topic {topic}.\nMessage-ID: {id}\nThe topic's own agent starts on the guest's first post there; write its context first to {}\n", guest::context_file(&settings, topic).display())
+        }
         ("tell", "guest") => tell_guest(
             &settings,
             &store,
