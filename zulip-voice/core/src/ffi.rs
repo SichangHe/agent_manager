@@ -1,7 +1,8 @@
 //! C ABI shared by the web app (WASM: `../v2/zulip.mjs`, `../v2/app.mjs`, `../v2/player.mjs`) and nvim_zulip (native library, LuaJIT FFI).
 //! Each state machine lives behind a handle (`*_new`); one caller thread. Numbers cross as `f64` (JS numbers); ids and ms fit in 2^53.
 //! `NaN` means "none". A step's extra results are read with the getters right after it.
-//! Bump `ABI` on any change to these signatures: nvim_zulip downloads the release built for its `ABI`.
+//! Bump `ABI` on any change to these signatures, or when a plugin stops working with a library that lacks a function: nvim_zulip downloads the release built for its `ABI`.
+//! ABI 2 (2026-12-12): `nav_*` (`nav.rs`) is required; the plugin has no fallback for a library without it.
 use crate::conn::{self, Action, Conn, Event, Phase, PollOutcome, Status};
 use crate::play::{self as pl, Player, Req as PlReq, Status as PlStatus};
 use crate::ratecap::{RateCap, Refusal};
@@ -12,7 +13,7 @@ use crate::hold::{self, Hold};
 use crate::voice::{self, Core, Earcon, Kw, Prompt, Tap, Timer};
 use std::cell::{Cell, RefCell};
 
-pub const ABI: u32 = 1;
+pub const ABI: u32 = 2;
 
 thread_local! {
     static CONNS: RefCell<Vec<Conn>> = const { RefCell::new(Vec::new()) };
@@ -643,3 +644,91 @@ pub extern "C" fn dict_send_now(has_content: u32, was_playing: u32) -> u32 { the
 /// Wait before the next try of a clip's transcription after `failed` failures (1, 2, ...), in ms; -1 when it gives up.
 #[no_mangle]
 pub extern "C" fn dict_retry_ms(failed: u32) -> f64 { crate::app::clip_retry_ms(failed).map_or(-1.0, |m| m as f64) }
+
+// ---- playback position and next target (`nav.rs`) ----
+
+thread_local! {
+    static NAVS: RefCell<Vec<crate::nav::Nav>> = const { RefCell::new(Vec::new()) };
+    static NAV_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+#[no_mangle]
+pub extern "C" fn nav_new() -> u32 { NAVS.with(|n| add(n, crate::nav::Nav::new())) }
+#[no_mangle]
+pub extern "C" fn nav_out() -> *const u8 { NAV_OUT.with_borrow(|o| o.as_ptr()) }
+/// One event or request for the position keeper `h` (rules: `nav.rs`). Text `p`: line 1 the head, line 2 the thread key, then (for `M`) one line per message
+/// `id mine read chunks` or (for `R`) the saved lines of `W`. `-` means none.
+/// Events: `M` the thread's messages, `S id idx` chunk started, `P ms` heard of it so far, `Z` paused, `X` moved (restarts the chunk), `E id idx` chunk heard to its end,
+/// `Q` reading ran to its end, `H` reading stopped (can go on later), `D id` message deleted, `R` restore, `W` dump, `K id idx` the ms into that chunk its audio starts at (output `Seek ms`), `I` the chunk a reading was cut off in, its message unread (output `Cut id idx`, or nothing); `K` and `I` change nothing.
+/// Requests: `F id idx` read from, `N whole dir count restart anchor defer` skip, `L` latest, `G` restart the message, `U` the skip debounce ran out, `A` autoplay, `C` continue.
+/// Output (`nav_out`), lines: `Hand ids`, `Heard ids` (mark read), then `Play seek_ms` followed by one `id idx` line per chunk to start at, or `Target id idx ms` (show it, send `U` after `ms`),
+/// or `End`, `NoEarlier`, `Nothing`; last, when the kept state changed (always for `W`), `Persist` followed by the lines to keep. Returns the output length.
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn nav_step(h: u32, p: *const u8, len: u32, now: f64) -> u32 {
+    use crate::nav::{Ask, Ev, SKIP_DEBOUNCE_MS};
+    use crate::plan::Msg;
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    let mut lines = text.split('\n');
+    let head: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
+    let key = lines.next().unwrap_or("").to_string();
+    let rest: Vec<&str> = lines.collect();
+    let num = |i: usize| head.get(i).and_then(|x| x.parse::<u64>().ok());
+    let int = |i: usize| head.get(i).and_then(|x| x.parse::<i64>().ok());
+    let at = |i: usize| num(i).zip(num(i + 1)).map(|(a, b)| (a, b as u32));
+    let now = now.max(0.0) as u64;
+    enum Step { E(Ev), A(Ask), Restore, Dump, Seek((u64, u32)), Cut, None }
+    let step = match head.first().copied() {
+        Some("M") => Step::E(Ev::Msgs(rest.iter().filter_map(|l| {
+            let n: Vec<u64> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            (n.len() == 4).then(|| Msg { id: n[0], mine: n[1] == 1, read: n[2] == 1, chunks: n[3] as u32 })
+        }).collect())),
+        Some("S") => at(1).map_or(Step::None, |a| Step::E(Ev::Started(a))),
+        Some("P") => Step::E(Ev::Progress(num(1).unwrap_or(0))),
+        Some("Z") => Step::E(Ev::Paused),
+        Some("X") => Step::E(Ev::Moved),
+        Some("E") => at(1).map_or(Step::None, |a| Step::E(Ev::Ended(a))),
+        Some("Q") => Step::E(Ev::QueueEnd),
+        Some("H") => Step::E(Ev::Halted),
+        Some("D") => num(1).map_or(Step::None, |i| Step::E(Ev::Deleted(i))),
+        Some("R") => Step::Restore,
+        Some("W") => Step::Dump,
+        Some("K") => at(1).map_or(Step::None, Step::Seek),
+        Some("I") => Step::Cut,
+        Some("F") => at(1).map_or(Step::None, |a| Step::A(Ask::From(a))),
+        Some("N") => Step::A(Ask::Nav { whole: int(1) == Some(1), dir: int(2).unwrap_or(1).clamp(-1, 1) as i32, count: num(3).unwrap_or(1).clamp(1, 50) as u32, restart: int(4) == Some(1), anchor: num(5), defer: int(6) == Some(1) }),
+        Some("L") => Step::A(Ask::Latest),
+        Some("G") => Step::A(Ask::Restart),
+        Some("U") => Step::A(Ask::Due),
+        Some("A") => Step::A(Ask::Autoplay),
+        Some("C") => Step::A(Ask::Continue),
+        _ => Step::None,
+    };
+    let ids = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+    let out = NAVS.with_borrow_mut(|l| {
+        let Some(n) = l.get_mut(h as usize) else { return String::new() };
+        let (o, dump) = match step {
+            Step::E(e) => { let o = n.event(&key, e); let d = o.persist; (o, d) }
+            Step::A(a) => { let o = n.ask(&key, a, now); let d = o.persist; (o, d) }
+            Step::Restore => { n.restore(&rest.join("\n")); (Default::default(), false) }
+            Step::Dump => (Default::default(), true),
+            Step::Seek(a) => return format!("Seek {}\n", n.seek(&key, a)),
+            Step::Cut => return n.cut(&key).map_or(String::new(), |(a, b)| format!("Cut {a} {b}\n")),
+            Step::None => (Default::default(), false),
+        };
+        let mut s = String::new();
+        if !o.mark_hand.is_empty() { s += &format!("Hand {}\n", ids(&o.mark_hand)); }
+        if !o.mark_heard.is_empty() { s += &format!("Heard {}\n", ids(&o.mark_heard)); }
+        if let Some((q, seek)) = &o.play {
+            s += &format!("Play {seek}\n");
+            for (a, b) in q { s += &format!("{a} {b}\n"); }
+        }
+        if let Some((a, b)) = o.target { s += &format!("Target {a} {b} {SKIP_DEBOUNCE_MS}\n"); }
+        if o.end { s += "End\n"; }
+        if o.no_earlier { s += "NoEarlier\n"; }
+        if o.nothing { s += "Nothing\n"; }
+        if dump { s += "Persist\n"; s += &n.dump(); }
+        s
+    });
+    NAV_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}

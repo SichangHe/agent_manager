@@ -9,6 +9,8 @@ pub mod conn;
 pub mod flags;
 pub mod hold;
 pub mod marks;
+#[cfg(not(verus_keep_ghost))]
+pub mod nav;
 pub mod mode;
 #[cfg(not(verus_keep_ghost))]
 pub mod grammar;
