@@ -517,7 +517,9 @@ pub fn proxy_actions(
         let bucket = buckets.iter().find(|b| b.principal == r.principal);
         let status = bucket.map(|b| b.status);
         if denied.contains(&r.name) {
-            if !r.disabled {
+            // Disabled once by us and enabled again since: a person re-added it, so it stays (the observer reports it); never fight them.
+            // 🧑 "The proxy was disabling it repeatedly despite me trying to add it back" / "Make sure this shit never happens again"
+            if !r.disabled && !ours.contains(&r.name) {
                 acts.push(Act::Disable(r.name.clone()));
             }
             continue;
@@ -1452,6 +1454,11 @@ mod tests {
         assert!(acts.contains(&Act::Priority("out".into(), 0)));
         assert!(acts.contains(&Act::Enable("back".into())));
         assert!(acts.contains(&Act::Disable("new".into())));
+        // A denied credential we disabled once and a person enabled again is left enabled.
+        let readd = vec![Reading { disabled: false, ..readings[0].clone() }];
+        let ours_readd: BTreeSet<String> = [readd[0].name.clone()].into_iter().collect();
+        let denied_readd: BTreeSet<String> = [readd[0].name.clone()].into_iter().collect();
+        assert!(!proxy_actions(&[], &[], &readd, &denied_readd, &ours_readd).iter().any(|a| matches!(a, Act::Disable(_))));
         assert!(
             !acts
                 .iter()
