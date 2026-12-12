@@ -1,0 +1,14 @@
+# 🧑 2026-12-12 "the plugin still reads your last reply every time after I reply. Again.": the reading reached the end of the last agent message (content false), the human replied, and the human's own message arriving by event set `content` again, so `settle` asked for `Play` and the shell read the heard message once more. Guarantee: the human's own message is nothing to read.
+cfg autoplay=1
+threads a,5,2,,0,0|b,6,1,,0,0
+0 thread a
+500 chunk-start
+1500 chunk-end-last
+2000 kw ATTENTION
+2200 onset 1
+3000 final 1 thanks for that
+3500 kw TOMATO
+5000 message-own 77 9
+expect sends 1
+expect noactafter 1600 Play
+expect noact SwitchNext

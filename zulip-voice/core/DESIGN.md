@@ -231,3 +231,5 @@ Read: web `player.mjs`, `app.mjs`, `dictation.mjs`, `service/relay.mjs`; nvim `p
 - when a shell prefetches and warms (`ahead`, `warm_*` are core numbers; the request budget and cache are the shell's) and which speech engine renders (platform)
 - DOM, focus and recorder work of `dictation.mjs` and `app.mjs` (what the core is told: `Dictating`, the observations `Ctx` carries); the Whisper and Zulip calls, timers and fetch retries are platform I/O by the rule above
 - `service/relay.mjs` (the web voice relay): server side, owned by voice_m1
+
+- (2026-12-12) The human's own message arriving is nothing to read: `MessageArrived { own: true }` (tag 11, `a` = 2) never sets `content`. Before, after a reading reached the end of the last agent message and the human replied, the reply's own event set `content` again, `settle` asked for `Play`, and the shell read the heard message once more (🧑 "still reads your last reply every time after I reply. Again."). Trace `own_message_after_the_reading_ended_reads_nothing`; nvim e2e `reply_after_heard_reads_nothing`. An older core treats `a` = 2 as "not here" and ignores it, so no ABI bump.
