@@ -234,7 +234,8 @@ impl Core {
     pub fn replacing(&self) -> bool { self.replace.is_some() || self.resume_at.is_some() }
     /// Two transcripts in a row had no words: only speech that began in the last `NOISY_SPEAKING_MS` counts as the human speaking.
     pub fn noisy_room(&self) -> bool { self.empty_run >= 2 }
-    pub fn sound_busy(&self) -> bool { (self.cur_sound.is_some() && !self.cur_waiting) || !self.jobs.is_empty() }
+    /// The waiting sound never counts, also while it ends (stopped, its `SoundDone` not yet back: 🧑 2026-12-11 the chunk that started then was paused and replayed empty).
+    pub fn sound_busy(&self) -> bool { self.cur_sound.is_some_and(|id| id != self.wait_id) || !self.jobs.is_empty() }
     /// Nothing for the core to do until the next event.
     pub fn idle(&self) -> bool { self.s.is_none() && self.choice.is_none() && !self.sound_busy() }
 
