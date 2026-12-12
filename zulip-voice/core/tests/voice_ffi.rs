@@ -7,17 +7,22 @@ fn step(h: u32, tag: u32, text: &str, a: f64, now: f64) -> String {
         String::from_utf8_lossy(std::slice::from_raw_parts(vs_out(), n as usize)).into_owned()
     }
 }
+/// Amended 2026-12-12 (migration step 2): `error` plays nothing (🧑 "something went wrong. That's useless."), `disconnected` is the connection's state ("Connection lost." once),
+/// named problems are their own sentences, the end of messages is the `end` beep (🧑 "revert back to the beeping").
 #[test]
 fn problem_cues_are_sentences_through_the_sound_queue() {
     for (cue, sentence) in [
         ("nothing", "There is nothing new to play here."),
-        ("error", "Something went wrong."),
         ("updated", "The message was updated."),
         ("interrupted", "Playback was interrupted."),
-        ("disconnected", "The connection was lost."),
+        ("disconnected", "Connection lost."),
         ("limited", "The service is rate limited. Please wait."),
         ("notice", "There is a new notification."),
         ("reload", "The app was reloaded."),
+        ("upload_failed", "The upload failed."),
+        ("transcribe_failed", "The transcription failed."),
+        ("no_previous", "There is no previous conversation."),
+        ("no_other", "There is no other conversation."),
     ] {
         let h = vs_new();
         step(h, 2, "", 1.0, 0.0);
@@ -25,6 +30,28 @@ fn problem_cues_are_sentences_through_the_sound_queue() {
         assert!(out.contains(&format!("say\u{1f}help\u{1d}{sentence}")), "{cue}: {out:?}");
         assert!(!out.contains("\u{1f}earcon\u{1f}"), "{cue}: {out:?}");
     }
+    let h = vs_new();
+    let out = step(h, 20, "error", 0.0, 100.0);
+    assert!(!out.contains("sound\u{1f}"), "a generic error sounded: {out:?}");
+    let out = step(h, 29, "", 0.0, 200.0);
+    assert!(out.contains("sound\u{1f}1\u{1f}earcon\u{1f}end") && !out.contains("say"), "end of messages: {out:?}");
+}
+/// Tags 27 (loading) and 28 (connection) through the C ABI, as both shells send them: the waiting sound after the core's timer 8, none while offline.
+#[test]
+fn loading_and_connection_through_the_c_abi() {
+    let h = vs_new();
+    let out = step(h, 27, "", 1.0, 0.0);
+    assert!(out.contains("start_timer\u{1f}8\u{1f}150") && !out.contains("waiting"), "{out:?}");
+    let out = step(h, 14, "", 8.0, 150.0);
+    assert!(out.contains("sound\u{1f}1\u{1f}waiting"), "{out:?}");
+    let out = step(h, 28, "", 2.0, 1000.0);
+    assert!(out.contains("stop_sound"), "{out:?}");
+    let out = step(h, 15, "", 1.0, 1010.0);
+    assert!(out.contains("say\u{1f}help\u{1d}Connection lost."), "{out:?}");
+    let out = step(h, 15, "", 2.0, 2500.0);
+    assert!(!out.contains("waiting"), "loading sound while offline: {out:?}");
+    let out = step(h, 28, "", 0.0, 3000.0);
+    assert!(out.contains("Reconnected."), "{out:?}");
 }
 #[test]
 fn keyword_then_transcript_sends_once() {

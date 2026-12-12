@@ -534,39 +534,22 @@ function jump(direction, whole = false, noRestart = false, defer = false, count 
 }
 
 // ---- waiting and interruptions: the user always knows whether audio is coming ----
-let lastInterruptMs = 0, waitingSinceMs = 0, lastPlayTapMs = 0, lastErrorTapMs = 0;
-const WAITING_SOUND_AFTER_MS = 5000;   // the soft tick of the iOS fallback
-const LOADING_SOUND_AFTER_MS = 150;    // loading that ends sooner is silent; otherwise the waiting sound starts now (it used to wait for WAITING_SOUND_AFTER_MS)
-/** Playback stopped unexpectedly (load error, stall, play rejected): one distinct falling tone, at most every 20 s. */
-function interrupted(reason) {
-  log('audio', `interrupted: ${reason}`);
-  if (Date.now() - lastInterruptMs < 20000) return;
-  lastInterruptMs = Date.now();
-  vctl.cue('interrupted');
-}
-let ambientStops = 0, lastWaitTickMs = 0, lastStatus = 'idle', waitingAsked = false;
-/** Tells the core whether the human is waiting for audio; the core plays the waiting sound (after what plays now, never over speech) and cuts it for anything else. */
-function askWaiting(on, why = '') { if (on === waitingAsked) return; waitingAsked = on; log('audio', on ? `waiting sound on (${why})` : 'waiting sound off'); vctl.waiting(on); }
-/** Every second: is the user waiting for audio (loading or retrying, queue not empty)? The 50 ms interval below starts the soft waiting sound after 150 ms; it stops when audio plays or the wait ends. */
+// The core owns the waiting sound (tag 27, after 150 ms, never offline), the "connection lost" sentence (tag 28) and the end beep (tag 29); this shell only reports.
+let lastPlayTapMs = 0, lastErrorTapMs = 0, lastStatus = 'idle', loadingSent = false;
+/** Playback stopped unexpectedly (load error, stall, play rejected): the core says so, at most every 20 s and never while offline. */
+function interrupted(reason) { log('audio', `interrupted: ${reason}`); vctl.cue('interrupted'); }
+/**
+ * The reading waits for its audio: 'loading' and 'error' (retrying). Not 'blocked': that waits for a tap (its banner says so), not for audio. Paused is the human's or the
+ * connection's; offline the core says "connection lost" once instead of the waiting sound (🧑 "lost connection when no message is playing gives the same sound. That's confusing.").
+ */
+function reportLoading(status) { const on = status === 'loading' || status === 'error'; if (on !== loadingSent) { loadingSent = on; vctl.loading(on); } }
 setInterval(() => {
-  const {status} = player.position(), wanted = status === 'loading' || status === 'error' || status === 'blocked' || (status === 'paused' && !userHold && !zulip.isOnline());
-  const waiting = wanted && !vctl.sessionOpen() && !dictation.active();
   if (vctl.sessionOpen()) tapForce = false;   // the override lasts until the next input session
   // 🧑 "it randomly stopped again": a new message held at its start because of background speech stayed paused for a minute; it starts once that speech is over
   if (policy.holdOver(gateCtx())) { log('audio', 'hold for speech over: continuing'); player.resume(); }   // not silenced by background speech: only an open input session or dictation mutes it
-  if (!waiting) { waitingSinceMs = 0; ambientStops = 0; askWaiting(false); return; }
-  waitingSinceMs ||= Date.now();
-  if (player.ambientKeep()) { ambientStops++; log('audio', 'waiting sound had stopped by itself: restarted'); }
-  // 🧑 "I have no idea whether it just got stuck or it's finished": iOS kept stopping the pad every second (silent). Then a soft tick every 2 s says "still loading".
-  if (ambientStops >= 2 && Date.now() - waitingSinceMs >= WAITING_SOUND_AFTER_MS && Date.now() - lastWaitTickMs >= 2000) { lastWaitTickMs = Date.now(); vctl.cue('tick'); }
+  // iOS can pause the core's waiting sound on its own (audio session change): platform work, the pad is restarted while the core wants it
+  if (player.ambientKeep()) log('audio', 'waiting sound had stopped by itself: restarted');
 }, 1000);
-/** Every 50 ms: the waiting sound starts once the wait passes 150 ms and stops the moment it ends. */
-setInterval(() => {
-  const {status} = player.position(), wanted = status === 'loading' || status === 'error' || status === 'blocked' || (status === 'paused' && !userHold && !zulip.isOnline());
-  if (!wanted || vctl.sessionOpen() || dictation.active()) { askWaiting(false); return; }
-  waitingSinceMs ||= Date.now();
-  if (Date.now() - waitingSinceMs >= LOADING_SOUND_AFTER_MS) askWaiting(true, `${status} for ${Date.now() - waitingSinceMs} ms`);
-}, 50);
 
 function togglePlay() {
   const {status} = player.position(), resumePaused = pausedAcrossSwap();
@@ -592,14 +575,17 @@ function togglePlay() {
 }
 
 let lastTransport = {status: 'idle'};
-function renderTransport({status, error}) {
+function renderTransport({status, error, stopped = false}) {
   lastTransport = {status, error};
   // 🧑 2026-12-02 "playback replayed the end of a message three times" (log 18:38:59): the queue ran out (the last chunk is not reported ended until after this) and the core's pending resume found that chunk as the
   // paused one and played it again. A finished or stopped queue has nothing paused: only status 'paused' does.
   const prevStatus = lastStatus;
   lastStatus = status;   // before the core hears of it: its answer (Play) can change the player at once, and that change comes back here with this same status
-  if (status === 'idle' && prevStatus === 'playing' && !vctl.userSpeaking() && !dictation.active()) { log('audio', 'queue finished: end sound'); vctl.cue('nothing'); }   // 🧑 "no idea whether it just got stuck or it's finished"
+  // 🧑 "no idea whether it just got stuck or it's finished", then "instead of using words for end of message, we should revert back to the beeping": the reading ran out by itself (not `stop()`: a switch, a skip past the end).
+  // Before the core hears of the idle: its beep holds a resume due now (the last chunk is reported ended only after this), see endOfQueueResumeDoesNotReplay.
+  if (status === 'idle' && prevStatus === 'playing' && !stopped) { log('audio', 'queue finished: end beep'); vctl.queueEnd(); }
   if (status !== prevStatus) vctl.playback(status);
+  reportLoading(status);
   $('play').dataset.state = status;
   try { navigator.mediaSession.playbackState = status === 'playing' || status === 'loading' ? 'playing' : status === 'paused' ? 'paused' : 'none'; } catch { /* unsupported */ }
   $('play').setAttribute('aria-label', status === 'playing' ? t('pause') : t('play'));
@@ -762,7 +748,7 @@ $('attach-input').onchange = async e => {
     const up = await zulip.call('POST', 'user_uploads', form, {timeoutMs: 120000});
     log('att', `upload ${file.name} ${file.size}B: ${up.ok ? 'ok' : up.error}`);
     if (up.ok) links.push(`[${(file.name || 'file').replace(/[\[\]]/g, '')}](${up.data.uri})`);
-    else { cue('error'); flash('✕'); toast(t('toast.uploadFailed', {name: file.name, error: up.error})); }
+    else { cue('upload_failed'); flash('✕'); toast(t('toast.uploadFailed', {name: file.name, error: up.error})); }
   }
   } finally { $('attach').classList.remove('busy'); }
   if (!links.length) return;
@@ -812,7 +798,7 @@ function navigate({dir, whole, count, restart, unread, end}) {
 }
 
 const vctl = createVoiceControl({
-  core, kept, store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, listed: () => rank('').map(x => x.t), warmItems: name => { const m = model.unreadAgentMessages(name)[0]; /* what is known: no Zulip call for a warm */ return m ? itemsOf(m).slice(0, 2) : []; }, sendLog, maybeAutoplay, resumeAfterPause, holdPlayback, readFrom,
+  core, kept, store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, listed: () => rank('').map(x => x.t), warmItems: name => { const m = model.unreadAgentMessages(name)[0]; /* what is known: no Zulip call for a warm */ return m ? itemsOf(m).slice(0, 2) : []; }, sendLog, autoplay: () => autoplay, maybeAutoplay, resumeAfterPause, holdPlayback, readFrom,
   current: () => current, topicOf, dictating: () => dictation.active(), onClip: (...a) => dictation.onClip(...a), onLevel: drawLevel,
 });
 const dictation = createDictation({
@@ -914,7 +900,7 @@ function localState(l, name) {
     return;
   }
   l.state = name; refreshLocal(l);
-  if (name === 'failed') { cue('error'); toast(l.error ?? t('offline.skip')); }
+  if (name === 'failed') { cue(l.items?.some(i => i.blob) ? 'transcribe_failed' : 'upload_failed'); toast(l.error ?? t('offline.skip')); }
 }
 /** Posts `l` and reports the outcome: 0 delivered, 1 refused but worth retrying (rate limit), 2 refused for good, 3 no answer (it may have arrived). A voice reply goes through the relay, which dedupes by its send id. */
 async function postLocal(l) {
@@ -946,7 +932,7 @@ async function checkLocal(l) {
 function renderRate() { $('rate').textContent = rate.toFixed(1) + '×'; $('slower').disabled = rate <= 0.5; $('faster').disabled = rate >= 3; $('set-rate').value = rate; $('set-rate-text').textContent = rate.toFixed(1) + '×'; }
 function setRate(value) { rate = Math.round(Math.min(3, Math.max(0.5, value)) * 10) / 10; player.setRate(rate); store.set('voice2-rate', rate); renderRate(); }
 function renderAuto() { $('auto').setAttribute('aria-pressed', String(autoplay)); $('set-auto').checked = autoplay; }
-function setAutoplay(value) { autoplay = value; store.set('voice2-autoplay', value); renderAuto(); if (value) maybeAutoplay(); else if (player.position().status === 'idle') hideBanner(); }
+function setAutoplay(value) { autoplay = value; store.set('voice2-autoplay', value); vctl.autoplayChanged(); renderAuto(); if (value) maybeAutoplay(); else if (player.position().status === 'idle') hideBanner(); }
 
 let lastScroll = 0, scrolledAway = false;
 feed.addEventListener('scroll', () => {
@@ -1056,7 +1042,7 @@ for (const dialog of document.querySelectorAll('dialog')) {
 
 
 // ---- connection and debug ----
-let lastState = 'connecting', lastAutoLogMs = 0, wasLimited = false, wasDown = false, saidOffline = false;
+let lastState = 'connecting', lastAutoLogMs = 0, wasLimited = false, wasDown = false, connSent = null;
 /** Every problem has its own sound (600-1600 Hz, played on the app's audio element): empty = nothing was sent, error = gave up, limited = Zulip rate limit. */
 function cue(kind) { vctl.cue(kind); }   // the core drops it while the human is in an input session (shown on screen instead)
 function renderConn(info) {
@@ -1065,8 +1051,8 @@ function renderConn(info) {
   lastState = info.state;
   const limited = !!zulip.rateLimitedForMs(); if (limited && !wasLimited) cue('limited'); wasLimited = limited;
   const down = info.state === 'retrying' || info.state === 'offline';
-  if (info.state === 'offline' && !saidOffline) vctl.cue('disconnected');
-  saidOffline = info.state === 'offline' || (saidOffline && info.state !== 'live');   // 🧑 classic disconnection sound: a continuous glide down
+  const conn = info.state === 'live' || info.state === 'offline' ? info.state : 'retrying';   // the core says "connection lost" once and "reconnected" (🧑 "say connection lost once, then silence")
+  if (conn !== connSent && (connSent !== null || conn !== 'retrying')) { connSent = conn; vctl.conn(conn); }
   zulip.setOnline(!down, info.state === 'offline');
   document.body.classList.toggle('offline', down);
   // 🧑 "when we lose connection while playing ... play the loading sound, and as soon as we get a connection back, resume, unless that's cancelled"

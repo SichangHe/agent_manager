@@ -1,10 +1,11 @@
-# the waiting sound (loading, offline) is one core job (it comes back after the session ends while the shell still waits): it plays on an empty line, a cue cuts it and it comes back, the start word cuts it for good
+# the waiting sound (loading) is one core job: it plays on an empty line after 150 ms of loading. A lost connection is said once ("Connection lost.") and then nothing plays,
+# not the waiting sound (🧑 2026-12-12 "lost connection when no message. Is playing gives the same sound. That's confusing."); the start word cuts everything
 topics human_mgr|terminal_viz
 
 1000 waiting 1
 expect act Waiting
 2000 cue disconnected
-expect act Say(Notice("The connection was lost."))
-expectcount sound: Waiting 3
+expect act Say(Notice("Connection lost."))
+expectcount sound: Waiting 1
 4000 kw ATTENTION
 expect act Earcon(Ready)

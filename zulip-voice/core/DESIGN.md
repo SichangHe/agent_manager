@@ -259,7 +259,7 @@ Cues (human decisions): end of message is a beep again, not words; keep few tone
 
 Migration order (most bug-prone first; each step lands with its test first):
 1. position + next target (1, 6, 11, 12): BUGS "Heard message played again after a send", "Cut off randomly" (decf169 regression). Guard: `tests/plan.rs` + nvim e2e replaying prev-message and next-message cutoffs (missing, write first), `reply_after_heard_reads_nothing`
-2. loading/waiting sound + offline tone (4, 14): BUGS "No loading sound after a switch", "Problem tones". Guard: web `loadingSoundAfter*`, new nvim e2e, `problem_cues_are_sentences_through_the_sound_queue` amended for beep/offline
+2. (done 2026-12-12, below) loading/waiting sound + offline tone (4, 14): BUGS "No loading sound after a switch", "Problem tones". Guard: web `loadingSoundAfter*`, new nvim e2e, `problem_cues_are_sentences_through_the_sound_queue` amended for beep/offline
 3. read state + flag batching (3, 7): BUGS "Heard message played again". Guard: `tests/flags_sim.rs`, `tests/reads_sim.rs`, `human_send_then_repost_of_a_heard_message_stays_read`
 4. hold/pause tap machine + reconnect (13, 16): Guard `tests/hold_sim.rs` + web tap scenario. No BUGS entry
 5. after-switch decision, arrivals, directives, urgent (5, 8, 9, 10, 15): Guard `tests/app_policy.rs`. No BUGS entry
@@ -272,7 +272,7 @@ nvim vs web, adopted:
 - after-switch: OPEN, nvim `decide_playback` and web `maybeAutoplay`+`announceSwitch` differ; proposed: resume saved position, else autoplay unread, else say "nothing new"
 - switch directives in messages: web only; OPEN whether nvim should obey
 - next-unread ranking: OPEN, web `rank()` vs nvim list order (human: "top of the list ... next highest priority")
-- offline sound: OPEN, which sound
+- offline sound: answered 🧑 2026-12-12: no sound; "connection lost" once, then silence, "reconnected" when back
 
 ### Step 1 done (2026-12-12): position and next target (`nav.rs`)
 
@@ -294,3 +294,18 @@ One keeper per client (`nav_new`), positions by thread key. State per thread: `r
 - open: 11 (next unread thread ranking) is not part of this step: it needs the human's answer above (web `rank()` vs nvim list order)
 
 - (2026-12-12) The human's own message arriving is nothing to read: `MessageArrived { own: true }` (tag 11, `a` = 2) never sets `content`. Before, after a reading reached the end of the last agent message and the human replied, the reply's own event set `content` again, `settle` asked for `Play`, and the shell read the heard message once more (🧑 "still reads your last reply every time after I reply. Again."). Trace `own_message_after_the_reading_ended_reads_nothing`; nvim e2e `reply_after_heard_reads_nothing`. An older core treats `a` = 2 as "not here" and ignores it, so no ABI bump.
+
+### Step 2 done (2026-12-12): loading sound, connection sentences, tones vs words (`voice.rs`, ABI 3)
+
+The core is the only owner of the waiting (loading) sound, the offline sentence and which notices are tones or spoken; the shells report facts and play the `Sound` actions.
+- events (`vs_step`): tag 27 `Waiting(bool)` "the reading's audio is loading or retrying" (tag 21 kept as the same for older shells), tag 28 `Conn(Live | Retrying | Offline)`, tag 29 `QueueEnd` (the reading ran out by itself); timer 8 `Loading`
+- rules:
+    - the waiting sound starts after `LOADING_SOUND_AFTER_MS` (150) of loading, only on an empty line, never offline, in a session, while dictating or right after speech; it also plays while the core holds a due reading for speech or a voice switch (`held_for_speech`, only with autoplay and voice control on). A thread fetch is not a wait for audio: no sound
+    - 🧑 the human's choice: "connection lost" said once when the connection goes offline, then silence; "reconnected" when it is live again; a drop that ends before the sentence could be said says nothing; retrying says nothing; "playback was interrupted" is not said while offline and at most once per `INTERRUPT_GAP_MS` (20 s, the web's rule before)
+    - tones (few): ready, command, done, cancel, empty, tick, input/command pulses, `end` (the end of the messages: 🧑 "revert back to the beeping"), the waiting sound, the urgent beeps. Everything else is a sentence (`Prompt::Notice`): nothing new, updated, interrupted, connection lost/reconnected, rate limited, notice, reload, upload failed, transcription failed, no previous/other conversation. `error` plays nothing (🧑 "something went wrong. That's useless.")
+    - a sentence cut by the human's speech (or a keyword, a switch) is said again once when they are quiet; cut twice it is dropped (🧑 "The indicator. Sounds now sometimes disappear")
+- removed shell owners: nvim `player.LOADING_SOUND_AFTER_MS` timer and `run.loading_stop`, `conversation.WAIT_SOUND_MS` and the sound of `start_waiting`, `voice.loading_sound`; web `WAITING_SOUND_AFTER_MS`, `LOADING_SOUND_AFTER_MS`, both waiting intervals and their `wanted` (paused + offline), the 20 s `interrupted` throttle, `saidOffline` and `cue('disconnected')`, the end-of-queue `cue('nothing')` (now tag 29)
+- found on the way: the web pushed `autoplay=1` to the core whatever the setting, so with voice control on and autoplay off a switch made the core ask `Play` and the web resumed a cut-off reading (🧑 "switching threads would play some of the message. Even when auto play is off"); the web now pushes its real setting
+- left in the shells (platform): rendering of each sound (tones, ringback, speech engine) and a tone when a sentence cannot be spoken (TTS failed or timed out), the iOS ambient-pad restart. Not moved yet: "nothing new to play" after a switch is still asked by the shells (step 5, after-switch decision)
+- ABI 2 -> 3: a plugin of ABI 3 has no loading sound of its own; plugin and core must be released together (core first, release `voice-core-abi3`)
+- open: which exact tone for offline was asked in "Cues" above; the human chose a sentence instead, so offline has no tone

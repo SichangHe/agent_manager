@@ -219,7 +219,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const before = status, beforeIndex = index, gen = core.pl_gen(h), ended = core.pl_ended(), started = core.pl_started();
     status = STATUSES[core.pl_status(h)]; index = items.length ? core.pl_index(h) : -1;
     if (status !== before) log('audio', `${before} -> ${status}${index >= 0 ? ' item ' + index : ''}${status === 'error' ? ' ' + error : ''}`);
-    if (status !== before || index !== beforeIndex || tag !== TICK) onStatus?.({status, index, error});
+    if (status !== before || index !== beforeIndex || tag !== TICK) onStatus?.({status, index, error, stopped: tag === STOP});   // `stopped`: the app stopped it (a switch, a skip past the end), it did not run out
     if (core.pl_pause_audio()) pauseAll();
     if (core.pl_interrupt()) {
       onInterrupt?.(tag === TICK ? 'stall' : tag === LOADED ? 'load-error' : tag === BROKEN ? 'stall' : 'play-rejected');
