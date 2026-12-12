@@ -335,6 +335,39 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   console.log('ok deleted message');
 }
 
+{ // migration step 2: the core owns the loading sound, the offline sentence and the end beep; the page's autoplay setting reaches it (the wasm core through vcore.mjs, as the page runs it)
+  const {createVoiceCore, TAG, CONN} = await import('../vcore.mjs');
+  const {loadCore} = await import('../zulip.mjs');
+  const core = await loadCore(), said = acts => acts.filter(a => a.kind === 'sound' && a.say).map(a => a.say.args[0]);
+  // 🧑 "switching threads would play some of the message even when autoplay is off": with autoplay=0 a switch to a thread with something to read plays nothing and waits silently
+  const c = createVoiceCore(core);
+  c.step(TAG.config, 'autoplay=0', 0, 0, 0, 0, 0); c.step(TAG.voiceOn, '', 1, 0, 0, 0, 0);
+  const sw = [...c.step(TAG.thread, 'beta', 1, 0, 0, 0, 1000), ...c.step(TAG.timer, '', 1, 0, 0, 0, 3000)];
+  assert.ok(!sw.some(a => a.kind === 'play' || a.kind === 'read_from' || a.waiting), 'autoplay off: a switch neither plays nor makes the waiting sound: ' + JSON.stringify(sw));
+  // loading: the waiting sound after 150 ms (timer 8), stopped when the audio plays
+  const l = createVoiceCore(core);
+  l.step(TAG.config, 'autoplay=1', 0, 0, 0, 0, 0);
+  const arm = l.step(TAG.loading, '', 1, 0, 0, 0, 1000).find(a => a.kind === 'start_timer');
+  assert.deepEqual([arm?.timer, arm?.ms], [8, 150], 'the core waits 150 ms itself');
+  assert.ok(l.step(TAG.timer, '', 8, 0, 0, 0, 1150).some(a => a.kind === 'sound' && a.waiting), 'then the waiting sound');
+  assert.ok(l.step(TAG.loading, '', 0, 0, 0, 0, 1400).some(a => a.kind === 'stop_sound'), 'loading over: it stops');
+  // 🧑 "lost connection when no message is playing gives the same sound. That's confusing.": offline says "Connection lost." once, no waiting sound; "Reconnected." when back
+  const o = createVoiceCore(core);
+  const lost = said(o.step(TAG.connection, '', CONN.offline, 0, 0, 0, 1000));
+  assert.deepEqual(lost, ['Connection lost.']);
+  assert.deepEqual(said(o.step(TAG.connection, '', CONN.offline, 0, 0, 0, 1100)), [], 'once');
+  o.step(TAG.soundDone, '', 1, 0, 0, 0, 2000);
+  o.step(TAG.loading, '', 1, 0, 0, 0, 2100);
+  assert.ok(!o.step(TAG.timer, '', 8, 0, 0, 0, 2300).some(a => a.waiting), 'no waiting sound offline');
+  assert.deepEqual(said(o.step(TAG.connection, '', CONN.live, 0, 0, 0, 3000)), ['Reconnected.']);
+  // 🧑 "instead of using words for end of message, we should revert back to the beeping"
+  const e = createVoiceCore(core).step(TAG.queueEnd, '', 0, 0, 0, 0, 1000);
+  assert.deepEqual(e.filter(a => a.kind === 'sound').map(a => [a.earcon, a.say]), [['end', null]], 'the end of the reading is a beep, not words');
+  const {EARCON_NOTES} = await import('../recorder.mjs');
+  assert.deepEqual(EARCON_NOTES.end, [587, 440], 'the old end-of-queue tone');
+  console.log('ok core owns loading, connection and end sounds');
+}
+
 // ratecap: never more than `cap` starts in any window; low priority limited to lowCap and served after high
 {
   const {createRateCap} = await import('../ratecap.mjs');

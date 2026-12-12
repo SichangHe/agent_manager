@@ -4,9 +4,9 @@
 //! no control word in a sent text, reading never started inside a session, and (once calm) reading not stuck held with no session open.
 //! `SIM_RUNS=N`, `SIM_SEED=S` as in the other simulations.
 use voice_core::grammar::{after_start, has_cancel_word, is_command_word, sounds_like, Topic};
-use voice_core::voice::{Act, Cfg, Core, Earcon, Ev, Kw, Sound, Tap, Timer};
+use voice_core::voice::{ConnState, Act, Cfg, Core, Earcon, Ev, Kw, Sound, Tap, Timer};
 
-const TIMERS: [Timer; 8] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck, Timer::Replace];
+const TIMERS: [Timer; 9] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck, Timer::Replace, Timer::Loading];
 /// The longest an open session stays silent with nothing else playing: the beat is every 5 s, a `verifying` moment adds a little.
 const BEAT_GAP_MS: u64 = 9000;
 const EARCON_MS: u64 = 300;
@@ -14,7 +14,7 @@ const SAY_MS: u64 = 1500;
 const SWITCH_MS: u64 = 400;
 
 struct Env {
-    beat_since: Option<u64>, swap: bool, core: Core, now: u64, timers: [Option<u64>; 8], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
+    beat_since: Option<u64>, swap: bool, core: Core, now: u64, timers: [Option<u64>; 9], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
     playing: bool, content: bool, msg: u64, sent: Vec<String>, acts: Vec<(u64, Act)>, draft: String,
     opens: u32, ends: u32, was_open: bool, utt: u64, redirect: bool, errs: Vec<String>, mode: voice_core::mode::Mode, opened: u64,
     /// The human's speech as the shell reports it: utterance -> onset ms, until its transcript (or failure) arrives; and typing/dictating by hand.
@@ -39,7 +39,7 @@ struct Env {
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 8], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
+        let mut e = Env { swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -454,6 +454,8 @@ fn replay(path: &str) {
             "logdone" => e.ev(Ev::LogDone { ok: arg == "1" }),
             "cue" => e.ev(Ev::Cue(match arg { "error" => Earcon::Error, "nothing" => Earcon::Nothing, "updated" => Earcon::Updated, "interrupted" => Earcon::Interrupted, "disconnected" => Earcon::Disconnected, "limited" => Earcon::Limited, "notice" => Earcon::Notice, "reload" => Earcon::Reload, _ => Earcon::Tick })),
             "waiting" => e.ev(Ev::Waiting(arg == "1")),
+            "conn" => e.ev(Ev::Conn(match arg { "offline" => voice_core::voice::ConnState::Offline, "retrying" => voice_core::voice::ConnState::Retrying, _ => voice_core::voice::ConnState::Live })),
+            "queue-end" => { e.playing = false; e.content = false; e.ev(Ev::ChunkEnded { more: false }); e.ev(Ev::QueueEnd) }
             "announce" => e.ev(Ev::Announce(arg.to_string())),
             "thread" => e.ev(Ev::ThreadChanged { name: arg.to_string(), playable: true }),
             _ => panic!("{path}: unknown event {l}"),
@@ -528,7 +530,8 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
             10 | 11 => e.ev(Ev::Urgent { topic: r.pick(&["paper_writeup", "terminal_viz"]).to_string() }),
             13 | 14 => e.ev(Ev::LogDone { ok: r.below(2) == 0 }),
             15 | 16 => { let c = [Earcon::Error, Earcon::Nothing, Earcon::Updated, Earcon::Interrupted, Earcon::Disconnected, Earcon::Limited, Earcon::Notice, Earcon::Reload][r.below(8) as usize]; e.ev(Ev::Cue(c)); }
-            17 | 18 => e.ev(Ev::Waiting(r.below(2) == 0)),
+            17 => e.ev(Ev::Waiting(r.below(2) == 0)),
+            18 => match r.below(4) { 0 => e.ev(Ev::Conn(ConnState::Offline)), 1 => e.ev(Ev::Conn(ConnState::Retrying)), 2 => e.ev(Ev::Conn(ConnState::Live)), _ => { if !e.playing { e.ev(Ev::QueueEnd) } } },
             // the shell's own player starts the next chunk by itself, whatever the line holds
             19 | 20 => { if e.content && !e.core.session_open() && !e.core.held() && !e.core.suspended() { e.playing = true; e.ev(Ev::ChunkStarted); } }
             // the message being read is deleted; its replacement comes within 6 s, or never
@@ -751,18 +754,27 @@ fn cue_is_dropped_in_a_session() {
     e.after(500);
     assert!(!sounds(&e).iter().any(|s| s.contains("Something went wrong")), "{}", e.acts()); e.ok();
 }
-/// The waiting sound plays on an empty line, never holds reading or other sounds (a cue cuts it first), comes back after them and ends when the shell says so.
+/// The waiting sound plays on an empty line once loading lasts `LOADING_SOUND_AFTER_MS`, never holds reading or other sounds (a cue cuts it first), comes back after them and ends when the shell says so.
 #[test]
 fn waiting_sound_yields_to_everything() {
     let mut e = env();
     e.ev(Ev::Waiting(true));
+    assert!(sounds(&e).is_empty(), "the waiting sound started before {} ms of loading\n{}", voice_core::voice::LOADING_SOUND_AFTER_MS, e.acts());
+    e.after(voice_core::voice::LOADING_SOUND_AFTER_MS + 10);
     assert_eq!(sounds(&e), ["Waiting"], "{}", e.acts());
     e.after(3000);
-    e.ev(Ev::Cue(Earcon::Disconnected));
+    e.ev(Ev::Cue(Earcon::Updated));
     e.after(2000);
-    assert_eq!(sounds(&e), ["Waiting", "Say(Notice(\"The connection was lost.\"))", "Waiting"], "{}", e.acts());
+    assert_eq!(sounds(&e), ["Waiting", "Say(Notice(\"The message was updated.\"))", "Waiting"], "{}", e.acts());
     e.ev(Ev::Waiting(false)); e.after(100);
     assert!(e.sound.is_none(), "the waiting sound did not stop\n{}", e.acts()); e.ok();
+}
+/// Loading that ends within `LOADING_SOUND_AFTER_MS` is silent (the shells' own 150 ms timers moved here, migration step 2).
+#[test]
+fn short_loading_is_silent() {
+    let mut e = env();
+    e.ev(Ev::Waiting(true)); e.after(100); e.ev(Ev::Waiting(false)); e.after(1000);
+    assert!(sounds(&e).is_empty(), "{}", e.acts()); e.ok();
 }
 /// Speech and reading both cut the waiting sound at once.
 #[test]
@@ -874,4 +886,139 @@ fn chunk_started_while_the_waiting_sound_ends_is_not_paused() {
     let later: Vec<String> = e.acts[n..].iter().filter(|(_, a)| matches!(a, Act::Pause | Act::Play | Act::ReadFrom { .. })).map(|(_, a)| format!("{a:?}")).collect();
     assert!(later.is_empty(), "the chunk that started was paused or asked again: {later:?}\n{}", e.acts());
     assert!(e.playing, "{}", e.acts()); e.ok();
+}
+
+// ---- migration step 2 (2026-12-12): the core is the only owner of the loading sound, the offline sentence and which notices are tones ----
+fn says(e: &Env, t: &str) -> usize { sounds(e).iter().filter(|s| s.contains(t)).count() }
+/// 🧑 2026-12-12 "playing a message gives the loading sound, but. Also, lost connection when no message. Is playing gives the same sound. That's confusing."
+/// The human's choice: "connection lost" once, then silence; "reconnected" when it is back. The waiting sound means only "audio is loading".
+#[test]
+fn lost_connection_is_said_once_not_the_loading_sound() {
+    let mut e = env();
+    e.ev(Ev::Waiting(true)); e.after(500);
+    assert_eq!(sounds(&e), ["Waiting"], "{}", e.acts());
+    e.ev(Ev::Conn(ConnState::Retrying)); e.after(2000);
+    assert_eq!(says(&e, "Connection lost."), 0, "retrying is not lost\n{}", e.acts());
+    e.ev(Ev::Conn(ConnState::Offline)); e.after(5000);
+    e.ev(Ev::Conn(ConnState::Retrying)); e.ev(Ev::Conn(ConnState::Offline)); e.ev(Ev::Cue(Earcon::Disconnected)); e.after(20_000);
+    assert_eq!(says(&e, "Connection lost."), 1, "{}", e.acts());
+    let n = sounds(&e).len();
+    assert_eq!(sounds(&e).last().map(String::as_str), Some("Say(Notice(\"Connection lost.\"))"), "a sound after the offline sentence\n{}", e.acts());
+    assert!(e.sound.is_none(), "something still sounds while offline\n{}", e.acts());
+    e.ev(Ev::Cue(Earcon::Interrupted)); e.after(3000);
+    assert_eq!(sounds(&e).len(), n, "an interruption while offline was said again\n{}", e.acts());
+    e.ev(Ev::Conn(ConnState::Live)); e.after(3000);
+    assert_eq!(says(&e, "Reconnected."), 1, "{}", e.acts());
+    assert_eq!(sounds(&e).last().map(String::as_str), Some("Waiting"), "the loading sound did not come back after the reconnect while audio still loads\n{}", e.acts());
+    e.ok();
+}
+/// A short drop that came back before the sentence could be said (the human was in a session) says nothing at all.
+#[test]
+fn connection_back_before_lost_was_said_says_nothing() {
+    let mut e = env();
+    e.kw(Kw::Attention); e.after(100);
+    e.ev(Ev::Conn(ConnState::Offline)); e.after(500); e.ev(Ev::Conn(ConnState::Live)); e.after(500);
+    e.kw(Kw::Tornado); e.after(5000);
+    assert_eq!(says(&e, "Connection lost.") + says(&e, "Reconnected."), 0, "{}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-12 "instead of using words for end of. Message. We should revert back to the beeping.": the reading ran out -> the `End` tone, no sentence.
+#[test]
+fn end_of_messages_is_a_beep() {
+    let mut e = env(); e.start(); e.after(1000);
+    e.playing = false; e.content = false; e.ev(Ev::ChunkEnded { more: false }); e.ev(Ev::QueueEnd); e.after(2000);
+    assert_eq!(sounds(&e), ["Earcon(End)"], "{}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-12 "There's this notification sound that is something went wrong. That's useless." and "all the problems should be sentences instead of. Beeping":
+/// a generic error plays nothing; each problem a shell reports by name is its own sentence.
+#[test]
+fn problems_are_named_sentences_and_a_generic_error_is_silent() {
+    let mut e = env();
+    e.ev(Ev::Cue(Earcon::Error)); e.after(2000);
+    assert!(sounds(&e).is_empty(), "{}", e.acts());
+    for (c, t) in [(Earcon::UploadFailed, "The upload failed."), (Earcon::TranscribeFailed, "The transcription failed."), (Earcon::NoPrevious, "There is no previous conversation."), (Earcon::NoOther, "There is no other conversation.")] {
+        e.ev(Ev::Cue(c)); e.after(3000);
+        assert_eq!(says(&e, t), 1, "{c:?}\n{}", e.acts());
+    }
+    e.ok();
+}
+/// 🧑 2026-12-12 "The indicator. Sounds now sometimes disappear. I don't know why." Since dfaa82b (Dec 11) problems are 2-3 s sentences, not 0.3 s tones, and any onset
+/// (the human, a cough, the room) stopped the sound playing for good. A problem sentence cut by speech is said again once the human is quiet.
+#[test]
+fn notice_cut_by_speech_is_said_again() {
+    let mut e = env();
+    e.ev(Ev::Cue(Earcon::Updated)); e.after(300);
+    e.ev(Ev::Onset { utt: 1 }); e.after(200); e.ev(Ev::ClipEnd { utt: 1 }); e.ev(Ev::Final { utt: 1, text: "".into(), speech_ms: 300, no_speech: 0.9, logprob: -2.0 });
+    e.after(8000);
+    assert_eq!(says(&e, "The message was updated."), 2, "the cut sentence was not said again\n{}", e.acts());
+    // cut a second time: dropped (no loop)
+    e.ev(Ev::Cue(Earcon::Limited)); e.after(300);
+    e.ev(Ev::Onset { utt: 2 }); e.after(200); e.ev(Ev::Final { utt: 2, text: "".into(), speech_ms: 300, no_speech: 0.9, logprob: -2.0 }); e.after(500);
+    e.ev(Ev::Onset { utt: 3 }); e.after(200); e.ev(Ev::Final { utt: 3, text: "".into(), speech_ms: 300, no_speech: 0.9, logprob: -2.0 }); e.after(8000);
+    assert!(says(&e, "rate limited") <= 2, "{}", e.acts()); e.ok();
+}
+/// The 96b57f3 interleaving (the waiting sound stopped, the chunk started before its `SoundDone`) with a cue arriving meanwhile: the cue is still played.
+#[test]
+fn cue_while_the_waiting_sound_ends_is_played() {
+    let mut e = env(); e.start(); e.after(1000);
+    e.ev(Ev::ChunkEnded { more: true }); e.playing = false;
+    e.ev(Ev::Waiting(true)); e.after(1500);
+    e.ev(Ev::Waiting(false)); e.playing = true; e.ev(Ev::ChunkStarted);
+    e.ev(Ev::Cue(Earcon::Updated));
+    e.after(6000);
+    assert_eq!(says(&e, "The message was updated."), 1, "{}", e.acts());
+    assert!(e.playing, "reading did not go on\n{}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-10 "when it plays. It doesn't do the loading sound, especially after switching. Threads or after I finished voice input, and it's loading the next message."
+/// With the shells reporting only that audio loads, the core plays the waiting sound after a voice switch and after a reply.
+#[test]
+fn loading_sound_after_a_voice_switch_and_after_a_reply() {
+    let mut e = Env::new(Cfg::default(), &["terminal_viz", "human_mgr"]); e.start();
+    e.kw(Kw::Potato); e.speak("switch to human manager"); e.after(2500);
+    let n = sounds(&e).len();
+    e.playing = false; e.ev(Ev::Waiting(true)); e.after(1000);
+    assert!(sounds(&e)[n..].iter().any(|s| s == "Waiting"), "no loading sound after the switch\n{}", e.acts());
+    e.ev(Ev::Waiting(false)); e.after(100);
+    e.kw(Kw::Attention); e.speak("hello there"); e.kw(Kw::Tomato); e.after(5000);
+    let n = sounds(&e).len();
+    e.playing = false; e.ev(Ev::Waiting(true)); e.after(1000);
+    assert!(sounds(&e)[n..].iter().any(|s| s == "Waiting"), "no loading sound after the reply\n{}", e.acts());
+}
+/// 🧑 2026-12-12 "[Neovim] would. Play the loading sound when switching threads. Even when voice control is off." and (web) "switching threads would play. some of the
+/// message. Even when auto play is off": a switch alone is no wait for audio. With autoplay off (or voice control off) the core neither plays nor sounds after a switch;
+/// only a shell that really loads audio (`Waiting`) gets the sound.
+#[test]
+fn a_switch_with_nothing_to_read_has_no_loading_sound_and_no_play() {
+    let mut cfg = Cfg::default(); cfg.autoplay = false;
+    let mut e = Env::new(cfg, &["terminal_viz", "human_mgr"]);
+    e.ev(Ev::VoiceOn(true)); e.after(100);
+    e.kw(Kw::Potato); e.speak("switch to human manager"); e.after(4000);
+    assert!(!sounds(&e).iter().any(|s| s == "Waiting"), "loading sound after a switch with autoplay off\n{}", e.acts());
+    assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Play)), "autoplay off, yet the switch asked Play\n{}", e.acts());
+    let mut e = env();
+    e.ev(Ev::VoiceOn(false));
+    e.ev(Ev::ThreadChanged { name: "beta".into(), playable: true }); e.after(4000);
+    assert!(sounds(&e).is_empty(), "voice control off: a switch sounded\n{}", e.acts());
+}
+/// The web's 20 s rule for "playback was interrupted" is the core's: a player breaking off again and again is said once per `INTERRUPT_GAP_MS`.
+#[test]
+fn interrupted_is_said_at_most_every_20_s() {
+    let mut e = env();
+    for _ in 0..5 { e.ev(Ev::Cue(Earcon::Interrupted)); e.after(3000); }
+    assert_eq!(says(&e, "Playback was interrupted."), 1, "{}", e.acts());
+    e.after(voice_core::voice::INTERRUPT_GAP_MS); e.ev(Ev::Cue(Earcon::Interrupted)); e.after(3000);
+    assert_eq!(says(&e, "Playback was interrupted."), 2, "{}", e.acts()); e.ok();
+}
+/// nvim agent, 2026-12-12: a cold "Now on beta" took 3.6 s to render and held the core's line, so the waiting sound never started while the next message loaded
+/// (fits 🧑 "It doesn't do the loading sound, especially after switching. Threads"). A slow announce gives way to the waiting sound and is said when loading ends.
+#[test]
+fn slow_announce_does_not_hold_back_the_loading_sound() {
+    let mut e = env();
+    e.ev(Ev::VoiceOn(true));
+    e.ev(Ev::Announce("beta".into())); e.after(10);
+    let id = e.sound.map(|(i, _)| i).unwrap();
+    e.sound = Some((id, u64::MAX / 4));   // the shell is still rendering it
+    e.ev(Ev::Waiting(true)); e.after(voice_core::voice::ANNOUNCE_SLOW_MS + 200);
+    assert_eq!(sounds(&e).last().map(String::as_str), Some("Waiting"), "the slow announce held the loading sound back\n{}", e.acts());
+    e.ev(Ev::Waiting(false)); e.after(3000);
+    assert_eq!(sounds(&e).iter().filter(|s| s.contains("Announce")).count(), 2, "the announce was not said after loading\n{}", e.acts());
 }

@@ -11,7 +11,16 @@ use std::collections::{BTreeMap, VecDeque};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kw { Attention, Potato, Tornado, Tomato }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Timer { Empty = 0, End = 1, Command = 2, Choice = 3, Verify = 4, Pulse = 5, PlayAck = 6, Replace = 7 }
+pub enum Timer { Empty = 0, End = 1, Command = 2, Choice = 3, Verify = 4, Pulse = 5, PlayAck = 6, Replace = 7,
+    /// The reading's audio has been loading `LOADING_SOUND_AFTER_MS`: the waiting sound may start (not kept in a snapshot: the shell reports loading again).
+    Loading = 8 }
+/// Loading that ends sooner is silent; after this long the waiting sound starts (web `LOADING_SOUND_AFTER_MS`, nvim `player.LOADING_SOUND_AFTER_MS` before they moved here).
+pub const LOADING_SOUND_AFTER_MS: u64 = 150;
+/// "Playback was interrupted" at most once per this gap.
+pub const INTERRUPT_GAP_MS: u64 = 20_000;
+/// A "Now on X" still holding the line this long while the reading's audio loads gives way to the waiting sound and is said when loading ends
+/// (nvim 2026-12-12: a cold "Now on beta" took 3.6 s to render, so a switch was silent while the next message loaded).
+pub const ANNOUNCE_SLOW_MS: u64 = 1500;
 const URGENT_POLL_MS: u64 = 1000;
 /// 🧑 2026-12-06 "the notice sounds like a phone ringing": at most one urgent notice per this gap; urgents arriving meanwhile collapse into one.
 pub const URGENT_GAP_MS: u64 = 30_000;
@@ -20,11 +29,15 @@ const PLAY_ACK_MS: u64 = 3000;
 const PLAY_TRIES: u8 = 3;
 /// How long reading waits for the replacement of a deleted message before it goes on with what comes after.
 pub const REPLACE_WAIT_MS: u64 = 4000;
-const TIMERS: [Timer; 8] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck, Timer::Replace];
+const TIMERS: [Timer; 9] = [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck, Timer::Replace, Timer::Loading];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand,
     /// Asked by a shell (`Ev::Cue`): a problem, nothing to read, a message changed, playback broke off, connection lost, rate limited, a notice, the app reloaded.
-    Error, Nothing, Updated, Interrupted, Disconnected, Limited, Notice, Reload }
+    Error, Nothing, Updated, Interrupted, Disconnected, Limited, Notice, Reload,
+    /// 🧑 2026-12-12 "instead of using words for end of. Message. We should revert back to the beeping.": the reading ran out (`Ev::QueueEnd`); a tone, wire name `end`.
+    End,
+    /// Problems the shell reports by name; each is said as its own sentence (🧑 "all the problems should be sentences ... so I know what problems there are").
+    UploadFailed, TranscribeFailed, NoPrevious, NoOther }
 /// Spoken prompts, rendered (language, wording) by the shell. `Unrecognized` is only shown (toast and log), never spoken; `Help` carries its text, from the core's command table in the interface language.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), Notice(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, LogFailed, MicLost(String), Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
@@ -41,6 +54,8 @@ pub enum Sound {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tap { SendDraft, TogglePause }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ConnState { #[default] Live, Retrying, Offline }
 
 #[derive(Clone, Debug)]
 pub enum Ev {
@@ -74,8 +89,13 @@ pub enum Ev {
     SoundDone(u64),
     /// 🧑 2026-12-06 "the core owns every sound": a shell asks for an earcon (`Updated`, `Interrupted`, `Disconnected`, ...) instead of playing it. It joins the one queue; it is dropped while the human is in a session, speaks or dictates.
     Cue(Earcon),
-    /// The shell is waiting for audio (loading, offline): the waiting sound plays while the line is otherwise empty and the human is silent.
+    /// The reading's audio is loading or retrying (the player waits for audio it will play). Tag 21 (`waiting`, older shells) and tag 27 (`loading`) both say this.
+    /// The core decides the rest: the waiting sound starts after `LOADING_SOUND_AFTER_MS`, never while offline, in a session, while dictating or speaking.
     Waiting(bool),
+    /// The connection to Zulip (tag 28): the core says "connection lost" once when it goes offline, then nothing; "reconnected" when it is back.
+    Conn(ConnState),
+    /// The reading ran out by itself (tag 29): the end-of-messages beep.
+    QueueEnd,
     /// The shell switched the thread by hand (a click, a key) and wants "Now on `name`" said, like after a voice switch; dropped while the human is in a session, speaks or dictates.
     Announce(String),
     /// An urgent message arrived in `topic` (any thread but the one shown).
@@ -181,7 +201,7 @@ pub struct Core {
     /// The command offered by "did you mean ...?", run when the next utterance agrees; and whether "say help" was already said since voice control went on.
     suggest: Option<String>, hinted: bool, mic_lost: bool,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>, last_urgent: Option<u64>,
-    armed: [bool; 8], armed_at: [u64; 8], armed_ms: [u64; 8],
+    armed: [bool; 9], armed_at: [u64; 9], armed_ms: [u64; 9],
     /// The message being read was deleted and its replacement may still come (`Timer::Replace`): `(id, sender, chunk reached)`.
     replace: Option<(u64, u64, u32)>,
     /// Where the next `Play` starts when it must read a given message: `(id, chunk)`; it goes out as `Act::ReadFrom`.
@@ -208,6 +228,20 @@ pub struct Core {
     empty_run: u32,
     /// Transcripts of speech that began after the end word, held until the reply has gone.
     held_late: Vec<(u64, String, bool, Option<(u64, f64, f64)>)>,
+    /// Since when the reading's audio is loading (`Waiting(true)`), `None` when it is not.
+    loading_since: Option<u64>,
+    /// The connection is offline: no waiting sound (offline is not loading).
+    offline: bool,
+    /// "Connection lost" was said and "reconnected" has not been yet.
+    lost_said: bool,
+    /// A connection sentence still to be said once the human is out of a session (`Some(true)`: lost, `Some(false)`: back).
+    conn_note: Option<bool>,
+    /// The problem sentence playing now, and sentences cut by the human's speech, said again once (🧑 2026-12-12 "The indicator. Sounds now sometimes disappear").
+    cur_notice: Option<(Prompt, bool)>, notices_again: Vec<Prompt>, retold: Vec<Prompt>,
+    /// When "playback was interrupted" was said last.
+    last_interrupt: Option<u64>,
+    /// The "Now on X" playing (or still being rendered by the shell) since when; an announce put off for the waiting sound, said when loading ends.
+    cur_announce: Option<(String, u64)>, announce_after: Option<String>,
 }
 
 impl Core {
@@ -247,6 +281,7 @@ impl Core {
         // one owner of audio: a chunk the shell's player started while a sound owns the line is paused at once (sounds and chunks are one queue)
         if self.playing && self.cur_sound.is_some_and(|id| id != self.wait_id) { self.pause_msg(); }
         self.release_urgent();
+        self.release_notes();
         self.pump();
         self.settle();
         self.start_waiting();
@@ -266,6 +301,16 @@ impl Core {
         } else if !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
     }
 
+    /// Connection sentences and problem sentences cut by speech wait here for a moment the human is out of a session and silent.
+    fn release_notes(&mut self) {
+        if self.dictating || self.s.is_some() || self.choice.is_some() || self.speaking() { return; }
+        if let Some(lost) = self.conn_note.take() {
+            self.lost_said = lost;
+            let (en, zh) = if lost { ("Connection lost.", "连接断开了。") } else { ("Reconnected.", "已重新连接。") };
+            self.say(Prompt::Notice(if self.cfg.chinese_ui { zh } else { en }.into()));
+        }
+        for p in std::mem::take(&mut self.notices_again) { self.retold.push(p.clone()); self.sound(Sound::Say(p)); }
+    }
     fn word_is(&self, w: &str, role: &str) -> bool { normalize(w) == role }
     fn zh_fix(&self, t: &str) -> String { canon_zh(t, &self.cfg.zh) }
 
@@ -306,10 +351,44 @@ impl Core {
             Ev::Segment { start_ms, text } => { if let Some(s) = &mut self.s { s.segs.push((start_ms, text)); } }
             Ev::LogDone { ok } => { if ok { self.earcon(Earcon::Done); } else { self.say(Prompt::LogFailed); } }
             Ev::Urgent { topic } => { if self.urgent.is_empty() { self.urgent.push(topic); } }
-            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = crate::sound::done(self.cur_sound, id); self.cur_urgent = None; self.cur_spoken = false; self.cur_waiting = false; self.pump(); } }
+            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = crate::sound::done(self.cur_sound, id); self.cur_urgent = None; self.cur_spoken = false; self.cur_waiting = false; self.cur_notice = None; self.cur_announce = None; self.pump(); } }
+            // an older shell's cue for a lost connection is the connection's state
+            Ev::Cue(Earcon::Disconnected) => self.on_conn(ConnState::Offline),
+            Ev::Cue(Earcon::Interrupted) if self.offline => self.log("cue Interrupted not played: the connection is lost (said once)"),
+            // a player that keeps breaking off is said once per `INTERRUPT_GAP_MS` (the web's own 20 s rule before it moved here); the waiting sound says the rest
+            Ev::Cue(Earcon::Interrupted) if self.last_interrupt.is_some_and(|t| self.now.saturating_sub(t) < INTERRUPT_GAP_MS) => self.log("cue Interrupted not played: said less than 20 s ago"),
+            Ev::Cue(Earcon::Interrupted) if !(self.dictating || self.s.is_some() || self.speaking()) => { self.last_interrupt = Some(self.now); self.earcon(Earcon::Interrupted); }
+            // 🧑 2026-12-12 "There's this notification sound that is something went wrong. That's useless.": a problem is said by name (`UploadFailed`, ...), never as a generic error
+            Ev::Cue(Earcon::Error) => self.log("cue Error not played: a generic error says nothing (the shell names the problem)"),
             Ev::Cue(e) => { if self.dictating || self.s.is_some() || self.speaking() { self.log(&format!("cue {e:?} not played: the human is in an input session")); } else { self.earcon(e); } }
+            Ev::Conn(c) => self.on_conn(c),
+            Ev::QueueEnd => { if self.dictating || self.s.is_some() || self.speaking() { self.log("end of messages: no beep, the human is in an input session"); } else { self.sound(Sound::Earcon(Earcon::End)); } }
             Ev::Announce(name) => { if !(self.dictating || self.s.is_some() || self.speaking()) { self.sound(Sound::Announce(name)); } }
-            Ev::Waiting(on) => { self.want_wait = on; if !on { self.stop_waiting(); } }
+            Ev::Waiting(on) => {
+                self.want_wait = on;
+                if !on { self.loading_since = None; self.disarm(Timer::Loading); self.stop_waiting(); if let Some(n) = self.announce_after.take() { self.sound(Sound::Announce(n)); } }
+                else if self.loading_since.is_none() { self.loading_since = Some(self.now); self.arm(Timer::Loading, LOADING_SOUND_AFTER_MS); }
+            }
+        }
+    }
+
+    /// 🧑 2026-12-12 "playing a message gives the loading sound, but. Also, lost connection when no message. Is playing gives the same sound. That's confusing."
+    /// The human's choice: "connection lost" said once, then silence (no waiting sound while offline); "reconnected" when it is back. Retrying says nothing.
+    fn on_conn(&mut self, c: ConnState) {
+        match c {
+            ConnState::Offline => {
+                if self.offline { return; }
+                self.offline = true; self.stop_waiting();
+                if self.conn_note == Some(false) { self.conn_note = None; } else if !self.lost_said { self.conn_note = Some(true); }
+                self.log("connection lost");
+            }
+            ConnState::Live => {
+                if !self.offline && self.conn_note.is_none() { return; }
+                self.offline = false;
+                if self.conn_note == Some(true) { self.conn_note = None; } else if self.lost_said { self.conn_note = Some(false); }
+                self.log("connection back");
+            }
+            ConnState::Retrying => {}
         }
     }
 
@@ -318,7 +397,7 @@ impl Core {
     fn arm(&mut self, t: Timer, ms: u64) { self.armed[t as usize] = true; self.armed_at[t as usize] = self.now; self.armed_ms[t as usize] = ms; self.out.push(Act::StartTimer(t, ms)); }
     fn disarm(&mut self, t: Timer) { if std::mem::take(&mut self.armed[t as usize]) { self.out.push(Act::CancelTimer(t)); } }
     /// Every timer of the sessions; the wait for a `Play`'s answer belongs to the reading and stays.
-    fn disarm_all(&mut self) { for t in TIMERS { if !matches!(t, Timer::PlayAck | Timer::Replace) { self.disarm(t); } } }
+    fn disarm_all(&mut self) { for t in TIMERS { if !matches!(t, Timer::PlayAck | Timer::Replace | Timer::Loading) { self.disarm(t); } } }
     fn pause_msg(&mut self) { if self.playing { self.playing = false; self.disarm(Timer::PlayAck); self.out.push(Act::Pause); } }
     /// Tells the shell to start reading; `ChunkStarted` must follow within `PLAY_ACK_MS`.
     fn ask_play(&mut self, a: Act) { self.playing = true; self.out.push(a); self.arm(Timer::PlayAck, PLAY_ACK_MS); }
@@ -353,8 +432,16 @@ impl Core {
     /// Silent here: no speech began in the last `WAIT_SPEECH_HOLD_MS` without its clip ending. An onset cuts the sound at once; speech that goes on longer outside a session is not
     /// someone talking to the app (no start word, else a session is open), so the sound comes back (🧑 2026-12-10 no loading sound after a switch or after voice input).
     fn start_waiting(&mut self) {
-        if !self.want_wait && !self.held_for_speech { self.stop_waiting(); }
-        if (self.want_wait || self.held_for_speech) && self.cur_sound.is_none() && self.jobs.is_empty() && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && !self.speech_recent() {
+        let loading = self.loading_since.is_some_and(|t| self.now.saturating_sub(t) >= LOADING_SOUND_AFTER_MS);
+        if loading && !self.offline && self.jobs.is_empty() {
+            if let Some((n, t)) = self.cur_announce.clone() {
+                let held = self.now.saturating_sub(t);
+                if held >= ANNOUNCE_SLOW_MS { self.cur_announce = None; self.announce_after = Some(n); self.cur_spoken = false; self.out.push(Act::StopSound); self.log("announce still not heard while audio loads: the waiting sound first, the announce after"); }
+                else if !self.armed[Timer::Loading as usize] { self.arm(Timer::Loading, ANNOUNCE_SLOW_MS - held); }
+            }
+        }
+        if (!loading && !self.held_for_speech) || self.offline { self.stop_waiting(); }
+        if (loading || self.held_for_speech) && !self.offline && self.cur_sound.is_none() && self.jobs.is_empty() && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && !self.speech_recent() {
             self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id); self.cur_waiting = true; self.wait_id = id; self.out.push(Act::Sound { id, sound: Sound::Waiting });
         }
     }
@@ -362,7 +449,6 @@ impl Core {
     // 🧑 "all the problems should be sentences instead of. Beeping"
     fn earcon(&mut self, e: Earcon) {
         let words = match e {
-            Earcon::Error => Some(("Something went wrong.", "出错了。")),
             Earcon::Nothing => Some(("There is nothing new to play here.", "这里没有新的消息可播放。")),
             Earcon::Updated => Some(("The message was updated.", "消息已更新。")),
             Earcon::Interrupted => Some(("Playback was interrupted.", "播放中断了。")),
@@ -370,6 +456,11 @@ impl Core {
             Earcon::Limited => Some(("The service is rate limited. Please wait.", "服务请求过于频繁，请稍等。")),
             Earcon::Notice => Some(("There is a new notification.", "有新通知。")),
             Earcon::Reload => Some(("The app was reloaded.", "应用已重新加载。")),
+            Earcon::UploadFailed => Some(("The upload failed.", "上传失败了。")),
+            Earcon::TranscribeFailed => Some(("The transcription failed.", "转写失败了。")),
+            Earcon::NoPrevious => Some(("There is no previous conversation.", "没有上一个对话。")),
+            Earcon::NoOther => Some(("There is no other conversation.", "没有其他对话。")),
+            Earcon::Error => { self.log("generic error: not played"); return; }
             _ => None,
         };
         match words {
@@ -391,6 +482,8 @@ impl Core {
                     self.gate_since = None; self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id);
                     self.cur_urgent = if let Sound::Urgent(t, _) = &sound { Some(t.clone()) } else { None };
                     self.cur_spoken = matches!(sound, Sound::Say(_) | Sound::Announce(_));
+                    self.cur_announce = if let Sound::Announce(n) = &sound { Some((n.clone(), self.now)) } else { None };
+                    self.cur_notice = if let Sound::Say(p @ Prompt::Notice(_)) = &sound { let again = self.retold.iter().position(|r| r == p).map(|i| self.retold.remove(i)).is_some(); Some((p.clone(), again)) } else { None };
                     self.out.push(Act::Sound { id, sound });
                 }
                 Some(Job::Chunk) => { self.gate_since = None; self.user_held = false; let a = self.play_act(); self.ask_play(a); }
@@ -403,7 +496,13 @@ impl Core {
     /// Guarantee: a switch never plays the command earcon; the one still queued from opening this command session is dropped (the announce is the cue).
     fn drop_command_earcon(&mut self) { self.jobs.retain(|j| !matches!(j, Job::Sound(Sound::Earcon(Earcon::Command)))); }
     /// Drops every queued sound and stops the one playing.
+    /// A problem sentence cut by the human is said again once they are done (once: a second cut drops it).
+    fn keep_notices(&mut self) { if let Some((p, false)) = self.cur_notice.take() { self.notices_again.push(p); } }
+    fn keep_queued_notices(&mut self) {
+        for j in &self.jobs { if let Job::Sound(Sound::Say(p @ Prompt::Notice(_))) = j { if !self.notices_again.contains(p) && !self.retold.contains(p) { self.notices_again.push(p.clone()); } } }
+    }
     fn interrupt(&mut self) {
+        if self.cur_sound.is_some() { self.keep_notices(); } self.keep_queued_notices();
         // an urgent notice cut by the human is not lost: it comes again when they are quiet
         if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); self.cur_waiting = false; } }
     fn show(&mut self) {
@@ -545,7 +644,8 @@ impl Core {
         self.pending.insert(utt, self.now); self.clipped.remove(&utt);
         // 🧑 the human's speech wins at once: whatever the app is saying stops
         // (not an urgent notice: a noisy room would cut it for ever; a control word still does)
-        if self.cur_sound.is_some() && self.cur_urgent.is_none() { self.out.push(Act::StopSound); self.cur_waiting = false; }
+        if self.cur_sound.is_some() && self.cur_urgent.is_none() { self.out.push(Act::StopSound); self.cur_waiting = false; self.keep_notices(); }
+        self.keep_queued_notices();
         self.jobs.retain(|j| matches!(j, Job::Then(_)));   // the sounds go, what they were announcing (a navigation, reading) still happens
         if let Some(s) = &mut self.s { if s.verifying { s.after.push(utt); } }
         if self.s.is_some() { self.arm_session_timer(); }
@@ -568,6 +668,7 @@ impl Core {
             Timer::Choice => self.cancel_choice(),
             Timer::Verify => self.end_check_done(),
             // guarantee: reading never stays stuck: a `Play` nothing answered is not reading; with something to read and nobody holding it, it is asked again (up to `PLAY_TRIES`; a `Resume` always asks)
+            Timer::Loading => {}   // `start_waiting` after this event starts the sound
             Timer::Replace => {
                 if self.replace.take().is_none() { return; }
                 self.log("no replacement came: reading on with what comes after");
@@ -978,7 +1079,9 @@ impl R<'_> {
     fn f(&mut self) -> Option<f64> { Some(f64::from_bits(self.u()?)) }
     fn list<T>(&mut self, mut each: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> { let n = self.u()?; (0..n).map(|_| each(self)).collect() }
 }
-const SNAPSHOT_VERSION: u64 = 4;
+const SNAPSHOT_VERSION: u64 = 5;
+/// Version 4: before the loading sound, the connection sentences and the notices said again were the core's (migration step 2).
+const SNAPSHOT_V4: u64 = 4;
 /// Version 3 (before `Timer::Replace`) is still loaded: it has one timer fewer.
 const SNAPSHOT_V3: u64 = 3;
 /// Version 2 (before `Timer::PlayAck`) is still loaded: it has one timer fewer.
@@ -1019,13 +1122,18 @@ impl Core {
         w.b(self.replace.is_some()); let (a, b, c) = self.replace.unwrap_or_default(); w.u(a); w.u(b); w.u(c as u64);
         w.b(self.resume_at.is_some()); let (a, b) = self.resume_at.unwrap_or_default(); w.u(a); w.u(b as u64);
         w.b(self.last_arrival.is_some()); let (a, b, d) = self.last_arrival.unwrap_or_default(); w.u(a); w.u(b); w.u(d);
+        let note = |p: &Prompt| if let Prompt::Notice(t) = p { t.clone() } else { String::new() };
+        w.o(self.loading_since); w.b(self.offline); w.b(self.lost_said); w.u(match self.conn_note { None => 0, Some(true) => 1, Some(false) => 2 });
+        w.b(self.armed[8]); w.u(self.armed_at[8]); w.u(self.armed_ms[8]);
+        w.b(self.cur_notice.is_some()); let (p, again) = self.cur_notice.clone().unwrap_or((Prompt::Notice(String::new()), false)); w.s(&note(&p)); w.b(again);
+        w.list(&self.notices_again, |w, p| w.s(&note(p))); w.list(&self.retold, |w, p| w.s(&note(p))); w.o(self.last_interrupt); w.b(self.cur_announce.is_some()); let (n, t) = self.cur_announce.clone().unwrap_or_default(); w.s(&n); w.u(t); w.s(self.announce_after.as_deref().unwrap_or("")); w.b(self.announce_after.is_some());
         w.0.join("\x1f")
     }
 
     /// Restores a `save` at time `now`: `None` for a snapshot of another version or a damaged one (the caller keeps a fresh core). The actions returned start again the timers that were pending, with what remained of them.
     pub fn load(text: &str, now: u64) -> Option<(Core, Vec<Act>)> {
         let mut r = R(text.split('\x1f'));
-        let ver = r.u()?; if ver != SNAPSHOT_VERSION && ver != SNAPSHOT_V3 && ver != SNAPSHOT_V2 { return None; }
+        let ver = r.u()?; if ver != SNAPSHOT_VERSION && ver != SNAPSHOT_V4 && ver != SNAPSHOT_V3 && ver != SNAPSHOT_V2 { return None; }
         let mut c = Core::new();
         c.cfg = Cfg { start: r.s()?, command: r.s()?, end: r.s()?, cancel: r.s()?, zh: r.list(|r| Some((r.s()?, r.s()?)))?, chinese_ui: r.b()?, autoplay: r.b()?, switch_confirm: r.b()?, long_silence_ms: r.u()? };
         c.topics = r.list(r_topic)?; c.all_threads = r.list(r_topic)?;
@@ -1048,17 +1156,23 @@ impl Core {
         let saved_now = r.u()?; c.n_opened = r.u()?; c.want_wait = r.b()?; c.arrived = r.b()?; c.empty_run = r.u()? as u32;
         c.held_late = r.list(|r| { let (u, t, fin, has, a, b, d) = (r.u()?, r.s()?, r.b()?, r.b()?, r.u()?, r.f()?, r.f()?); Some((u, t, fin, has.then_some((a, b, d)))) })?;
         if ver != SNAPSHOT_V2 { c.play_tries = r.u()? as u8; c.mic_lost = r.b().unwrap_or(false); }
-        if ver == SNAPSHOT_VERSION {
+        if ver == SNAPSHOT_VERSION || ver == SNAPSHOT_V4 {
             let (has, a, b, d) = (r.b()?, r.u()?, r.u()?, r.u()?); c.replace = has.then_some((a, b, d as u32));
             let (has, a, b) = (r.b()?, r.u()?, r.u()?); c.resume_at = has.then_some((a, b as u32));
             let (has, a, b, d) = (r.b()?, r.u()?, r.u()?, r.u()?); c.last_arrival = has.then_some((a, b, d));
+        }
+        if ver == SNAPSHOT_VERSION {
+            c.loading_since = r.o()?; c.offline = r.b()?; c.lost_said = r.b()?; c.conn_note = match r.u()? { 1 => Some(true), 2 => Some(false), _ => None };
+            c.armed[8] = r.b()?; c.armed_at[8] = r.u()?; c.armed_ms[8] = r.u()?;
+            let (has, t, again) = (r.b()?, r.s()?, r.b()?); c.cur_notice = has.then_some((Prompt::Notice(t), again));
+            c.notices_again = r.list(|r| r.s())?.into_iter().map(Prompt::Notice).collect(); c.retold = r.list(|r| r.s())?.into_iter().map(Prompt::Notice).collect(); c.last_interrupt = r.o()?; let (has, n, t) = (r.b()?, r.s()?, r.u()?); c.cur_announce = has.then_some((n, t)); let (n, has) = (r.s()?, r.b()?); c.announce_after = has.then_some(n);
         }
         // the clock of the next shell is not the old one's: times kept in the state move by the difference, so "3 s ago" stays 3 s ago
         let shift = now as i64 - saved_now as i64;
         let mv = |t: u64| (t as i64 + shift).max(0) as u64;
         c.now = now;
         for t in c.pending.values_mut() { *t = mv(*t); }
-        c.last_speech_ms = mv(c.last_speech_ms); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_arrival = c.last_arrival.map(|(a, b, t)| (a, b, mv(t))); c.last_reply.1 = mv(c.last_reply.1);
+        c.loading_since = c.loading_since.map(mv); c.last_interrupt = c.last_interrupt.map(mv); c.cur_announce = c.cur_announce.map(|(n, t)| (n, mv(t))); c.last_speech_ms = mv(c.last_speech_ms); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_arrival = c.last_arrival.map(|(a, b, t)| (a, b, mv(t))); c.last_reply.1 = mv(c.last_reply.1);
         for k in c.kw_ms.iter_mut() { *k = k.map(mv); }
         if let Some(s) = &mut c.s { s.verify_at = mv(s.verify_at); s.opened = mv(s.opened); }
         let mut acts = vec![];
