@@ -3,7 +3,7 @@ import {createLog} from './log.mjs';
 import {createLatency} from './latency.mjs';
 import {createZulip, createEvents, loadCore} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
-import {createSender, createReadPolicy, createPlan, appPolicy, READ} from './vcore.mjs';
+import {createSender, createReadPolicy, createNav, appPolicy, READ} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
@@ -63,8 +63,17 @@ function markActed(id) { if (id === null) return; acted.add(id); store.set(acted
 const locals = new Map();
 const els = new Map();
 const feed = $('feed');
-const policy = appPolicy(core), plan = createPlan(core);
+const policy = appPolicy(core), nav = createNav(core);
+// Where listening stopped and where a skip goes are the core's (`nav.rs`); it says when that changed, and the page keeps its text across reloads and swaps.
+nav.restore(store.get('voice2-nav', ''));
+const navKeep = o => { if (o.persist !== null) store.set('voice2-nav', o.persist); return o; };
+const navEv = (head, topic = current) => topic ? navKeep(nav.event(topic, head)) : null;
 const planMsgs = () => model.agentMessages(current).map(m => ({id: m.id, mine: false, read: !!m.flags?.includes('read'), chunks: itemsOf(m).length}));
+/** Asks the core about the thread shown, its messages told first. */
+let skipTarget = null, skipTimer;   // the target shown while taps go on (the core keeps it, `nav.rs`), and the timer that tells the core they stopped
+/** The chunk a reading of the thread shown was cut off in, its message unread (the core's; nothing changes). */
+const navCut = () => { if (!current) return null; nav.msgs(current, planMsgs()); return nav.cut(current); };
+const navAsk = head => { nav.msgs(current, planMsgs()); return navKeep(nav.ask(current, head)); };
 const itemsFor = queue => queue.flatMap(({msgId, idx}) => { const m = model.find(msgId); return m ? itemsOf(m, idx) : []; });
 const reads = createReads({zulip, model, store, core, onChange: () => renderUnread(), policy: createReadPolicy(core)});   // the core decides what counts as read
 
@@ -93,19 +102,20 @@ if (cache) {   // an older build cached channel-topic messages twice (also witho
 
 const player = createPlayer({core, kept,
   log, voice, mayPlay: () => policy.mayPlay({saying: player.saying(), sessionOpen: vctl.sessionOpen(), dictating: dictation.active(), tapForce, midMessage, speaking: vctl.userSpeaking()}),   // the core decides (`app.rs`): 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is made or spoken; 🧑 "it randomly stops in the middle of agent playback": background speech holds only the start of a new message; a play tap overrides it
-  onItemStart(item) { userHold = false; midMessage = !item.last; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); if (burst?.pending) return; store.set('voice2-pos', {topic: current, msgId: item.msgId, idx: item.idx}); store.set('voice2-last', {topic: current, msgId: item.msgId, idx: item.idx}); if (after(item, watermark())) store.set(wmKey(current), {msgId: item.msgId, idx: item.idx}); pausedItem = {topic: current, msgId: item.msgId, idx: item.idx}; const before = model.unreadAgentMessages(current).filter(m => m.id < item.msgId).map(m => m.id); if (before.length) markRead(before); nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
+  onItemStart(item) { userHold = false; midMessage = !item.last; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); navEv(`S ${item.msgId} ${item.idx}`); if (skipTarget) return; const before = model.unreadAgentMessages(current).filter(m => m.id < item.msgId).map(m => m.id); if (before.length) markRead(before); nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
   onItemEnd(item) {
     if (!item) return;   // 🧑 2026-12-02 "TypeError: undefined is not an object (evaluating 'item.last')": the queue was replaced before the end of the old one was reported
     if (item.last) midMessage = false;
-    if (!item.last) { if (burst) log('read', `chunk ${item.key} ended mid-skip (not last)`); return; }
-    store.set('voice2-pos', null); if (pausedItem?.msgId === item.msgId) pausedItem = null;
+    if (item.last) nav.msgs(current, planMsgs());   // the core moves the position past the chunk heard: into the next message as listed now
+    navEv(`E ${item.msgId} ${item.idx}`);
+    if (!item.last) return;
     const played = model.find(item.msgId), wasUnread = played && !played.flags?.includes('read');
     if (wasUnread && !pendingSwitch && parsed(played).switchTo && !hasActed(item.msgId)) pendingSwitch = {to: parsed(played).switchTo, msgId: item.msgId};   // also for messages played from the backlog after a reload
     log('read', `message ${item.msgId} finished${wasUnread ? '' : ' (was already read)'}`);
     reads.mark(READ.heard, [item.msgId]);
     if (pendingSwitch?.msgId === item.msgId) runSwitch();
   },
-  onIdle() { store.set('voice2-pos', null); nowMsgId = null; highlight(); $('jump').hidden = true; if (pendingSwitch && (pendingSwitch.msgId === null || model.find(pendingSwitch.msgId)?.flags?.includes('read'))) runSwitch(); else if (pendingSwitch) pendingSwitch = null; /* an unplayed message's directive does not fire */ maybeAutoplay(); },
+  onIdle() { navEv('Q'); nowMsgId = null; highlight(); $('jump').hidden = true; if (pendingSwitch && (pendingSwitch.msgId === null || model.find(pendingSwitch.msgId)?.flags?.includes('read'))) runSwitch(); else if (pendingSwitch) pendingSwitch = null; /* an unplayed message's directive does not fire */ maybeAutoplay(); },
   onStatus: renderTransport, onInterrupt: reason => interrupted(reason),
 });
 player.setRate(rate);
@@ -386,10 +396,8 @@ function onNewAgentMessage(m) {
 
 // ---- edited and deleted messages (amh replaces a message by deleting it and posting a new one) ----
 const reading = id => nowMsgId === id && ['playing', 'loading', 'paused'].includes(player.position().status);
-function forgetReadState(id) {
-  const pos = store.get('voice2-pos', null); if (pos?.msgId === id) store.set('voice2-pos', null);
-  const last = store.get('voice2-last', null); if (last?.msgId === id) store.set('voice2-last', null);
-  if (pausedItem?.msgId === id) pausedItem = null;
+function forgetReadState(id, topic) {
+  navEv(`D ${id}`, topic);   // a position on it moves on (the core's)
   reads.forget([id]);
 }
 function replaceNode(m) {
@@ -412,7 +420,7 @@ function onMessageDeleted(id) {
   const wasReading = reading(id), topic = m.subject, chunk = Math.max(0, nowIdx);
   if (model.isAgent(m)) reads.deleted(m);   // the core counts a replacement of a read message read, also one already here
   model.remove(topic, id);
-  els.get(id)?.remove(); els.delete(id); forgetReadState(id);
+  els.get(id)?.remove(); els.delete(id); forgetReadState(id, topic);
   log('app', `message ${id} deleted${wasReading ? ' while being read' : ''}`);
   player.removeFuture(id);
   if (wasReading && model.isAgent(m)) { vctl.messageDeleted(id, m.sender_id, chunk); player.stop(); vctl.cue('updated'); }   // the core decides: wait for a replacement and read it from this chunk, or read on
@@ -431,18 +439,20 @@ function readFrom(id, chunk) {
 function playFrom(m, idx = 0) {
   // 🧑 2026-12-02 "the audio playing is from the agent before the switch, not the one on screen": delayed starts (700 ms after an edit or delete, a skip burst) captured the thread left; only the thread on screen plays
   if (m.subject !== current) { log('app', `not playing ${m.id}: its thread ${m.subject} is not the one on screen (${current})`); return; }
+  playNav(navAsk(`F ${m.id} ${idx}`));
+}
+/** Plays the core's answer `o` (its `play` queue; the web player starts each chunk at its start: the core's seek is nvim's). Returns whether something plays. */
+function playNav(o) {
+  if (o.hand.length) reads.mark(READ.hand, o.hand);
+  if (o.heard.length) { log('read', `${o.heard.length} unread message(s) empty or already fully started (watermark): marking read`); reads.mark(READ.heard, o.heard); }   // the last chunk started (watermark) but the player stopped or the page reloaded before it ended: it is never played again, so it must not stay unread (blue dot)
+  if (!o.play) return false;
+  clearTimeout(skipTimer); skipTarget = null;
   setFollow(true);
   player.unlock();
-  player.play(itemsFor(plan.queue(planMsgs(), m.id, idx, false)), 0);
+  player.play(itemsFor(o.play.queue), 0);
+  return true;
 }
 
-/** Forward-only watermark per topic: the newest (message, chunk) ever started. Autoplay never queues anything at or before it. */
-const wmKey = topic => 'voice2-wm:' + topic;
-const after = (a, b) => !b || a.msgId > b.msgId || (a.msgId === b.msgId && a.idx > b.idx);   // is `a` strictly after `b`?
-const watermark = () => store.get(wmKey(current), null);
-const pastWatermark = it => after(it, watermark());
-/** What was paused (by a voice session or otherwise) and is not finished: resumes it mid-chunk, else falls back to autoplay. */
-let pausedItem = null;
 // 🧑 "I need a way to pause the. Play, so I can think": a spoken pause holds until "resume"/"play" or until something plays again; ending a voice session no longer undoes it.
 let userHold = false, tapForce = false, midMessage = false;   // midMessage: a message is being read and has chunks left   // tapForce: the user tapped play; cleared by a pause tap or when an input session opens
 function holdPlayback(on) { userHold = on; if (on) tapForce = false; log('app', on ? 'playback held by pause' : 'playback hold released'); }
@@ -457,74 +467,63 @@ function resumeAfterPause() {
   player.unlock(); setFollow(true); if (nowMsgId !== null) scrollToNow();
   const st = player.position().status;
   if (st === 'paused') { player.resume(); return; }
-  const m = pausedItem && model.find(pausedItem.msgId);
-  if (st === 'idle' && m && !m.flags?.includes('read') && pausedItem.topic === current) {
-    log('app', `resume paused item ${pausedItem.msgId}:${pausedItem.idx}`);
-    player.play(itemsFor(plan.queue(planMsgs(), m.id, pausedItem.idx, true)), 0);
-    return;
-  }
+  const cut = st === 'idle' && navCut();   // a reading cut off in an unread message (the core keeps where): on with it, then the unread after it
+  if (cut) { log('app', `resume cut-off reading ${cut.msgId}:${cut.idx}`); if (playNav(navAsk('A'))) return; }
   maybeAutoplay();
 }
 
 /** After an app swap the new player is idle but the human's pause still stands: nothing autoplays, and a play tap resumes the paused chunk. */
 function pausedAcrossSwap() {
-  const m = userHold && pausedItem && player.position().status === 'idle' && pausedItem.topic === current && model.find(pausedItem.msgId);
-  return !!m && !m.flags?.includes('read');
+  return !!(userHold && player.position().status === 'idle' && navCut());
 }
 function maybeAutoplay() {
   const gate = policy.autoplayGate(gateCtx());   // the core decides (`app.rs`): never over a chime, a replacement, speech or a swap-held pause
   if (gate > 0) { clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, gate); return; }
   if (gate < 0) return;
-  // The core picks what plays (`plan.rs`): forward only (anything older than the newest read message counts as read and is never played again), nothing at or before the watermark, a saved position resumes exactly where listening stopped.
-  const saved = store.get('voice2-pos', null);
-  const a = plan.autoplay(planMsgs(), saved, saved?.topic === current, !!model.find(saved?.msgId)?.flags?.includes('read'), watermark());
-  if (a.markHand.length) reads.mark(READ.hand, a.markHand);
-  if (a.markHeard.length) { log('read', `${a.markHeard.length} unread message(s) empty or already fully started (watermark): marking read`); reads.mark(READ.heard, a.markHeard); }   // the last chunk started (watermark) but the player stopped or the page reloaded before it ended: it is never played again, so it must not stay unread (blue dot)
-  if (a.clearPos) store.set('voice2-pos', null);
-  if (!a.queue.length) {
+  // The core picks what plays (`nav.rs` over `plan.rs`): a reading cut off mid-way goes on there, then forward only (anything older than the newest read message counts as read and is never played again), nothing at or before the watermark.
+  const a = navAsk('A');
+  if (a.hand.length) reads.mark(READ.hand, a.hand);
+  if (a.heard.length) { log('read', `${a.heard.length} unread message(s) empty or already fully started (watermark): marking read`); reads.mark(READ.heard, a.heard); }   // the last chunk started (watermark) but the player stopped or the page reloaded before it ended: it is never played again, so it must not stay unread (blue dot)
+  const queue = a.play?.queue ?? [];
+  if (!queue.length) {
     hideBanner();
     // 🧑 "after I've just switched agent, [I need to know] whether I'm expecting something to play or not": nothing to play here -> the end-of-queue sound and a note
     if (switchedTo === current && model.isLoaded(current)) { switchedTo = null; log('audio', `switched to ${current}: nothing to play`); vctl.cue('nothing'); toast(t('toast.nothingNew')); }
     return;
   }
   if (switchedTo === current) switchedTo = null;   // something will play: that is the answer
-  if (!player.isUnlocked()) { showBanner(t('toast.tapListenN', {n: a.queue.length - (a.resumed ? 1 : 0)}), 'tap', () => { player.unlock(); maybeAutoplay(); }); return; }
+  if (!player.isUnlocked()) { showBanner(t('toast.tapListenN', {n: queue.length}), 'tap', () => { player.unlock(); maybeAutoplay(); }); return; }
   hideBanner();
-  player.play(itemsFor(a.queue), 0);
+  player.play(itemsFor(queue), 0);
 }
 
 /** Skipped past the last chunk: stop, mark everything read, play nothing. */
 function endOfQueue() {
   setFollow(true);
-  clearTimeout(burst?.timer); burst = null;
+  clearTimeout(skipTimer); skipTarget = null;
   player.stop(); nowMsgId = null; highlight();
   log('read', `end of messages: marking ${model.unreadAgentMessages(current).length} unread as read`);
   reads.mark(READ.hand, model.agentMessages(current).map(m => m.id).slice(-1));   // the newest: the core reads every earlier one
-  store.set('voice2-pos', null);
-  toast(t('toast.end'));
+  toast(t('toast.end'));   // the core forgot the position when it said End
 }
-const SKIP_DEBOUNCE_MS = 350;
-let burst = null;   // taps within SKIP_DEBOUNCE_MS of each other: `{msgId, idx, pending, timer}`
 /**
- * Steps one spoken chunk (one whole message when `whole`). The first tap plays at once; further taps in quick succession move the
- * highlighted target instantly and only the final target is loaded after the debounce. Previous restarts the chunk if it played >2 s.
+ * Steps one spoken chunk (one whole message when `whole`; `count` steps at once). The core (`nav.rs`) decides where: the first tap plays at once; further taps in quick
+ * succession only move the highlighted target, and the core's last target plays when they stop. Previous restarts the chunk if it played >2 s (unless `noRestart`).
  */
-function jump(direction, whole = false, noRestart = false, defer = false) {
-  const agents = model.agentMessages(current);
-  const from = burst ?? (nowMsgId === null ? null : {msgId: nowMsgId, idx: nowIdx});
-  const heard = store.get('voice2-last', null);
-  // 🧑 "It wraps back when skipping next from the end ... Skipping forward at the end should just run out instead of wrapping to the beginning": the core (`plan.rs` `jump`) goes only to an unread chunk or past the last heard one, else reading ends.
-  const r = plan.jump(planMsgs(), {whole, dir: direction, playedMs: player.currentTime() * 1000, from, burst: !!burst, noRestart, heard: heard?.topic === current ? heard : null});
-  if (r.kind === 'nothing') return toast(t('toast.noAgentMsgs'));
-  if (r.kind === 'end') { endOfQueue(); return; }   // skipping past the last chunk ends reading: nothing plays, nothing wraps around
-  if (r.kind === 'noEarlier') return toast(t('toast.noEarlier'));
-  const target = r;
-  const play = () => playFrom(agents.find(m => m.id === target.msgId), target.idx);
-  if (burst) clearTimeout(burst.timer);
-  const pending = !!burst || defer;
-  burst = {msgId: target.msgId, idx: target.idx, pending};
-  if (pending) { nowMsgId = target.msgId; nowIdx = target.idx; highlight(); setFollow(true); scrollToNow(); } else play();
-  burst.timer = setTimeout(() => { const b = burst; burst = null; if (b.pending) play(); }, SKIP_DEBOUNCE_MS);
+function jump(direction, whole = false, noRestart = false, defer = false, count = 1) {
+  navEv(`P ${Math.round(player.currentTime() * 1000)}`);
+  // 🧑 "It wraps back when skipping next from the end ... Skipping forward at the end should just run out instead of wrapping to the beginning": the core goes only to an unread chunk or past the last heard one, else reading ends.
+  const r = navAsk(`N ${whole ? 1 : 0} ${direction} ${count} ${noRestart ? 0 : 1} - ${defer ? 1 : 0}`);
+  if (r.nothing) return toast(t('toast.noAgentMsgs'));
+  if (r.end) { endOfQueue(); return; }   // skipping past the last chunk ends reading: nothing plays, nothing wraps around
+  if (r.noEarlier) return toast(t('toast.noEarlier'));
+  if (r.target) {
+    skipTarget = r.target; nowMsgId = r.target.msgId; nowIdx = r.target.idx; highlight(); setFollow(true); scrollToNow();
+    clearTimeout(skipTimer);
+    skipTimer = setTimeout(() => { skipTarget = null; if (model.find(r.target.msgId)?.subject === current) playNav(navAsk('U')); }, r.target.ms);
+    return;
+  }
+  if (r.play && model.find(r.play.queue[0].msgId)?.subject === current) playNav(r);
 }
 
 // ---- waiting and interruptions: the user always knows whether audio is coming ----
@@ -592,7 +591,6 @@ function renderTransport({status, error}) {
   // paused one and played it again. A finished or stopped queue has nothing paused: only status 'paused' does.
   const prevStatus = lastStatus;
   lastStatus = status;   // before the core hears of it: its answer (Play) can change the player at once, and that change comes back here with this same status
-  if (status === 'idle' && prevStatus !== 'paused') pausedItem = null;
   if (status === 'idle' && prevStatus === 'playing' && !vctl.userSpeaking() && !dictation.active()) { log('audio', 'queue finished: end sound'); vctl.cue('nothing'); }   // 🧑 "no idea whether it just got stuck or it's finished"
   if (status !== prevStatus) vctl.playback(status);
   $('play').dataset.state = status;
@@ -662,7 +660,7 @@ function switchTopic(topic, confirmed = false) {
   lat.finish('switch', 'switched');
   if (topic === current) { closePicker(); return; }
   player.stop();
-  clearTimeout(burst?.timer); burst = null; clearTimeout(maybeAutoplay.t); clearTimeout(resumeAfterPause.t); pausedItem = null;   // nothing scheduled for the thread left starts later
+  clearTimeout(skipTimer); skipTarget = null; clearTimeout(maybeAutoplay.t); clearTimeout(resumeAfterPause.t); navEv('H');   // nothing scheduled for the thread left starts later; the core keeps where it stopped
   nowMsgId = null; pendingSwitch = null; hideBanner();
   saveDraft();
   if (current && current !== topic) { previousTopic = current; store.set('voice2-prev', current); }   // Alt-Tab style: the topic we just left
@@ -792,27 +790,18 @@ function showFirstUnread() {
 function navigate({dir, whole, count, restart, unread, end}) {
   if (end) {   // the newest message of the open thread, read from its start; "previous message" then goes up one from it
     log('vc', 'navigate latest message');
-    const m = model.agentMessages(current).at(-1);
-    if (m) { player.unlock(); if (burst) { clearTimeout(burst.timer); burst = null; } playFrom(m, 0); } else toast(t('toast.noAgentMsgs'));
+    if (!playNav(navAsk('L'))) toast(t('toast.noAgentMsgs'));
     return;
   }
   if (unread) { log('vc', 'navigate first unread'); showFirstUnread(); return; }
   log('vc', `navigate ${restart ? 'restart message' : dir > 0 ? 'next' : dir < 0 ? 'previous' : 'again'}${whole ? ' message' : ''} x${count}`);
   player.unlock();
   if (restart) {   // the message being read (or last heard) from its first sentence
-    const last = store.get('voice2-last', null), m = nowMsgId !== null ? model.find(nowMsgId) : last && model.find(last.msgId);
-    if (m) playFrom(m, 0); else jump(-1, true);
+    if (!playNav(navAsk('G'))) jump(-1, true);
     return;
   }
-  if (dir === 0) {
-    const m = nowMsgId !== null ? model.find(nowMsgId) : null, last = store.get('voice2-last', null);
-    const target = m ? {m, idx: nowIdx} : last && model.find(last.msgId) ? {m: model.find(last.msgId), idx: last.idx} : null;
-    if (target) playFrom(target.m, target.idx); else jump(-1);
-    return;
-  }
-  // 🧑 "Every time we skip backward, it starts playing the older playback multiple times": each step used to start playback; the steps now only move, then one play
-  for (let i = 0; i < count; i++) jump(dir, whole, true, true);   // by voice, "back" always means the previous chunk
-  if (burst) { clearTimeout(burst.timer); const b = burst; burst = null; const m = model.agentMessages(current).find(x => x.id === b.msgId); if (m) playFrom(m, b.idx); }
+  // 🧑 "Every time we skip backward, it starts playing the older playback multiple times": all the steps go to the core at once, then one play
+  jump(dir, whole, true, false, count);   // by voice, "back" always means the previous chunk; "again" (0) the chunk playing or heard last
 }
 
 const vctl = createVoiceControl({
@@ -986,7 +975,7 @@ feed.addEventListener('click', event => {
   const span = event.target.closest('.s');
   const other = span && node && !span.classList.contains('now');   // a different sentence still seeks
   if ((status === 'playing' || status === 'loading') && !other) { player.unlock(); userHold = true; player.pause(); flash('❚❚'); return; }
-  if (span && node) { const m = model.messages(current).find(x => x.id === +node.dataset.id); clearTimeout(burst?.timer); burst = null; playFrom(m, +span.dataset.from); return; }
+  if (span && node) { const m = model.messages(current).find(x => x.id === +node.dataset.id); clearTimeout(skipTimer); skipTarget = null; playFrom(m, +span.dataset.from); return; }
   if (status === 'paused') { player.unlock(); userHold = false; resumeAfterPause(); flash('▶'); return; }
   if (node) { const m = model.messages(current).find(x => x.id === +node.dataset.id); playFrom(m, 0); }
 });
@@ -1274,19 +1263,19 @@ if (cfg.relayStreamId) {
   setTimeout(checkVoice, 1500);
 } else voiceState = {ok: false, text: 'voice-relay channel not found'};
 if (handoff) {
-  ({pausedItem, userHold, follow, nowMsgId, nowIdx} = handoff);
+  ({userHold, follow, nowMsgId, nowIdx} = handoff);
   if (nowMsgId !== null) highlight();
   feed.scrollTop = handoff.scrollTop;
   if (handoff.dict) dictation.restore(handoff.dict);
   setTimeout(() => vctl.resume(handoff.vc), 400);
   if (handoff.wasPlaying) setTimeout(resumeAfterPause, 300);   // playback carries on from the chunk it was in
-  log('app', handoff.restored ? `swap not done, still on ${BUILD}: ${handoff.restored}` : `swapped in from ${handoff.build}${pausedItem ? `; paused at ${pausedItem.msgId}:${pausedItem.idx}` : ''}`);
+  log('app', handoff.restored ? `swap not done, still on ${BUILD}: ${handoff.restored}` : `swapped in from ${handoff.build}${navCut() ? `; cut off at ${navCut().msgId}:${navCut().idx}` : ''}`);
 }
 window.__voice = {sendLocal: (text, items) => sendLocal(text, items), sendTick: () => sendStep(1, [], Number(zulip.isOnline())), resumeAfterPause: () => resumeAfterPause(), model, player, events, voice, zulip, log, vctl, build: BUILD, cfg: () => ({...cfg, key: '…'}), current: () => current};
 /** Tears this version down for a swap and returns what the next one resumes from. Each step is isolated: a failure is logged and the rest still runs. */
 function stop() {
   const wasPlaying = ['playing', 'loading'].includes(player.position().status) && !userHold;
-  const handoff = {pausedItem, userHold, follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD, wasPlaying, vc: vctl.snapshot(), dict: dictation.snapshot()};
+  const handoff = {userHold, follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD, wasPlaying, vc: vctl.snapshot(), dict: dictation.snapshot()};
   const step = (what, fn) => { try { fn(); } catch (error) { log('app', `stop ${what}: ${error.message}`); } };
   step('events', () => events.stop());   // the next version registers a fresh queue
   step('cache', () => { clearTimeout(persist.t); store.set('voice2-cache', model.snapshot(current)); });

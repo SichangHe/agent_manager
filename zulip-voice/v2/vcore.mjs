@@ -128,6 +128,43 @@ export function createPlan(core) {
   };
 }
 
+/**
+ * Playback position and next target (`../core/src/nav.rs`): the core keeps where listening stopped in each thread (the resume chunk and ms, the chunk heard last,
+ * the forward-only watermark, a skip burst); the app reports what the audio does and asks what to play. `key` is the thread.
+ * Answers: `{play: {seekMs, queue: [{msgId, idx}]}, target: {msgId, idx, ms}, end, noEarlier, nothing, hand: ids, heard: ids, persist: text|null}`.
+ */
+export function createNav(core, now = () => performance.now()) {
+  const h = core.nav_new();
+  const run = (head, key = '', body = null) => withText(core, [head, key, ...(body === null ? [] : [body])].join('\n'), (p, n) => readOut(core, core.nav_out, core.nav_step(h, p, n, now())));
+  const parse = text => {
+    const o = {play: null, target: null, end: false, noEarlier: false, nothing: false, hand: [], heard: [], persist: null};
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const f = lines[i].split(' ');
+      if (f[0] === 'Play') { o.play = {seekMs: +f[1], queue: []}; while (/^\d+ \d+$/.test(lines[i + 1] ?? '')) { const [msgId, idx] = lines[++i].split(' ').map(Number); o.play.queue.push({msgId, idx}); } }
+      else if (f[0] === 'Target') o.target = {msgId: +f[1], idx: +f[2], ms: +f[3]};
+      else if (f[0] === 'End') o.end = true;
+      else if (f[0] === 'NoEarlier') o.noEarlier = true;
+      else if (f[0] === 'Nothing') o.nothing = true;
+      else if (f[0] === 'Hand' || f[0] === 'Heard') o[f[0].toLowerCase()] = f.slice(1).map(Number);
+      else if (f[0] === 'Persist') { o.persist = lines.slice(i + 1).join('\n'); break; }
+    }
+    return o;
+  };
+  return {
+    /** The thread's messages: `[{id, mine, read, chunks}]`. */
+    msgs: (key, msgs) => run('M', key, msgs.map(m => `${m.id} ${m.mine ? 1 : 0} ${m.read ? 1 : 0} ${m.chunks}`).join('\n')),
+    /** An event: `S id idx` started, `P ms`, `Z` paused, `X` moved, `E id idx` heard to its end, `Q` ran out, `H` stopped, `D id` deleted. */
+    event: (key, head) => parse(run(head, key)),
+    /** A request: `F id idx`, `N whole dir count restart anchor defer`, `L`, `G`, `U`, `A`, `C`. */
+    ask: (key, head) => parse(run(head, key)),
+    /** The chunk a reading of `key` was cut off in, its message unread (`{msgId, idx}` or null); changes nothing. */
+    cut: key => { const m = /^Cut (\d+) (\d+)/.exec(run('I', key)); return m ? {msgId: +m[1], idx: +m[2]} : null; },
+    dump: () => parse(run('W')).persist ?? '',
+    restore: blob => { if (blob) run('R', '', blob); },
+  };
+}
+
 /** Batching of the read-flag requests (`../core/src/flags.rs`). `step(tag, ids, ok)` -> `{send, wakeMs, persist}`. */
 export const FLAGQ = {add: 0, tick: 1, flush: 2, sent: 3, forget: 4, restore: 5};
 export function createFlagQueue(core) {

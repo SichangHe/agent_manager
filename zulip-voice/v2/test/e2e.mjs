@@ -988,7 +988,7 @@ scenarios.forwardOnlyWatermark = async () => {
   const sp = await L.speechWav('Attention.'), at = sp.indexOf('data'), head = Buffer.from(sp.subarray(0, at + 8));
   const data = Buffer.concat([gap(9000), sp.subarray(at + 8), gap(40000)]); head.writeUInt32LE(data.length, at + 4); head.writeUInt32LE(head.length - 8 + data.length, 4);
   const srv2 = await L.serve(undefined, {'/__wm.wav': Buffer.concat([head, data])});
-  const c = await L.openClient({url: srv2.url, mic: '/__wm.wav', prefs: {'voice2-topic': 'alpha', 'voice2-autoplay': true, 'voice2-vc': true, 'voice2-pos': {topic: 'alpha', msgId: oldId, idx: 3}}});
+  const c = await L.openClient({url: srv2.url, mic: '/__wm.wav', prefs: {'voice2-topic': 'alpha', 'voice2-autoplay': true, 'voice2-vc': true, 'voice2-nav': `alpha ${oldId} 3 0 ${oldId} 3 - - - -\n`}});
   const p = c.page;
   try {
     await L.waitFor(p, 'messages', () => document.querySelectorAll('.msg.agent').length === 2);
@@ -1624,7 +1624,7 @@ scenarios.skipPastEnd = async ({srv}) => {
     assert.ok(await L.serverRead(id), 'marked read');
     // 🧑 "It wraps back when skipping next from the end": next (tap, and whole-message via Shift+Right) at the end, also with the last-heard position forgotten, must not wrap to the start
     for (const forget of [false, true]) {
-      if (forget) await p.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.includes('voice2-last')) localStorage.removeItem(k); });
+      if (forget) await p.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.includes('voice2-nav')) localStorage.removeItem(k); });
       await p.evaluate(() => document.querySelector('#next').click());
       await p.keyboard.press('Shift+ArrowRight');
       await L.sleep(2500);

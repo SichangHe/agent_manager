@@ -473,7 +473,8 @@ scenarios.liveSwapKeepsPlaybackPosition = async ctx => {
   await app.waitFor('second chunk playing', () => /audio\s+start \d+:1/.test(window.__voice.log.text()) && window.__voice.player.snapshot().status === 'playing');
   await app.page.locator('#play').click();
   await app.waitFor('paused', () => window.__voice.player.snapshot().status === 'paused');
-  const pos = await app.page.evaluate(() => JSON.parse(localStorage.getItem('voice2-pos')));
+  // the core keeps the position (`nav.rs`); the page stores its dump: one line per thread, `key resume_id resume_idx seek ...`
+  const pos = await app.page.evaluate(() => { const f = (JSON.parse(localStorage.getItem('voice2-nav')) ?? '').split('\n').find(l => l.startsWith('alpha '))?.split(' '); return f && {msgId: +f[1], idx: +f[2]}; });
   assert.equal(pos.msgId, id);
   assert.ok(pos.idx >= 1, 'paused in a later chunk');
   await swap();
