@@ -3,6 +3,7 @@
 //! `NaN` means "none". A step's extra results are read with the getters right after it.
 //! Bump `ABI` on any change to these signatures, or when a plugin stops working with a library that lacks a function: nvim_zulip downloads the release built for its `ABI`.
 //! ABI 2 (2026-12-12): `nav_*` (`nav.rs`) is required; the plugin has no fallback for a library without it.
+//! ABI 3 (2026-12-12, migration step 2): `vs_step` tags 27 loading, 28 connection, 29 queue end, timer 8 and the earcons `end`, `upload_failed`, `transcribe_failed`, `no_previous`, `no_other` are required: the plugin keeps no loading sound or cue choice of its own.
 use crate::conn::{self, Action, Conn, Event, Phase, PollOutcome, Status};
 use crate::play::{self as pl, Player, Req as PlReq, Status as PlStatus};
 use crate::ratecap::{RateCap, Refusal};
@@ -13,7 +14,7 @@ use crate::hold::{self, Hold};
 use crate::voice::{self, Core, Earcon, Kw, Prompt, Tap, Timer};
 use std::cell::{Cell, RefCell};
 
-pub const ABI: u32 = 2;
+pub const ABI: u32 = 3;
 
 thread_local! {
     static CONNS: RefCell<Vec<Conn>> = const { RefCell::new(Vec::new()) };
@@ -290,11 +291,12 @@ fn prompt_fields(p: &Prompt) -> String {
 }
 fn earcon_name(e: Earcon) -> &'static str {
     match e { Earcon::Ready => "ready", Earcon::Command => "command", Earcon::Done => "done", Earcon::Cancel => "cancel", Earcon::Empty => "empty", Earcon::Tick => "tick", Earcon::PulseInput => "pulse_input", Earcon::PulseCommand => "pulse_command",
-        Earcon::Error => "error", Earcon::Nothing => "nothing", Earcon::Updated => "updated", Earcon::Interrupted => "interrupted", Earcon::Disconnected => "disconnected", Earcon::Limited => "limited", Earcon::Notice => "notice", Earcon::Reload => "reload" }
+        Earcon::Error => "error", Earcon::Nothing => "nothing", Earcon::Updated => "updated", Earcon::Interrupted => "interrupted", Earcon::Disconnected => "disconnected", Earcon::Limited => "limited", Earcon::Notice => "notice", Earcon::Reload => "reload",
+        Earcon::End => "end", Earcon::UploadFailed => "upload_failed", Earcon::TranscribeFailed => "transcribe_failed", Earcon::NoPrevious => "no_previous", Earcon::NoOther => "no_other" }
 }
 fn earcon_of(name: &str) -> Earcon {
     use Earcon::*;
-    [Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand, Error, Nothing, Updated, Interrupted, Disconnected, Limited, Notice, Reload].into_iter().find(|e| earcon_name(*e) == name).unwrap_or(Tick)
+    [Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand, Error, Nothing, Updated, Interrupted, Disconnected, Limited, Notice, Reload, End, UploadFailed, TranscribeFailed, NoPrevious, NoOther].into_iter().find(|e| earcon_name(*e) == name).unwrap_or(Tick)
 }
 fn act_fields(a: &voice::Act) -> Vec<String> {
     use voice::Act::*;
@@ -313,7 +315,7 @@ fn act_fields(a: &voice::Act) -> Vec<String> {
         StartTimer(t, ms) => vec![s("start_timer"), (*t as u8).to_string(), ms.to_string()], CancelTimer(t) => vec![s("cancel_timer"), (*t as u8).to_string()],
     }
 }
-fn timer_of(i: u32) -> Timer { [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck, Timer::Replace][(i as usize).min(7)] }
+fn timer_of(i: u32) -> Timer { [Timer::Empty, Timer::End, Timer::Command, Timer::Choice, Timer::Verify, Timer::Pulse, Timer::PlayAck, Timer::Replace, Timer::Loading][(i as usize).min(8)] }
 
 fn parse_cfg(text: &str) -> voice::Cfg {
     let mut c = voice::Cfg::default();
@@ -334,7 +336,7 @@ fn parse_cfg(text: &str) -> voice::Cfg {
 /// 1 topics (text lines `name<TAB>max_id`), 2 voice on (`a`), 3 dictating (`a`), 4 keyword (`a`: 0 attention, 1 potato, 2 tornado, 3 tomato; `b` the word's end time on the audio clock), 5 onset (`a` utt), 6 partial (`a` utt, text),
 /// 20 cue (text: an earcon name, `error`, `nothing`, `updated`, `interrupted`, `disconnected`, `limited`, `notice`, `reload`, `tick`, ...: queued like any sound, dropped while the human is in a session), 21 waiting (`a` 1 or 0: the waiting sound plays while the line is otherwise empty; action `sound ... waiting`, ended by `stop_sound`), 22 announce (text: a thread name; "Now on X" said),
 /// 7 final (`a` utt, text, `b` speech ms, `c` no-speech probability, `d` average logprob), 8 failed (`a` utt), 9 chunk started, 10 chunk ended (`a` more), 11 message arrived (`a` 1 here, 2 here and written by the human (nothing to read), `b` id and `c` sender id of the message, 0 when unknown), 26 message deleted (`a` id, `b` sender id, `c` the chunk of it being read, negative when it was not being read; the shell has stopped its speech: the core waits 4 s for a replacement and answers `read_from` or `play`),
-/// 12 thread changed (text name, `a` playable), 13 tap (`a`: 0 send by hand, 1 toggle pause), 14 timer fired (`a`), 15 sound done (`a` id), 16 urgent (text topic), 17 segment (`a` start on the audio clock, text), 18 threads (text lines `name<TAB>max_id<TAB>unread<TAB>priority or empty<TAB>closed 0/1<TAB>urgent 0/1`; the core orders them, read them back with `vs_threads`), 19 log upload done (`a`: 1 ok, 0 failed), 23 clip cut (`a` utt: the speech is over, its transcript is still to come). 20 cue (text: an earcon name such as `error`, `nothing`, `updated`, `interrupted`, `disconnected`, `limited`, `notice`, `reload`, `tick`: queued like any sound, dropped while the human is in a session), 21 waiting (`a`: 1 or 0; the waiting sound plays while the line is otherwise empty, as action `sound ... waiting`, ended by `stop_sound`), 22 announce (text: a thread name; "Now on X" is said).
+/// 12 thread changed (text name, `a` playable), 13 tap (`a`: 0 send by hand, 1 toggle pause), 14 timer fired (`a`), 15 sound done (`a` id), 16 urgent (text topic), 17 segment (`a` start on the audio clock, text), 18 threads (text lines `name<TAB>max_id<TAB>unread<TAB>priority or empty<TAB>closed 0/1<TAB>urgent 0/1`; the core orders them, read them back with `vs_threads`), 19 log upload done (`a`: 1 ok, 0 failed), 23 clip cut (`a` utt: the speech is over, its transcript is still to come). 20 cue (text: an earcon name such as `error`, `nothing`, `updated`, `interrupted`, `disconnected`, `limited`, `notice`, `reload`, `tick`: queued like any sound, dropped while the human is in a session), 21 waiting (`a`: 1 or 0; the waiting sound plays while the line is otherwise empty, as action `sound ... waiting`, ended by `stop_sound`), 22 announce (text: a thread name; "Now on X" is said). 27 loading (`a`: 1 or 0: the reading's audio is loading or retrying; the core starts the waiting sound after 150 ms, never offline), 28 connection (`a`: 0 live, 1 retrying, 2 offline; the core says "connection lost" once and "reconnected"), 29 the reading ran out (the end beep, earcon `end`).
 /// # Safety
 /// `p` points at `len` readable bytes (or `len` is 0).
 #[no_mangle]
@@ -352,7 +354,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
         11 => voice::Ev::MessageArrived { here: a >= 1.0, own: a == 2.0, id: b as u64, sender: c as u64 }, 26 => voice::Ev::MessageDeleted { id: a as u64, sender: b as u64, chunk: (c >= 0.0).then_some(c as u32) }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
         13 => voice::Ev::Tap(if a == 0.0 { Tap::SendDraft } else { Tap::TogglePause }),
         18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" }).collect()),
-        14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 => voice::Ev::Waiting(a == 1.0), 22 => voice::Ev::Announce(text), 23 => voice::Ev::ClipEnd { utt }, 24 => voice::Ev::MicLost { reason: text }, 25 => voice::Ev::MicBack, _ => voice::Ev::SoundDone(utt),
+        14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 | 27 => voice::Ev::Waiting(a == 1.0), 28 => voice::Ev::Conn(match a as u32 { 2 => voice::ConnState::Offline, 1 => voice::ConnState::Retrying, _ => voice::ConnState::Live }), 29 => voice::Ev::QueueEnd, 22 => voice::Ev::Announce(text), 23 => voice::Ev::ClipEnd { utt }, 24 => voice::Ev::MicLost { reason: text }, 25 => voice::Ev::MicBack, _ => voice::Ev::SoundDone(utt),
     };
     let acts = VOICES.with_borrow_mut(|l| l.get_mut(h as usize).map(|c| c.step(ev, now as u64))).unwrap_or_default();
     let out = acts.iter().map(|x| act_fields(x).join("\u{1f}")).collect::<Vec<_>>().join("\u{1e}");

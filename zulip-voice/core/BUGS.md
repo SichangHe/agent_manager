@@ -3,6 +3,62 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## Lost connection sounds like loading
+- symptom: "playing a message gives the loading sound, but. Also, lost connection when no message. Is playing gives the same sound. That's confusing."
+- date: 2026-12-12
+- cause: both shells played the same waiting (ringback) sound for "audio is loading" and for "the connection to Zulip is down"; nvim from its event-queue retry, the web from its waiting interval, which kept running while offline
+- fix (migration step 2, ABI 3): the shells report the connection as a fact (tag 28 `Conn`); the core says "Connection lost." once, then is silent, and "Reconnected." when it is live again (the human's choice); no waiting sound while offline; a drop that ends before the sentence could be said says nothing
+- kept fixed by: core `lost_connection_is_said_once_not_the_loading_sound`, `connection_back_before_lost_was_said_says_nothing`, `loading_and_connection_through_the_c_abi`; nvim `tests/connection_sentence.lua`; web scenario `offlineSaysConnectionLostOnce`, unit "core owns loading, connection and end sounds"
+- deployment: pending voice-core release (ABI 3), plugin and web deploy
+
+## No loading sound after a switch or voice input (again, 2026-12-12)
+- symptom: "It doesn't do the loading sound, especially after switching. Threads or after I finished voice input, and it's loading the next message." (see the 2026-12-10 entry below)
+- date: 2026-12-12
+- cause: after the 2026-12-10 fix the waiting sound still had two owners per shell (nvim player timer and conversation wait sound; web two intervals with their own `wanted`), each with its own conditions; and the switch announcement ("Now on X"), when its speech was slow, held the line so the waiting sound never started
+- fix: the core alone owns the waiting sound (tag 27 `Waiting`, timer 8 `Loading`, `LOADING_SOUND_AFTER_MS` 150); a slow announce gives way to the waiting sound and is said when loading ends; it also plays while a due reading is held for speech or a voice switch
+- kept fixed by: core `loading_sound_after_a_voice_switch_and_after_a_reply`, `slow_announce_does_not_hold_back_the_loading_sound`, `short_loading_is_silent`; nvim e2e `loading_sound_after_switch`, `tests/loading_sound.lua`; web scenarios `loadingSoundAfterVoiceSwitch`, `loadingSoundAfterVoiceReply`
+- deployment: pending voice-core release (ABI 3), plugin and web deploy
+
+## Neovim loading sound on a switch with voice control off
+- symptom: "[Neovim] would. Play the loading sound when switching threads. Even when voice control is off."
+- date: 2026-12-12
+- cause: the conversation fetch on a switch (`conversation.start_waiting`, `WAIT_SOUND_MS`) played the waiting sound itself, whether or not anything would be read
+- fix: a thread fetch is not a wait for audio: it shows "loading…" only and reports nothing to the core; only the player's audio loading (tag 27) can bring the sound
+- kept fixed by: nvim `tests/switch_no_loading_sound.lua` (voice control off, autoplay off and on); core `a_switch_with_nothing_to_read_has_no_loading_sound_and_no_play`
+- deployment: pending plugin and voice-core release (ABI 3)
+
+## Indicator sounds sometimes disappear
+- symptom: "The indicator. Sounds now sometimes disappear. I don't know why."
+- date: 2026-12-12
+- cause: since dfaa82b (Dec 11) problem cues are 2-3 s sentences instead of 0.3 s tones, so the human's next onset, a keyword or a switch now cut most of them before they were heard, and a sentence whose speech failed or timed out played nothing at all
+- fix: the core says a sentence cut by speech, a keyword or a switch once more when the human is quiet (dropped if cut twice); a cue arriving while the waiting sound ends is still played; nvim plays the notice tone when a `say` fails or takes over 4 s
+- kept fixed by: core `notice_cut_by_speech_is_said_again`, `cue_while_the_waiting_sound_ends_is_played`; nvim `tests/say_fallback.lua`
+- deployment: pending voice-core release (ABI 3) and plugin
+
+## Web switching plays a reading with autoplay off
+- symptom: "In the web app, it seems like switching threads would play. some of the message. Even when auto play is off, although I'm not sure, that's because of the voice control notification."
+- date: 2026-12-12
+- cause: the web pushed `autoplay=1` to the core whatever the setting, so with voice control on and autoplay off the core's settle after a switch asked `Play` and the page resumed the reading cut off there
+- fix: the web pushes its real autoplay setting to the core
+- kept fixed by: web scenario `switchAutoplayOffPlaysNothing`, unit "core owns loading, connection and end sounds" (autoplay=0 switch plays nothing); core `a_switch_with_nothing_to_read_has_no_loading_sound_and_no_play`
+- deployment: pending web deploy
+
+## Useless "something went wrong" tone
+- symptom: "There's this notification sound that is something went wrong. That's useless." and "all the problems should be sentences instead of. Beeping"
+- date: 2026-12-12
+- cause: shells played a generic `error` earcon for problems that have names (no previous/other conversation and others)
+- fix: `error` plays nothing; named problems are their own sentences (`no_previous`, `no_other`, upload/transcription failed, rate limited, ...)
+- kept fixed by: core `problems_are_named_sentences_and_a_generic_error_is_silent`, `problem_cues_are_sentences_through_the_sound_queue` (amended); nvim `tests/problem_cues.lua`
+- deployment: pending voice-core release (ABI 3) and plugin
+
+## End of messages spoken instead of a beep
+- symptom: "instead of using words for end of. Message. We should revert back to the beeping." (after "no idea whether it just got stuck or it's finished")
+- date: 2026-12-12
+- cause: dfaa82b turned the end-of-queue cue (`nothing`) into a sentence with the other problem cues
+- fix: a reading that runs out by itself is reported as tag 29 `QueueEnd`; the core plays the `end` tone (the old notes 587, 440), no sentence; a stop or a switch plays nothing
+- kept fixed by: core `end_of_messages_is_a_beep`; nvim `tests/queue_end.lua`; web scenario `endOfQueueIsABeep`
+- deployment: pending voice-core release (ABI 3), plugin and web deploy
+
 ## No loading sound after a switch or after voice input
 - symptom: "It doesn't do the loading sound, especially after switching. Threads or after I finished voice input, and it's loading the next message. This is another regression."
 - date: 2026-12-10

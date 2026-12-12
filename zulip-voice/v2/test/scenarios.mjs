@@ -339,7 +339,7 @@ scenarios.heardMessageRepostedAfterSendIsNotReplayed = async ctx => {
   }
 };
 
-// (d) 2026-11-29 a229bdf: a connection drop while waiting for audio keeps the waiting sound on and playback resumes by itself on reconnect (it used to stop and need a tap).
+// (d) 2026-11-29 a229bdf: after a connection drop while waiting for audio, playback resumes by itself on reconnect (it used to stop and need a tap). Since 2026-12-12 offline is said ("connection lost"), not the waiting sound.
 scenarios.dropWhileLoadingResumesOnReconnect = async ctx => {
   const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 500}});
   await app.unlock();
@@ -348,8 +348,9 @@ scenarios.dropWhileLoadingResumesOnReconnect = async ctx => {
   fake.holdRelay(true);   // the relay is slow for the second message
   const second = fake.post({topic: 'alpha', content: report('Second')});
   await app.waitFor('loading the second message', () => window.__voice.player.snapshot().status === 'loading', undefined, 15000);
-  fake.setFault('down');
   await app.waitFor('waiting sound on', () => /waiting sound on/.test(window.__voice.log.text()), undefined, 15000);
+  fake.setFault('down');
+  await app.waitFor('offline', () => document.body.classList.contains('offline'), undefined, 30000);
   assert.ok(await app.page.evaluate(() => document.body.classList.contains('offline')), 'page shows offline');
   // 🧑 "a play tap always changes state or shows feedback": offline and waiting, a tap says so
   await app.page.locator('#play').click({force: true});
@@ -966,6 +967,80 @@ scenarios.loadingSoundAfterVoiceReply = async ctx => {
   fake.post({topic: 'alpha', content: report('Answer')});
   await ambientWithin(app, 8000);
   fake.holdRelay(false);
+};
+
+// Migration step 2 (core/DESIGN.md "Redesign: one owner per state"): the core owns the loading sound, the offline sentence and the end beep; the page reports.
+/** Records what the page says and beeps (`window.__said`, `window.__beeps`) and every waiting-sound start (`window.__ambient`). */
+const recordSounds = app => app.page.evaluate(() => {
+  const p = window.__voice.player, say = p.say.bind(p), earcon = p.earcon.bind(p), ambient = p.ambient.bind(p);
+  window.__said = []; window.__beeps = []; window.__ambient = 0;
+  p.say = text => { window.__said.push(text); return say(text); };
+  p.earcon = (notes, ...a) => { window.__beeps.push(notes.join('/')); return earcon(notes, ...a); };
+  p.ambient = on => { if (on) window.__ambient++; return ambient(on); };
+});
+// 🧑 2026-12-12 "In the web app, it seems like switching threads would play some of the message even when autoplay is off, although I'm not sure, that's because of the voice control notification."
+// Cause: the page told the core autoplay=1 always, so after a switch the core's settle asked to play and the page resumed the reading cut off there.
+scenarios.switchAutoplayOffPlaysNothing = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}, fakeOpts: {ttsMsPerChunk: 1500}, seed: fake => {
+    fake.post({topic: 'alpha', content: report('Alpha long reading')});
+    fake.post({topic: 'beta', content: report('Beta here'), unread: false});
+  }});
+  await app.unlock();
+  await app.waitFor('spotter ready', () => window.__voice.log.text().includes('kws    ready in'), undefined, 30000);
+  await app.page.evaluate(() => { window.__micGain.gain.value = 0; window.__voice.vctl.hear.on(); });
+  await app.page.setViewportSize({width: 1200, height: 800});
+  await app.waitFor('sidebar listed', () => document.querySelectorAll('#picker #topics li').length >= 2);
+  await app.page.locator('#play').click();   // the human starts alpha by hand ...
+  await app.waitFor('alpha playing', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
+  await recordSounds(app);
+  const click = name => app.page.evaluate(n => [...document.querySelectorAll('#picker #topics li')].find(li => li.textContent.includes(n)).click(), name);
+  await click('beta');   // ... and switches away mid-reading: alpha is cut off
+  await app.waitFor('on beta', () => window.__voice.current() === 'beta');
+  const mark = (await app.log()).length;
+  await sleep(1500);
+  await click('alpha');   // back by tap
+  await app.waitFor('on alpha', () => window.__voice.current() === 'alpha');
+  await sleep(2500);
+  await inCommand(app, 'Switch to beta.');   // and by voice, away and back
+  await app.waitFor('on beta by voice', () => window.__voice.current() === 'beta', undefined, 10000);
+  await sleep(1500);
+  await inCommand(app, 'Switch to alpha.');
+  await app.waitFor('on alpha by voice', () => window.__voice.current() === 'alpha', undefined, 10000);
+  await sleep(3000);
+  const after = (await app.log()).slice(mark);
+  assert.ok(!/audio\s+start \d+:\d+/.test(after), 'autoplay is off, yet a reading started after a switch:\n' + after.split('\n').filter(l => /start|autoplay|play/.test(l)).join('\n'));
+  assert.equal(await app.page.evaluate(() => window.__ambient), 0, 'the loading sound played after a switch with autoplay off');
+  // a spoken "resume" still plays with autoplay off
+  await inCommand(app, 'Resume.');
+  await app.waitFor('resume by voice plays', m => /audio\s+start \d+:\d+/.test(window.__voice.log.text().slice(m)), mark, 15000);
+};
+// 🧑 2026-12-12 "playing a message gives the loading sound, but also lost connection when no message is playing gives the same sound. That's confusing." The human chose: "connection lost" said once, then silence; "reconnected" when it is back.
+scenarios.offlineSaysConnectionLostOnce = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.unlock();
+  await recordSounds(app);
+  fake.setFault('down');
+  await app.waitFor('offline', () => window.__voice.events.info().state === 'offline', undefined, 30000);
+  await app.waitFor('"Connection lost." said', () => window.__said.includes('Connection lost.'), undefined, 10000);
+  await sleep(4000);
+  assert.equal(await app.page.evaluate(() => window.__said.filter(t => t === 'Connection lost.').length), 1, 'said once');
+  assert.equal(await app.page.evaluate(() => window.__ambient), 0, 'the waiting sound played while offline');
+  fake.clearFault();
+  await app.waitFor('live', () => window.__voice.events.info().state === 'live', undefined, 30000);
+  await app.waitFor('"Reconnected." said', () => window.__said.includes('Reconnected.'), undefined, 10000);
+  assert.equal(await app.page.evaluate(() => window.__ambient), 0, 'the waiting sound played around the outage');
+};
+// 🧑 2026-12-12 "instead of using words for end of message, we should revert back to the beeping" (after 🧑 "no idea whether it just got stuck or it's finished"): the reading that runs out ends with a beep.
+scenarios.endOfQueueIsABeep = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.unlock();
+  await recordSounds(app);
+  fake.post({topic: 'alpha', content: report('Short one', 'Only paragraph.')});
+  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
+  await app.waitFor('the end beep', () => window.__beeps.includes('587/440'), undefined, 20000);
+  await sleep(1000);
+  const said = await app.page.evaluate(() => window.__said);
+  assert.deepEqual(said, [], 'words at the end of the reading: ' + JSON.stringify(said));
 };
 
 export async function runAll(dist, names, {parallel = 4} = {}) {
