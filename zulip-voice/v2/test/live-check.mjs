@@ -1,6 +1,7 @@
 /** Loads a deployed or local build in Chromium and WebKit; exits 1 on any page error or when the sign-in screen does not render.
  * Usage: node test/live-check.mjs [URL]   (default: the live site). Used by deploy.sh before and after publishing. */
-import pw from '/ssd1/sichangheagent/pw157/node_modules/playwright/index.js';
+// PLAYWRIGHT_MODULE names a Playwright install; else any `playwright` package Node can resolve, so the check runs off exxact too.
+const pw = (await import(process.env.PLAYWRIGHT_MODULE || 'playwright')).default;
 const url = process.argv[2] || 'https://sichangheagentvoicechat.github.io/';
 let bad = false;
 for (const b of [pw.chromium, pw.webkit, pw.firefox]) {
