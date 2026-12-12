@@ -3,7 +3,7 @@ import {createLog} from './log.mjs';
 import {createLatency} from './latency.mjs';
 import {createZulip, createEvents, loadCore} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
-import {createSender, createReadPolicy, createNav, appPolicy, READ} from './vcore.mjs';
+import {createSender, createReadPolicy, createNav, navFromLegacy, appPolicy, READ} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
@@ -65,6 +65,13 @@ const els = new Map();
 const feed = $('feed');
 const policy = appPolicy(core), nav = createNav(core);
 // Where listening stopped and where a skip goes are the core's (`nav.rs`); it says when that changed, and the page keeps its text across reloads and swaps.
+// once, from a build before the core kept positions: `voice2-pos` (resume and autoplay's position), `voice2-last`, `voice2-wm:<topic>`
+if (store.get('voice2-nav', null) === null) {   // once, from a build before the core kept positions
+  let wm = {};
+  try { wm = Object.fromEntries(Object.keys(localStorage).filter(k => k.startsWith('voice2-wm:')).map(k => [k.slice(10), store.get(k, null)])); } catch { /* no storage */ }
+  const blob = navFromLegacy(store.get('voice2-pos', null), store.get('voice2-last', null), wm);
+  if (blob) store.set('voice2-nav', blob);
+}
 nav.restore(store.get('voice2-nav', ''));
 const navKeep = o => { if (o.persist !== null) store.set('voice2-nav', o.persist); return o; };
 const navEv = (head, topic = current) => topic ? navKeep(nav.event(topic, head)) : null;
@@ -389,7 +396,7 @@ function onNewAgentMessage(m) {
   else if (vctl.userSpeaking()) { /* stays unread; read after the user finishes */ }
   else if (autoplay || player.position().status !== 'idle') {
     if (!player.isUnlocked()) showBanner(t('toast.tapListen'), 'tap', () => { player.unlock(); maybeAutoplay(); });
-    else player.append(items);
+    else { player.append(items); nav.msgs(current, planMsgs()); }   // the core moves the position through the appended message too
   }
   if (pendingSwitch && !items.length && player.position().status === 'idle') runSwitch();
 }
@@ -412,7 +419,7 @@ function onMessageEdited(id, content) {
   replaceNode(m); highlight();
   if (!model.isAgent(m)) return;
   if (wasReading) { player.stop(); vctl.cue('updated'); setTimeout(() => playFrom(m, 0), 700); }   // the changed text is read from its start
-  else if (!m.flags?.includes('read') && player.position().status !== 'idle') { player.removeFuture(id); player.append(itemsOf(m)); }
+  else if (!m.flags?.includes('read') && player.position().status !== 'idle') { player.removeFuture(id); player.append(itemsOf(m)); nav.msgs(current, planMsgs()); }
   renderUnread(); persist();
 }
 function onMessageDeleted(id) {
@@ -492,7 +499,7 @@ function maybeAutoplay() {
     return;
   }
   if (switchedTo === current) switchedTo = null;   // something will play: that is the answer
-  if (!player.isUnlocked()) { showBanner(t('toast.tapListenN', {n: queue.length}), 'tap', () => { player.unlock(); maybeAutoplay(); }); return; }
+  if (!player.isUnlocked()) { navEv('H'); showBanner(t('toast.tapListenN', {n: queue.length}), 'tap', () => { player.unlock(); maybeAutoplay(); }); return; }
   hideBanner();
   player.play(itemsFor(queue), 0);
 }
@@ -523,7 +530,7 @@ function jump(direction, whole = false, noRestart = false, defer = false, count 
     skipTimer = setTimeout(() => { skipTarget = null; if (model.find(r.target.msgId)?.subject === current) playNav(navAsk('U')); }, r.target.ms);
     return;
   }
-  if (r.play && model.find(r.play.queue[0].msgId)?.subject === current) playNav(r);
+  if (r.play && model.find(r.play.queue[0].msgId)?.subject === current) playNav(r); else if (r.play) navEv('H');   // not played: the core must not count it as playing
 }
 
 // ---- waiting and interruptions: the user always knows whether audio is coming ----
@@ -797,7 +804,7 @@ function navigate({dir, whole, count, restart, unread, end}) {
   log('vc', `navigate ${restart ? 'restart message' : dir > 0 ? 'next' : dir < 0 ? 'previous' : 'again'}${whole ? ' message' : ''} x${count}`);
   player.unlock();
   if (restart) {   // the message being read (or last heard) from its first sentence
-    if (!playNav(navAsk('G'))) jump(-1, true);
+    playNav(navAsk('G'));   // nothing heard: the core goes to the previous message, as in nvim
     return;
   }
   // 🧑 "Every time we skip backward, it starts playing the older playback multiple times": all the steps go to the core at once, then one play

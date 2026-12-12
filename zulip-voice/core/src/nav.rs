@@ -117,8 +117,11 @@ impl Nav {
 
     pub fn spot(&self, key: &str) -> Spot { self.keys.iter().position(|k| k == key).map(|i| self.spots[i]).unwrap_or_default() }
 
+    /// An event of thread `key` with no clock (tests): as at a time past every skip debounce.
+    pub fn event(&mut self, key: &str, e: Ev) -> Out { self.event_at(key, e, u64::MAX) }
+
     /// An event of thread `key` at `now`.
-    pub fn event(&mut self, key: &str, e: Ev) -> Out {
+    pub fn event_at(&mut self, key: &str, e: Ev, now: u64) -> Out {
         let k = self.ix(key);
         let mut o = Out::default();
         let before = self.spots[k];
@@ -127,7 +130,8 @@ impl Nav {
             Ev::Started(at) => {
                 self.playing = Some((k, at));
                 self.play_ms = 0;
-                if !self.burst.is_some_and(|b| b.pending && b.key_ix == k) {
+                // an old reading's chunk starting while taps still move the target is not where listening is; once the debounce is over it is, `Due` or not
+                if !self.burst.is_some_and(|b| b.pending && b.key_ix == k && now < b.until) {
                     let s = &mut self.spots[k];
                     s.resume = Some((at, 0));
                     s.apos = Some(at);
@@ -149,6 +153,7 @@ impl Nav {
                 if self.playing.is_some_and(|(pk, p)| pk == k && p == at) { self.play_ms = 0; }
             }
             Ev::QueueEnd => {
+                self.burst = None;
                 if self.playing.is_some_and(|(pk, _)| pk == k) { self.playing = None; }
                 let s = &mut self.spots[k];
                 s.resume = None;
@@ -195,7 +200,11 @@ impl Nav {
             Ask::Restart => {
                 self.burst = None;
                 let at = self.playing.filter(|(pk, _)| *pk == k).map(|p| p.1).or(self.spots[k].last);
-                match at { Some((id, _)) => self.play_from(k, (id, 0), 0), None => Out { nothing: true, ..Out::default() } }
+                match at {
+                    Some((id, _)) => self.play_from(k, (id, 0), 0),
+                    // nothing playing or heard: the same as a keyboard "previous message" (both shells)
+                    None => return self.ask(key, Ask::Nav { whole: true, dir: -1, count: 1, restart: true, anchor: None, defer: false }, now),
+                }
             }
             Ask::Nav { whole, dir, count, restart, anchor, defer } => {
                 let in_burst = self.burst.filter(|b| b.key_ix == k && now < b.until);
@@ -242,12 +251,17 @@ impl Nav {
                 self.burst = None;
                 match self.resume_here(k) { Some((at, seek)) => self.play_from(k, at, seek), None => Out { nothing: true, ..Out::default() } }
             }
-            Ask::Autoplay => self.autoplay(k),
+            Ask::Autoplay => { self.burst = None; self.autoplay(k) }
         };
         self.finish(k, before, o)
     }
 
     fn finish(&mut self, k: usize, before: Spot, mut o: Out) -> Out {
+        // every chunk after the first message starts at 0 (nvim's player takes one start chunk): a later message that would start past its first chunk
+        // (the watermark is inside it) ends the queue there; the next autoplay goes on from the watermark
+        if let Some((q, _)) = o.play.as_mut() {
+            if let Some(cut) = q.iter().skip(1).position(|e| e.1 > 0) { q.truncate(cut + 1); }
+        }
         // what was asked to play is where the reading is while it loads: a skip right after it moves from there
         if let Some(q0) = o.play.as_ref().and_then(|(q, _)| q.first().copied()) { self.playing = Some((k, q0)); self.play_ms = 0; }
         // a play that starts at the resume chunk takes its seek with it (0: from its start), so no later start of that chunk seeks by an old pause

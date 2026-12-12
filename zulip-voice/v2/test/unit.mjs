@@ -377,6 +377,24 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   assert.deepEqual(packParts(long.slice(0, 5)), long.slice(0, 5), 'a short reply was changed');
   console.log('ok long replies are packed under the relay cap');
 }
+{ // the core keeps playback position (`nav.rs`); positions saved by a build before it are carried over once (review 2026-12-12)
+  const {createNav, navFromLegacy} = await import('../vcore.mjs'), {loadCore} = await import('../zulip.mjs');
+  const core = await loadCore();
+  const blob = navFromLegacy({topic: 'AMH · a b', msgId: 10, idx: 1}, {topic: 'AMH · a b', msgId: 10, idx: 1}, {'AMH · a b': {msgId: 10, idx: 1}, other: {msgId: 5, idx: 0}});
+  let t = 0;
+  const nav = createNav(core, () => t);
+  nav.restore(blob);
+  nav.msgs('AMH · a b', [{id: 10, mine: false, read: false, chunks: 3}, {id: 11, mine: false, read: false, chunks: 1}]);
+  assert.deepEqual(nav.ask('AMH · a b', 'C').play.queue, [{msgId: 10, idx: 1}, {msgId: 11, idx: 0}], 'an old saved position resumes after the upgrade');
+  assert.equal(nav.dump().split('\n').filter(Boolean).length, 2, 'both threads kept');
+  // the skip debounce: a new tap restarts it; a target whose Due never came does not stop the position for good
+  nav.event('AMH · a b', 'S 10 0');
+  assert.ok(nav.ask('AMH · a b', 'N 0 1 1 1 - 0').play);
+  t = 100; assert.ok(nav.ask('AMH · a b', 'N 0 1 1 1 - 0').target);
+  t = 2000; nav.event('AMH · a b', 'S 11 0');
+  assert.match(nav.dump(), /^AMH%20·%20a%20b 11 0 /m, 'recorded once the debounce is over');
+  console.log('ok nav: position, legacy migration, debounce');
+}
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers
 

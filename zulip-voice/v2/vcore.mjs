@@ -128,6 +128,14 @@ export function createPlan(core) {
   };
 }
 
+/** The core's saved lines (`nav_step` `W`) from what a build before it stored: `voice2-pos`, `voice2-last` (`{topic, msgId, idx}`), `voice2-wm:<topic>` (`{msgId, idx}` by topic). */
+export function navFromLegacy(pos, last, wmByTopic = {}) {
+  const esc = k => k.replace(/[% \t\r\n]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')) || '%';
+  const at = p => p && Number.isFinite(p.msgId) ? `${p.msgId} ${p.idx ?? 0}` : '- -';
+  const topics = new Set([pos?.topic, last?.topic, ...Object.keys(wmByTopic)].filter(Boolean));
+  return [...topics].map(t => { const p = pos?.topic === t ? pos : null; return `${esc(t)} ${at(p)} 0 ${at(p)} ${at(last?.topic === t ? last : null)} ${at(wmByTopic[t])}\n`; }).join('');
+}
+
 /**
  * Playback position and next target (`../core/src/nav.rs`): the core keeps where listening stopped in each thread (the resume chunk and ms, the chunk heard last,
  * the forward-only watermark, a skip burst); the app reports what the audio does and asks what to play. `key` is the thread.

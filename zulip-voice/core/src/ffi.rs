@@ -708,7 +708,7 @@ pub unsafe extern "C" fn nav_step(h: u32, p: *const u8, len: u32, now: f64) -> u
     let out = NAVS.with_borrow_mut(|l| {
         let Some(n) = l.get_mut(h as usize) else { return String::new() };
         let (o, dump) = match step {
-            Step::E(e) => { let o = n.event(&key, e); let d = o.persist; (o, d) }
+            Step::E(e) => { let o = n.event_at(&key, e, now); let d = o.persist; (o, d) }
             Step::A(a) => { let o = n.ask(&key, a, now); let d = o.persist; (o, d) }
             Step::Restore => { n.restore(&rest.join("\n")); (Default::default(), false) }
             Step::Dump => (Default::default(), true),
