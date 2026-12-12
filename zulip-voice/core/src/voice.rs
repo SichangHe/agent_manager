@@ -64,7 +64,7 @@ pub enum Ev {
     Failed { utt: u64 },
     ChunkStarted, ChunkEnded { more: bool },
     /// A message arrived; `here`: in the thread being read. `id` and `sender` (0: unknown) let the core tell a replacement from any other message.
-    MessageArrived { here: bool, id: u64, sender: u64 },
+    MessageArrived { here: bool, own: bool, id: u64, sender: u64 },
     /// 🧑 "Playback cuts off mid-message while reading an agent's reply.": a message of the thread shown was deleted (an agent replaces a message by deleting it and posting the new text). `chunk`: the chunk of it being read, `None` when it was not being read. The shell has stopped its speech already.
     MessageDeleted { id: u64, sender: u64, chunk: Option<u32> },
     /// The thread shown changed (any reason); `playable`: it has something to read.
@@ -296,7 +296,8 @@ impl Core {
             }
             // the shell's poll also reports a reading dropped while nothing played (a switch): that says nothing about the thread's unread messages
             Ev::ChunkEnded { more } => { self.disarm(Timer::PlayAck); if self.playing || more || !self.arrived { self.content = more; } self.playing = false; }
-            Ev::MessageArrived { here, id, sender } => { if here { self.content = true; if id > 0 { self.last_arrival = Some((id, sender, self.now)); } self.on_replacement(id, sender); } }
+            Ev::MessageArrived { here, own, id, sender } => { if here { if !own { self.content = true; }   // the human's own message is nothing to read: it arriving must not restart a reading that ended (the last agent message played again after every reply)
+                 if id > 0 { self.last_arrival = Some((id, sender, self.now)); } self.on_replacement(id, sender); } }
             Ev::MessageDeleted { id, sender, chunk } => self.on_deleted(id, sender, chunk),
             Ev::ThreadChanged { name, playable } => self.on_thread(name, playable),
             Ev::Tap(t) => self.on_tap(t),

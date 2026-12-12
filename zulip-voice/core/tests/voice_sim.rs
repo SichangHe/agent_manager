@@ -213,7 +213,7 @@ impl Env {
         utt
     }
     fn speak(&mut self, text: &str) { self.say(&[], text, 1200); }
-    fn start(&mut self) { self.content = true; self.ev(Ev::MessageArrived { here: true, id: 0, sender: 0 }); self.after(10); }
+    fn start(&mut self) { self.content = true; self.ev(Ev::MessageArrived { here: true, own: false, id: 0, sender: 0 }); self.after(10); }
     fn ok(&self) { assert!(self.errs.is_empty(), "{:#?}\n{}", self.errs, self.acts()); }
     fn acts(&self) -> String { self.acts.iter().map(|(t, a)| format!("{t} {a:?}")).collect::<Vec<_>>().join("\n") }
 }
@@ -415,7 +415,7 @@ fn replay(path: &str) {
         lines.next();
     }
     let names: Vec<&str> = topics.iter().map(String::as_str).collect();
-    let mut e = Env::new(cfg, &names); e.now = 0; e.content = true; e.ev(Ev::MessageArrived { here: true, id: 0, sender: 0 });
+    let mut e = Env::new(cfg, &names); e.now = 0; e.content = true; e.ev(Ev::MessageArrived { here: true, own: false, id: 0, sender: 0 });
     if !threads.is_empty() { e.ev(Ev::Threads(threads)); }
     let mut expects = vec![];
     for l in lines {
@@ -435,9 +435,11 @@ fn replay(path: &str) {
             "clipend" => e.ev(Ev::ClipEnd { utt: num(arg) }),
             "partial" => e.ev(Ev::Partial { utt: num(arg), text: text() }),
             "final" => e.ev(Ev::Final { utt: num(arg), text: text(), speech_ms: 800, no_speech: 0.0, logprob: -0.1 }),
-            "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end" => { e.playing = false; e.ev(Ev::ChunkEnded { more: true }) }
+            "chunk-start" => e.ev(Ev::ChunkStarted), "chunk-end-last" => { e.playing = false; e.content = false; e.ev(Ev::ChunkEnded { more: false }) }
+            "chunk-end" => { e.playing = false; e.ev(Ev::ChunkEnded { more: true }) }
             "reading-gone" => e.ev(Ev::ChunkEnded { more: false }),   // the shell's poll: the old reading was dropped while nothing plays
-            "message" => { let f: Vec<u64> = arg.split(' ').filter_map(|n| n.parse().ok()).collect(); e.content = true; e.ev(Ev::MessageArrived { here: true, id: f.first().copied().unwrap_or(0), sender: f.get(1).copied().unwrap_or(0) }) }
+            "message-own" => { let f: Vec<u64> = arg.split(' ').filter_map(|n| n.parse().ok()).collect(); e.ev(Ev::MessageArrived { here: true, own: true, id: f.first().copied().unwrap_or(0), sender: f.get(1).copied().unwrap_or(0) }) }
+            "message" => { let f: Vec<u64> = arg.split(' ').filter_map(|n| n.parse().ok()).collect(); e.content = true; e.ev(Ev::MessageArrived { here: true, own: false, id: f.first().copied().unwrap_or(0), sender: f.get(1).copied().unwrap_or(0) }) }
             // the message being read (id, sender, chunk reached) was deleted: the shell stops its speech and tells the core
             "deleted" => { let f: Vec<u64> = arg.split(' ').filter_map(|n| n.parse().ok()).collect(); e.playing = false; e.ev(Ev::MessageDeleted { id: f[0], sender: f[1], chunk: Some(f[2] as u32) }) }
             "deaf" => e.deaf = num(arg) as u32,   // the shell ignores that many `Play`s (nothing loaded it can start)
@@ -514,7 +516,7 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
                 else if r.below(2) == 0 { e.ev(Ev::Failed { utt: u }); }
             }
             6 => { let more = r.below(2) == 0; e.playing = false; e.content = more; e.ev(Ev::ChunkEnded { more }); }
-            7 => { e.msg += 1; let id = e.msg; e.ev(Ev::MessageArrived { here: r.below(2) == 0, id, sender: 7 + r.below(2) }) }
+            7 => { e.msg += 1; let id = e.msg; e.ev(Ev::MessageArrived { here: r.below(2) == 0, own: false, id, sender: 7 + r.below(2) }) }
             8 => e.ev(Ev::Tap(if r.below(2) == 0 { Tap::SendDraft } else { Tap::TogglePause })),
             9 => e.ev(Ev::Dictating(r.below(3) == 0)),
             12 if r.below(2) == 0 => { e.ev(Ev::MicLost { reason: "the recorder ended".into() }); e.after(r.below(3000)); if r.below(2) == 0 { e.ev(Ev::MicBack); } }
@@ -529,7 +531,7 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
             21 | 22 => if e.playing {
                 e.playing = false; e.msg += 1; let id = e.msg; e.msg += 1;
                 e.ev(Ev::MessageDeleted { id, sender: 7, chunk: Some(r.below(5) as u32) });
-                if r.below(3) > 0 { let at = e.now + r.below(6000); e.later.push((at, Ev::MessageArrived { here: true, id: id + 1, sender: 7 + r.below(2) })); }
+                if r.below(3) > 0 { let at = e.now + r.below(6000); e.later.push((at, Ev::MessageArrived { here: true, own: false, id: id + 1, sender: 7 + r.below(2) })); }
             }
             _ => {}
         }
