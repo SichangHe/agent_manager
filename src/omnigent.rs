@@ -994,24 +994,24 @@ fn unrestricted(tool: &str) -> Vec<String> {
     args
 }
 
-/// Where an agent starts: `workdir`, except that one inside the work logs starts in its own scratch directory beside them.
+/// Where an agent starts: `workdir`; a work-log directory is refused, so agents run from their own repos.
 // 🧑 "Why are you editing work log files? Aren't those read-only and manipulated using amh?"
 // 🤖 The Omnigent UI shows file writes under a session's workspace as that agent's edits, so amh's own work-log writes looked like the agent's.
+// 🧑 "I think we keep that directory, but put a README there saying that agents must not use that directory." (agent_scratch)
 fn workspace(
     settings: &BTreeMap<String, String>,
     workdir: &str,
-    title: &str,
+    _title: &str,
 ) -> Result<String, String> {
     let logs = crate::settings::work_logs(settings);
     let logs = std::fs::canonicalize(&logs).unwrap_or(logs);
     let dir = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.into());
-    if !dir.starts_with(&logs) {
-        return Ok(workdir.to_owned());
+    if dir.starts_with(&logs) || dir.components().any(|c| c.as_os_str() == "agent_scratch") {
+        return Err(format!(
+            "{workdir} is not a valid agent directory: pass --dir with the task's own repository"
+        ));
     }
-    let scratch = logs.with_file_name("agent_scratch").join(title);
-    std::fs::create_dir_all(&scratch)
-        .map_err(|error| format!("cannot create {}: {error}", scratch.display()))?;
-    Ok(scratch.to_string_lossy().into_owned())
+    Ok(workdir.to_owned())
 }
 
 /// Start an agent with no prompt and return its address.
@@ -1269,20 +1269,15 @@ mod workspace_tests {
     use super::*;
 
     #[test]
-    fn work_logs_start_in_scratch_others_unchanged() {
+    fn work_logs_and_agent_scratch_refused_others_unchanged() {
         let root = std::env::temp_dir().join(format!("amh-ws-{}", std::process::id()));
         let logs = root.join("work_logs");
         std::fs::create_dir_all(logs.join("202611")).unwrap();
         let settings =
             BTreeMap::from([("work_logs".to_owned(), logs.to_string_lossy().into_owned())]);
-        let scratch = root.join("agent_scratch").join("t");
-        for inside in [logs.clone(), logs.join("202611")] {
-            assert_eq!(
-                workspace(&settings, &inside.to_string_lossy(), "t").unwrap(),
-                scratch.to_string_lossy()
-            );
+        for bad in [logs.clone(), logs.join("202611"), root.join("agent_scratch").join("t")] {
+            assert!(workspace(&settings, &bad.to_string_lossy(), "t").is_err());
         }
-        assert!(scratch.is_dir());
         let other = root.to_string_lossy().into_owned();
         assert_eq!(workspace(&settings, &other, "t").unwrap(), other);
         std::fs::remove_dir_all(root).unwrap();
