@@ -59,8 +59,42 @@ pub fn err(text: &str) {
 pub fn var(name: &str) -> Option<String> {
     ENV.with_borrow(|env| match env {
         Some(env) => env.get(name).cloned(),
-        None => std::env::var(name).ok(),
+        None => own_env(name),
     })
+}
+
+/// This process's variable `name`, except an agent identity it only inherited (`inherited_identity`).
+pub fn own_env(name: &str) -> Option<String> {
+    let value = std::env::var(name).ok()?;
+    (name != "OMNIGENT_RUNNER_PRIMARY_SESSION_ID" || !inherited_identity()).then_some(value)
+}
+
+/// Whether this process's agent identity came through a tmux server that is not the agent's own Omnigent terminal:
+/// a tmux server keeps the environment of whoever started it and hands it to every later pane, so another agent's workers there ran as that agent.
+/// The nearest tmux ancestor decides: an Omnigent terminal (`omnigent-terminal-` socket) is the agent's own; any other tmux server is shared.
+// (via oak_main_manager.md) "make amh stop agents' identity from leaking into tmux servers they start (or have amh ignore an inherited identity that doesn't match the caller)"
+// oak_vl_lex_iter.md's Codex workers in tmux session cxb4 ran `amh human --add` as oak_browser.md, which had started oak's default tmux server.
+pub fn inherited_identity() -> bool {
+    let mut pid = std::process::id();
+    for _ in 0..64 {
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+            return false;
+        };
+        let Some(parent) = status.lines().find_map(|line| line.strip_prefix("PPid:")).and_then(|p| p.trim().parse::<u32>().ok()) else {
+            return false;
+        };
+        if parent <= 1 {
+            return false;
+        }
+        let cmdline = std::fs::read(format!("/proc/{parent}/cmdline")).unwrap_or_default();
+        let argv: Vec<String> = cmdline.split(|byte| *byte == 0).map(|part| String::from_utf8_lossy(part).into_owned()).collect();
+        let program = argv.first().map(|first| first.rsplit('/').next().unwrap_or(first).to_owned()).unwrap_or_default();
+        if program == "tmux" || program.starts_with("tmux:") {
+            return !argv.iter().any(|arg| arg.contains("omnigent-terminal-"));
+        }
+        pid = parent;
+    }
+    false
 }
 
 /// Print to the request's output, or to standard output; a reader that went away does not fail the action.
