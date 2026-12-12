@@ -93,7 +93,8 @@ fn voice_previous_message_does_not_restart_the_current_one() {
 #[test]
 fn latest_and_restart() {
     let mut n = nav();
-    assert!(n.ask(K, Ask::Restart, 0).nothing, "nothing heard: nothing to restart");
+    assert_eq!(n.ask(K, Ask::Restart, 0).play.unwrap().0[0], (4, 0), "nothing heard: the same as previous message (the last message), in both shells");
+    let mut n = nav();
     assert_eq!(n.ask(K, Ask::Latest, 0).play, Some((vec![(4, 0)], 0)));
     n.event(K, Ev::Started((2, 1)));
     assert_eq!(n.ask(K, Ask::Restart, 0).play.unwrap().0[0], (2, 0));
@@ -199,4 +200,36 @@ fn c_abi_round_trip() {
     let t = "W\n";
     let n = unsafe { nav_step(h2, t.as_ptr(), t.len() as u32, 0.0) };
     assert_eq!(unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(nav_out(), n as usize)).into_owned() }, dump, "a dump restores to the same state");
+}
+
+#[test]
+fn a_burst_whose_due_never_came_does_not_stop_recording() {
+    // review 2026-12-12: the shell's timer may never send `Due` (the thread changed); Started ignored the position forever
+    let mut n = nav();
+    n.event_at(K, Ev::Started((1, 0)), 0);
+    n.ask(K, nav_skip(false, 1, true), 0);
+    assert!(n.ask(K, nav_skip(false, 1, true), 100).target.is_some());
+    n.event_at(K, Ev::Started((1, 1)), 200);
+    assert_eq!(n.spot(K).last, Some((1, 0)), "inside the debounce: the old reading's chunk is not recorded");
+    n.event_at(K, Ev::Started((2, 0)), 1000);
+    assert_eq!(n.spot(K).last, Some((2, 0)), "after it, with no Due, it is");
+    assert!(n.ask(K, nav_skip(false, 1, true), 1100).play.is_some());
+    assert!(n.ask(K, nav_skip(false, 1, true), 1150).target.is_some());
+    n.ask(K, Ask::Autoplay, 1200);
+    n.event_at(K, Ev::Started((4, 0)), 1250);
+    assert_eq!(n.spot(K).last, Some((4, 0)), "autoplay ends a burst");
+}
+
+#[test]
+fn queues_after_the_first_message_start_at_chunk_zero() {
+    // review 2026-12-12: nvim plays later messages from chunk 0; a later one starting past it (watermark inside) ends the queue
+    let mut n = nav();
+    n.event(K, Ev::Started((2, 0)));
+    n.event(K, Ev::Halted);
+    n.event(K, Ev::Started((1, 1)));
+    n.event(K, Ev::Progress(10));
+    n.event(K, Ev::Paused);
+    n.event(K, Ev::Halted);
+    let q = n.ask(K, Ask::Autoplay, 0).play.unwrap().0;
+    assert!(q.iter().skip(1).all(|e| e.1 == 0), "{q:?}");
 }
