@@ -52,6 +52,7 @@ assert.equal(speechPieces('[t] x\n\n' + long).length, 20, 'relay renders at most
 
 const msg = (id, content) => ({id, sender_id: 2, subject: 't', content, timestamp: id, flags: []});
 const model = createModel({botId: 2, humanId: 1});
+assert.ok(model.isAgent({sender_id: 3}) && !model.isAgent({sender_id: 1}), "another machine's bot is an agent; the human is not");
 assert.ok(model.add(msg(1, '[t] A\n\nOne. Two.')));
 assert.ok(!model.add(msg(1, 'dup')));
 model.add(msg(2, '[t] B\n\nThree.'));
