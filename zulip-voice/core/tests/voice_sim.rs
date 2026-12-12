@@ -124,9 +124,9 @@ impl Env {
                 if let Act::ReadFrom { chunk, .. } = a { if chunk > 4 { self.err(format!("reading resumed at chunk {chunk}, past the chunk reached")); } }
                 self.stuck_since = None;   // each ask restarts the wait for its answer
                 if self.core.session_open() && !matches!(self.acts.iter().rev().nth(1), Some((_, Act::Navigate(_)))) && self.core.in_command() { self.err("Play inside a command session".into()); }
-                if self.deaf > 0 { self.deaf -= 1; } else if self.content && !self.playing { if self.sound.is_some() { self.err("reading started over a sound".into()); } self.playing = true; q.push(Ev::ChunkStarted); }
+                if self.deaf > 0 { self.deaf -= 1; } else if self.content && !self.playing { if self.sound_over_reading() { self.err("reading started over a sound".into()); } self.playing = true; q.push(Ev::ChunkStarted); }
             }
-            Act::Navigate(_) => { if self.content { if self.sound.is_some() { self.err("navigation started reading over a sound".into()); } if !self.playing { q.push(Ev::ChunkStarted); } self.playing = true; } }
+            Act::Navigate(_) => { if self.content { if self.sound_over_reading() { self.err("navigation started reading over a sound".into()); } if !self.playing { q.push(Ev::ChunkStarted); } self.playing = true; } }
             Act::Pause => self.playing = false,
             Act::Sound { id, ref sound } => {
                 // the one rule for unsolicited sound: never while the human speaks (an onset younger than the core's stale limit) or types, never in a session
@@ -214,6 +214,10 @@ impl Env {
     }
     fn speak(&mut self, text: &str) { self.say(&[], text, 1200); }
     fn start(&mut self) { self.content = true; self.ev(Ev::MessageArrived { here: true, own: false, id: 0, sender: 0 }); self.after(10); }
+    /// A sound that reading must not start over: any but the waiting sound already stopped (`StopSound` in this step; its end comes moments later and it never holds reading).
+    fn sound_over_reading(&self) -> bool {
+        self.sound.is_some_and(|(id, end)| !(end <= self.now && self.acts.iter().any(|(_, a)| matches!(a, Act::Sound { id: i, sound: Sound::Waiting } if *i == id))))
+    }
     fn ok(&self) { assert!(self.errs.is_empty(), "{:#?}\n{}", self.errs, self.acts()); }
     fn acts(&self) -> String { self.acts.iter().map(|(t, a)| format!("{t} {a:?}")).collect::<Vec<_>>().join("\n") }
 }
@@ -851,4 +855,23 @@ fn resume_always_asks() {
     e.deaf = 0;
     e.kw(Kw::Potato); e.speak("resume"); e.after(3000);
     assert!(e.playing && e.acts.iter().filter(|(_, a)| matches!(a, Act::Play)).count() > asked, "{}", e.acts()); e.ok();
+}
+
+/// 🧑 2026-12-11 "I'm just hearing a lot of loading sound when it should instead play. Agent messages." (nvim log 16:39:04): each chunk's audio came after the
+/// waiting sound; the shell stopped it (`Waiting(false)`, `StopSound`) and started the chunk at once, so `ChunkStarted` came before the sound's `SoundDone`.
+/// The core counted the waiting sound being stopped as a sound reading must not overlap: it paused the new chunk and asked `Play` again after `SoundDone`
+/// (nvim restarted the chunk from a stale position: an empty clip, ~0.3 s, and on to the next chunk). The waiting sound never holds reading, also while it ends.
+#[test]
+fn chunk_started_while_the_waiting_sound_ends_is_not_paused() {
+    let mut e = env(); e.start(); e.after(1000);
+    e.ev(Ev::ChunkEnded { more: true }); e.playing = false;   // the next chunk loads
+    e.ev(Ev::Waiting(true)); e.after(1500);
+    assert_eq!(sounds(&e).last().map(String::as_str), Some("Waiting"), "{}", e.acts());
+    let n = e.acts.len();
+    e.ev(Ev::Waiting(false));   // the audio is ready: the shell stops the sound and starts the chunk in the same turn, before the sound's end is reported
+    e.playing = true; e.ev(Ev::ChunkStarted);
+    e.after(2000);
+    let later: Vec<String> = e.acts[n..].iter().filter(|(_, a)| matches!(a, Act::Pause | Act::Play | Act::ReadFrom { .. })).map(|(_, a)| format!("{a:?}")).collect();
+    assert!(later.is_empty(), "the chunk that started was paused or asked again: {later:?}\n{}", e.acts());
+    assert!(e.playing, "{}", e.acts()); e.ok();
 }
