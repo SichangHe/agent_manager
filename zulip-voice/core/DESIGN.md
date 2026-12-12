@@ -219,17 +219,58 @@ Guarantees added (a guarantee not marked Verus is sim or test):
 - a dictation never sends with a clip missing; playback it paused resumes after it (`tests/app_policy.rs`)
 - the playtest matrix (`playtest/matrix/gen.mjs`) does not use these modules, so its cells are the same
 
-## Behavior still in the shells (2026-12-10)
+## Behavior still in the shells (verified 2026-12-11)
 
-- 2026-12-11 audit correction: nvim migration is incomplete
-  - nvim commit `6ca8c6f`: "Revert decf169 (core next-message order, batch size, flag batching in nvim): 'previous message' loaded nothing and chunks after 'next message' were cut to ~0.3 s (human log Dec 10 16:14). Back to the shell logic until fixed with an e2e test"
-  - restored shell behavior: next-message order in `conversation.lua`, batch sizes in `player.lua`, read-flag batching; `plan.lua` and `flags.lua` removed
-  - next: replay previous-message and next-message cutoffs end to end before reconnecting these core policies
+N = nvim_zulip `lua/zulip/` (a2f573d), W = `v2/`. nvim 6ca8c6f reverted decf169, so items 1-3 are back in nvim. Platform work (speech engine, DOM, recorder, fetch, audio buffers) stays in shells by rule.
+1. next target (read-from, step, prev/last message): N `conversation.lua` `read_from` :264, `step` :318, `prev_message` :354, `last_message` :365. W asks `plan` (`app.mjs` :463, :510-527) but `navigate` :792-806 picks latest/restart itself
+2. speech batch size: N `player.lua` `LOCAL_BATCH` :432, `get_bundle` :436, choice :460, `voice.lua` `SPEECH_BATCH` 6 :34. W uses `pace.rs`
+3. read-flag batching: N `conversation.lua` `READ_BATCH_MS` :177, `flush_read` :179, `queue_read` :202. W uses `flags.rs`
+4. loading/waiting sound: N own timer `player.lua` :530 and `conversation.lua` `start_waiting` :592 (never asks the core). W `app.mjs` :541-562 decides `wanted` (incl. paused + offline, so lost connection sounds like loading) then asks `vctl.waiting`
+5. after-switch play/resume/announce/"nothing": N `conversation.lua` `decide_playback` :386, callers :1121-1164. W `maybeAutoplay` :474, `voicecontrol.mjs` `announceSwitch` :360. Rules differ
+6. playback position, three owners: N `player.last` (:524, :711, :727, :731), `position_after` :508, `run.resume_ms` :569/:861, `conversation.resume_reading` :288. W storage `voice2-pos`/`voice2-last`, watermark, `pausedItem` (:96, :108, :390, :445-471, :595). Core `pl_index` + `hold`
+7. mark-read triggers: N `conversation.mark_seen` :228, `mark_upto` :245, `run.mark` in `player.lua` :714, :781, :967. W `onItemStart` :96 (marks older unread), `endOfQueue` :497, no-items :378, switch :650-655
+8. autoplay gate/append: N `player.autoplay` :808 (own gate). W uses `app_gate` but picks append vs banner :377-383
+9. switch directives in messages: W `pendingSwitch`/`runSwitch` :103, :108, :377, :705. N none (difference)
+10. urgent redirect side effects: W `switchTopic` :645-656; N `handsfree.lua`/`switch.lua`
+11. next unread / back fallback: W own `rank()` :625-629; N `handsfree.lua` `act.switch_next`/`switch_back` :196-203
+12. stepping inside a run: N `player.step_chunk` :939, `step_message` :960 (marks read :967). W `burst` debounce :507
+13. play/pause tap machine: W `togglePlay` :565-588, a second copy :988-990, media keys :612; `userHold`/`tapForce` :447 mirror core `hold`
+14. end-of-queue and interrupted cues: W :535-539 (`cue('interrupted')`), :591-596
+15. arrival choice (append / banner / mark heard): W :377-383
+16. reconnect resume: W :1077 (resume or retry when the connection returns, unless `userHold`). N watchdog-driven
 
-Read: web `player.mjs`, `app.mjs`, `dictation.mjs`, `service/relay.mjs`; nvim `player.lua`, `conversation.lua`, `voice.lua`. Not moved, with the reason:
-- the cursor and the list of items inside a running reading, and stepping inside it (nvim `player.step_chunk`, `step_message`; web `player.mjs` index): the item list is the player's own buffers and audio elements; the next target of an idle skip is the core's
-- when a shell prefetches and warms (`ahead`, `warm_*` are core numbers; the request budget and cache are the shell's) and which speech engine renders (platform)
-- DOM, focus and recorder work of `dictation.mjs` and `app.mjs` (what the core is told: `Dictating`, the observations `Ctx` carries); the Whisper and Zulip calls, timers and fetch retries are platform I/O by the rule above
-- `service/relay.mjs` (the web voice relay): server side, owned by voice_m1
+## Redesign: one owner per state
+
+The core owns every state below; shells send events and execute actions, never read or write the state. One reducer `step(Event) -> [Action]` (existing `app.rs`/`play.rs` FFI, new tags only).
+
+| state | events in | actions out | replaces |
+|---|---|---|---|
+| next target | `Nav{unit,dir,restart,end}`, `Idle`, `SwitchedTo` | `Play{queue,seek_ms}` / `End` | 1, 11, 12 (target only; buffers stay shell) |
+| position | `ItemStarted{id,idx}`, `Progress{ms}`, `Paused`, `Ended` | `Persist{blob}` (opaque, shell stores) | 6, 16 |
+| loading/waiting sound | `Loading`, `Loaded`, `Offline`, `Online` | `Sound{Loading|Offline|None}` | 4 |
+| hold/pause | `Tap`, `MediaKey`, `SessionOpen`, `Reconnected` | `Pause`/`Resume{seek_ms}` | 13, 16 |
+| read state | `ItemStarted`, `HeardDone`, `QueueEnd`, `NoItems` | `FlagRead{ids}` (batched `flags.rs`) | 3, 7 |
+| queued items / batches | `NeedAudio{id,idx,local}` | `Render{chunks}` (pace) | 2 |
+| arrivals and switches | `Arrived{msg}`, `SwitchDirective`, `Urgent` | `Append`/`Banner`/`Switch{to}`/`Announce` | 5, 8, 9, 10, 15 |
+| cues | any of the above | `Tone{k}` (few) / `Say{text}` | 14 |
+
+Cues (human decisions): end of message is a beep again, not words; keep few tones (end-of-message beep, loading, offline, error), everything else spoken via `Notice`. Offline gets its own tone distinct from loading (exact sound: open question).
+
+Migration order (most bug-prone first; each step lands with its test first):
+1. position + next target (1, 6, 11, 12): BUGS "Heard message played again after a send", "Cut off randomly" (decf169 regression). Guard: `tests/plan.rs` + nvim e2e replaying prev-message and next-message cutoffs (missing, write first), `reply_after_heard_reads_nothing`
+2. loading/waiting sound + offline tone (4, 14): BUGS "No loading sound after a switch", "Problem tones". Guard: web `loadingSoundAfter*`, new nvim e2e, `problem_cues_are_sentences_through_the_sound_queue` amended for beep/offline
+3. read state + flag batching (3, 7): BUGS "Heard message played again". Guard: `tests/flags_sim.rs`, `tests/reads_sim.rs`, `human_send_then_repost_of_a_heard_message_stays_read`
+4. hold/pause tap machine + reconnect (13, 16): Guard `tests/hold_sim.rs` + web tap scenario. No BUGS entry
+5. after-switch decision, arrivals, directives, urgent (5, 8, 9, 10, 15): Guard `tests/app_policy.rs`. No BUGS entry
+6. batch size (2): BUGS "Cut off randomly" (0.3 s chunks). Guard `tests/pace.rs` + nvim e2e chunk length
+
+nvim vs web, adopted:
+- batch: web (12/900, local 3); nvim's 6 dropped
+- flag failure: web (keep read, retry 15 s)
+- idle next / forward at end / prev with nothing playing: as in the 2026-12-10 plan rules
+- after-switch: OPEN, nvim `decide_playback` and web `maybeAutoplay`+`announceSwitch` differ; proposed: resume saved position, else autoplay unread, else say "nothing new"
+- switch directives in messages: web only; OPEN whether nvim should obey
+- next-unread ranking: OPEN, web `rank()` vs nvim list order (human: "top of the list ... next highest priority")
+- offline sound: OPEN, which sound
 
 - (2026-12-12) The human's own message arriving is nothing to read: `MessageArrived { own: true }` (tag 11, `a` = 2) never sets `content`. Before, after a reading reached the end of the last agent message and the human replied, the reply's own event set `content` again, `settle` asked for `Play`, and the shell read the heard message once more (🧑 "still reads your last reply every time after I reply. Again."). Trace `own_message_after_the_reading_ended_reads_nothing`; nvim e2e `reply_after_heard_reads_nothing`. An older core treats `a` = 2 as "not here" and ignores it, so no ABI bump.
