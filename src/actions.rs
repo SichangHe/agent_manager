@@ -1786,6 +1786,27 @@ pub fn run(values: &Value) -> Result<u8, String> {
         }
         ("task", "move") => {
             let _lock = store.lock()?;
+            let settings = settings::load().map_err(|message| format!("amh: {message}"))?;
+            // A destination on another machine cannot take the request here: its agent gets the request through the agents' channel and adds it there.
+            // (via oak_terminal_viz.md) "amh task move cannot move open items to a task on another machine"; 12 items were handed to the Mac by hand.
+            if let Some(topic) = crate::remote::topic_for(&settings, &store, need("to"))? {
+                let mut source = store.load(need("source"))?;
+                let request = requests::sync(&mut source)?
+                    .into_iter()
+                    .find(|r| r.stage == requests::Stage::Added && (r.text == need("item") || r.id == need("item")))
+                    .ok_or("amh: no such added request")?;
+                let message = format!(
+                    "{} hands you its request {} (creator {}): {}\nIt is on another machine, so add it to your own list with `amh todo add` (`--from-human` if it starts with 🧑), then reply so {} can resolve its copy.",
+                    source.name, request.id, request.creator, request.text, source.name
+                );
+                let from = omnigent::own_address().unwrap_or_else(|_| source.name.clone());
+                let id = crate::remote::post(&settings, &topic, &work::envelope(&from, &message))?;
+                say(&format!(
+                    "{} is on another machine: offered {} there through Zulip (zulip:{id}); once it confirms, resolve {} here with `amh todo done`\n",
+                    need("to"), request.id, request.id
+                ));
+                return Ok(0);
+            }
             let (mut source, to) = (store.load(need("source"))?, store.load(need("to"))?);
             let request = requests::sync(&mut source)?
                 .into_iter()
