@@ -132,7 +132,7 @@ fn through_daemon(values: &Value) -> Option<ExitCode> {
     }
     let mut env = serde_json::Map::new();
     for name in request::ALLOWED {
-        if let Ok(value) = std::env::var(name) {
+        if let Some(value) = request::own_env(name) {
             env.insert(name.to_owned(), value.into());
         }
     }
