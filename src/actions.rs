@@ -186,6 +186,10 @@ fn post_human_item(settings: &Settings, task: &Task, item: &str, what: &str) {
     if let Err(error) = mail::send(&urgent, &settings::state_dir(), task.tag(), "", &body, task.address(), &[]) {
         eprintln!("amh: the human's item was not posted in the urgent channel: {error}");
     }
+    // 🧑 "complain to the relevant agent about urgent messages not showing once I switch to that thread": the task's own thread gets the item too.
+    if let Err(error) = mail::send(settings, &settings::state_dir(), task.tag(), "", &body, task.address(), &[]) {
+        eprintln!("amh: the human's item was not posted in the task's own thread: {error}");
+    }
 }
 
 /// Add an item the human owns, asked by `asker`, to the human's task (made on first use); returns its ID.
