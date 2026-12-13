@@ -263,7 +263,7 @@ Migration order (most bug-prone first; each step lands with its test first):
 3. (done 2026-12-12, below) read state + flag batching (3, 7): BUGS "Heard message played again". Guard: `tests/flags_sim.rs`, `tests/reads_sim.rs`, `human_send_then_repost_of_a_heard_message_stays_read`
 4. (done 2026-12-12, below, web) hold/pause tap machine + reconnect (13, 16): Guard `tests/hold_sim.rs` + web tap scenario. No BUGS entry
 5. (done 2026-12-13, below) after-switch decision, arrivals, directives, urgent (5, 8, 9, 10, 15): Guard `tests/app_policy.rs`. No BUGS entry
-6. batch size (2): BUGS "Cut off randomly" (0.3 s chunks). Guard `tests/pace.rs` + nvim e2e chunk length
+6. (done 2026-12-13, below) batch size (2): BUGS "Cut off randomly" (0.3 s chunks). Guard `tests/pace.rs` + nvim e2e chunk length
 
 nvim vs web, adopted:
 - batch: web (12/900, local 3); nvim's 6 dropped
@@ -348,3 +348,7 @@ One rule for both shells (🧑 2026-12-13, above): a reading of this thread cut 
 - ABI 5 -> 6: the plugin needs `app_arrival`; publish the core first (release `voice-core-abi6`), the plugin after
 - still open (human): 11 next-unread ranking; whether nvim obeys switch directives
 
+
+### Step 6 done (2026-12-13): batch size (`pace.rs`)
+
+nvim asks `pace_batch` (already the web's) for every speech request: the service up to 12 chunks and 900 characters (was 6 chunks, no character cap), local speech 3, 1 for the chunk played at once. Removed: nvim `player.LOCAL_BATCH`, `voice.SPEECH_BATCH`. Test `tests/batch_size.lua` (written first: failed with 6). The 0.3 s cut of BUGS "Cut off randomly" is not replayed by it (see that entry); this only removes nvim's second set of numbers
