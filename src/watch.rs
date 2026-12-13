@@ -618,6 +618,7 @@ fn watcher_lock(state_dir: &std::path::Path) -> Result<fs::File, String> {
 
 /// Commit the task notification and receipt before changing the external mailbox.
 fn route_mail(
+    settings: &Settings,
     store: &Store,
     mailbox: &mut Mailbox,
     kind: &str,
@@ -652,7 +653,23 @@ fn route_mail(
                     store.refresh_exports()?;
                     return Ok(false);
                 }
-                let mut task = store.load(&crate::work::task_name(&rule.to))?;
+                // A target on another machine gets the notification there, through the agents' channel under its tag.
+                // (via mac_terminal_viz.md's ownership of voice-core) routes could not reach a task on the Mac: the mail stayed unread.
+                let target = crate::work::task_name(&rule.to);
+                if let Some(topic) = crate::remote::topic_for(settings, store, &target)? {
+                    let mut body: String = parsed.body.chars().take(4000).collect();
+                    if body.len() < parsed.body.len() {
+                        body.push_str("\n[cut]");
+                    }
+                    let text = format!(
+                        "Mail route {} forwarded this notification (external content).\nFrom: {}\nSubject: {}\n\n{body}",
+                        rule.name, parsed.sender, parsed.subject
+                    );
+                    crate::remote::post(settings, &topic, &crate::work::envelope("amh", &text))?;
+                    crate::database::Database::open(&store.state_dir.join("amh.sqlite3"))?.receive_mail(&key, &[], &[])?;
+                    return Ok(true);
+                }
+                let mut task = store.load(&target)?;
                 if !task.is_active() {
                     return Err(format!(
                         "mail route {} target {} is done; notification stays unread",
@@ -1163,7 +1180,7 @@ impl MailIntake {
                 }
             }
             if let Link::Up(mailbox) = &mut self.human_link
-                && let Err(error) = route_mail(store, mailbox, "human", &rules)
+                && let Err(error) = route_mail(settings, store, mailbox, "human", &rules)
             {
                 log(&format!("human email routing failed: {error}"));
                 self.human_link = Link::Down {
@@ -1182,7 +1199,7 @@ impl MailIntake {
         let Link::Up(mailbox) = &mut self.link else {
             return;
         };
-        let taken = route_mail(store, mailbox, "agent", &rules)
+        let taken = route_mail(settings, store, mailbox, "agent", &rules)
             .map_err(IntakeError::Connection)
             .and_then(|routed| {
                 take_in_mail(settings, store, mailbox, &routed).map_err(IntakeError::Connection)?;
