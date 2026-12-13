@@ -66,6 +66,19 @@ pub fn hold_over(c: &Ctx) -> bool {
     c.paused && !c.user_hold && c.autoplay && !c.session_open && !c.dictating && !c.speaking && c.mic_quiet_ms >= PLAY_QUIET_MS
 }
 
+// ---- after a switch ----
+
+/// What plays after the human switches threads (DESIGN migration step 5). 🧑 2026-12-13 ("Right." to: "(1) resume where you stopped listening;
+/// (2) otherwise autoplay the unread messages; (3) otherwise say 'nothing new'"): one rule for the web and nvim.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum After { Quiet, Resume, Unread, NothingNew }
+
+/// `blocked`: a voice session, a reply or dictation is open (nothing starts; the end of it asks again). `resume`: the core keeps a reading of this thread
+/// cut off before (`nav.rs` `resume`). `unread`: messages from others not yet heard.
+pub fn after_switch(autoplay: bool, blocked: bool, resume: bool, unread: bool) -> After {
+    if !autoplay || blocked { After::Quiet } else if resume { After::Resume } else if unread { After::Unread } else { After::NothingNew }
+}
+
 // ---- dictation ----
 
 pub const CLIP_TRIES: u32 = 12;
