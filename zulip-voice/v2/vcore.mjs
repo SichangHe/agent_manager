@@ -175,6 +175,23 @@ export function createReadState(core) {
   };
 }
 
+/** The play/pause tap machine (`../core/src/tap.rs`): the human's hold, the play tap's override, what a tap or the connection coming back does. Tags and codes: `tap_step` in `../core/src/ffi.rs`. */
+export const TAP = {tap: 0, feed: 1, mediaPause: 2, mediaPlay: 3, hold: 4, started: 5, inputOpen: 6, reconnected: 7, restore: 8};
+export const TAP_ACT = ['nothing', 'heldByInput', 'pause', 'resume', 'resumeGated', 'retry', 'playThread', 'playTapped', 'seek', 'sayLoading', 'sayWaitConn', 'sayStillLoading'];
+const TAP_STATUS = {idle: 0, loading: 1, playing: 2, paused: 3, error: 4, blocked: 5};
+export function createTap(core) {
+  const h = core.tap_new();
+  return {
+    /** `seen`: {status, inputOpen, online, browserOnline, pausedAcrossSwap, onSentence, sentenceIsNow, onMessage, on} -> the act's name. */
+    step(tag, seen = {}) {
+      const bits = ['inputOpen', 'online', 'browserOnline', 'pausedAcrossSwap', 'onSentence', 'sentenceIsNow', 'onMessage', 'on'].reduce((b, k, i) => b | (seen[k] ? 1 << i : 0), 0);
+      return TAP_ACT[core.tap_step(h, tag, TAP_STATUS[seen.status] ?? 0, bits, Date.now())];
+    },
+    hold: () => core.tap_hold(h) === 1,
+    force: () => core.tap_force(h) === 1,
+  };
+}
+
 /** Numbers of playback (`../core/src/pace.rs`). */
 export const pace = core => ({
   /** How many of the chunks with these text lengths go into one request; `mode`: 0 service, 1 tight budget, 2 local, 3 local for the chunk played now. */

@@ -261,7 +261,7 @@ Migration order (most bug-prone first; each step lands with its test first):
 1. position + next target (1, 6, 11, 12): BUGS "Heard message played again after a send", "Cut off randomly" (decf169 regression). Guard: `tests/plan.rs` + nvim e2e replaying prev-message and next-message cutoffs (missing, write first), `reply_after_heard_reads_nothing`
 2. (done 2026-12-12, below) loading/waiting sound + offline tone (4, 14): BUGS "No loading sound after a switch", "Problem tones". Guard: web `loadingSoundAfter*`, new nvim e2e, `problem_cues_are_sentences_through_the_sound_queue` amended for beep/offline
 3. (done 2026-12-12, below) read state + flag batching (3, 7): BUGS "Heard message played again". Guard: `tests/flags_sim.rs`, `tests/reads_sim.rs`, `human_send_then_repost_of_a_heard_message_stays_read`
-4. hold/pause tap machine + reconnect (13, 16): Guard `tests/hold_sim.rs` + web tap scenario. No BUGS entry
+4. (done 2026-12-12, below, web) hold/pause tap machine + reconnect (13, 16): Guard `tests/hold_sim.rs` + web tap scenario. No BUGS entry
 5. after-switch decision, arrivals, directives, urgent (5, 8, 9, 10, 15): Guard `tests/app_policy.rs`. No BUGS entry
 6. batch size (2): BUGS "Cut off randomly" (0.3 s chunks). Guard `tests/pace.rs` + nvim e2e chunk length
 
@@ -318,3 +318,13 @@ One owner per client (`rs_new`): the mark-read policy (`reads.rs`) and the flag 
 - found on the way: the web's `onItemStart` called `markRead`, undefined since 667d15e: every reading that started past an unread message threw (no highlight, the earlier messages never read). BUGS "Reading past an unread message threw"; scenario `tapOnALaterMessageReadsTheEarlierUnread`; core `a_start_reads_the_earlier_unread_of_its_thread_only`
 - guards: core `tests/read.rs`, `tests/reads_sim.rs`, `tests/flags_sim.rs`; web unit (read state through WASM), scenarios `replyMarksNothingRead`, `heardMessageRepostedAfterSendIsNotReplayed`; nvim `send_marks_nothing.lua`, `run.lua`, `api_cap.lua`, e2e `reply_after_heard_reads_nothing`, `heard_repost_after_send`
 - ABI 3 -> 4: the plugin needs `rs_*`; publish the core first (release `voice-core-abi4`), the plugin after
+
+### Step 4 done (2026-12-12): play/pause tap machine and reconnect resume (`tap.rs`, web)
+
+The web's tap machine is the core's: `tap_new`/`tap_step`/`tap_hold`/`tap_force` (`ffi.rs`). Events: play tap, feed tap (on a sentence, the one playing, on a message), media pause and play, spoken hold, a chunk started, an input session opened, the connection back, restore after a swap. One answer: nothing, refused (input session), pause, resume, resume through the gates, retry, read the thread, read the tapped message, read from the tapped sentence, or a sentence to show (loading, waiting for the connection, still loading).
+- rules kept from the web (`tests/tap.rs`): a quick second tap while loading never restarts (1.5 s); a later one pauses; offline it only says it waits; an error is retried at most once per 1.5 s; any pause (tap, feed, media key, spoken) holds until a play tap, "resume" or a reading starts; the connection coming back resumes what the drop stopped (retry, resume a pause, a cut-off reading) unless the human holds it; a play tap overrides background speech until the next input session
+- removed shell owners: web `userHold`, `tapForce`, `lastPlayTapMs`/`lastErrorTapMs` decisions, `togglePlay`'s branches, the feed tap's and media keys' own holds, the reconnect condition. Left in the web: flashes, toasts and carrying out the act
+- one change: a media-key pause also ends the play tap's override (it did not before; any pause now does)
+- nvim: already on `hold.rs` (`Toggle`) for the pause key; its reconnect resume stays watchdog-driven (open: move it onto `tap.rs` `Reconnected`, which needs nvim's player status mapped)
+- guards: core `tests/tap.rs`, `tests/hold_sim.rs`; web scenarios `pausedByTapStaysPausedAcrossAReconnect` (new), `dropWhileLoadingResumesOnReconnect`
+- no ABI change for nvim (the plugin does not call `tap_*`); added symbols only

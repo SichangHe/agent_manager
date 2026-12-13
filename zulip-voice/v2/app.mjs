@@ -3,7 +3,7 @@ import {createLog} from './log.mjs';
 import {createLatency} from './latency.mjs';
 import {createZulip, createEvents, loadCore} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
-import {createSender, createNav, navFromLegacy, appPolicy, READ} from './vcore.mjs';
+import {createSender, createNav, navFromLegacy, appPolicy, READ, createTap, TAP} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
@@ -82,7 +82,8 @@ let skipTarget = null, skipTimer;   // the target shown while taps go on (the co
 const navCut = () => { if (!current) return null; nav.msgs(current, planMsgs()); return nav.cut(current); };
 const navAsk = head => { nav.msgs(current, planMsgs()); return navKeep(nav.ask(current, head)); };
 const itemsFor = queue => queue.flatMap(({msgId, idx}) => { const m = model.find(msgId); return m ? itemsOf(m, idx) : []; });
-const reads = createReads({zulip, model, store, core, onChange: () => renderUnread()});   // the core owns the read state (`read.rs`)
+const reads = createReads({zulip, model, store, core, onChange: () => renderUnread()});
+const tap = createTap(core);   // the human's hold and the play tap's override (`tap.rs`)   // the core owns the read state (`read.rs`)
 
 // ---- channels: AMH plus the other subscribed channels the user includes (Settings). A non-AMH topic's key is "channel · topic". ----
 const channelNames = new Map(Object.entries(store.get('voice2-subs', {})).map(([id, n]) => [Number(id), n]));   // stream id -> name, from the subscriptions (cached)
@@ -108,8 +109,8 @@ if (cache) {   // an older build cached channel-topic messages twice (also witho
   for (const list of Object.values(cache.msgs ?? {})) for (const m of list) if (m.t0 !== undefined) keyInfo.set(m.subject, {streamId: m.stream_id, topic: m.t0}); model.restore(cache); current ??= cache.current; }
 
 const player = createPlayer({core, kept,
-  log, voice, mayPlay: () => policy.mayPlay({saying: player.saying(), sessionOpen: vctl.sessionOpen(), dictating: dictation.active(), tapForce, midMessage, speaking: vctl.userSpeaking()}),   // the core decides (`app.rs`): 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is made or spoken; 🧑 "it randomly stops in the middle of agent playback": background speech holds only the start of a new message; a play tap overrides it
-  onItemStart(item) { userHold = false; midMessage = !item.last; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); navEv(`S ${item.msgId} ${item.idx}`); if (skipTarget) return; reads.started(item.msgId); /* the core reads the earlier unread (was `markRead`, undefined since 667d15e) */ nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
+  log, voice, mayPlay: () => policy.mayPlay({saying: player.saying(), sessionOpen: vctl.sessionOpen(), dictating: dictation.active(), tapForce: tap.force(), midMessage, speaking: vctl.userSpeaking()}),   // the core decides (`app.rs`): 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is made or spoken; 🧑 "it randomly stops in the middle of agent playback": background speech holds only the start of a new message; a play tap overrides it
+  onItemStart(item) { tap.step(TAP.started); midMessage = !item.last; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); navEv(`S ${item.msgId} ${item.idx}`); if (skipTarget) return; reads.started(item.msgId); /* the core reads the earlier unread (was `markRead`, undefined since 667d15e) */ nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
   onItemEnd(item) {
     if (!item) return;   // 🧑 2026-12-02 "TypeError: undefined is not an object (evaluating 'item.last')": the queue was replaced before the end of the old one was reported
     if (item.last) midMessage = false;
@@ -462,11 +463,12 @@ function playNav(o) {
 }
 
 // 🧑 "I need a way to pause the. Play, so I can think": a spoken pause holds until "resume"/"play" or until something plays again; ending a voice session no longer undoes it.
-let userHold = false, tapForce = false, midMessage = false;   // midMessage: a message is being read and has chunks left   // tapForce: the user tapped play; cleared by a pause tap or when an input session opens
-function holdPlayback(on) { userHold = on; if (on) tapForce = false; log('app', on ? 'playback held by pause' : 'playback hold released'); }
+// The human's hold and the play tap's override are the core's (`tap.rs`, migration step 4): the shell reports taps and carries out what it answers.
+let midMessage = false;   // a message is being read and has chunks left
+function holdPlayback(on) { tap.step(TAP.hold, {on}); log('app', on ? 'playback held by pause' : 'playback hold released'); }
 function gateCtx() {
   const status = player.position().status;
-  return {userHold, sessionOpen: vctl.sessionOpen(), speaking: vctl.userSpeaking(), dictating: dictation.active(), autoplay, hasThread: !!current, idle: status === 'idle', paused: status === 'paused', pausedAcrossSwap: pausedAcrossSwap(), replacing: vctl.replacing(), micQuietMs: vctl.micQuietMs(), soundLeftMs: vctl.soundLeftMs?.() ?? 0};
+  return {userHold: tap.hold(), sessionOpen: vctl.sessionOpen(), speaking: vctl.userSpeaking(), dictating: dictation.active(), autoplay, hasThread: !!current, idle: status === 'idle', paused: status === 'paused', pausedAcrossSwap: pausedAcrossSwap(), replacing: vctl.replacing(), micQuietMs: vctl.micQuietMs(), soundLeftMs: vctl.soundLeftMs?.() ?? 0};
 }
 function resumeAfterPause() {
   const gate = policy.resumeGate(gateCtx());   // the core decides (`app.rs`): a hold stays, the mic must be quiet 🧑 "playback began over the human's speech", a chime finishes first
@@ -482,7 +484,7 @@ function resumeAfterPause() {
 
 /** After an app swap the new player is idle but the human's pause still stands: nothing autoplays, and a play tap resumes the paused chunk. */
 function pausedAcrossSwap() {
-  return !!(userHold && player.position().status === 'idle' && navCut());
+  return !!(tap.hold() && player.position().status === 'idle' && navCut());
 }
 function maybeAutoplay() {
   const gate = policy.autoplayGate(gateCtx());   // the core decides (`app.rs`): never over a chime, a replacement, speech or a swap-held pause
@@ -545,35 +547,35 @@ function interrupted(reason) { log('audio', `interrupted: ${reason}`); vctl.cue(
  */
 function reportLoading(status) { const on = status === 'loading' || status === 'error'; if (on !== loadingSent) { loadingSent = on; vctl.loading(on); } }
 setInterval(() => {
-  if (vctl.sessionOpen()) tapForce = false;   // the override lasts until the next input session
+  if (vctl.sessionOpen()) tap.step(TAP.inputOpen);   // the override lasts until the next input session
   // 🧑 "it randomly stopped again": a new message held at its start because of background speech stayed paused for a minute; it starts once that speech is over
   if (policy.holdOver(gateCtx())) { log('audio', 'hold for speech over: continuing'); player.resume(); }   // not silenced by background speech: only an open input session or dictation mutes it
   // iOS can pause the core's waiting sound on its own (audio session change): platform work, the pad is restarted while the core wants it
   if (player.ambientKeep()) log('audio', 'waiting sound had stopped by itself: restarted');
 }, 1000);
 
-function togglePlay() {
-  const {status} = player.position(), resumePaused = pausedAcrossSwap();
-  player.unlock();
-  if (vctl.sessionOpen() || dictation.active()) { flash('✕'); toast(t('toast.heldInput')); log('app', 'play tap during an input session: held'); return; }
-  if (status !== 'playing') { tapForce = true; userHold = false; flash('▶'); if (!zulip.isOnline()) toast(t('toast.waitConn')); }
-  else { tapForce = false; }
-  if (status === 'loading') {   // idempotent: a quick second tap never restarts or queues; a later tap cancels
-    if (!zulip.isOnline()) { flash('⏳'); toast(t('toast.waitConn')); return; }   // waiting for the connection: a tap says so and keeps waiting; playback resumes on reconnect
-    if (Date.now() - lastPlayTapMs < 1500) { toast(navigator.onLine ? t('toast.loadingAudio') : t('toast.waitConn')); lastPlayTapMs = Date.now(); return; }
-    tapForce = false; userHold = true; player.pause(); flash('❚❚'); return;
-  }
-  lastPlayTapMs = Date.now();
-  if (status === 'playing') { userHold = true; player.pause(); }
-  else if (status === 'paused') player.resume();
-  else if (status === 'error' || status === 'blocked') { if (Date.now() - lastErrorTapMs < 1500) { toast(navigator.onLine ? t('toast.stillLoading') : t('toast.waitConn')); return; } lastErrorTapMs = Date.now(); player.retry(); }
-  else if (resumePaused) resumeAfterPause();
-  else {
+/** What the shell sees for a tap (the core's `tap.rs` decides). */
+const seen = () => ({status: player.position().status, inputOpen: vctl.sessionOpen() || dictation.active(), online: zulip.isOnline(), browserOnline: navigator.onLine, pausedAcrossSwap: pausedAcrossSwap()});
+/** Carries out the tap machine's answer (`tap.rs`); `tapped`: the message and chunk of a feed tap. */
+function doTap(act, tapped = {}) {
+  if (act === 'heldByInput') { flash('✕'); toast(t('toast.heldInput')); log('app', 'play tap during an input session: held'); }
+  else if (act === 'pause') { player.pause(); flash('❚❚'); }
+  else if (act === 'resume') { flash('▶'); player.resume(); }
+  else if (act === 'resumeGated') { flash('▶'); resumeAfterPause(); }
+  else if (act === 'retry') player.retry();
+  else if (act === 'sayLoading') toast(t('toast.loadingAudio'));
+  else if (act === 'sayWaitConn') { flash('⏳'); toast(t('toast.waitConn')); }
+  else if (act === 'sayStillLoading') toast(t('toast.stillLoading'));
+  else if (act === 'seek' && tapped.message) { clearTimeout(skipTimer); skipTarget = null; playFrom(tapped.message, tapped.from); }
+  else if (act === 'playTapped' && tapped.message) playFrom(tapped.message, 0);
+  else if (act === 'playThread') {
+    flash('▶'); if (!zulip.isOnline()) toast(t('toast.waitConn'));
     const agents = model.agentMessages(current);
     const start = model.unreadAgentMessages(current).find(m => itemsOf(m).length) ?? agents.findLast(m => itemsOf(m).length);
     if (start) playFrom(start, 0); else toast(t('toast.nothingRead'));
   }
 }
+function togglePlay() { player.unlock(); doTap(tap.step(TAP.tap, seen())); }
 
 let lastTransport = {status: 'idle'};
 function renderTransport({status, error, stopped = false}) {
@@ -601,7 +603,7 @@ function setMediaSession(item) {
   if (!('mediaSession' in navigator)) return;
   const m = item ? model.find(item.msgId) : null, title = m ? (parsed(m).title.replace(/^\[[^\]]*\]\s*/, '') || current) : current;
   navigator.mediaSession.metadata = new MediaMetadata({title: title ?? t('media.title'), artist: current ?? t('media.artist'), album: t('media.album')});
-  const handlers = {play: () => { player.unlock(); if (player.position().status === 'paused') { userHold = false; resumeAfterPause(); } else togglePlay(); }, pause: () => { userHold = true; player.pause(); }, nexttrack: () => jump(1, false, true), previoustrack: () => jump(-1, false, true), seekforward: () => jump(1), seekbackward: () => jump(-1)};
+  const handlers = {play: () => { player.unlock(); doTap(tap.step(TAP.mediaPlay, seen())); }, pause: () => doTap(tap.step(TAP.mediaPause)), nexttrack: () => jump(1, false, true), previoustrack: () => jump(-1, false, true), seekforward: () => jump(1), seekbackward: () => jump(-1)};
   for (const [name, fn] of Object.entries(handlers)) { try { navigator.mediaSession.setActionHandler(name, fn); } catch { /* unsupported action */ } }
 }
 
@@ -968,10 +970,9 @@ feed.addEventListener('click', event => {
   const node = event.target.closest('.msg.agent');
   const span = event.target.closest('.s');
   const other = span && node && !span.classList.contains('now');   // a different sentence still seeks
-  if ((status === 'playing' || status === 'loading') && !other) { player.unlock(); userHold = true; player.pause(); flash('❚❚'); return; }
-  if (span && node) { const m = model.messages(current).find(x => x.id === +node.dataset.id); clearTimeout(skipTimer); skipTarget = null; playFrom(m, +span.dataset.from); return; }
-  if (status === 'paused') { player.unlock(); userHold = false; resumeAfterPause(); flash('▶'); return; }
-  if (node) { const m = model.messages(current).find(x => x.id === +node.dataset.id); playFrom(m, 0); }
+  player.unlock();
+  const m = node && model.messages(current).find(x => x.id === +node.dataset.id);
+  doTap(tap.step(TAP.feed, {...seen(), status, onSentence: !!span, sentenceIsNow: !!span?.classList.contains('now'), onMessage: !!node}), {message: m, from: span ? +span.dataset.from : 0});
 });
 // iOS only treats touchend/click as audio-unlocking gestures (not pointerdown); autoplay starts after the tap's own handlers ran.
 for (const type of ['pointerup', 'touchend', 'click']) addEventListener(type, e => { if (e.target.closest?.('#listen')) return; if (!player.isUnlocked()) { player.unlock(); setTimeout(maybeAutoplay); } vctl.onGesture(); }, {capture: true});
@@ -1057,7 +1058,7 @@ function renderConn(info) {
   zulip.setOnline(!down, info.state === 'offline');
   document.body.classList.toggle('offline', down);
   // 🧑 "when we lose connection while playing ... play the loading sound, and as soon as we get a connection back, resume, unless that's cancelled"
-  if (info.state === 'live' && wasDown && !userHold) { const st = player.position().status; log('audio', `connection back: resuming (player ${st})`); if (st === 'error' || st === 'blocked') player.retry(); else if (st === 'paused' || st === 'idle') resumeAfterPause(); }
+  if (info.state === 'live' && wasDown) { const st = player.position().status, act = tap.step(TAP.reconnected, {status: st}); if (act !== 'nothing') log('audio', `connection back: ${act} (player ${st})`); doTap(act); }   // the core: resume unless the human holds it
   wasDown = down;
   $('net').hidden = !down && !zulip.rateLimitedForMs();
   $('net').textContent = zulip.rateLimitedForMs() ? t('net.limited', {s: Math.ceil(zulip.rateLimitedForMs() / 1000)}) : t('net.off');
@@ -1257,7 +1258,7 @@ if (cfg.relayStreamId) {
   setTimeout(checkVoice, 1500);
 } else voiceState = {ok: false, text: 'voice-relay channel not found'};
 if (handoff) {
-  ({userHold, follow, nowMsgId, nowIdx} = handoff);
+  ({follow, nowMsgId, nowIdx} = handoff); tap.step(TAP.restore, {on: !!handoff.userHold});
   if (nowMsgId !== null) highlight();
   feed.scrollTop = handoff.scrollTop;
   if (handoff.dict) dictation.restore(handoff.dict);
@@ -1268,8 +1269,8 @@ if (handoff) {
 window.__voice = {sendLocal: (text, items) => sendLocal(text, items), sendTick: () => sendStep(1, [], Number(zulip.isOnline())), resumeAfterPause: () => resumeAfterPause(), model, player, events, voice, zulip, log, vctl, build: BUILD, cfg: () => ({...cfg, key: '…'}), current: () => current, switchTopic: (to, manual) => switchTopic(to, manual)};
 /** Tears this version down for a swap and returns what the next one resumes from. Each step is isolated: a failure is logged and the rest still runs. */
 function stop() {
-  const wasPlaying = ['playing', 'loading'].includes(player.position().status) && !userHold;
-  const handoff = {userHold, follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD, wasPlaying, vc: vctl.snapshot(), dict: dictation.snapshot()};
+  const wasPlaying = ['playing', 'loading'].includes(player.position().status) && !tap.hold();
+  const handoff = {userHold: tap.hold(), follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD, wasPlaying, vc: vctl.snapshot(), dict: dictation.snapshot()};
   const step = (what, fn) => { try { fn(); } catch (error) { log('app', `stop ${what}: ${error.message}`); } };
   step('events', () => events.stop());   // the next version registers a fresh queue
   step('cache', () => { clearTimeout(persist.t); store.set('voice2-cache', model.snapshot(current)); });
