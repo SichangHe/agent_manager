@@ -58,3 +58,12 @@ fn dictation_draft_and_finish() {
     assert_eq!(clip_retry_ms(11), Some(8000));
     assert_eq!(clip_retry_ms(12), None, "the 12th failure gives up");
 }
+
+#[test]
+fn after_a_switch_resume_then_unread_then_nothing_new() {
+    assert_eq!(after_switch(true, false, true, true), After::Resume, "a reading cut off here goes on first, even with unread");
+    assert_eq!(after_switch(true, false, false, true), After::Unread);
+    assert_eq!(after_switch(true, false, false, false), After::NothingNew);
+    assert_eq!(after_switch(false, false, true, true), After::Quiet, "autoplay off: nothing plays");
+    assert_eq!(after_switch(true, true, true, true), After::Quiet, "a session or dictation is open: nothing starts");
+}

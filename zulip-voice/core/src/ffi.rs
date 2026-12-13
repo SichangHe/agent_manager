@@ -2,6 +2,7 @@
 //! Each state machine lives behind a handle (`*_new`); one caller thread. Numbers cross as `f64` (JS numbers); ids and ms fit in 2^53.
 //! `NaN` means "none". A step's extra results are read with the getters right after it.
 //! Bump `ABI` on any change to these signatures, or when a plugin stops working with a library that lacks a function: nvim_zulip downloads the release built for its `ABI`.
+//! ABI 5 (2026-12-13): `app_after_switch` is required (one after-switch rule for both shells).
 //! ABI 2 (2026-12-12): `nav_*` (`nav.rs`) is required; the plugin has no fallback for a library without it.
 //! ABI 4 (2026-12-12, migration step 3): the read state is one handle, `rs_*` (`read.rs`); `rd_*` and `fq_*` are gone: the plugin keeps no read-flag batching of its own.
 //! ABI 3 (2026-12-12, migration step 2): `vs_step` tags 27 loading, 28 connection, 29 queue end, timer 8 and the earcons `end`, `upload_failed`, `transcribe_failed`, `no_previous`, `no_other` are required: the plugin keeps no loading sound or cue choice of its own.
@@ -15,7 +16,7 @@ use crate::hold::{self, Hold};
 use crate::voice::{self, Core, Earcon, Kw, Prompt, Tap, Timer};
 use std::cell::{Cell, RefCell};
 
-pub const ABI: u32 = 4;
+pub const ABI: u32 = 5;
 
 thread_local! {
     static CONNS: RefCell<Vec<Conn>> = const { RefCell::new(Vec::new()) };
@@ -617,6 +618,13 @@ pub extern "C" fn app_gate(kind: u32, bits: u32, mic_quiet_ms: f64, sound_left_m
     let c = app_ctx(bits, mic_quiet_ms, sound_left_ms);
     let gate = |g: Gate| match g { Gate::Go => 0.0, Gate::No => -1.0, Gate::Recheck(ms) => ms as f64 };
     match kind { 0 => may_play(&c) as u32 as f64, 1 => gate(resume_gate(&c)), 2 => gate(autoplay_gate(&c)), _ => hold_over(&c) as u32 as f64 }
+}
+
+/// After a switch (`app.rs` `after_switch`). `bits`: 0 autoplay, 1 blocked, 2 a cut-off reading to resume, 3 unread. Returns 0 quiet, 1 resume, 2 play unread, 3 say "nothing new".
+#[no_mangle]
+pub extern "C" fn app_after_switch(bits: u32) -> u32 {
+    use crate::app::*;
+    match after_switch(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0) { After::Quiet => 0, After::Resume => 1, After::Unread => 2, After::NothingNew => 3 }
 }
 
 thread_local! { static APP_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }

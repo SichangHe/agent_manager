@@ -262,14 +262,14 @@ Migration order (most bug-prone first; each step lands with its test first):
 2. (done 2026-12-12, below) loading/waiting sound + offline tone (4, 14): BUGS "No loading sound after a switch", "Problem tones". Guard: web `loadingSoundAfter*`, new nvim e2e, `problem_cues_are_sentences_through_the_sound_queue` amended for beep/offline
 3. (done 2026-12-12, below) read state + flag batching (3, 7): BUGS "Heard message played again". Guard: `tests/flags_sim.rs`, `tests/reads_sim.rs`, `human_send_then_repost_of_a_heard_message_stays_read`
 4. (done 2026-12-12, below, web) hold/pause tap machine + reconnect (13, 16): Guard `tests/hold_sim.rs` + web tap scenario. No BUGS entry
-5. after-switch decision, arrivals, directives, urgent (5, 8, 9, 10, 15): Guard `tests/app_policy.rs`. No BUGS entry
+5. (after-switch part done 2026-12-13, below) after-switch decision, arrivals, directives, urgent (5, 8, 9, 10, 15): Guard `tests/app_policy.rs`. No BUGS entry
 6. batch size (2): BUGS "Cut off randomly" (0.3 s chunks). Guard `tests/pace.rs` + nvim e2e chunk length
 
 nvim vs web, adopted:
 - batch: web (12/900, local 3); nvim's 6 dropped
 - flag failure: web (keep read, retry 15 s)
 - idle next / forward at end / prev with nothing playing: as in the 2026-12-10 plan rules
-- after-switch: OPEN, nvim `decide_playback` and web `maybeAutoplay`+`announceSwitch` differ; proposed: resume saved position, else autoplay unread, else say "nothing new"
+- after-switch: answered 🧑 2026-12-13 "Right." to "(1) resume where you stopped listening; (2) otherwise autoplay the unread messages; (3) otherwise say 'nothing new'"
 - switch directives in messages: web only; OPEN whether nvim should obey
 - next-unread ranking: OPEN, web `rank()` vs nvim list order (human: "top of the list ... next highest priority")
 - offline sound: answered 🧑 2026-12-12: no sound; "connection lost" once, then silence, "reconnected" when back
@@ -328,3 +328,11 @@ The web's tap machine is the core's: `tap_new`/`tap_step`/`tap_hold`/`tap_force`
 - nvim: already on `hold.rs` (`Toggle`) for the pause key; its reconnect resume stays watchdog-driven (open: move it onto `tap.rs` `Reconnected`, which needs nvim's player status mapped)
 - guards: core `tests/tap.rs`, `tests/hold_sim.rs`; web scenarios `pausedByTapStaysPausedAcrossAReconnect` (new), `dropWhileLoadingResumesOnReconnect`
 - no ABI change for nvim (the plugin does not call `tap_*`); added symbols only
+
+### Step 5, after-switch part (2026-12-13): `app.rs` `after_switch`, ABI 5
+
+One rule for both shells (🧑 2026-12-13, above): a reading of this thread cut off earlier goes on; else the unread play; else "nothing new". Quiet when autoplay is off or a session, reply or dictation is open.
+- core: `after_switch(autoplay, blocked, resume, unread) -> Quiet | Resume | Unread | NothingNew`, FFI `app_after_switch(bits)`; test `after_a_switch_resume_then_unread_then_nothing_new`
+- nvim `decide_playback` asks it; before, unread played first and a cut-off reading only when nothing was unread. For `Unread`/`NothingNew` it carries out the nav asks in order: "C" (the cut-off reading, even in a read message), then "A" (unread), then the "nothing" sound
+- web: already this order through nav "A" in `maybeAutoplay` (cut-off reading, then unread, then the "nothing" cue); not rewired
+- still open in step 5: arrivals (8, 15), switch directives (9: asked the human whether nvim should obey them), urgent side effects (10)
