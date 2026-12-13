@@ -509,15 +509,30 @@ fn merge_records(base: &str, mine: &str, other: &str, base_body: &str, body: &st
     Some(format!("request_records: '{json}'\n"))
 }
 
-/// Three-way merge of a list field's `- item` lines: items either side added stay, items either side removed go.
-fn merge_list(key: &str, base: &str, mine: &str, other: &str) -> String {
+/// Three-way merge of a list field's `- item` lines, item by item like `merge_records`: an item either side has stays, unless this merge logs its removal (`removed open item: TEXT`); a side that lost it without such a line, e.g. a machine whose database never held it, drops nothing.
+fn merge_list(key: &str, mine: &str, other: &str, base_body: &str, body: &str) -> String {
     let items = |v: &str| v.lines().skip(1).map(str::to_owned).collect::<Vec<_>>();
-    let (b, m, o) = (items(base), items(mine), items(other));
+    let (m, o) = (items(mine), items(other));
+    // The item's text from its YAML line: `  - 'it''s'` or `  - plain`.
+    let text = |line: &str| {
+        let raw = line.trim_start().trim_start_matches("- ");
+        match raw.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
+            Some(inner) => inner.replace("''", "'"),
+            None => raw.trim_matches('"').to_owned(),
+        }
+    };
+    let removed = |line: &str| {
+        let t = text(line);
+        [")", "; evidence:"].iter().any(|end| {
+            let mark = format!("removed open item: {t}{end}");
+            body.matches(&mark).count() > base_body.matches(&mark).count()
+        })
+    };
     let mut out = format!("{key}:\n");
-    for line in m.iter().filter(|l| o.contains(l) || !b.contains(l)) {
+    for line in m.iter().filter(|l| o.contains(l) || !removed(l)) {
         out.push_str(&format!("{line}\n"));
     }
-    for line in o.iter().filter(|l| !b.contains(l) && !m.contains(l)) {
+    for line in o.iter().filter(|l| !m.contains(l) && !removed(l)) {
         out.push_str(&format!("{line}\n"));
     }
     out
@@ -569,11 +584,12 @@ fn merge_frontmatter(
                         .unwrap_or(0)
                 };
                 format!("request_next: {}\n", n(&mv).max(n(&ov)))
-            } else if [&mv, &ov]
-                .iter()
-                .all(|v| v.lines().next() == Some(format!("{key}:").as_str()))
-            {
-                merge_list(&key, bv.as_deref().unwrap_or(""), &mv, &ov)
+            } else if [&mv, &ov].iter().all(|v| {
+                let head = v.lines().next().unwrap_or_default();
+                head == format!("{key}:") || head == format!("{key}: []")
+            }) {
+                // 🤖 oak_main_manager: "pending_task_items should merge by item, like request_records"; an empty list is written `key: []`, which has no items to merge.
+                merge_list(&key, &mv, &ov, base_body, body)
             } else {
                 notes.push(format!(
                     "{path}: both sides changed {key}; kept the local value, origin's was dropped"
@@ -1176,7 +1192,7 @@ mod frontmatter_tests {
             &front(&mine),
             &front(&other),
             "",
-            "(removed open item: it's t#4)\n",
+            "(removed open item: it's t#4)\n(removed open item: one; evidence: done)\n",
             &mut notes,
         );
         let want = doc(
@@ -1212,6 +1228,20 @@ mod frontmatter_tests {
         let mut notes = Vec::new();
         let got = merge_frontmatter("t.md", &front(&base), &front(&mine), &front(&other), "", old, &mut notes);
         assert!(!String::from_utf8(got).unwrap().contains("\"id\":\"t#4\""));
+    }
+
+    /// An item one side lacks stays unless this merge logs its removal: the Mac exported `pending_task_items: []` on Dec 13.
+    #[test]
+    fn a_side_with_an_empty_list_drops_no_item() {
+        let base = doc("running", 1, &[], &["a", "b"]);
+        let mine = doc("running", 1, &[], &["a", "b", "c"]);
+        let other = "---\nstatus: running\nrequest_next: 1\nrequest_records: '[]'\npending_task_items: []\n---\nbody\n".to_owned();
+        let front = |d: &String| split_frontmatter(d.as_bytes()).0.to_vec();
+        let mut notes = Vec::new();
+        let got = merge_frontmatter("t.md", &front(&base), &front(&mine), &front(&other), "", "(removed open item: b; evidence: x)\n", &mut notes);
+        let got = String::from_utf8(got).unwrap();
+        assert!(got.contains("  - 'a'\n") && got.contains("  - 'c'\n") && !got.contains("'b'"), "{got}");
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     #[test]
