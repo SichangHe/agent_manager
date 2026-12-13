@@ -1071,6 +1071,24 @@ scenarios.tapOnALaterMessageReadsTheEarlierUnread = async ctx => {
   assert.ok(fake.isRead(first), 'the earlier unread message stayed unread');
 };
 
+// 🧑 "when we lose connection while playing ... as soon as we get a connection back, resume, unless that's cancelled" and 🧑 "I need a way to pause the. Play, so I can think":
+// the tap machine is the core's since migration step 4 (`tap.rs`): a reading the human paused stays paused across a drop; one the drop stopped goes on.
+scenarios.pausedByTapStaysPausedAcrossAReconnect = async ctx => {
+  const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 3000}});
+  await app.unlock();
+  fake.post({topic: 'alpha', content: report('Long')});
+  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
+  await app.page.locator('#play').click();
+  await app.waitFor('paused', () => window.__voice.player.snapshot().status === 'paused');
+  fake.setFault('down', 3000);
+  await app.waitFor('offline', () => window.__voice.events.info().state !== 'live', undefined, 15000);
+  await app.waitFor('live again', () => window.__voice.events.info().state === 'live', undefined, 30000);
+  await sleep(1500);
+  assert.equal(await app.page.evaluate(() => window.__voice.player.snapshot().status), 'paused', 'the reconnect resumed a reading the human paused');
+  await app.page.locator('#play').click();
+  await app.waitFor('the play tap resumes', () => window.__voice.player.snapshot().status === 'playing');
+};
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];

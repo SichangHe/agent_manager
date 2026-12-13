@@ -503,6 +503,38 @@ pub unsafe extern "C" fn rs_step(h: u32, tag: u32, p: *const u8, len: u32, id: f
     RS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(text.as_bytes()); o.len() as u32 })
 }
 
+// ---- the play/pause tap machine (`tap.rs`) ----
+
+thread_local! {
+    static TAPS: RefCell<Vec<crate::tap::Tap>> = const { RefCell::new(Vec::new()) };
+}
+#[no_mangle]
+pub extern "C" fn tap_new() -> u32 { TAPS.with(|r| add(r, crate::tap::Tap::new())) }
+/// 1 when the human holds the reading (nothing resumes or autoplays by itself).
+#[no_mangle]
+pub extern "C" fn tap_hold(h: u32) -> u32 { TAPS.with_borrow(|l| l.get(h as usize).is_some_and(|t| t.user_hold())) as u32 }
+/// 1 while a play tap overrides background speech.
+#[no_mangle]
+pub extern "C" fn tap_force(h: u32) -> u32 { TAPS.with_borrow(|l| l.get(h as usize).is_some_and(|t| t.tap_force())) as u32 }
+/// One event for tap machine `h` (rules: `tap.rs`). Tags: 0 play tap, 1 feed tap, 2 media pause, 3 media play, 4 spoken hold (`bits` 128: on), 5 a chunk started, 6 an input session opened,
+/// 7 the connection is back, 8 restore (`bits` 128: held). `status`: 0 idle, 1 loading, 2 playing, 3 paused, 4 error, 5 blocked.
+/// `bits`: 1 input session or dictation, 2 online, 4 the browser says online, 8 paused across a swap, 16 on a sentence, 32 that sentence is the one playing, 64 on an agent message, 128 on.
+/// Returns what to do: 0 nothing, 1 refused (input session), 2 pause, 3 resume, 4 resume through the gates, 5 retry, 6 read the thread, 7 read the tapped message, 8 read from the tapped sentence,
+/// 9 say "loading", 10 say "waiting for the connection", 11 say "still loading".
+#[no_mangle]
+pub extern "C" fn tap_step(h: u32, tag: u32, status: u32, bits: u32, now: f64) -> u32 {
+    use crate::tap::{Act, Ev, Seen, Status};
+    let st = match status { 1 => Status::Loading, 2 => Status::Playing, 3 => Status::Paused, 4 => Status::Error, 5 => Status::Blocked, _ => Status::Idle };
+    let b = |x: u32| bits & x != 0;
+    let seen = Seen { status: st, input_open: b(1), online: b(2), browser_online: b(4), paused_across_swap: b(8) };
+    let ev = match tag {
+        0 => Ev::Tap(seen), 1 => Ev::FeedTap { seen, on_sentence: b(16), sentence_is_now: b(32), on_message: b(64) }, 2 => Ev::MediaPause, 3 => Ev::MediaPlay(seen),
+        4 => Ev::Hold(b(128)), 5 => Ev::Started, 6 => Ev::InputOpen, 7 => Ev::Reconnected(st), _ => Ev::Restore { hold: b(128) },
+    };
+    let act = TAPS.with_borrow_mut(|l| l.get_mut(h as usize).map(|t| t.step(ev, now as u64))).unwrap_or_default();
+    match act { Act::Nothing => 0, Act::HeldByInput => 1, Act::Pause => 2, Act::Resume => 3, Act::ResumeGated => 4, Act::Retry => 5, Act::PlayThread => 6, Act::PlayTapped => 7, Act::Seek => 8, Act::SayLoading => 9, Act::SayWaitConn => 10, Act::SayStillLoading => 11 }
+}
+
 // ---- playback numbers (`pace.rs`) and which message plays next (`plan.rs`) ----
 
 /// How many of the chunks go into one speech request: `p` holds their text lengths, separated by spaces; `mode`: 0 service, 1 service with a tight request budget, 2 local speech, 3 local speech for the chunk played at once.

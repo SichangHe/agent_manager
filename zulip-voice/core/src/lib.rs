@@ -30,6 +30,8 @@ pub mod sound;
 pub mod send;
 pub mod stream;
 #[cfg(not(verus_keep_ghost))]
+pub mod tap;
+#[cfg(not(verus_keep_ghost))]
 pub mod voice;
 /// Not verified: plain glue that converts numbers and keeps handles; Verus skips it.
 #[cfg(not(verus_keep_ghost))]
