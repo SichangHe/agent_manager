@@ -67,3 +67,30 @@ fn after_a_switch_resume_then_unread_then_nothing_new() {
     assert_eq!(after_switch(false, false, true, true), After::Quiet, "autoplay off: nothing plays");
     assert_eq!(after_switch(true, true, true, true), After::Quiet, "a session or dictation is open: nothing starts");
 }
+
+/// DESIGN migration step 5, items 8 and 15: what a new agent message in the thread shown does, one rule for the web and nvim (the web's where they differed).
+#[test]
+fn an_arrival_appends_to_a_reading_here_else_starts_with_autoplay() {
+    let c = ArrivalCtx { has_items: true, autoplay: true, unlocked: true, ..ArrivalCtx::default() };
+    assert_eq!(arrival(&c), Arrival::Start);
+    assert_eq!(arrival(&ArrivalCtx { has_items: false, ..c }), Arrival::Heard, "nothing to hear");
+    assert_eq!(arrival(&ArrivalCtx { speaking: true, here_running: true, ..c }), Arrival::Later, "stays unread while the human speaks");
+    assert_eq!(arrival(&ArrivalCtx { blocked: true, here_running: true, ..c }), Arrival::Later, "a session, reply, dictation or command mode adds nothing");
+    assert_eq!(arrival(&ArrivalCtx { here_running: true, autoplay: false, ..c }), Arrival::Append, "a reading of this thread goes on through it, autoplay or not (web)");
+    assert_eq!(arrival(&ArrivalCtx { here_running: true, unlocked: false, ..c }), Arrival::Banner);
+    assert_eq!(arrival(&ArrivalCtx { autoplay: false, ..c }), Arrival::Nothing);
+    assert_eq!(arrival(&ArrivalCtx { other_manual: true, ..c }), Arrival::Nothing, "a reading of another thread the human started is not cut");
+    assert_eq!(arrival(&ArrivalCtx { unlocked: false, ..c }), Arrival::Banner, "audio locked: a tap starts it");
+}
+
+/// DESIGN migration step 5, item 10: an urgent-channel thread opens the agent's thread of the same topic in both shells. nvim names it `AMH > topic`
+/// (the web `topic`) and matched without case. Before, the core found nothing for nvim, so nvim kept its own lookup and the core warmed and announced the urgent thread.
+#[test]
+fn an_urgent_thread_redirects_to_its_thread_in_either_naming() {
+    use voice_core::grammar::{redirect_of, Topic};
+    let t = |n: &str| Topic { name: n.into(), ..Topic::default() };
+    assert_eq!(redirect_of("urgent · alpha", &[t("alpha")]).as_deref(), Some("alpha"));
+    assert_eq!(redirect_of("urgent · Alpha", &[t("AMH > alpha"), t("urgent · Alpha")]).as_deref(), Some("AMH > alpha"));
+    assert_eq!(redirect_of("urgent · alpha", &[t("other > alpha")]), None, "only the agents' channel");
+    assert_eq!(redirect_of("alpha", &[t("alpha")]), None);
+}

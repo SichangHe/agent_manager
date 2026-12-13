@@ -1089,6 +1089,27 @@ scenarios.pausedByTapStaysPausedAcrossAReconnect = async ctx => {
   await app.waitFor('the play tap resumes', () => window.__voice.player.snapshot().status === 'playing');
 };
 
+// DESIGN migration step 5 (items 8, 9, 15): a new message arriving and its `[switch: TASK]` line are the core's (`app.rs` `arrival`, `directive.rs`). A guard of the web's rules it kept:
+// a reading here goes on through a new message; a directive switches once its message was heard to its end, reads it, and never fires again after coming back.
+scenarios.directiveSwitchesAfterItsMessageIsHeardOnce = async ctx => {
+  const {fake, app} = await world(ctx, {seed: f => { f.post({topic: 'beta', content: '[beta] Beta\n\nBeta paragraph.', unread: false}); }});
+  await app.unlock();
+  const first = fake.post({topic: 'alpha', content: report('First', 'Only paragraph.')});
+  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
+  const second = fake.post({topic: 'alpha', content: report('Go on', 'Read this first.\n\n[switch: beta]')});
+  await app.waitFor('switched to beta', () => window.__voice.current() === 'beta', undefined, 30000);
+  const log = await app.log();
+  assert.ok(new RegExp(`audio\\s+start ${second}:`).test(log), 'switched before its message was heard (it was appended to the reading)');
+  for (let i = 0; i < 40 && !(fake.isRead(first) && fake.isRead(second)); i++) await sleep(100);
+  assert.ok(fake.isRead(second), 'the directive message stayed unread');
+  await app.page.evaluate(() => window.__voice.switchTopic('alpha'));
+  await sleep(2500);
+  assert.equal(await app.page.evaluate(() => window.__voice.current()), 'alpha', 'the directive fired again after coming back');
+  // a directive with nothing to hear fires at once while nothing plays
+  fake.post({topic: 'alpha', content: '[alpha] Move\n\n[switch: beta]'});
+  await app.waitFor('switched to beta again', () => window.__voice.current() === 'beta', undefined, 15000);
+};
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];

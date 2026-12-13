@@ -79,6 +79,35 @@ pub fn after_switch(autoplay: bool, blocked: bool, resume: bool, unread: bool) -
     if !autoplay || blocked { After::Quiet } else if resume { After::Resume } else if unread { After::Unread } else { After::NothingNew }
 }
 
+/// What a new agent message in the thread shown does (DESIGN migration step 5, items 8 and 15), one rule for the web and nvim.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Arrival {
+    /// stays unread; nothing plays
+    Nothing,
+    /// nothing in it to hear: read it
+    Heard,
+    /// stays unread now; the end of the speech, session or dictation asks again (autoplay)
+    Later,
+    /// audio is locked: show "tap to listen"
+    Banner,
+    /// a reading of this thread runs: add it to that reading
+    Append,
+    /// start a reading (the core picks what: `nav.rs` "A")
+    Start,
+}
+/// `here_running`: a reading of this thread is playing, loading or paused. `other_manual`: a reading of another thread the human started runs (nvim keeps one across threads).
+/// `blocked`: a voice session, reply, dictation or command mode is open. `unlocked`: the shell may start audio (a browser's autoplay lock).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ArrivalCtx { pub has_items: bool, pub speaking: bool, pub blocked: bool, pub autoplay: bool, pub here_running: bool, pub other_manual: bool, pub unlocked: bool }
+pub fn arrival(c: &ArrivalCtx) -> Arrival {
+    if !c.has_items { Arrival::Heard }
+    else if c.speaking || c.blocked { Arrival::Later }
+    else if c.here_running { if c.unlocked { Arrival::Append } else { Arrival::Banner } }
+    else if !c.autoplay || c.other_manual { Arrival::Nothing }
+    else if !c.unlocked { Arrival::Banner }
+    else { Arrival::Start }
+}
+
 // ---- dictation ----
 
 pub const CLIP_TRIES: u32 = 12;

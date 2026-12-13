@@ -3,7 +3,7 @@ import {createLog} from './log.mjs';
 import {createLatency} from './latency.mjs';
 import {createZulip, createEvents, loadCore} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
-import {createSender, createNav, navFromLegacy, appPolicy, READ, createTap, TAP} from './vcore.mjs';
+import {createSender, createNav, navFromLegacy, appPolicy, READ, createTap, TAP, createDirectives} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
@@ -54,12 +54,9 @@ let sideOn = store.get('voice2-side', true), wasDocked = false;
 const docked = () => sideMq.matches && sideOn;
 let rate = store.get('voice2-rate', 1);
 let follow = true, nowMsgId = null, nowIdx = -1, hasEarlier = false, voiceState = {ok: null, text: 'checking'};
-let pendingSwitch = null;
-/** Directive messages already acted on (persisted): each `[switch:]` fires at most once ever, so returning to the topic never replays it. */
-const actedKey = 'voice2-acted';
-const acted = new Set(store.get(actedKey, []));
-const hasActed = id => id !== null && acted.has(id);
-function markActed(id) { if (id === null) return; acted.add(id); store.set(actedKey, [...acted].slice(-400)); }
+/** `[switch: TASK]` directives are the core's (`directive.rs`): when one fires, and the ids acted on (persisted: each fires at most once ever). This page carries out its answer. */
+const directives = createDirectives(core);
+directives.restore(store.get('voice2-acted', []));
 const locals = new Map();
 const els = new Map();
 const feed = $('feed');
@@ -118,12 +115,12 @@ const player = createPlayer({core, kept,
     navEv(`E ${item.msgId} ${item.idx}`);
     if (!item.last) return;
     const played = model.find(item.msgId), wasUnread = played && !played.flags?.includes('read');
-    if (wasUnread && !pendingSwitch && parsed(played).switchTo && !hasActed(item.msgId)) pendingSwitch = {to: parsed(played).switchTo, msgId: item.msgId};   // also for messages played from the backlog after a reload
     log('read', `message ${item.msgId} finished${wasUnread ? '' : ' (was already read)'}`);
+    const d = directives.ended(item.msgId, played ? parsed(played).switchTo : '', wasUnread);   // also for messages played from the backlog after a reload
     reads.mark(READ.heard, [item.msgId]);
-    if (pendingSwitch?.msgId === item.msgId) runSwitch();
+    runSwitch(d);
   },
-  onIdle() { navEv('Q'); nowMsgId = null; highlight(); $('jump').hidden = true; if (pendingSwitch && (pendingSwitch.msgId === null || model.find(pendingSwitch.msgId)?.flags?.includes('read'))) runSwitch(); else if (pendingSwitch) pendingSwitch = null; /* an unplayed message's directive does not fire */ maybeAutoplay(); },
+  onIdle() { navEv('Q'); nowMsgId = null; highlight(); $('jump').hidden = true; const w = directives.waits(); runSwitch(directives.idle(w !== null && !!model.find(w)?.flags?.includes('read'))); /* the core drops an unplayed message's directive */ maybeAutoplay(); },
   onStatus: renderTransport, onInterrupt: reason => interrupted(reason),
 });
 player.setRate(rate);
@@ -391,16 +388,16 @@ function onNewAgentMessage(m) {
   if (reads.arrived(m)) { log('app', `replacement ${m.id} of a read message with the same text: marked read`); return; }
   lat.begin('play:' + m.id, 'playback', performance.now() - Math.max(0, Date.now() - m.timestamp * 1000));   // starts at the server's timestamp
   lat.stage('play:' + m.id, 'to-client');
-  const items = itemsOf(m);
-  const p = parsed(m);
-  if (p.switchTo && !hasActed(m.id) && !m.flags?.includes('read')) pendingSwitch = {to: p.switchTo, msgId: items.length ? m.id : null, sourceId: m.id};
-  if (!items.length) reads.mark(READ.heard, [m.id]);   // nothing to hear
-  else if (vctl.userSpeaking()) { /* stays unread; read after the user finishes */ }
-  else if (autoplay || player.position().status !== 'idle') {
-    if (!player.isUnlocked()) showBanner(t('toast.tapListen'), 'tap', () => { player.unlock(); maybeAutoplay(); });
-    else { player.append(items); nav.msgs(current, planMsgs()); }   // the core moves the position through the appended message too
-  }
-  if (pendingSwitch && !items.length && player.position().status === 'idle') runSwitch();
+  const items = itemsOf(m), idle = player.position().status === 'idle';
+  const d = directives.arrived(m.id, parsed(m).switchTo, {items: items.length > 0, read: !!m.flags?.includes('read'), idle});
+  // the core decides (`app.rs` `arrival`, DESIGN step 5): a reading here goes on through it, else autoplay starts one; this page carries it out
+  const act = policy.arrival({hasItems: items.length > 0, speaking: vctl.userSpeaking(), blocked: vctl.sessionOpen() || dictation.active(), autoplay, hereRunning: !idle, unlocked: player.isUnlocked()});
+  if (act === 'heard') reads.mark(READ.heard, [m.id]);   // nothing to hear
+  else if (act === 'banner') showBanner(t('toast.tapListen'), 'tap', () => { player.unlock(); maybeAutoplay(); });
+  else if (act === 'append') { player.append(items); nav.msgs(current, planMsgs()); }   // the core moves the position through the appended message too
+  else if (act === 'start') maybeAutoplay();
+  // 'later': stays unread; the end of the speech, session or dictation autoplays it
+  runSwitch(d);
 }
 
 // ---- edited and deleted messages (amh replaces a message by deleting it and posting a new one) ----
@@ -657,7 +654,7 @@ function switchTopic(topic, confirmed = false) {
   if (topic === current) { closePicker(); return; }
   player.stop();
   clearTimeout(skipTimer); skipTarget = null; clearTimeout(maybeAutoplay.t); clearTimeout(resumeAfterPause.t); navEv('H');   // nothing scheduled for the thread left starts later; the core keeps where it stopped
-  nowMsgId = null; pendingSwitch = null; hideBanner();
+  nowMsgId = null; directives.switched(); hideBanner();
   saveDraft();
   if (current && current !== topic) { previousTopic = current; store.set('voice2-prev', current); }   // Alt-Tab style: the topic we just left
   current = topic;
@@ -696,12 +693,12 @@ async function loadTopicUntilLoaded(topic) {
   }
 }
 
-function runSwitch() {
-  const {to, sourceId, msgId} = pendingSwitch;
-  pendingSwitch = null;
-  const id = msgId ?? sourceId ?? null;
-  if (hasActed(id)) return;
-  if (id !== null) { reads.mark(READ.heard, [id]); markActed(id); }   // read first, then act: the message is never unread when the switch happens
+/** Carries out a directive the core fired (`directive.rs`): read its message first (never unread when the switch happens), keep the acted ids, switch. */
+function runSwitch({switch: sw, persist}) {
+  if (persist) store.set('voice2-acted', persist);
+  if (!sw) return;
+  const {to, id} = sw;
+  reads.mark(READ.heard, [id]);
   const target = model.hasTopic(to) ? to : null;
   if (!target) return toast(t('toast.notFound', {name: to}));
   const from = current;
