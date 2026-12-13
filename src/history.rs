@@ -461,7 +461,7 @@ fn records(field: &str) -> Option<Vec<(String, serde_json::Value)>> {
 }
 
 /// Three-way merge of request records by id: a record changed on one side takes that change; changed on both, a resolved one wins, else the local one.
-fn merge_records(base: &str, mine: &str, other: &str, body: &str) -> Option<String> {
+fn merge_records(base: &str, mine: &str, other: &str, base_body: &str, body: &str) -> Option<String> {
     let (b, m, o) = (
         records(base).unwrap_or_default(),
         records(mine)?,
@@ -493,7 +493,11 @@ fn merge_records(base: &str, mine: &str, other: &str, body: &str) -> Option<Stri
             (Some(v), None) | (None, Some(v)) => {
                 let text = v["text"].as_str().unwrap_or_default();
                 {
-                    let gone = |end: &str| body.contains(&format!("removed open item: {text}{end}"));
+                    // 🤖 mac_main_manager.md: a Mac merge dropped human.md#97 because an older item with the same text had been removed long before; only a removal line this merge adds counts.
+                    let gone = |end: &str| {
+                        let line = format!("removed open item: {text}{end}");
+                        body.matches(&line).count() > base_body.matches(&line).count()
+                    };
                     (text.is_empty() || !(gone(")") || gone("; evidence:"))).then_some(v)
                 }
             }
@@ -525,6 +529,7 @@ fn merge_frontmatter(
     base: &[u8],
     mine: &[u8],
     other: &[u8],
+    base_body: &str,
     body: &str,
     notes: &mut Vec<String>,
 ) -> Vec<u8> {
@@ -551,7 +556,7 @@ fn merge_frontmatter(
             (Some(mv), Some(ov)) if mv == ov || bv.as_ref() == Some(&ov) => Some(mv),
             (Some(mv), Some(ov)) if bv.as_ref() == Some(&mv) => Some(ov),
             (Some(mv), Some(ov)) => Some(if key == "request_records" {
-                merge_records(bv.as_deref().unwrap_or(""), &mv, &ov, body).unwrap_or_else(|| {
+                merge_records(bv.as_deref().unwrap_or(""), &mv, &ov, base_body, body).unwrap_or_else(|| {
                     notes.push(format!(
                         "{path}: unreadable request_records; kept the local ones"
                     ));
@@ -606,7 +611,7 @@ fn merge_file(
     let elsewhere = [mf, of].iter().any(|front| machine_of(&String::from_utf8_lossy(front)).is_some_and(foreign));
     let mut merged = match elsewhere && !of.is_empty() {
         true => of.to_vec(),
-        false => merge_frontmatter(path, bf, mf, of, &String::from_utf8_lossy(&body), notes),
+        false => merge_frontmatter(path, bf, mf, of, &String::from_utf8_lossy(bb), &String::from_utf8_lossy(&body), notes),
     };
     merged.extend(body);
     Ok(merged)
@@ -1170,6 +1175,7 @@ mod frontmatter_tests {
             &front(&base),
             &front(&mine),
             &front(&other),
+            "",
             "(removed open item: it's t#4)\n",
             &mut notes,
         );
@@ -1191,6 +1197,23 @@ mod frontmatter_tests {
         assert!(notes.is_empty(), "{notes:?}");
     }
 
+    /// A machine that exports an empty list drops no record whose text matches a removal logged before this merge (human.md#97, Dec 13).
+    #[test]
+    fn an_old_removal_line_with_the_same_text_drops_nothing() {
+        let r4 = rec("t#4", false);
+        let base = doc("running", 5, &[r4.clone()], &[]);
+        let mine = doc("running", 1, &[], &[]);
+        let other = doc("running", 6, &[r4.clone(), rec("t#5", false)], &[]);
+        let front = |d: &String| split_frontmatter(d.as_bytes()).0.to_vec();
+        let old = "(removed open item: it's t#4)\n";
+        let mut notes = Vec::new();
+        let got = merge_frontmatter("t.md", &front(&base), &front(&mine), &front(&other), old, old, &mut notes);
+        assert!(String::from_utf8(got).unwrap().contains("t#4"));
+        let mut notes = Vec::new();
+        let got = merge_frontmatter("t.md", &front(&base), &front(&mine), &front(&other), "", old, &mut notes);
+        assert!(!String::from_utf8(got).unwrap().contains("\"id\":\"t#4\""));
+    }
+
     #[test]
     #[ignore]
     fn real_files() {
@@ -1202,6 +1225,7 @@ mod frontmatter_tests {
             split_frontmatter(&b).0,
             split_frontmatter(&m).0,
             split_frontmatter(&o).0,
+            &String::from_utf8_lossy(split_frontmatter(&b).1),
             &String::from_utf8_lossy(&[split_frontmatter(&m).1, split_frontmatter(&o).1].concat()),
             &mut notes,
         );
