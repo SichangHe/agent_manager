@@ -242,8 +242,8 @@ fn tell_agent_resolves_task_sender_without_native_identity()
             let mut message = String::new();
             // The first answer is the move check, which finds no move.
             for response in [
-                "{\"status\":\"idle\"}",
-                "{\"status\":\"idle\"}",
+                "{\"status\":\"idle\",\"runner_online\":true}",
+                "{\"status\":\"idle\",\"runner_online\":true}",
                 "{\"queued\":true}",
             ] {
                 let (mut stream, _) = listener.accept()?;
