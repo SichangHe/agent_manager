@@ -106,6 +106,22 @@ Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 - fix: `reads.rs` `similar` also compares character pairs; amh itself never deletes a message the human replied after (`zulip.rs` `answered`)
 - kept fixed by: DESIGN.md guarantee "A message the human heard is never played again unless they ask", test `human_send_then_repost_of_a_heard_message_stays_read`; since 2026-12-12 also `tests/nav.rs` `a_heard_chunk_is_not_resumed_again` (a resume after a chunk heard to its end starts at the next chunk; after the last, nothing resumes) and nvim e2e `reply_after_heard_reads_nothing`, `heard_repost_after_send` against the core positions
 
+## Urgent thread announced twice in nvim
+- symptom: (found by the step 5 e2e, no human report) opening an urgent-channel thread in nvim said "Now on urgent · beta", "There is nothing new to play here", then "Now on beta" and "nothing new" again
+- date: 2026-12-13
+- cause: the core's `redirect_of` matched only the web's thread names (`beta`); nvim lists `AMH > beta`, so the core never knew where an urgent thread leads, while nvim redirected with its own lookup
+- fix: `redirect_of` matches `AMH > topic` case aside; nvim asks the core (`handsfree.redirect`) (DESIGN "Step 5 done")
+- kept fixed by: nvim e2e `urgent_thread_opens_the_agent_thread`, core `an_urgent_thread_redirects_to_its_thread_in_either_naming`
+- deployment: pending voice-core release (ABI 6) and plugin
+
+## Start-word clips dropped after the echo of the waiting sound
+- symptom: "It randomly got rid of my input. This is unacceptable." (2026-12-10 16:24 PST, web, Firefox)
+- date: 2026-12-10
+- cause (log uploaded 00:23Z Dec 11): during a slow load the waiting sound's echo made five start-word clips (351 ms each, "Ring.", "Okay.", "Oh."), each checked on the server; that spent the six checks a minute, so the human's next five clips (no on-device keyword heard) were dropped without a transcript
+- fix: the core's `start_clip` (`app.rs`): a clip recorded while the waiting sound plays is never checked on the server (the spotter still hears a start word said over it)
+- kept fixed by: core `echo_of_the_waiting_sound_does_not_spend_the_start_word_checks`
+- deployment: pending web deploy
+
 ## amh
 
 ### Question to the human silently not delivered (2026-12-10)
@@ -114,11 +130,3 @@ Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 - cause: at 16:27:41 PST human_mgr.md's `amh tell human` (asking whether to push the Nov 3 meeting follow-ups) exited 1, "nothing sent, no item changed: the human has not read your earlier update(s)", because of the unread-merge gate (`src/actions.rs`, in `amh-actions.log`). Nothing was posted or deleted; the agent did not re-send that text, and later guessed the question had gone out.
 - fix: questions bypass the gate; a refusal echoes the refused text; `--replaces` and the merge reminder never touch a message that asks something
 - test: `zulip::tests::questions_are_detected_outside_quotes` (full suite passes)
-
-## Urgent thread announced twice in nvim
-- symptom: (found by the step 5 e2e, no human report) opening an urgent-channel thread in nvim said "Now on urgent · beta", "There is nothing new to play here", then "Now on beta" and "nothing new" again
-- date: 2026-12-13
-- cause: the core's `redirect_of` matched only the web's thread names (`beta`); nvim lists `AMH > beta`, so the core never knew where an urgent thread leads, while nvim redirected with its own lookup
-- fix: `redirect_of` matches `AMH > topic` case aside; nvim asks the core (`handsfree.redirect`) (DESIGN "Step 5 done")
-- kept fixed by: nvim e2e `urgent_thread_opens_the_agent_thread`, core `an_urgent_thread_redirects_to_its_thread_in_either_naming`
-- deployment: pending voice-core release (ABI 6) and plugin

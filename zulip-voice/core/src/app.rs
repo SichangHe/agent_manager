@@ -108,6 +108,20 @@ pub fn arrival(c: &ArrivalCtx) -> Arrival {
     else { Arrival::Start }
 }
 
+/// What a start-word clip (standby) with no on-device keyword does (web `voicecontrol.mjs` `transcribe`). The server checks a short clip (0.3 to 3 s of speech,
+/// at most `START_CHECKS_PER_MIN` a minute: 🧑 "it's very difficult to trigger command mode", the spotter misses the word during playback).
+/// 🧑 2026-12-10 "It randomly got rid of my input": the web log (uploaded 00:23Z Dec 11) shows the echo of our own waiting sound (clips 34-38, all 351 ms of speech at
+/// peak 0.30, heard as "Ring.", "Okay.", "Oh.") spending the six checks of the minute; the human's own clips after it (40-44, peak 1.00) were dropped untranscribed.
+/// A clip recorded while the waiting sound plays is not checked (the spotter still hears a start word said over it).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum StartClip { Upload, Check, Drop }
+pub const START_CHECKS_PER_MIN: u32 = 6;
+pub fn start_clip(no_hit: bool, speech_ms: u64, checks_last_min: u32, waiting_sound: bool, empty_grace: bool) -> StartClip {
+    if !no_hit { return StartClip::Upload; }
+    if !waiting_sound && (300..=3000).contains(&speech_ms) && checks_last_min < START_CHECKS_PER_MIN { return StartClip::Check; }
+    if empty_grace { StartClip::Upload } else { StartClip::Drop }
+}
+
 // ---- dictation ----
 
 pub const CLIP_TRIES: u32 = 12;

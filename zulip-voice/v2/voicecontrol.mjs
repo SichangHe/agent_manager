@@ -15,7 +15,7 @@ import {t as tr, getLang, onLangChange} from './i18n.mjs';
 import {itemsOf} from './model.mjs';
 import {$, toast} from './chrome.mjs';
 import {normalize, commandPhrases, ZH_COMMAND_PROMPT, LONG_SILENCE_DEFAULT_S} from './grammar.mjs';
-import {createVoiceCore, TAG, KW, CONN, STATE} from './vcore.mjs';
+import {createVoiceCore, TAG, KW, CONN, STATE, appPolicy} from './vcore.mjs';
 
 const EARCON_GAIN = {cancel: 0.85, command: 0.75, empty: 0.7, pulseInput: 0.35, pulseCommand: 0.35, disconnected: 0.7};   // the quiet pulses were the ones the human could not hear
 const MODE_BANNER_MS = 3500;   // 🧑 "You should. Show the indicator for still listening when you play that beat": the bar stays this long after a beat
@@ -268,6 +268,7 @@ export function createVoiceControl(ctx) {
     emptyRun = useful ? 0 : emptyRun + 1;
     if (emptyRun >= EMPTY_RUN_BACKOFF && Date.now() > backoffUntil) { backoffUntil = Date.now() + BACKOFF_MS; recorder.setBackoff(true); keepNoise(blob, ms); log('vc', `noisy room: ${emptyRun} useless clips in a row, stricter detection for 60 s`); setTimeout(() => { recorder.setBackoff(false); emptyRun = 0; }, BACKOFF_MS); }
   }
+  let startPolicy = null;
   async function onCommandClip(blob, meta = {}) {
     if (ctx.dictating() || (suspended() && !sessionOpen())) return;
     const standby = !(bits() & (STATE.session | STATE.choice));
@@ -287,9 +288,10 @@ export function createVoiceControl(ctx) {
       // 🧑 "it's very difficult to trigger command mode": during playback the spotter often misses the keyword; a short clip then still goes to the server (at most 6 a minute).
       const playing = ['playing', 'loading'].includes(player.position().status), noHit = kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500;
       while (serverChecks.length && serverChecks[0] < Date.now() - 60000) serverChecks.shift();
-      const sized = (meta.speechMs ?? 0) >= 300 && (meta.speechMs ?? 0) <= 3000;
-      if (noHit && sized && serverChecks.length < 6) { serverChecks.push(Date.now()); log('vc', `start-word clip with no local keyword${playing ? ' during playback' : ''}: checking on the server`); }   // 🧑 2026-12-02 "command mode often doesn't trigger": a short clip is checked on the server also when nothing plays
-      else if (noHit && !emptyGrace()) { log('vc', 'start-word clip with no local keyword: not uploaded'); vs(TAG.failed, '', utt); return; }
+      // the core decides (`app.rs` `start_clip`): never a server check for a clip recorded over our own waiting sound (its echo spent the checks: 🧑 2026-12-10 "It randomly got rid of my input")
+      const waiting = player.ambientOn(), what = (startPolicy ??= appPolicy(ctx.core)).startClip({noHit, waiting, emptyGrace: emptyGrace()}, meta.speechMs ?? 0, serverChecks.length);
+      if (what === 'check') { serverChecks.push(Date.now()); log('vc', `start-word clip with no local keyword${playing ? ' during playback' : ''}: checking on the server`); }   // 🧑 2026-12-02 "command mode often doesn't trigger": a short clip is checked on the server also when nothing plays
+      else if (what === 'drop') { log('vc', `start-word clip with no local keyword${waiting ? ' over the waiting sound' : ''}: not uploaded`); vs(TAG.failed, '', utt); return; }
       startWordUploads = startWordUploads.filter(t => Date.now() - t < 60000);
       if (startWordUploads.length >= UPLOADS_PER_MIN || zulip.rateLimitedForMs() > 0) { log('vc', `dropped a clip without uploading (${startWordUploads.length} uploads this minute)`); vs(TAG.failed, '', utt); return; }
       startWordUploads.push(Date.now());
