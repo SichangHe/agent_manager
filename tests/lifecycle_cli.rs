@@ -407,10 +407,16 @@ fn plain_list_entries_survive_exports_and_task_placement() -> Result<(), Box<dyn
         root.join("a.md"),
         "---\nstatus: running\nrunat: omnigent://a\npending_task_items: []\n---\n",
     )?;
+    // The task list as amh keeps it: in its database (it no longer writes TODO.md).
+    let state = workspace.0.join("state");
+    let task_list = || -> Result<String, Box<dyn std::error::Error>> {
+        let db = rusqlite::Connection::open(state.join("amh.sqlite3"))?;
+        Ok(db.query_row("SELECT text FROM tasks WHERE name = 'TODO.md'", [], |row| row.get(0))?)
+    };
     let entry = "Exxact server access below the OS";
     let add = ["task", "list-add", entry, "--under", "low priority"];
     workspace.ok(&add)?;
-    let expected = fs::read_to_string(root.join("TODO.md"))?;
+    let expected = task_list()?;
     assert!(expected.contains(&format!("low priority:\n- {entry}\n")));
     assert_eq!(
         fs::read_dir(&root)?
@@ -419,9 +425,11 @@ fn plain_list_entries_survive_exports_and_task_placement() -> Result<(), Box<dyn
             .count(),
         2
     );
+    // amh no longer writes TODO.md: a stray file is left alone and the list stays in the database.
     fs::write(root.join("TODO.md"), "stale export")?;
     workspace.ok(&add)?;
-    assert_eq!(fs::read_to_string(root.join("TODO.md"))?, expected);
+    assert_eq!(task_list()?, expected);
+    assert_eq!(fs::read_to_string(root.join("TODO.md"))?, "stale export");
     workspace.ok(&["task", "role", "a", "manager"])?;
     let promoted = fs::read_to_string(root.join("a.md"))?;
     assert!(
@@ -434,10 +442,10 @@ fn plain_list_entries_survive_exports_and_task_placement() -> Result<(), Box<dyn
     workspace.ok(&["task", "role", "a", "worker"])?;
     assert!(fs::read_to_string(root.join("a.md"))?.contains("false"));
     workspace.ok(&["task", "place", "a", "--under", "low priority"])?;
-    let placed = fs::read_to_string(root.join("TODO.md"))?;
+    let placed = task_list()?;
     assert!(placed.contains(&format!("- {entry}")));
     workspace.ok(&["task", "list-add", entry, "--under", "human pending"])?;
-    let moved = fs::read_to_string(root.join("TODO.md"))?;
+    let moved = task_list()?;
     assert_eq!(moved.matches(entry).count(), 1);
     assert!(moved.contains(&format!("human pending:\n- {entry}\n")));
     workspace.ok(&["task", "check"])?;
@@ -448,7 +456,7 @@ fn plain_list_entries_survive_exports_and_task_placement() -> Result<(), Box<dyn
                 .status
                 .success()
         );
-        assert_eq!(fs::read_to_string(root.join("TODO.md"))?, moved);
+        assert_eq!(task_list()?, moved);
     }
     Ok(())
 }
