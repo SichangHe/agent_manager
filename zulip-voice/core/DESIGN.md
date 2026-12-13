@@ -260,7 +260,7 @@ Cues (human decisions): end of message is a beep again, not words; keep few tone
 Migration order (most bug-prone first; each step lands with its test first):
 1. position + next target (1, 6, 11, 12): BUGS "Heard message played again after a send", "Cut off randomly" (decf169 regression). Guard: `tests/plan.rs` + nvim e2e replaying prev-message and next-message cutoffs (missing, write first), `reply_after_heard_reads_nothing`
 2. (done 2026-12-12, below) loading/waiting sound + offline tone (4, 14): BUGS "No loading sound after a switch", "Problem tones". Guard: web `loadingSoundAfter*`, new nvim e2e, `problem_cues_are_sentences_through_the_sound_queue` amended for beep/offline
-3. read state + flag batching (3, 7): BUGS "Heard message played again". Guard: `tests/flags_sim.rs`, `tests/reads_sim.rs`, `human_send_then_repost_of_a_heard_message_stays_read`
+3. (done 2026-12-12, below) read state + flag batching (3, 7): BUGS "Heard message played again". Guard: `tests/flags_sim.rs`, `tests/reads_sim.rs`, `human_send_then_repost_of_a_heard_message_stays_read`
 4. hold/pause tap machine + reconnect (13, 16): Guard `tests/hold_sim.rs` + web tap scenario. No BUGS entry
 5. after-switch decision, arrivals, directives, urgent (5, 8, 9, 10, 15): Guard `tests/app_policy.rs`. No BUGS entry
 6. batch size (2): BUGS "Cut off randomly" (0.3 s chunks). Guard `tests/pace.rs` + nvim e2e chunk length
@@ -309,3 +309,12 @@ The core is the only owner of the waiting (loading) sound, the offline sentence 
 - left in the shells (platform): rendering of each sound (tones, ringback, speech engine) and a tone when a sentence cannot be spoken (TTS failed or timed out), the iOS ambient-pad restart. Not moved yet: "nothing new to play" after a switch is still asked by the shells (step 5, after-switch decision)
 - ABI 2 -> 3: a plugin of ABI 3 has no loading sound of its own; plugin and core must be released together (core first, release `voice-core-abi3`)
 - open: which exact tone for offline was asked in "Cues" above; the human chose a sentence instead, so offline has no tone
+
+### Step 3 done (2026-12-12): read state and flag batching (`read.rs`, ABI 4)
+
+One owner per client (`rs_new`): the mark-read policy (`reads.rs`) and the flag queue (`flags.rs`) behind one handle, so a shell can neither flag an id the policy did not choose nor batch on its own. Events: the policy's (known, arrived, deleted, heard, past, hand, sent, remote, unmarked, own, catch-up), `Started(id)` (a chunk started), `Tick`, `Flush`, `Answered{ok}`, `Forget`, `Restore`. One answer: `read` (show these read), `send` (the one `POST /messages/flags`), `wake`, `persist`, `anchor` (server-side catch-up). FFI `rs_step` (`ffi.rs`); `rd_*` and `fq_*` removed.
+- rules added: a start reads every earlier unread message of its thread, never itself (the web's `onItemStart` rule; nvim did it only for a forward read: now also for a resume and autoplay); a failed request keeps its ids read and asks again after 15 s (the web's rule; nvim showed them unread again); an id read elsewhere or deleted is not sent; ids restored from an earlier run stay read whatever the server lists (web `model.markRead(reads.pending())`, now the core's)
+- removed shell owners: nvim `conversation.READ_BATCH_MS`, `read_queue`, `flush_read`/`queue_read` (its own batching), the `reads.available()` fallbacks and the forward-only `mark_upto(first - 1)`; web the two handles (`createReadPolicy`, `createFlagQueue`) and its start rule. nvim carries the unconfirmed ids across a live reload (`reload.lua` `reads`)
+- found on the way: the web's `onItemStart` called `markRead`, undefined since 667d15e: every reading that started past an unread message threw (no highlight, the earlier messages never read). BUGS "Reading past an unread message threw"; scenario `tapOnALaterMessageReadsTheEarlierUnread`; core `a_start_reads_the_earlier_unread_of_its_thread_only`
+- guards: core `tests/read.rs`, `tests/reads_sim.rs`, `tests/flags_sim.rs`; web unit (read state through WASM), scenarios `replyMarksNothingRead`, `heardMessageRepostedAfterSendIsNotReplayed`; nvim `send_marks_nothing.lua`, `run.lua`, `api_cap.lua`, e2e `reply_after_heard_reads_nothing`, `heard_repost_after_send`
+- ABI 3 -> 4: the plugin needs `rs_*`; publish the core first (release `voice-core-abi4`), the plugin after

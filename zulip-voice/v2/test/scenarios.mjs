@@ -1059,6 +1059,18 @@ scenarios.sentMessageStaysWhenTheFeedIsRedrawnBeforeItsEcho = async ctx => {
   assert.deepEqual(await feed(), ['agent: Earlier', 'me: my question', 'agent: Answer']);
 };
 
+// 667d15e removed the web's `markRead` but `onItemStart` still called it: a reading started past an unread message threw (no highlight, nothing marked). Since migration step 3 the core
+// (`read.rs` `Started`) reads every earlier unread message of the thread when a later one starts.
+scenarios.tapOnALaterMessageReadsTheEarlierUnread = async ctx => {
+  const {fake, app} = await world(ctx, {prefs: {'voice2-autoplay': false}});
+  const first = fake.post({topic: 'alpha', content: report('One', 'First one.')}), second = fake.post({topic: 'alpha', content: report('Two', 'Second one.')});
+  await app.waitFor('shown', () => document.querySelectorAll('#feed .msg.agent').length === 2);
+  await app.page.locator(`#feed .msg[data-id="${second}"] .s`).first().click();
+  await app.waitFor('the second message highlighted', id => document.querySelector(`#feed .msg[data-id="${id}"] .s.now`) !== null, second, 15000);
+  for (let i = 0; i < 40 && !fake.isRead(first); i++) await sleep(100);
+  assert.ok(fake.isRead(first), 'the earlier unread message stayed unread');
+};
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];

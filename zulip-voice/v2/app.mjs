@@ -3,7 +3,7 @@ import {createLog} from './log.mjs';
 import {createLatency} from './latency.mjs';
 import {createZulip, createEvents, loadCore} from './zulip.mjs';
 import {createVoice} from './voice.mjs';
-import {createSender, createReadPolicy, createNav, navFromLegacy, appPolicy, READ} from './vcore.mjs';
+import {createSender, createNav, navFromLegacy, appPolicy, READ} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
@@ -82,7 +82,7 @@ let skipTarget = null, skipTimer;   // the target shown while taps go on (the co
 const navCut = () => { if (!current) return null; nav.msgs(current, planMsgs()); return nav.cut(current); };
 const navAsk = head => { nav.msgs(current, planMsgs()); return navKeep(nav.ask(current, head)); };
 const itemsFor = queue => queue.flatMap(({msgId, idx}) => { const m = model.find(msgId); return m ? itemsOf(m, idx) : []; });
-const reads = createReads({zulip, model, store, core, onChange: () => renderUnread(), policy: createReadPolicy(core)});   // the core decides what counts as read
+const reads = createReads({zulip, model, store, core, onChange: () => renderUnread()});   // the core owns the read state (`read.rs`)
 
 // ---- channels: AMH plus the other subscribed channels the user includes (Settings). A non-AMH topic's key is "channel · topic". ----
 const channelNames = new Map(Object.entries(store.get('voice2-subs', {})).map(([id, n]) => [Number(id), n]));   // stream id -> name, from the subscriptions (cached)
@@ -109,7 +109,7 @@ if (cache) {   // an older build cached channel-topic messages twice (also witho
 
 const player = createPlayer({core, kept,
   log, voice, mayPlay: () => policy.mayPlay({saying: player.saying(), sessionOpen: vctl.sessionOpen(), dictating: dictation.active(), tapForce, midMessage, speaking: vctl.userSpeaking()}),   // the core decides (`app.rs`): 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is made or spoken; 🧑 "it randomly stops in the middle of agent playback": background speech holds only the start of a new message; a play tap overrides it
-  onItemStart(item) { userHold = false; midMessage = !item.last; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); navEv(`S ${item.msgId} ${item.idx}`); if (skipTarget) return; const before = model.unreadAgentMessages(current).filter(m => m.id < item.msgId).map(m => m.id); if (before.length) markRead(before); nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
+  onItemStart(item) { userHold = false; midMessage = !item.last; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); navEv(`S ${item.msgId} ${item.idx}`); if (skipTarget) return; reads.started(item.msgId); /* the core reads the earlier unread (was `markRead`, undefined since 667d15e) */ nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
   onItemEnd(item) {
     if (!item) return;   // 🧑 2026-12-02 "TypeError: undefined is not an object (evaluating 'item.last')": the queue was replaced before the end of the old one was reported
     if (item.last) midMessage = false;

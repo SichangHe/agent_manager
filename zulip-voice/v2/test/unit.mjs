@@ -155,7 +155,7 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
 
 { // the core's policy through the WASM exports the page uses (`../core/src/{app,plan,pace,flags}.rs`; the rules themselves are tested in the core)
   const {loadCore} = await import('../zulip.mjs');
-  const {appPolicy, createPlan, createFlagQueue, FLAGQ, pace} = await import('../vcore.mjs');
+  const {appPolicy, createPlan, createReadState, READ, pace} = await import('../vcore.mjs');
   const core = await loadCore(), policy = appPolicy(core), plan = createPlan(core), pc = pace(core);
   // playback never starts over the human's speech
   const idle = {autoplay: true, hasThread: true, idle: true, micQuietMs: 5000};
@@ -190,11 +190,13 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   assert.equal(pc.heardDone(1800, 1000, 2000), true); assert.equal(pc.heardDone(1975, 1000, 2000), false);
   assert.equal(pc.resumeSeek(500, 5000, 9000), 3000);
   // read flags: one request after the quiet gap, kept until answered
-  const q = createFlagQueue(core);
-  assert.deepEqual(q.step(FLAGQ.add, [5, 6]).send, []);
-  assert.deepEqual(q.step(FLAGQ.flush).send, [5, 6]);
-  assert.deepEqual(q.step(FLAGQ.sent, [], false).persist, [5, 6]);
-  assert.equal(q.ours(5), true);
+  const rs = createReadState(core);
+  for (const id of [5, 6, 7]) rs.step(READ.known, {id, thread: 1, at: 1, text: 'message ' + id});
+  assert.deepEqual(rs.step(READ.started, {id: 7}).read, [5, 6]);   // a start reads the earlier unread, not itself
+  assert.deepEqual(rs.step(READ.flush).send, [5, 6]);
+  assert.deepEqual(rs.step(READ.answered, {ok: false}).persist, [5, 6]);
+  assert.equal(rs.ours(5), true);
+  assert.deepEqual(rs.step(READ.sent).read, []);   // sending marks nothing
 }
 
 { // playback never starts over the human's speech (source-level guard on the recorder only)
