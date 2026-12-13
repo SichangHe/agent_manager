@@ -514,7 +514,8 @@ impl Store {
         export_phase("states", t);
         let t = std::time::Instant::now();
         for (name, month, exported) in states {
-            if importing.contains(&name) {
+            // 🧑 "stop generating TODO.md (amh ls replaces it)": the task list stays in the database only.
+            if importing.contains(&name) || name == "TODO.md" {
                 continue;
             }
             // A task unchanged since the last export, whose file (and any stray root copy of a filed one) is untouched since, needs nothing; full passes (no `since`) still check all.
@@ -2090,7 +2091,9 @@ mod tests {
         let lock = store.lock()?;
         assert_eq!(fs::read_to_string(root.join("source.md"))?, expected_source);
         assert_eq!(fs::read_to_string(root.join("target.md"))?, expected_target);
-        assert_eq!(fs::read_to_string(root.join("TODO.md"))?, store.list()?);
+        // The task list lives in the database only; amh no longer writes TODO.md, so a stray file stays as it was.
+        assert_eq!(fs::read_to_string(root.join("TODO.md"))?, "stale task list");
+        assert_eq!(store.list()?, "current:\n- target\n\nprevious:\n");
         let database = store.database()?.ok_or("database was not initialized")?;
         assert!(!database.events()?.is_empty());
         let baseline = database.pending_messages("agent")?.len();
