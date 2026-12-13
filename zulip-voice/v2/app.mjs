@@ -175,7 +175,8 @@ function appendMessage(m) {
   els.set(m.id, node);
   if (model.isMine(m)) {   // the server copy replaces the local bubble in the same tick: never two copies on screen
     const local = (locals.get(m.subject) ?? []).find(l => l.localId === m.local_message_id || (l.text === m.content && l.state !== 'failed'));
-    if (local) { if (!local.items) sendStep(4, [local.localId], m.id); lat.finish('send:' + local.localId, 'echo-visible'); local.node?.replaceWith(node); locals.set(m.subject, locals.get(m.subject).filter(x => x !== local)); return; }
+    // never `local.node.replaceWith`: a feed redrawn while the bubble waited has detached that node, and the server copy went nowhere (BUGS "Agent answer shown at the human's sent message")
+    if (local) { if (!local.items) sendStep(4, [local.localId], m.id); lat.finish('send:' + local.localId, 'echo-visible'); local.node?.remove(); locals.set(m.subject, locals.get(m.subject).filter(x => x !== local)); }
   }
   // keep message order by id even when older messages arrive late (history or reconnect), so nothing looks re-sent
   const later = [...feed.querySelectorAll('.msg[data-id]')].find(n => +n.dataset.id > m.id);
@@ -894,7 +895,7 @@ function sendStep(tag, fields, a, b) {
 function localState(l, name) {
   if (!l || ['duplicate', 'refused-duplicate', 'cancelled'].includes(name)) return;
   if (name === 'sent') {
-    if (l.found) { log('send', 'uncertain send was delivered'); removeLocal(l); for (const m of l.found) if (model.add(m) && l.topic === current) appendMessage(m); return; }
+    if (l.found) { log('send', 'uncertain send was delivered'); removeLocal(l); for (const m of l.found) if (model.isMine(m)) onTaskMessage(ing(m)); return; }   /* the human's own: agent messages come by the event queue (onTaskMessage plays them) */
     if (l.items) { lat.finish('send:' + l.localId, 'server-posted'); l.state = 'sent'; removeLocal(l); return; }
     lat.stage('send:' + l.localId, 'post'); l.state = 'sent'; saveOutbox(); setTimeout(() => { if ((locals.get(l.topic) ?? []).includes(l)) removeLocal(l); }, 4000); l.node?.querySelector('.state')?.replaceChildren(); l.node?.classList.remove('sending');
     return;
@@ -1264,7 +1265,7 @@ if (handoff) {
   if (handoff.wasPlaying) setTimeout(resumeAfterPause, 300);   // playback carries on from the chunk it was in
   log('app', handoff.restored ? `swap not done, still on ${BUILD}: ${handoff.restored}` : `swapped in from ${handoff.build}${navCut() ? `; cut off at ${navCut().msgId}:${navCut().idx}` : ''}`);
 }
-window.__voice = {sendLocal: (text, items) => sendLocal(text, items), sendTick: () => sendStep(1, [], Number(zulip.isOnline())), resumeAfterPause: () => resumeAfterPause(), model, player, events, voice, zulip, log, vctl, build: BUILD, cfg: () => ({...cfg, key: '…'}), current: () => current};
+window.__voice = {sendLocal: (text, items) => sendLocal(text, items), sendTick: () => sendStep(1, [], Number(zulip.isOnline())), resumeAfterPause: () => resumeAfterPause(), model, player, events, voice, zulip, log, vctl, build: BUILD, cfg: () => ({...cfg, key: '…'}), current: () => current, switchTopic: (to, manual) => switchTopic(to, manual)};
 /** Tears this version down for a swap and returns what the next one resumes from. Each step is isolated: a failure is logged and the rest still runs. */
 function stop() {
   const wasPlaying = ['playing', 'loading'].includes(player.position().status) && !userHold;

@@ -1043,6 +1043,22 @@ scenarios.endOfQueueIsABeep = async ctx => {
   assert.deepEqual(said, [], 'words at the end of the reading: ' + JSON.stringify(said));
 };
 
+// 🧑 2026-12-12 "the web app currently doesn't have much many bugs, other than the showing agent response at my. Sent message.": the human's sent message vanished from the feed and the agent's
+// answer showed in its place. The echo of a sent message replaced the local bubble with `local.node.replaceWith`, but a feed redrawn while the bubble waited (here: a switch away and back
+// before the echo was shown) had detached that node, so the server copy went nowhere. The server copy is now placed by id like any message and the bubble removed.
+scenarios.sentMessageStaysWhenTheFeedIsRedrawnBeforeItsEcho = async ctx => {
+  const {fake, app} = await world(ctx, {seed: f => { f.post({topic: 'alpha', content: report('Earlier', 'Only paragraph.'), unread: false}); f.post({topic: 'beta', content: report('Beta', 'Beta paragraph.'), unread: false}); }});
+  await app.unlock();
+  const feed = () => app.page.evaluate(() => [...document.querySelectorAll('#feed .msg')].map(n => (n.classList.contains('mine') ? 'me: ' : 'agent: ') + n.querySelector('.bubble, .title')?.textContent));
+  await app.page.locator('#draft').fill('my question');
+  await app.page.evaluate(() => { document.getElementById('composer').requestSubmit(); window.__voice.switchTopic('beta'); });
+  await app.waitFor('posted', () => window.__voice.model.messages('alpha').some(m => m.content === 'my question'));
+  await app.page.evaluate(() => window.__voice.switchTopic('alpha'));
+  fake.post({topic: 'alpha', content: report('Answer', 'The answer.')});
+  await sleep(5000);   // past the 4 s a sent bubble waits for its echo
+  assert.deepEqual(await feed(), ['agent: Earlier', 'me: my question', 'agent: Answer']);
+};
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];
