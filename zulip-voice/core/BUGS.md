@@ -3,6 +3,15 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## Agent answer shown at the human's sent message
+- symptom: "the web app currently doesn't have much many bugs, other than the showing agent response at my. Sent message." (the human's sent message is gone from the feed; the agent's answer sits where it was; earlier, 2026-12-08: "It replaces the last message that's already [there]")
+- date: 2026-12-12
+- cause: web `appendMessage` put the server copy of a sent message in place of its local bubble with `local.node.replaceWith(node)`. When the feed was redrawn while the bubble waited (a switch away and back, a resync after a reconnect or a thread fetch, i.e. `renderFeed`), the redraw placed messages before locals, so `local.node` was still the detached bubble of the old feed: `replaceWith` did nothing, the local was dropped, and the human's message was never on screen. Also, a post whose answer was lost and then found by the check (`l.found`) appended the thread's raw messages without the channel key and bypassed the arrival path
+- fix: the server copy is placed by id like any message and the bubble, if still shown, is removed; a found send passes only the human's own messages through the arrival path (`onTaskMessage(ing(m))`), agent messages come from the event queue
+- kept fixed by: web scenario `sentMessageStaysWhenTheFeedIsRedrawnBeforeItsEcho` (fails before the fix: the feed lacks "me: my question")
+- rule: a shell never relies on a DOM node it kept across a redraw; anything shown is placed from the model by id
+- deployment: pending web deploy
+
 ## Lost connection sounds like loading
 - symptom: "playing a message gives the loading sound, but. Also, lost connection when no message. Is playing gives the same sound. That's confusing."
 - date: 2026-12-12
