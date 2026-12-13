@@ -216,9 +216,31 @@ export const appPolicy = core => {
       const r = withText(core, parts.map(p => CLIP[p.state]).join(''), (p, n) => core.dict_finish(p, n, (stopping ? 1 : 0) | (sendAfter ? 2 : 0) | (draftHasText ? 4 : 0) | (wasPlaying ? 8 : 0)));
       return r === 0 ? null : {offerRetry: !!(r & 2), send: !!(r & 4), then: THEN[r >> 3]};
     },
+    /** A new agent message in the thread shown (`app_arrival`): 'nothing' | 'heard' | 'later' | 'banner' | 'append' | 'start'. */
+    arrival: c => ARRIVAL[core.app_arrival(ARRIVAL_BITS.reduce((b, k, i) => b | (c[k] ? 1 << i : 0), 0))],
     sendNow: (hasContent, wasPlaying) => THEN[core.dict_send_now(hasContent ? 1 : 0, wasPlaying ? 1 : 0)],
     /** ms to wait before the next transcription try after `failed` failures (1, 2, ...); null: give up. */
     clipRetryMs: failed => { const ms = core.dict_retry_ms(failed); return ms < 0 ? null : ms; },
   };
 };
 const CLIP = {pending: '0', done: '1', failed: '2'}, THEN = ['nothing', 'resume', 'autoplay'];
+const ARRIVAL_BITS = ['hasItems', 'speaking', 'blocked', 'autoplay', 'hereRunning', 'otherManual', 'unlocked'], ARRIVAL = ['nothing', 'heard', 'later', 'banner', 'append', 'start'];
+
+/** `[switch: TASK]` lines in agent messages (`../core/src/directive.rs`): when one fires and which ids already acted. Each call returns `{switch: {to, id} | null, persist: ids | null}`. */
+export function createDirectives(core) {
+  const h = core.dir_new();
+  const run = (tag, id = 0, text = '', bits = 0) => {
+    const [first, second] = withText(core, text, (p, n) => readOut(core, core.dir_out, core.dir_step(h, tag, id, p, n, bits))).split('\n');
+    const tab = first.indexOf('\t');
+    return {switch: tab < 0 ? null : {id: Number(first.slice(0, tab)), to: first.slice(tab + 1)}, persist: second === '-' || second === undefined ? null : second.split(' ').filter(Boolean).map(Number)};
+  };
+  return {
+    arrived: (id, to, {items, read, idle}) => run(0, id, to ?? '', (items ? 1 : 0) | (read ? 2 : 0) | (idle ? 4 : 0)),
+    ended: (id, to, wasUnread) => run(1, id, to ?? '', wasUnread ? 1 : 0),
+    idle: read => run(2, 0, '', read ? 1 : 0),
+    switched: () => run(3),
+    restore: ids => run(4, 0, ids.join(' ')),
+    /** the message a pending directive waits for, or null */
+    waits: () => { const id = core.dir_waits(h); return id < 0 ? null : id; },
+  };
+}

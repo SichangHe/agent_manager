@@ -6,6 +6,8 @@ pub mod audio;
 pub mod app;
 pub mod conn;
 #[cfg(not(verus_keep_ghost))]
+pub mod directive;
+#[cfg(not(verus_keep_ghost))]
 pub mod flags;
 pub mod hold;
 pub mod marks;

@@ -494,10 +494,12 @@ pub fn rank_threads(raw: &[Topic], cur: &str) -> Vec<Topic> {
     v.sort_by_key(|t| (if t.unread == 0 { 2 } else if t.urgent { 0 } else { 1 }, t.prio.unwrap_or(u32::MAX), std::cmp::Reverse(t.max_id)));
     v
 }
-/// 🧑 "make the urgent channels just redirect the human to the real channels": opening `urgent · X` opens the thread `X` when it exists.
+/// 🧑 "make the urgent channels just redirect the human to the real channels": opening `urgent · X` opens the agents' thread `X` when it exists, named `X` (web)
+/// or `AMH > X` (nvim), case aside (nvim's rule; DESIGN step 5, item 10). Returns that thread's name as listed.
 pub fn redirect_of(name: &str, all: &[Topic]) -> Option<String> {
     let real = name.strip_prefix("urgent · ")?;
-    all.iter().any(|t| t.name == real).then(|| real.to_string())
+    let is = |n: &str| n.eq_ignore_ascii_case(real);
+    all.iter().find(|t| is(&t.name) || t.name.strip_prefix("AMH > ").is_some_and(is)).map(|t| t.name.clone())
 }
 fn abbreviation(w: &str) -> Option<&'static str> {
     Some(match w { "mgr" => "manager", "manager" => "mgr", "viz" => "visualization", "impl" => "implementation", "cfg" => "config", "config" => "cfg", "dev" => "developer", "ops" => "operations", "eval" => "evaluation", "exp" => "experiment", "doc" | "docs" => "documentation", "repo" => "repository", "infra" => "infrastructure", "ui" => "uiclient", "pr" => "pullrequest", "ci" => "continuous", "ml" => "machinelearning", "db" => "database", _ => return None })

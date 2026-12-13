@@ -262,7 +262,7 @@ Migration order (most bug-prone first; each step lands with its test first):
 2. (done 2026-12-12, below) loading/waiting sound + offline tone (4, 14): BUGS "No loading sound after a switch", "Problem tones". Guard: web `loadingSoundAfter*`, new nvim e2e, `problem_cues_are_sentences_through_the_sound_queue` amended for beep/offline
 3. (done 2026-12-12, below) read state + flag batching (3, 7): BUGS "Heard message played again". Guard: `tests/flags_sim.rs`, `tests/reads_sim.rs`, `human_send_then_repost_of_a_heard_message_stays_read`
 4. (done 2026-12-12, below, web) hold/pause tap machine + reconnect (13, 16): Guard `tests/hold_sim.rs` + web tap scenario. No BUGS entry
-5. (after-switch part done 2026-12-13, below) after-switch decision, arrivals, directives, urgent (5, 8, 9, 10, 15): Guard `tests/app_policy.rs`. No BUGS entry
+5. (done 2026-12-13, below) after-switch decision, arrivals, directives, urgent (5, 8, 9, 10, 15): Guard `tests/app_policy.rs`. No BUGS entry
 6. batch size (2): BUGS "Cut off randomly" (0.3 s chunks). Guard `tests/pace.rs` + nvim e2e chunk length
 
 nvim vs web, adopted:
@@ -336,3 +336,15 @@ One rule for both shells (🧑 2026-12-13, above): a reading of this thread cut 
 - nvim `decide_playback` asks it; before, unread played first and a cut-off reading only when nothing was unread. For `Unread`/`NothingNew` it carries out the nav asks in order: "C" (the cut-off reading, even in a read message), then "A" (unread), then the "nothing" sound
 - web: already this order through nav "A" in `maybeAutoplay` (cut-off reading, then unread, then the "nothing" cue); not rewired
 - still open in step 5: arrivals (8, 15), switch directives (9: asked the human whether nvim should obey them), urgent side effects (10)
+
+### Step 5 done (2026-12-13): arrivals, switch directives, urgent redirect (`app.rs` `arrival`, `directive.rs`, `grammar.rs` `redirect_of`, ABI 6)
+
+- arrivals (8, 15): `arrival(ArrivalCtx) -> Nothing | Heard | Later | Banner | Append | Start`, FFI `app_arrival(bits)`. Nothing to hear: read it; the human speaking or a session, reply, dictation or command mode open: stays unread (the end of it autoplays); a reading of this thread runs: the message joins it (locked audio: "tap to listen"); else autoplay starts a reading (`nav.rs` "A") unless the human reads another thread. Test `an_arrival_appends_to_a_reading_here_else_starts_with_autoplay`
+    - web `onNewAgentMessage` carries out the answer. Changed: autoplay on and nothing playing now starts through `maybeAutoplay` (its gates and the core's choice) instead of appending to the idle player; a message arriving during a session or dictation stays unread until it ends (was appended)
+    - nvim `player.autoplay` asks it. Changed (the web's rule): a reading of this thread the human started goes on through a new message with autoplay off (before: left unread). e2e `arrival_joins_a_reading_with_autoplay_off` (written first, failed: timed out)
+- switch directives (9): `directive.rs` (`dir_new`/`dir_step`/`dir_waits`/`dir_out`): the web's `pendingSwitch`/`runSwitch`/`voice2-acted` rules unchanged (fires when its unread message was heard to the end, at once when it has nothing to hear and nothing plays, dropped when the reading runs out first or the thread changes, at most once per message, newest 400 ids kept by the page). Tests `tests/directive.rs`; web scenario `directiveSwitchesAfterItsMessageIsHeardOnce` (a guard: passes before and after). Web only: whether nvim obeys directives is still OPEN (not wired into nvim)
+- urgent redirect (10): `redirect_of` also finds nvim's `AMH > topic` names, case aside (nvim's rule); nvim `conversation.open` asks the core (`handsfree.redirect`, `vs_redirect`) instead of its own lookup. Before, the core found nothing for nvim, so it announced the urgent thread: opening an urgent thread said "Now on urgent · beta", "nothing new", then "Now on beta", "nothing new" (BUGS "Urgent thread announced twice"). e2e `urgent_thread_opens_the_agent_thread` (written first, failed), core `an_urgent_thread_redirects_to_its_thread_in_either_naming`. The side effects stay platform calls in both shells (mark the urgent thread read on the server, hide the web pop-up)
+- 5: nothing left (after-switch part above)
+- ABI 5 -> 6: the plugin needs `app_arrival`; publish the core first (release `voice-core-abi6`), the plugin after
+- still open (human): 11 next-unread ranking; whether nvim obeys switch directives
+

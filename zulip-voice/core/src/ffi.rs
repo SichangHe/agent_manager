@@ -2,6 +2,7 @@
 //! Each state machine lives behind a handle (`*_new`); one caller thread. Numbers cross as `f64` (JS numbers); ids and ms fit in 2^53.
 //! `NaN` means "none". A step's extra results are read with the getters right after it.
 //! Bump `ABI` on any change to these signatures, or when a plugin stops working with a library that lacks a function: nvim_zulip downloads the release built for its `ABI`.
+//! ABI 6 (2026-12-13): `app_arrival` is required (what a new message in the thread shown does is the core's; DESIGN step 5). `dir_*` added (web only).
 //! ABI 5 (2026-12-13): `app_after_switch` is required (one after-switch rule for both shells).
 //! ABI 2 (2026-12-12): `nav_*` (`nav.rs`) is required; the plugin has no fallback for a library without it.
 //! ABI 4 (2026-12-12, migration step 3): the read state is one handle, `rs_*` (`read.rs`); `rd_*` and `fq_*` are gone: the plugin keeps no read-flag batching of its own.
@@ -16,7 +17,7 @@ use crate::hold::{self, Hold};
 use crate::voice::{self, Core, Earcon, Kw, Prompt, Tap, Timer};
 use std::cell::{Cell, RefCell};
 
-pub const ABI: u32 = 5;
+pub const ABI: u32 = 6;
 
 thread_local! {
     static CONNS: RefCell<Vec<Conn>> = const { RefCell::new(Vec::new()) };
@@ -625,6 +626,54 @@ pub extern "C" fn app_gate(kind: u32, bits: u32, mic_quiet_ms: f64, sound_left_m
 pub extern "C" fn app_after_switch(bits: u32) -> u32 {
     use crate::app::*;
     match after_switch(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0) { After::Quiet => 0, After::Resume => 1, After::Unread => 2, After::NothingNew => 3 }
+}
+
+/// A new agent message in the thread shown (`app.rs` `arrival`). `bits`: 0 has something to hear, 1 the human speaks, 2 blocked (session, reply, dictation, command mode),
+/// 3 autoplay, 4 a reading of this thread runs, 5 a reading of another thread the human started runs, 6 audio unlocked.
+/// Returns 0 nothing, 1 read it (nothing to hear), 2 later (stays unread), 3 show "tap to listen", 4 append to the reading, 5 start a reading.
+#[no_mangle]
+pub extern "C" fn app_arrival(bits: u32) -> u32 {
+    use crate::app::*;
+    let b = |i: u32| bits >> i & 1 == 1;
+    match arrival(&ArrivalCtx { has_items: b(0), speaking: b(1), blocked: b(2), autoplay: b(3), here_running: b(4), other_manual: b(5), unlocked: b(6) }) {
+        Arrival::Nothing => 0, Arrival::Heard => 1, Arrival::Later => 2, Arrival::Banner => 3, Arrival::Append => 4, Arrival::Start => 5,
+    }
+}
+
+// ---- `[switch: TASK]` directives (`directive.rs`, web only) ----
+
+thread_local! {
+    static DIRS: RefCell<Vec<crate::directive::Directives>> = const { RefCell::new(Vec::new()) };
+    static DIR_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+#[no_mangle]
+pub extern "C" fn dir_new() -> u32 { DIRS.with(|r| add(r, crate::directive::Directives::default())) }
+#[no_mangle]
+pub extern "C" fn dir_out() -> *const u8 { DIR_OUT.with_borrow(|o| o.as_ptr()) }
+/// The message a pending directive of `h` waits for, -1 none.
+#[no_mangle]
+pub extern "C" fn dir_waits(h: u32) -> f64 { DIRS.with_borrow(|l| l.get(h as usize).and_then(|d| d.waits())).map_or(-1.0, |id| id as f64) }
+/// One event (`directive.rs`). Tags: 0 arrived (`id`, `p` the directive's thread or empty, `bits` 1 has something to hear, 2 read, 4 idle), 1 ended (`id`, `p`, `bits` 1 was unread),
+/// 2 idle (`bits` 1 the awaited message is read), 3 switched, 4 restore (`p` ids separated by spaces). Answer at `dir_out`: line 1 `id<TAB>thread` to switch to (empty: none),
+/// line 2 the acted ids to keep (`-`: unchanged). Returns its length.
+/// # Safety
+/// `p` points at `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn dir_step(h: u32, tag: u32, id: f64, p: *const u8, len: u32, bits: u32) -> u32 {
+    use crate::directive::Ev;
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    let (id, b) = (id as u64, |i: u32| bits >> i & 1 == 1);
+    let ev = match tag {
+        0 => Ev::Arrived { id, to: &text, items: b(0), read: b(1), idle: b(2) },
+        1 => Ev::Ended { id, to: &text, was_unread: b(0) },
+        2 => Ev::Idle { read: b(0) },
+        3 => Ev::Switched,
+        _ => Ev::Restore(text.split_whitespace().filter_map(|x| x.parse().ok()).collect()),
+    };
+    let out = DIRS.with_borrow_mut(|l| l.get_mut(h as usize).map(|d| d.step(ev))).unwrap_or_default();
+    let text = format!("{}\n{}", out.switch.map_or(String::new(), |(t, id)| format!("{id}\t{t}")),
+        out.persist.map_or("-".into(), |v| v.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")));
+    DIR_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(text.as_bytes()); o.len() as u32 })
 }
 
 thread_local! { static APP_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
