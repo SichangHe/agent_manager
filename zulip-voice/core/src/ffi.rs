@@ -3,6 +3,7 @@
 //! `NaN` means "none". A step's extra results are read with the getters right after it.
 //! Bump `ABI` on any change to these signatures, or when a plugin stops working with a library that lacks a function: nvim_zulip downloads the release built for its `ABI`.
 //! ABI 2 (2026-12-12): `nav_*` (`nav.rs`) is required; the plugin has no fallback for a library without it.
+//! ABI 4 (2026-12-12, migration step 3): the read state is one handle, `rs_*` (`read.rs`); `rd_*` and `fq_*` are gone: the plugin keeps no read-flag batching of its own.
 //! ABI 3 (2026-12-12, migration step 2): `vs_step` tags 27 loading, 28 connection, 29 queue end, timer 8 and the earcons `end`, `upload_failed`, `transcribe_failed`, `no_previous`, `no_other` are required: the plugin keeps no loading sound or cue choice of its own.
 use crate::conn::{self, Action, Conn, Event, Phase, PollOutcome, Status};
 use crate::play::{self as pl, Player, Req as PlReq, Status as PlStatus};
@@ -14,7 +15,7 @@ use crate::hold::{self, Hold};
 use crate::voice::{self, Core, Earcon, Kw, Prompt, Tap, Timer};
 use std::cell::{Cell, RefCell};
 
-pub const ABI: u32 = 3;
+pub const ABI: u32 = 4;
 
 thread_local! {
     static CONNS: RefCell<Vec<Conn>> = const { RefCell::new(Vec::new()) };
@@ -457,73 +458,49 @@ pub unsafe extern "C" fn snd_step(h: u32, tag: u32, p: *const u8, len: u32, a: f
     SND_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
 }
 
-// ---- the mark-read policy (`reads.rs`) ----
+// ---- read state (`read.rs`: the mark-read policy of `reads.rs` and the flag queue of `flags.rs` behind one handle) ----
 
 thread_local! {
-    static READS: RefCell<Vec<crate::reads::Reads>> = const { RefCell::new(Vec::new()) };
-    static RD_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static READ_STATES: RefCell<Vec<crate::read::ReadState>> = const { RefCell::new(Vec::new()) };
+    static RS_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
-/// 1 when this library has the mark-read policy (`rd_*`); an older library lacks the symbol.
 #[no_mangle]
-pub extern "C" fn rd_new() -> u32 { READS.with(|r| add(r, crate::reads::Reads::new())) }
+pub extern "C" fn rs_new() -> u32 { READ_STATES.with(|r| add(r, crate::read::ReadState::new())) }
 #[no_mangle]
-pub extern "C" fn rd_out() -> *const u8 { RD_OUT.with_borrow(|o| o.as_ptr()) }
-/// One event for policy `h` (rules: `reads.rs`). Tags: 0 known (`id`, `thread`, `flag` read, `at` timestamp ms, text), 1 arrived (same, `at` now), 2 deleted (`id`, `at` now),
-/// 3 heard `id`, 4 cursor past `id`, 5 hand mark `id`, 6 sent, 7 read remotely `id`, 8 unmarked `id` (the request failed),
-/// 9 own message (`id`, `thread`, `flag` read, `at`: marks it alone), 10 catch-up of `thread` (`id` is the server's unread count; marks what is older than the newest read message, `rd_anchor` says where the server-side catch-up goes).
-/// Returns the output length (`rd_out`): the ids to flag read, separated by spaces; the shell sends nothing else.
+pub extern "C" fn rs_out() -> *const u8 { RS_OUT.with_borrow(|o| o.as_ptr()) }
+/// 1 when this client flagged `id` lately (Zulip's echo of it is not a read on another device).
+#[no_mangle]
+pub extern "C" fn rs_ours(h: u32, id: f64, now: f64) -> u32 { READ_STATES.with_borrow(|l| l.get(h as usize).is_some_and(|r| r.ours(id as u64, now as u64))) as u32 }
+/// One event for the read state `h` (rules: `read.rs`, `reads.rs`, `flags.rs`). Tags:
+/// 0 known (`id`, `thread`, `flag` read, `at` timestamp ms, text), 1 arrived (same, `at` now), 2 deleted (`id`, `at` now), 3 heard `id`, 4 cursor past `id`, 5 hand mark `id`, 6 sent,
+/// 7 read remotely `id`, 8 unread again `id` (the server says so), 9 own message (`id`, `thread`, `flag` read, `at`), 10 catch-up of `thread` (`id`: the server's unread count),
+/// 11 a chunk of `id` started playing, 12 tick (the timer fired), 13 flush now, 14 the request answered (`flag` 1 ok), 15 forget the ids in the text, 16 restore the ids in the text (an earlier run's `persist`).
+/// Returns the output length (`rs_out`): five lines, ids separated by spaces: read now (show them read), send now (one `POST /messages/flags`), the ms after which to send a tick (`-`: none),
+/// every id not yet confirmed (persist it), the anchor of a server-side catch-up (`-`: none).
 /// # Safety
 /// `p` points at `len` readable bytes (or `len` is 0).
 #[no_mangle]
-pub unsafe extern "C" fn rd_step(h: u32, tag: u32, p: *const u8, len: u32, id: f64, thread: f64, flag: u32, at: f64) -> u32 {
-    use crate::reads::Ev;
+pub unsafe extern "C" fn rs_step(h: u32, tag: u32, p: *const u8, len: u32, id: f64, thread: f64, flag: u32, at: f64, now: f64) -> u32 {
+    use crate::read::Ev;
+    use crate::reads::Ev as P;
     let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
     let (id, thread, read, at) = (id as u64, thread as u64, flag == 1, at as u64);
+    let ids = || text.split_whitespace().filter_map(|x| x.parse().ok()).collect::<Vec<u64>>();
     let ev = match tag {
-        0 => Ev::Known { id, thread, read, at, text: &text },
-        1 => Ev::Arrived { id, thread, read, at, text: &text },
-        2 => Ev::Deleted { id, at },
-        3 => Ev::Heard(id), 4 => Ev::CursorPast(id), 5 => Ev::Hand(id), 6 => Ev::Sent, 7 => Ev::ReadRemotely(id),
-        9 => Ev::Own { id, thread, read, at },
-        10 => Ev::CatchUp { thread, server_unread: id },
-        _ => Ev::Unmarked(id),
+        0 => Ev::Policy(P::Known { id, thread, read, at, text: &text }),
+        1 => Ev::Policy(P::Arrived { id, thread, read, at, text: &text }),
+        2 => Ev::Policy(P::Deleted { id, at }),
+        3 => Ev::Policy(P::Heard(id)), 4 => Ev::Policy(P::CursorPast(id)), 5 => Ev::Policy(P::Hand(id)), 6 => Ev::Policy(P::Sent), 7 => Ev::Policy(P::ReadRemotely(id)),
+        8 => Ev::Policy(P::Unmarked(id)),
+        9 => Ev::Policy(P::Own { id, thread, read, at }),
+        10 => Ev::Policy(P::CatchUp { thread, server_unread: id }),
+        11 => Ev::Started(id), 12 => Ev::Tick, 13 => Ev::Flush, 14 => Ev::Answered { ok: read }, 15 => Ev::Forget(ids()),
+        _ => Ev::Restore(ids()),
     };
-    let ids = READS.with_borrow_mut(|l| l.get_mut(h as usize).map(|r| r.step(ev))).unwrap_or_default();
-    let out = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
-    RD_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
-}
-
-/// The id up to which the shell also asks the server to read the whole thread, after the last `rd_step` (tag 10); `NaN` when no call is needed.
-#[no_mangle]
-pub extern "C" fn rd_anchor(h: u32) -> f64 { READS.with_borrow(|l| l.get(h as usize).and_then(|r| r.anchor())).map_or(f64::NAN, |x| x as f64) }
-
-// ---- flag batching (`flags.rs`) ----
-
-thread_local! {
-    static FLAGS: RefCell<Vec<crate::flags::Flags>> = const { RefCell::new(Vec::new()) };
-    static FQ_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-}
-#[no_mangle]
-pub extern "C" fn fq_new() -> u32 { FLAGS.with(|r| add(r, crate::flags::Flags::new())) }
-#[no_mangle]
-pub extern "C" fn fq_out() -> *const u8 { FQ_OUT.with_borrow(|o| o.as_ptr()) }
-/// 1 when this id was flagged by this client lately (Zulip's echo of it is not a read on another device).
-#[no_mangle]
-pub extern "C" fn fq_ours(h: u32, id: f64, now: f64) -> u32 { FLAGS.with_borrow(|l| l.get(h as usize).is_some_and(|f| f.ours(id as u64, now as u64))) as u32 }
-/// One event for the read-flag queue `h` (rules: `flags.rs`). Tags: 0 add ids (`p`: ids separated by spaces), 1 tick, 2 flush now, 3 request answered (`ok` 1 or 0), 4 forget ids, 5 restore ids.
-/// Returns the output length (`fq_out`): three lines, the ids to send in one request now (space separated, maybe empty), the ms after which to send a tick (`-` for none), every id not yet confirmed (to persist).
-/// # Safety
-/// `p` points at `len` readable bytes (or `len` is 0).
-#[no_mangle]
-pub unsafe extern "C" fn fq_step(h: u32, tag: u32, p: *const u8, len: u32, ok: u32, now: f64) -> u32 {
-    use crate::flags::Ev;
-    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
-    let ids: Vec<u64> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-    let ev = match tag { 0 => Ev::Add(ids), 1 => Ev::Tick, 2 => Ev::Flush, 3 => Ev::Sent { ok: ok == 1 }, 4 => Ev::Forget(ids), _ => Ev::Restore(ids) };
     let join = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
-    let out = FLAGS.with_borrow_mut(|l| l.get_mut(h as usize).map(|f| f.step(ev, now as u64))).unwrap_or_default();
-    let text = format!("{}\n{}\n{}", join(&out.send), out.wake_ms.map_or("-".to_string(), |m| m.to_string()), join(&out.persist));
-    FQ_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(text.as_bytes()); o.len() as u32 })
+    let out = READ_STATES.with_borrow_mut(|l| l.get_mut(h as usize).map(|r| r.step(ev, now as u64))).unwrap_or_default();
+    let text = format!("{}\n{}\n{}\n{}\n{}", join(&out.read), join(&out.send), out.wake_ms.map_or("-".into(), |m| m.to_string()), join(&out.persist), out.anchor.map_or("-".into(), |a| a.to_string()));
+    RS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(text.as_bytes()); o.len() as u32 })
 }
 
 // ---- playback numbers (`pace.rs`) and which message plays next (`plan.rs`) ----

@@ -85,21 +85,6 @@ export function createSender(core) {
   };
 }
 
-/** The mark-read policy (`../core/src/reads.rs`): `(tag, {id, thread, read, at, text})` -> the ids to flag read. Tags are documented at `rd_step` in `../core/src/ffi.rs`. */
-export const READ = {known: 0, arrived: 1, deleted: 2, heard: 3, past: 4, hand: 5, sent: 6, remote: 7, unmarked: 8, own: 9, catchUp: 10};
-export function createReadPolicy(core) {
-  const h = core.rd_new();
-  const policy = (tag, {id = 0, thread = 0, read = false, at = 0, text = ''} = {}) => {
-    const bytes = enc.encode(text);
-    let ptr = 0;
-    if (bytes.length) { ptr = core.vs_alloc(bytes.length); new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes); }
-    const n = core.rd_step(h, tag, ptr, bytes.length, id, thread, read ? 1 : 0, at);
-    if (bytes.length) core.vs_free(ptr, bytes.length);
-    return n ? dec.decode(new Uint8Array(core.memory.buffer, core.rd_out(), n)).split(' ').map(Number) : [];
-  };
-  policy.anchor = () => { const a = core.rd_anchor(h); return Number.isNaN(a) ? null : a; };
-  return policy;
-}
 /** Runs `fn(ptr, len)` on `text` copied into the core's memory. */
 function withText(core, text, fn) {
   const bytes = enc.encode(text);
@@ -174,17 +159,19 @@ export function createNav(core, now = () => performance.now()) {
   };
 }
 
-/** Batching of the read-flag requests (`../core/src/flags.rs`). `step(tag, ids, ok)` -> `{send, wakeMs, persist}`. */
-export const FLAGQ = {add: 0, tick: 1, flush: 2, sent: 3, forget: 4, restore: 5};
-export function createFlagQueue(core) {
-  const h = core.fq_new();
+/** The read state (`../core/src/read.rs`: which ids are read and when the flag request goes out, one owner). Tags are documented at `rs_step` in `../core/src/ffi.rs`.
+ * `step(tag, {id, thread, read, at, text, ids, ok})` -> `{read, send, wakeMs, persist, anchor}`. */
+export const READ = {known: 0, arrived: 1, deleted: 2, heard: 3, past: 4, hand: 5, sent: 6, remote: 7, unmarked: 8, own: 9, catchUp: 10, started: 11, tick: 12, flush: 13, answered: 14, forget: 15, restore: 16};
+export function createReadState(core) {
+  const h = core.rs_new();
+  const nums = t => t.split(' ').filter(Boolean).map(Number);
   return {
-    step(tag, ids = [], ok = false) {
-      const n = withText(core, ids.join(' '), (p, len) => core.fq_step(h, tag, p, len, ok ? 1 : 0, Date.now()));
-      const [send, wake, persist] = readOut(core, core.fq_out, n).split('\n'), nums = t => t.split(' ').filter(Boolean).map(Number);
-      return {send: nums(send), wakeMs: wake === '-' ? null : Number(wake), persist: nums(persist)};
+    step(tag, {id = 0, thread = 0, read = false, at = 0, text = '', ids = null, ok = false} = {}) {
+      const n = withText(core, ids ? ids.join(' ') : text, (p, len) => core.rs_step(h, tag, p, len, id, thread, (read || ok) ? 1 : 0, at, Date.now()));
+      const [r, send, wake, persist, anchor] = readOut(core, core.rs_out, n).split('\n');
+      return {read: nums(r), send: nums(send), wakeMs: wake === '-' ? null : Number(wake), persist: nums(persist), anchor: anchor === '-' ? null : Number(anchor)};
     },
-    ours: id => core.fq_ours(h, id, Date.now()) === 1,
+    ours: id => core.rs_ours(h, id, Date.now()) === 1,
   };
 }
 

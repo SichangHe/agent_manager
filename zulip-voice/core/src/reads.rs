@@ -39,7 +39,7 @@ struct Msg { thread: u64, read: bool, at: u64, text: String }
 struct Gone { thread: u64, at: u64, text: String }
 
 #[derive(Default)]
-pub struct Reads { msgs: BTreeMap<u64, Msg>, gone: Vec<Gone>, anchor: Option<u64> }
+pub struct Reads { msgs: BTreeMap<u64, Msg>, gone: Vec<Gone>, anchor: Option<u64>, restored: HashSet<u64> }
 
 fn similar(a: &str, b: &str) -> bool {
     let words = |t: &str| normalize(t).split(' ').filter(|w| w.chars().count() > 2).map(str::to_string).collect::<HashSet<_>>();
@@ -105,7 +105,20 @@ impl Reads {
     }
 
     fn put(&mut self, id: u64, thread: u64, read: bool, at: u64, text: &str) {
+        let read = read || self.restored.contains(&id);   // read here before a restart, not yet confirmed by the server
         self.msgs.insert(id, Msg { thread, read, at, text: text.to_string() });
+    }
+
+    /// A chunk of message `id` started playing: every earlier unread message of its thread is read (reading moves forward), never `id` itself. Unknown `id`: nothing.
+    pub fn started(&mut self, id: u64) -> Vec<u64> {
+        let Some(t) = self.msgs.get(&id).map(|m| m.thread) else { return vec![] };
+        let ids = self.msgs.iter().filter(|(&x, y)| x < id && y.thread == t && !y.read).map(|(&x, _)| x).collect();
+        self.mark(Why::Heard, ids)
+    }
+
+    /// Ids this client read before a restart and the server has not confirmed: read here, whatever the server lists.
+    pub fn restore_read(&mut self, ids: &[u64]) {
+        for id in ids { self.restored.insert(*id); if let Some(m) = self.msgs.get_mut(id) { m.read = true; } }
     }
 
     /// `id` and every earlier unread message of its thread; an unknown `id` alone.

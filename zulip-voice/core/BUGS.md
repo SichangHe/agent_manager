@@ -3,6 +3,13 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## Reading past an unread message threw (found by an agent, 2026-12-12)
+- symptom (not reported; found while moving the read state): on the web, starting a reading at a message with an earlier unread message (a tap on a later message, a skip, autoplay after a resume) left the highlight on the old message and the earlier messages unread; the log shows `unhandled: markRead is not defined`
+- cause: 667d15e removed the web's `markRead` but `onItemStart` still called it; the ReferenceError stopped `onItemStart` before `nowMsgId` and the highlight were set. No test started a reading past an unread message
+- fix (migration step 3, ABI 4): the rule lives in the core (`read.rs` `Started`); the web calls `reads.started(id)`; nvim calls it on every chunk start too
+- kept fixed by: web scenario `tapOnALaterMessageReadsTheEarlierUnread` (fails before the fix), core `a_start_reads_the_earlier_unread_of_its_thread_only`, web unit "read state"
+- deployment: pending voice-core release (ABI 4), plugin and web deploy
+
 ## Agent answer shown at the human's sent message
 - symptom: "the web app currently doesn't have much many bugs, other than the showing agent response at my. Sent message." (the human's sent message is gone from the feed; the agent's answer sits where it was; earlier, 2026-12-08: "It replaces the last message that's already [there]")
 - date: 2026-12-12
