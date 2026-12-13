@@ -223,6 +223,7 @@ Guarantees added (a guarantee not marked Verus is sim or test):
 
 N = nvim_zulip `lua/zulip/` (a2f573d), W = `v2/`. nvim 6ca8c6f reverted decf169, so items 1-3 are back in nvim. Platform work (speech engine, DOM, recorder, fetch, audio buffers) stays in shells by rule.
 (2026-12-12: items 1, 6 and the target half of 12 moved to `nav.rs`, migration step 1; kept here as the record of what was there.)
+(2026-12-13: every item is the core's now (steps 1-6 below, and nvim's reconnect resume of 16 in "Reconnect resume in nvim"). Left in the shells only what waits on the human: whether nvim obeys switch directives (9) and the next-unread ranking (11). The list stays as the record.)
 1. next target (read-from, step, prev/last message): N `conversation.lua` `read_from` :264, `step` :318, `prev_message` :354, `last_message` :365. W asks `plan` (`app.mjs` :463, :510-527) but `navigate` :792-806 picks latest/restart itself
 2. speech batch size: N `player.lua` `LOCAL_BATCH` :432, `get_bundle` :436, choice :460, `voice.lua` `SPEECH_BATCH` 6 :34. W uses `pace.rs`
 3. read-flag batching: N `conversation.lua` `READ_BATCH_MS` :177, `flush_read` :179, `queue_read` :202. W uses `flags.rs`
@@ -352,3 +353,13 @@ One rule for both shells (🧑 2026-12-13, above): a reading of this thread cut 
 ### Step 6 done (2026-12-13): batch size (`pace.rs`)
 
 nvim asks `pace_batch` (already the web's) for every speech request: the service up to 12 chunks and 900 characters (was 6 chunks, no character cap), local speech 3, 1 for the chunk played at once. Removed: nvim `player.LOCAL_BATCH`, `voice.SPEECH_BATCH`. Test `tests/batch_size.lua` (written first: failed with 6). The 0.3 s cut of BUGS "Cut off randomly" is not replayed by it (see that entry); this only removes nvim's second set of numbers
+
+### Reconnect resume in nvim (2026-12-13): `tap.rs` Reconnected
+
+Step 4 left nvim on its player's own backoff when the connection came back. Now `events.lua` (the main queue going live after it was retrying or offline) calls `player.reconnected()`, which tells the tap machine the human's pause (`hold.rs`, `Restore`) and asks `Reconnected(status)`: a reading whose audio failed is retried at once (`play_step` retry), one the human paused stays paused, one held otherwise resumes (`player.continue`), and with no reading a reading cut off in the thread shown goes on (`resume_reading`), as on the web. Test `tests/reconnect_resume.lua` (written first: failed, no `reconnected`). No ABI change (`tap_*` are in ABI 6).
+
+### Human log reports (2026-12-13 review of the logs of Dec 10-11)
+
+- "Switching back message doesn't work" (nvim log uploaded 00:15Z Dec 11 = Dec 10 16:15 PST): the 3-chunk reading ran out at 16:12:55; "previous message" at 16:14:35 and 16:14:59 played only its prompt. decf169, reverted and then fixed for good in step 1 (`nav.rs`; BUGS "Cut off randomly"). Replay: nvim e2e `log_previous_message_after_the_end` (passes)
+- "It randomly got rid of my input" (web log uploaded 00:23Z Dec 11, build bf4906e05b, Firefox): the echo of the waiting sound (clips 34-38, 351 ms each, peak 0.30, transcribed "Ring.", "Okay.", "Oh.") spent the six server checks of the minute, then the human's clips 40-44 (peak 1.00, 0.9-2.7 s of speech) were dropped untranscribed ("start-word clip with no local keyword: not uploaded"). 354a448 (the same day) had fixed another path (the noisy-room margin inside a session). Fix: `app.rs` `start_clip`: no server check for a clip recorded over the waiting sound; core test `echo_of_the_waiting_sound_does_not_spend_the_start_word_checks` (written first). BUGS "Start-word clips dropped after the echo of the waiting sound"
+- cut off mid-sentence while dictating (nvim log uploaded Dec 12, 16:27-16:39): the two short sends ("I ran both" 16:30:18, the reply sent 16:37:58) each followed an on-device TOMATO that the transcript also has ("I ran both tomato.", "... look worthy. No tomato."), and no speech followed either send. The log does not show a cut; nothing changed

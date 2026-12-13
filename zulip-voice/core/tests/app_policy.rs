@@ -94,3 +94,16 @@ fn an_urgent_thread_redirects_to_its_thread_in_either_naming() {
     assert_eq!(redirect_of("urgent · alpha", &[t("other > alpha")]), None, "only the agents' channel");
     assert_eq!(redirect_of("alpha", &[t("alpha")]), None);
 }
+
+/// 🧑 2026-12-10 "It randomly got rid of my input" (web log uploaded 00:23Z Dec 11, build bf4906e05b): replayed. Clips 34-38 (echo of the waiting sound, 351 ms of speech)
+/// arrived while it played and each took a server check; with 6 used in the minute, the human's clips 40-44 (2697, 905, 1289, 991, 1204 ms) were dropped.
+#[test]
+fn echo_of_the_waiting_sound_does_not_spend_the_start_word_checks() {
+    let mut checks = 1;   // 00:21:49 clip 32, during playback
+    for _ in 34..=38 { if start_clip(true, 351, checks, true, false) == StartClip::Check { checks += 1; } }
+    assert_eq!(checks, 1, "clips over the waiting sound took no check");
+    for ms in [2697, 905, 1289, 991, 1204] { assert_eq!(start_clip(true, ms, checks, false, false), StartClip::Check, "the human's clip {ms} ms"); checks += 1; }
+    assert_eq!(start_clip(true, 900, 6, false, false), StartClip::Drop, "still at most 6 a minute");
+    assert_eq!(start_clip(false, 351, 6, true, false), StartClip::Upload, "an on-device keyword always goes");
+    assert_eq!(start_clip(true, 5000, 0, false, false), StartClip::Drop, "a long clip without a keyword is not a start word");
+}
