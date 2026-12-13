@@ -1355,7 +1355,23 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 }
                 crate::daemon::outbox::enqueue(&settings::state_dir(), &to, &message, &from)?;
             } else {
-                omnigent::send(&settings, &to, &message).map_err(failed)?;
+                // 🤖 exxact_migration.md: "amh tell agent hangs for minutes ... some messages never arrive": a tell to an agent whose runner is down waited in the machine-wide start queue (2 a minute) and a caller's `timeout` lost the message.
+                // Now it asks for a start slot without waiting; with none free the message becomes an outbox row that the watcher's outbox worker sends once a slot frees.
+                omnigent::NO_WAIT.store(true, std::sync::atomic::Ordering::Relaxed);
+                let sent = omnigent::send(&settings, &to, &message);
+                omnigent::NO_WAIT.store(false, std::sync::atomic::Ordering::Relaxed);
+                match sent {
+                    Err(error) if error == omnigent::NO_SLOT => {
+                        // A state without the outbox table (amhd never migrated it) waits for the slot as before.
+                        if let Err(error) = crate::daemon::outbox::enqueue(&settings::state_dir(), &to, &message, &from) {
+                            eprintln!("{error}; waiting for a start slot instead");
+                            omnigent::send(&settings, &to, &message).map_err(failed)?;
+                        } else {
+                            eprintln!("amh: {to} is down and no agent start slot is free now; the message is queued and the watcher delivers it when one frees");
+                        }
+                    }
+                    sent => sent.map_err(failed)?,
+                }
             }
             // A relayed human message is answered like one sent directly: the agent's end-of-turn text goes to the human.
             if relayed && let Err(error) = crate::replies::expect(&store.state_dir, &to, sent_s) {

@@ -2270,6 +2270,10 @@ pub fn run() -> u8 {
         }
     };
     omnigent::NO_WAIT.store(true, std::sync::atomic::Ordering::Relaxed);
+    // The outbox worker sends queued agent messages (`amh tell agent` to a down agent with no start slot free); without amhd nothing else does.
+    if let Err(error) = crate::daemon::outbox::start(settings::load().unwrap_or_default(), settings::state_dir()) {
+        log(&error);
+    }
     log("watcher started");
     std::thread::spawn(tell_reboot);
     std::thread::spawn(scan_agents);
