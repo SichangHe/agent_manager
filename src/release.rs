@@ -123,11 +123,8 @@ fn switch(name: &str) -> Result<String, String> {
     };
     // 🤖 mac_main_manager.md: "'amh release' tried systemctl on macOS": a Mac runs amh under launchd (`watch.launchd_label`).
     if cfg!(target_os = "macos") {
-        let settings = crate::settings::load().unwrap_or_default();
-        let label = match crate::settings::get(&settings, "watch.launchd_label") {
-            "" => "com.sichanghe.amh-watch",
-            label => label,
-        };
+        let label = launchd_label(&crate::settings::load().unwrap_or_default());
+        let label = label.as_str();
         // SAFETY: getuid has no preconditions.
         let job = format!("gui/{}/{label}", unsafe { libc::getuid() });
         run(&home(), "launchctl", &["kickstart", "-k", &job])?;
@@ -400,5 +397,21 @@ fn prune(names: &[String]) {
             let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o755));
             let _ = fs::remove_dir_all(entry.path());
         }
+    }
+}
+
+/// The launchd job that runs amh on a Mac: `watch.launchd_label`, else the one of com.sichanghe.amhd (the daemon) and com.sichanghe.amh-watch that has a plist in ~/Library/LaunchAgents.
+// 🤖 mac_main_manager.md: "The Mac's launchd job is labeled com.sichanghe.amhd ... not the default com.sichanghe.amh-watch"
+pub fn launchd_label(settings: &std::collections::BTreeMap<String, String>) -> String {
+    match crate::settings::get(settings, "watch.launchd_label") {
+        "" => {
+            let agents = home().join("Library/LaunchAgents");
+            ["com.sichanghe.amhd", "com.sichanghe.amh-watch"]
+                .into_iter()
+                .find(|label| agents.join(format!("{label}.plist")).exists())
+                .unwrap_or("com.sichanghe.amh-watch")
+                .to_owned()
+        }
+        label => label.to_owned(),
     }
 }
