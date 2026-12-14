@@ -229,3 +229,6 @@ html.side #picker { position: fixed; inset: 0 auto 0 0; width: 320px; max-width:
 html.side #picker .sheet { height: 100%; max-height: none; flex-direction: column; padding-top: calc(12px + var(--safe-t)); }
 html.side #picker #topics { flex-direction: column; overflow-y: auto; flex: 1; min-height: 0; margin: 0; padding: 0; list-style: none; }
 html.side #picker #topics li[aria-current] { background: var(--bg); box-shadow: inset 3px 0 0 var(--accent); }
+
+/* 🧑 2026-12-14 live preview of what the microphone heard (core `heard` action) */
+#heard { position: absolute; left: 8px; right: 8px; bottom: calc(130px + var(--safe-b)); font-size: 12px; opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; pointer-events: none; z-index: 8; }

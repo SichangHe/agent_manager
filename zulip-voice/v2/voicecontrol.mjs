@@ -111,6 +111,7 @@ export function createVoiceControl(ctx) {
       case 'flush': recorder.flush(); break;
       case 'capture_from': log('vc', `command clip starts where the command word ended (${act.ms}); the recorder's pre-roll holds it`); break;
       case 'draft': if (act.text) { lastText = act.text; setDraft([base.trim(), act.text].filter(Boolean).join(' ')); } else { lastText = ''; restoreBase = true; } break;
+      case 'heard': { const el = document.getElementById('heard'); if (el) { el.textContent = '\u200e' + act.text.slice(-200); clearTimeout(el._t); el._t = setTimeout(() => { el.textContent = ''; }, 8000); } break; }
       case 'send': restoreBase = false; setDraft(''); ctx.saveDraft(); sendWithFailedAudio(act.text); break;
       case 'switch': ctx.switchTopic(act.text, true); break;
       case 'switch_back': ctx.switchBack(); break;

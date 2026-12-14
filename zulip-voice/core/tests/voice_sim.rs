@@ -166,7 +166,7 @@ impl Env {
             Act::CancelTimer(t) => self.timers[t as usize] = None,
             Act::SwitchThread(n) => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: n.clone(), playable: true })); if self.redirect && n.starts_with("urgent") { self.later.push((self.now + SWITCH_MS + 100, Ev::ThreadChanged { name: n.replace("urgent · ", ""), playable: true })); } self.playing = false; }
             Act::SwitchBack | Act::SwitchNext(_) => { self.later.push((self.now + SWITCH_MS, Ev::ThreadChanged { name: "other".into(), playable: true })); self.playing = false; }
-            Act::Flush | Act::Log(_) | Act::CaptureFrom(_) | Act::Notify(_) | Act::UploadLog | Act::Warm(_) => {}
+            Act::Flush | Act::Log(_) | Act::CaptureFrom(_) | Act::Notify(_) | Act::UploadLog | Act::Warm(_) | Act::Heard(_) => {}
         }
     }
     /// Advances to `until`, delivering due timers, finished sounds and scheduled events in time order.
