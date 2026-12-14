@@ -2301,10 +2301,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             };
             // A Mac has no systemd: the watcher is a launchd job (`watch.launchd_label`), restarted with launchctl.
             if cfg!(target_os = "macos") {
-                let label = match settings::get(&settings, "watch.launchd_label") {
-                    "" => "com.sichanghe.amh-watch",
-                    label => label,
-                };
+                let label = crate::release::launchd_label(&settings);
                 // SAFETY: getuid has no preconditions.
                 let target = format!("gui/{}/{label}", unsafe { libc::getuid() });
                 let status = Command::new("launchctl")
