@@ -122,6 +122,38 @@ Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 - kept fixed by: core `echo_of_the_waiting_sound_does_not_spend_the_start_word_checks`
 - deployment: pending web deploy
 
+## Reply cut at "timely"
+- symptom: "The voice input cutting off my. Input is unacceptable" (2026-12-13 16:38 PST, nvim); message 649803416 ends "And we need to do it somewhat"
+- date: 2026-12-13
+- cause (nvim log 16:38:41 PST): the partial "...somewhat timely." was taken as the end word: "timely" sounds as `tamala`, one edit from tomato's `tamata`, so the reply was sent mid-sentence
+- fix: `grammar.rs` `sounds_like` tomato: the consonant after the m must be t or d
+- kept fixed by: trace `log_2026_12_13_timely_is_not_the_end_word`
+- deployment: core pushed; web and nvim take it with the next core build
+
+## Words before the end word dropped when the stream numbers the utterance late
+- symptom: same report; the reply of 16:41 PST was sent without "...What do you reckon,"
+- date: 2026-12-13
+- cause (nvim log 16:41:00-16:41:02 PST): the on-device spotter heard TOMATO before the stream opened utterance 46 ("What do you reckon, Tomato?"); its onset came after the keyword, so it was held as speech after the end, and the reply went at the 1.5 s grace without it
+- fix: `voice.rs`: with a stream, the end check waits (up to the verify limit) for the text that holds the end word; an utterance after the keyword whose text holds the end word joins the reply
+- kept fixed by: trace `log_2026_12_13_words_before_a_spotted_end_word_in_a_late_utterance_are_sent`
+- deployment: core pushed
+
+## Start sound not played
+- symptom: "it doesn't play. starting indicator sound some of the times" (2026-12-13, nvim)
+- date: 2026-12-13
+- cause (nvim log 16:39:16-16:39:22 PST, three ATTENTIONs; the log does not record sounds, so this is the mechanism the replay shows): the onset of the utterance holding "Attention" arrives within a second of the keyword, and any onset stopped the current sound, the start sound with it
+- fix: `voice.rs` `on_onset`: the start, command, done and cancel sounds (`cur_cue`) are not stopped by speech; spoken sounds still are
+- kept fixed by: trace `log_2026_12_13_the_start_sound_is_not_cut_by_the_speech_that_follows`
+- deployment: core pushed
+
+## Replies discarded by "turned"
+- symptom: two web replies discarded ("cancel: reply discarded") with no cancel word said (web log uploaded 00:25Z Dec 14, iPhone)
+- date: 2026-12-13
+- cause: "turned" (`tarnad`) was within one edit of the cancel word tornado (`tarnada`), at 00:18:28Z and 00:20:52Z
+- fix: `grammar.rs` `is_cancel_word`: a hearing must also have the cancel word's syllable count
+- kept fixed by: core `cancel_word.rs`
+- deployment: core pushed
+
 ## amh
 
 ### Question to the human silently not delivered (2026-12-10)
