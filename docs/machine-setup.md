@@ -5,6 +5,7 @@
 - why and how messages cross machines: `docs/zulip.md` (agents on several machines)
 - shared, in git: `~/.config/amh/config.toml` (the human's `.config` repository)
     - channel `zulip.agent_stream`, main machine `zulip.main_bot`, human ID, launch settings
+    - with `zulip.agent_stream` set, each machine reads the human's messages in its own tasks' Zulip threads itself; the main machine takes the rest (no setting needed; `zulip.forwarded_machines` lists a machine still on an amh older than d1c45f5, whose threads the main machine forwards)
     - scheduled jobs, standing agents, email, and the human's Zulip messages are handled only on the main machine, so the other entries do nothing elsewhere
 - per machine, never committed: the state folder (`$XDG_STATE_HOME/amh`, else `~/.local/state/amh`)
     - `zulip.env`: this machine's own Zulip bot (`ZULIP_SITE`, `ZULIP_BOT_EMAIL`, `ZULIP_BOT_API_KEY`), mode 600
