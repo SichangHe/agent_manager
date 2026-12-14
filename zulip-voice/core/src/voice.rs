@@ -232,6 +232,8 @@ pub struct Core {
     held_late: Vec<(u64, String, bool, Option<(u64, f64, f64)>)>,
     /// The shell's recognizer streams (it reports `Segment`s, nvim): its transcripts lag the speech and an utterance is numbered only when its first words arrive.
     stream_seen: bool,
+    /// The text being added starts with the start word (`add_text`): the utterance's earlier wording was that start word, never kept as unsure text.
+    restarted: bool,
     /// Since the spotter heard the end word, a transcript carrying it arrived.
     end_heard: bool,
     /// Since when the reading's audio is loading (`Waiting(true)`), `None` when it is not.
@@ -778,6 +780,8 @@ impl Core {
         let cancel = self.cfg.cancel.clone();
         if has_cancel_word(heard, &cancel) || ends_with_cancel(heard, &cancel) { self.cancel_session(); self.close_utt(self.cur_ntok); return; }
         let body = self.new_words(heard);
+        // 🧑 2026-12-13 "要电视。 What paper?": wording of this utterance that now starts with the start word shows its earlier wording was a hearing of that start word
+        self.restarted = after_start(heard, &self.cfg.start).is_some();
         let (head, rest) = match split_end(&body, &self.cfg.end, &self.cfg.command) { Some((b, r)) => (b, Some(r)), None => (body, None) };
         let mut ws: Vec<&str> = head.split_whitespace().collect();
         // 🧑 standing rule: input mode and command mode never switch into each other: the command word in dictation is dropped, never a command, never text
@@ -835,7 +839,7 @@ impl Core {
             if let Some((old, _)) = s.pieces.get(&utt).filter(|p| !p.0.is_empty() && !t.is_empty()) {
                 let (o, n): (Vec<String>, Vec<String>) = (normalize(old).split(' ').map(String::from).collect(), new.split(' ').map(String::from).collect());
                 let shared = n.iter().filter(|w| o.contains(w)).count();
-                if !new.starts_with(&normalize(old)) && shared * 3 < n.len() && !s.stash.iter().any(|x| x.1 == *old) { s.stash.push((utt, old.clone())); }
+                if !self.restarted && !new.starts_with(&normalize(old)) && shared * 3 < n.len() && !s.stash.iter().any(|x| x.1 == *old) { s.stash.push((utt, old.clone())); }
             }
             s.pieces.insert(utt, (t, fin));
         }
