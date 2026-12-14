@@ -543,7 +543,12 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
             .then(|| store.load(&format!("{tag}.md")))
             .transpose()?;
         // A machine reading its own threads takes only those of its own tasks; the main machine takes the rest.
-        if !main && !thread_task.as_ref().is_some_and(|task| !crate::remote::task_elsewhere(settings, task)) {
+        // The same rule the main machine uses to leave a thread here: a thread with no task file here counts as ours when our bot posts in it, so no message falls between the two.
+        let ours = match &thread_task {
+            Some(task) => !crate::remote::task_elsewhere(settings, task),
+            None => !report && !tag.is_empty() && crate::remote::own_bot_posted(settings, tag)?,
+        };
+        if !main && !ours {
             cursor = id;
             store.set_record(cursor_file, &cursor.to_string())?;
             continue;

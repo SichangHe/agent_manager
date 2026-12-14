@@ -223,6 +223,17 @@ pub fn thread_elsewhere(settings: &Settings, store: &crate::store::Store, tag: &
 /// a bot of a machine that reads its own threads posted among its latest 50 messages.
 // 🧑 about the M1 agents: "They haven't messaged me. I can't message them." (nslm1 keeps its work logs on its own branch, so oak has no task file for its threads)
 pub fn thread_of_own_reader(settings: &Settings, tag: &str) -> Result<bool, String> {
+    thread_posters(settings, tag, |name| reads_own_threads(settings, name))
+}
+
+/// Whether this machine's bot posted among the latest 50 messages of the human's thread `tag`.
+pub fn own_bot_posted(settings: &Settings, tag: &str) -> Result<bool, String> {
+    let Some(me) = machine(settings) else { return Ok(false) };
+    thread_posters(settings, tag, |name| name == me)
+}
+
+/// Whether a machine bot whose name passes `wanted` posted among the latest 50 messages of the human's thread `tag`.
+fn thread_posters(settings: &Settings, tag: &str, wanted: impl Fn(&str) -> bool) -> Result<bool, String> {
     let Ok(id) = crate::settings::get(settings, "zulip.stream_id").parse::<u64>() else {
         return Ok(false);
     };
@@ -241,6 +252,6 @@ pub fn thread_of_own_reader(settings: &Settings, tag: &str) -> Result<bool, Stri
     Ok(found["messages"].as_array().into_iter().flatten().any(|message| {
         let sender = message["sender_email"].as_str().unwrap_or_default();
         let user = sender.split('@').next().unwrap_or_default();
-        user.strip_suffix("-bot").is_some_and(|name| reads_own_threads(settings, name))
+        user.strip_suffix("-bot").is_some_and(&wanted)
     }))
 }
