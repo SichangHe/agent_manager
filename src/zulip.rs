@@ -1215,6 +1215,25 @@ pub fn incoming(settings: &Settings, cursor: u64) -> Result<(Vec<Value>, u64), S
         api(settings, "POST", "users/me/subscriptions", &[("subscriptions", Value::Array(channels).to_string())])?;
         let _ = JOINED.set(());
     }
+    // 🤖 M1 read none of the human's posts in its threads: a bot's query by sender sees only channels it is subscribed to, and M1's bot only posted there.
+    // A machine other than the main one reads only the main channel, so it narrows to it, which also finds posts from before it joined.
+    let main_only = !crate::remote::is_main(settings) && main.is_some();
+    static JOINED_MAIN: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if let Some(id) = main.filter(|_| JOINED_MAIN.get().is_none()) {
+        let name = api(settings, "GET", &format!("streams/{id}"), &[])
+            .ok()
+            .and_then(|found| found["stream"]["name"].as_str().map(str::to_owned));
+        if let Some(name) = name {
+            let channels = json!([{"name": name}]);
+            if api(settings, "POST", "users/me/subscriptions", &[("subscriptions", channels.to_string())]).is_ok() {
+                let _ = JOINED_MAIN.set(());
+            }
+        }
+    }
+    let narrow = match main.filter(|_| main_only) {
+        Some(id) => json!([{"operator":"stream","operand":id},{"operator":"sender","operand":human}]),
+        None => json!([{"operator":"sender","operand":human}]),
+    };
     let result = api(
         settings,
         "GET",
@@ -1225,7 +1244,7 @@ pub fn incoming(settings: &Settings, cursor: u64) -> Result<(Vec<Value>, u64), S
             ("num_after", "100".to_owned()),
             ("include_anchor", "false".to_owned()),
             ("apply_markdown", "false".to_owned()),
-            ("narrow", json!([{"operator":"sender","operand":human}]).to_string()),
+            ("narrow", narrow.to_string()),
         ],
     )?;
     let found = result["messages"].as_array().ok_or("Zulip response has no messages")?;
@@ -1253,7 +1272,10 @@ pub fn newest_human_id(settings: &Settings) -> Result<u64, String> {
             ("num_before", "1".to_owned()),
             ("num_after", "0".to_owned()),
             ("apply_markdown", "false".to_owned()),
-            ("narrow", json!([{"operator":"sender","operand":human}]).to_string()),
+            ("narrow", match settings::get(settings, "zulip.stream_id").parse::<u64>() {
+                Ok(id) => json!([{"operator":"stream","operand":id},{"operator":"sender","operand":human}]),
+                Err(_) => json!([{"operator":"sender","operand":human}]),
+            }.to_string()),
         ],
     )?;
     Ok(result["messages"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_u64()).max().unwrap_or(0))
