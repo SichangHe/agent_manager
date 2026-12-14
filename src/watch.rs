@@ -740,7 +740,7 @@ fn ensure_guest_agent(settings: &Settings, store: &Store, address: &str, topic: 
     };
     let goal = match topic {
         Some((_, stream, subject)) => guest::topic_goal_with_context(settings, stream, subject),
-        None => guest::goal(address),
+        None => guest::goal(settings, address),
     };
     let new = NewTask {
         account: None,
