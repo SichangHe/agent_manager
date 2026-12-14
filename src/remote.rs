@@ -46,12 +46,13 @@ pub fn task_retired(settings: &Settings, task: &crate::tasks::Task) -> bool {
     task.field("machine").is_some_and(|name| !name.is_empty() && retired(settings, name))
 }
 
-/// Whether machine `name` reads the human's messages in its own tasks' threads itself (`zulip.own_intake_machines`, comma-separated),
+/// Whether machine `name` reads the human's messages in its own tasks' threads itself (every live machine unless listed in `zulip.forwarded_machines`),
 /// so the main machine leaves those threads to it instead of forwarding them through the agents' channel.
 // 🧑 "Why does my message to through oak to reach you? Shouldn't each machine subscribe to their own amh threads?"
+// 🧑 "Unacceptable. That should be part of the amh setup": every machine does this by default; `zulip.forwarded_machines` lists any that still need the main machine to forward (an amh older than d1c45f5).
 pub fn reads_own_threads(settings: &Settings, name: &str) -> bool {
-    !name.is_empty()
-        && crate::settings::get(settings, "zulip.own_intake_machines").split(',').any(|listed| listed.trim() == name)
+    let listed = |key: &str| crate::settings::get(settings, key).split(',').any(|listed| listed.trim() == name);
+    !name.is_empty() && !retired(settings, name) && !listed("zulip.forwarded_machines")
 }
 
 /// Whether this machine takes in the human's messages: the main machine does, and so does one that reads its own threads.
@@ -219,15 +220,12 @@ pub fn thread_elsewhere(settings: &Settings, store: &crate::store::Store, tag: &
 }
 
 /// Whether the human's thread `tag`, of a task this machine has no file for, belongs to a machine that reads its own threads:
-/// a bot of a machine in `zulip.own_intake_machines` posted among its latest 50 messages.
+/// a bot of a machine that reads its own threads posted among its latest 50 messages.
 // 🧑 about the M1 agents: "They haven't messaged me. I can't message them." (nslm1 keeps its work logs on its own branch, so oak has no task file for its threads)
 pub fn thread_of_own_reader(settings: &Settings, tag: &str) -> Result<bool, String> {
     let Ok(id) = crate::settings::get(settings, "zulip.stream_id").parse::<u64>() else {
         return Ok(false);
     };
-    if crate::settings::get(settings, "zulip.own_intake_machines").trim().is_empty() {
-        return Ok(false);
-    }
     let narrow = serde_json::json!([{"operator":"stream","operand":id},{"operator":"topic","operand":tag}]);
     let found = crate::zulip::api(
         settings,

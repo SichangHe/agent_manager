@@ -2153,7 +2153,7 @@ fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     let phase = Instant::now();
     let mut lap = Instant::now();
     let mut parts_ms = Vec::new();
-    // The main machine takes in the human's messages and passes on what belongs elsewhere; a machine in `zulip.own_intake_machines` takes those in its own tasks' threads itself.
+    // The main machine takes in the human's messages and passes on what belongs elsewhere; every other machine takes those in its own tasks' threads itself.
     if crate::zulip::enabled(settings)
         && crate::remote::takes_in_human(settings)
         && let Err(error) = take_in_zulip(settings, store)
