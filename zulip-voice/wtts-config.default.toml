@@ -281,3 +281,8 @@ with = " dot swift"
 # Silence in milliseconds added to the speech so the listener has room to think. Whole numbers.
 question_ms = 1500   # after each sentence ending in a question mark (? or ？)
 paragraph_ms = 800   # after each paragraph or bullet: callers mark its end with U+2029 at the end of the text; with a question at its end the longer of the two applies
+
+# 🧑 2026-12-14 "Plugin is pronounced very strange": read it as two words.
+[[clean.replace]]
+regex = '\b([Pp])lug-?in(s?)\b'
+with = "$1lug in$2"
