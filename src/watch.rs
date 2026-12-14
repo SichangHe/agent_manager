@@ -1741,7 +1741,7 @@ pub fn tell_human_items(settings: &Settings, store: &Store) -> Result<(), String
         "" => "human_mgr.md",
         name => name,
     };
-    if !store.contains(crate::tasks::HUMAN_TASK)? || !store.contains(watcher)? {
+    if !store.contains(crate::tasks::HUMAN_TASK)? || !store.contains(watcher)? || crate::remote::task_retired(settings, &store.load(watcher)?) {
         return Ok(());
     }
     let open: BTreeMap<String, String> = crate::requests::read(&store.load(crate::tasks::HUMAN_TASK)?)?

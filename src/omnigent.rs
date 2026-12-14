@@ -466,6 +466,16 @@ fn send_checked(
     ) {
         // An agent this machine's Omnigent does not know is on another machine: the agents' Zulip channel carries the message there.
         Err(error) if crate::remote::elsewhere(settings, &error) => {
+            // 🤖 oak_main_manager: "cut bot traffic yourself where it's waste": oak posted ~160 notices for human_mgr.md, whose machine (exxact) is retired; none ever arrived.
+            let store = crate::store::Store::new(settings);
+            let retired = store
+                .active_mentioning(&[address.to_owned()])
+                .unwrap_or_default()
+                .iter()
+                .any(|task| task.address() == address && crate::remote::task_retired(settings, task));
+            if retired {
+                return Err(format!("{address} ran on a retired machine (zulip.retired_machines); nothing sent"));
+            }
             return crate::remote::post(settings, address, text).map(|_| ());
         }
         current => current?,
