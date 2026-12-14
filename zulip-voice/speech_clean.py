@@ -141,6 +141,15 @@ def strip_quotes(text: str, cfg: dict) -> str:
     return re.sub(r"\s+", " ", text.replace("\x00", "'")).strip()
 
 
+
+# 🧑 2026-12-14 "AMH and STT should be spelled out"; "words that contain numbers" read as one weird word; "hyphen as a long pause ... inside words, just as shorter spacing".
+# A hyphen between letters is a space; an all-caps word of 2-6 letters (not OK) is spelled letter by letter with a short pause after each.
+_CAPS_KEEP = {"OK", "RAM"}   # all-caps words said as words
+def spell_codes(text):
+    text = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z])", " ", text)
+    return re.sub(r"(?<![0-9] )(?<![0-9])\b[A-Z]{2,6}\b", lambda m: m.group(0) if m.group(0) in _CAPS_KEEP else ", ".join(m.group(0)), text)
+
+
 def clean(text: str, cfg: dict | None = None) -> str:
     cfg = cfg or load_config()
     for regex, find, with_ in cfg["replace"]:
@@ -159,4 +168,4 @@ def clean(text: str, cfg: dict | None = None) -> str:
     text = re.sub(f"\\s*{ELLIPSIS}+\\s*", lambda m: cfg["ellipsis"], text)
     for symbol, word in cfg["symbols"]:
         text = re.sub(r"\s*" + re.escape(symbol) + r"\s*", lambda m: word, text)
-    return strip_quotes(spoken_numbers.spell(spell_slashes(text), cfg["units"]), cfg)
+    return strip_quotes(spoken_numbers.spell(spell_codes(spell_slashes(text)), cfg["units"]), cfg)
