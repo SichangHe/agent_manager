@@ -231,8 +231,9 @@ pub fn release(repo: &Path, hotfix: bool) -> Result<String, String> {
             .and_then(|()| {
                 fs::set_permissions(staging.join("amh"), fs::Permissions::from_mode(0o555))
             })
-            .and_then(|()| fs::set_permissions(&staging, fs::Permissions::from_mode(0o555)))
-            .and_then(|()| fs::rename(&staging, &target));
+            // macOS refuses to rename a read-only directory, so seal it after the move.
+            .and_then(|()| fs::rename(&staging, &target))
+            .and_then(|()| fs::set_permissions(&target, fs::Permissions::from_mode(0o555)));
         copied.map_err(|error| format!("amh: cannot install {}: {error}", target.display()))?;
     }
     let mut names = history();
