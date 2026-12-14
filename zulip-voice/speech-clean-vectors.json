@@ -464,6 +464,10 @@
   {
    "in": "OK, 16GB RAM",
    "out": "OK, sixteen gigabytes RAM"
+  },
+  {
+   "in": "the Neovim plugin and plugins",
+   "out": "the Neovim plug in and plug ins"
   }
  ]
 }
