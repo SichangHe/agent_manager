@@ -106,7 +106,7 @@ export function createVoiceControl(ctx) {
       case 'read_from': ctx.readFrom(act.id, act.chunk); break;
       case 'pause': if (['playing', 'loading'].includes(player.position().status)) player.pause(); break;
       case 'sound': playSound(act); break;
-      case 'stop_sound': player.stopSay(); if (player.ambientOn()) log('audio', 'waiting sound off'); player.ambient(false); recorder.unmute(); if (currentSound) { const id = currentSound; currentSound = null; setTimeout(() => vs(TAG.soundDone, '', id)); } break;
+      case 'stop_sound': if (currentSound) log('audio', `sound ${currentSound} stopped by the core`); player.stopSay(); if (player.ambientOn()) log('audio', 'waiting sound off'); player.ambient(false); recorder.unmute(); if (currentSound) { const id = currentSound; currentSound = null; setTimeout(() => vs(TAG.soundDone, '', id)); } break;
       case 'warm': log('vc', `warm ahead: ${act.names.join(', ')}`); player.warmSay(act.names.map(n => tr('say.nowOn', {name: readable(n)}))); player.warmChunks(act.names.map(n => ctx.warmItems?.(n) ?? [])); break;
       case 'flush': recorder.flush(); break;
       case 'capture_from': log('vc', `command clip starts where the command word ended (${act.ms}); the recorder's pre-roll holds it`); break;
@@ -151,8 +151,10 @@ export function createVoiceControl(ctx) {
   /** One sound at a time (the core serializes them); the microphone ignores speech while it plays, a keyword still interrupts it. */
   function playSound({id, earcon, say: prompt, announce, urgent, waiting}) {
     currentSound = id;
+    // 🧑 2026-12-13 "it doesn't play. starting indicator sound some of the times": every sound is logged when the core asks for it and when it ends, so a missing one shows
+    log('audio', `sound ${id}: ${waiting ? 'waiting' : earcon ? 'earcon ' + earcon : urgent ? 'urgent ' + urgent.topic : announce ? 'announce ' + announce : 'say ' + (prompt?.key ?? '')}`);
     if (waiting) { log('audio', 'waiting sound on'); player.ambient(true); return; }   // plays until the core's `stop_sound`
-    const done = ms => setTimeout(() => { if (currentSound === id) { currentSound = null; vs(TAG.soundDone, '', id); } }, ms);
+    const done = ms => setTimeout(() => { if (currentSound === id) { currentSound = null; log('audio', `sound ${id} ended`); vs(TAG.soundDone, '', id); } }, ms);
     if (urgent) {   // 🧑 2026-12-02 "the urgent notice plays over my own speech": the core releases it only in standby while the human is silent; this only plays it (three high beeps, then the topic when voice control is on)
       const beeps = EARCON_NOTES.limited.length * EARCON_NOTE_S * 1000;
       player.earcon(EARCON_NOTES.limited, EARCON_NOTE_S);
