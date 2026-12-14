@@ -64,7 +64,8 @@ mod tests {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("amh-wake-{}-{now}", std::process::id()));
+        // A short path: a Unix socket path is limited to about 104 bytes, and macOS's TMPDIR (/var/folders/...) is long.
+        let dir = std::path::PathBuf::from("/tmp").join(format!("amh-wake-{}-{}", std::process::id(), now % 1_000_000_000));
         let socket = listen(&dir)?;
         socket.set_read_timeout(Some(Duration::from_millis(50)))?;
         let mut database = crate::database::Database::open(&dir.join("amh.sqlite3"))?;

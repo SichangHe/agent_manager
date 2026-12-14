@@ -121,6 +121,18 @@ fn switch(name: &str) -> Result<String, String> {
     } else {
         "amh-watch.service"
     };
+    // 🤖 mac_main_manager.md: "'amh release' tried systemctl on macOS": a Mac runs amh under launchd (`watch.launchd_label`).
+    if cfg!(target_os = "macos") {
+        let settings = crate::settings::load().unwrap_or_default();
+        let label = match crate::settings::get(&settings, "watch.launchd_label") {
+            "" => "com.sichanghe.amh-watch",
+            label => label,
+        };
+        // SAFETY: getuid has no preconditions.
+        let job = format!("gui/{}/{label}", unsafe { libc::getuid() });
+        run(&home(), "launchctl", &["kickstart", "-k", &job])?;
+        return Ok(format!("live: {} (restarted launchd job {label})\n", target.display()));
+    }
     run(&home(), "systemctl", &["--user", "restart", unit])?;
     if unit == "amhd.service" {
         // A daemon that does not open its socket within 30 s leaves clients waiting: say so, with the way back.

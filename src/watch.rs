@@ -2197,7 +2197,7 @@ fn boot_time() -> Option<u64> {
     if let Ok(stat) = fs::read_to_string("/proc/stat") {
         return stat.lines().find_map(|line| line.strip_prefix("btime ")).and_then(|n| n.trim().parse().ok());
     }
-    let output = std::process::Command::new("sysctl").args(["-n", "kern.boottime"]).output().ok()?;
+    let output = std::process::Command::new(if std::path::Path::new("/usr/sbin/sysctl").exists() { "/usr/sbin/sysctl" } else { "sysctl" }).args(["-n", "kern.boottime"]).output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     text.split("sec = ").nth(1)?.split(',').next()?.trim().parse().ok()
 }
