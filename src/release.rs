@@ -112,6 +112,17 @@ fn switch(name: &str) -> Result<String, String> {
                 target.display()
             )
         })?;
+    // 🤖 M1: "launchd ran a stale ~/.local/bin/amh that amh release never updates": every other installed copy of the command points at the release too.
+    for other in [home().join(".local/bin/amh"), home().join(".config/bin/amh")] {
+        if other == link || fs::symlink_metadata(&other).is_err() {
+            continue;
+        }
+        let temp = other.with_extension("new");
+        let _ = fs::remove_file(&temp);
+        std::os::unix::fs::symlink(&target, &temp)
+            .and_then(|()| fs::rename(&temp, &other))
+            .map_err(|error| format!("amh: cannot point {} at {}: {error}", other.display(), target.display()))?;
+    }
     // After the stage-2 cut-over the daemon runs the watcher; before it, amh-watch does.
     let unit = if crate::settings::state_dir()
         .join(crate::daemon::CLIENT_MARK)
