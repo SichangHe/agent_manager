@@ -4,13 +4,16 @@
 const pw = (await import(process.env.PLAYWRIGHT_MODULE || 'playwright')).default;
 const url = process.argv[2] || 'https://sichangheagentvoicechat.github.io/';
 let bad = false;
-for (const b of [pw.chromium, pw.webkit, pw.firefox]) {
-  const br = await b.launch(); const p = await br.newPage();
+// LIVE_CHECK_BROWSERS=chromium,firefox skips one that hangs on a machine (Playwright WebKit hung for hours on the M1's macOS 14); CI still runs all three
+const names = (process.env.LIVE_CHECK_BROWSERS || 'chromium,webkit,firefox').split(',');
+for (const b of names.map(n => pw[n])) {
+  const br = await b.launch({timeout: 60000}); const p = await br.newPage();
+  p.setDefaultTimeout(60000);
   const errs = [];
   p.on('pageerror', e => errs.push('page error: ' + e.message));
   p.on('requestfailed', r => errs.push('request failed: ' + r.url()));
   p.on('response', r => { if (r.status() >= 400) errs.push(`HTTP ${r.status()}: ${r.url()}`); });
-  await p.goto(url, {waitUntil: 'networkidle'}).catch(e => errs.push('load: ' + e.message));
+  await p.goto(url, {waitUntil: 'networkidle', timeout: 60000}).catch(e => errs.push('load: ' + e.message));
   await p.waitForTimeout(2000);
   const text = (await p.evaluate(() => document.body.innerText).catch(() => '')).replace(/\s+/g, ' ');
   if (!/Connect|连接/.test(text)) errs.push('sign-in screen not rendered; text: ' + text.slice(0, 120));
