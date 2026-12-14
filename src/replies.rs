@@ -235,7 +235,9 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
             }
             log.push(line);
         };
-        if text.is_empty() {
+        // 🤖 oak_main_manager: "cut bot traffic yourself where it's waste": a bare "Sent." (what amh tells agents to end with) is no reply.
+        let bare = matches!(text.trim().trim_end_matches('.').to_lowercase().as_str(), "sent" | "done" | "ok" | "sent to manager" | "nothing to send");
+        if text.is_empty() || bare {
             settle(&mut log, format!("turn reply of {address}: the turn already told the human with amh; no echo"));
             // 🧑 "Even if an agent used the end of turn. Message to respond. If they have multiple unread messages, we should still produce a new term and tell them"
             if let Err(error) = merge_nudge(settings, store, &address) {
