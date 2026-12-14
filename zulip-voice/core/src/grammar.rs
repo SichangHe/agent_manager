@@ -62,7 +62,9 @@ pub fn sounds_like(name: &str, parts: &[&str]) -> bool {
     let raw = letters(&parts.concat());
     let k = sound_key(&raw);
     let (key, max, multi, ok) = match name {
-        "tomato" => (sound_key("tomato"), 1, 0, (raw == "tomatoes" || raw == "tomatos") || (k.starts_with('t') && k.contains('m') && k.ends_with('a') && k.len() >= 5)),
+        // the sound after the m is a t (or d): "timely" (`tamala`) is one edit from `tamata` but is not the end word (🧑 2026-12-13 nvim log 16:38:41, a reply cut at "somewhat timely")
+        "tomato" => (sound_key("tomato"), 1, 0, (raw == "tomatoes" || raw == "tomatos") || (k.starts_with('t') && k.ends_with('a') && k.len() >= 5
+            && k.split_once('m').is_some_and(|(_, r)| r.trim_start_matches('a').starts_with(['t', 'd'])))),
         "attention" => (sound_key("attention"), 1, 1, raw.starts_with('a') && k.starts_with('a') && k.contains('t') && k.contains('n') && k.len() >= 6),
         _ => return false,
     };
@@ -189,7 +191,12 @@ fn aliased(table: &[(&str, &[&str])], word: &str, n: &str) -> bool { table.iter(
 pub fn is_command_word(w: &str, command: &str) -> bool { let n = normalize(w); !n.is_empty() && (n == command || sounds_like_word(command, &[&n]) || aliased(&COMMAND_ALIASES, command, &n)) }
 /// The whole utterance is one mishearing that is also an ordinary word: "potato" said alone came out as "Poor." (nvim log 2026-11-28 10:25:43).
 pub fn is_command_alone(text: &str, command: &str) -> bool { aliased(&COMMAND_ALIASES_ALONE, command, &normalize(text)) }
-pub fn is_cancel_word(w: &str, cancel: &str) -> bool { let n = normalize(w); !n.is_empty() && (n == cancel || sounds_like_word(cancel, &[&n])) }
+/// A hearing of the cancel word: the same sound within one edit, and as many syllables (🧑 2026-12-13 web log: "turned" (`tarnad`) cancelled two replies as "tornado" (`tarnada`)).
+pub fn is_cancel_word(w: &str, cancel: &str) -> bool {
+    let n = normalize(w);
+    let syllables = |x: &str| sound_key(x).matches('a').count();
+    !n.is_empty() && (n == cancel || (sounds_like_word(cancel, &[&n]) && syllables(&n) == syllables(cancel)))
+}
 /// A whole utterance that cancels: "cancel", "never mind", or only the rare cancel word.
 pub fn is_cancel(t: &str, cancel: &str) -> bool {
     matches!(t, "cancel" | "cancel that" | "never mind" | "scratch that" | "forget it") || (!t.is_empty() && t.split(' ').all(|x| is_cancel_word(x, cancel)))

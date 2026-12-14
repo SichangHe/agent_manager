@@ -1,0 +1,14 @@
+# 🧑 2026-12-13 "The voice input cutting off my. Input is unacceptable" (nvim log 16:38:41 PST): the partial "And we need to do it somewhat timely." ended the reply as if "timely" were
+# the end word (sound keys tamala / tamata, one edit apart); the message went out ending "And we need to do it somewhat". No end word was said or spotted.
+topics oak_human_mgr|terminal_viz
+0 kw ATTENTION
+200 onset 34
+3000 final 34 A memo regarding the changes in results after switching to edit lens.
+3500 onset 35
+5000 partial 35 And we need.
+7000 partial 35 And we need to do it somewhat timely.
+9000 final 35 And we need to do it somewhat timely.
+12000 onset 36
+14000 final 36 Tomato.
+expect noactbefore 12000 Send(
+expect send A memo regarding the changes in results after switching to edit lens. And we need to do it somewhat timely.

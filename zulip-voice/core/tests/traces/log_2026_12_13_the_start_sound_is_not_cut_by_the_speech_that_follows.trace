@@ -1,0 +1,9 @@
+# 🧑 2026-12-13 "it doesn't play. starting indicator sound some of the times." (nvim log 16:39:16-16:39:22 PST: the human said "Attention" three times): the stream reported the
+# utterance holding the start word in the same second as the keyword; its onset stopped every sound ("the human's speech wins"), the start sound with it. The start, command, done
+# and cancel sounds are the answer to a control word and play to their end; sentences are still cut.
+topics oak_human_mgr|terminal_viz
+0 kw ATTENTION
+100 onset 1
+2000 final 1 Attention.
+expect act Earcon(Ready)
+expect noactbefore 1000 StopSound

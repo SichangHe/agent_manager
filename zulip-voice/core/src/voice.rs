@@ -220,7 +220,9 @@ pub struct Core {
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
-    cur_urgent: Option<String>, cur_spoken: bool, gate_since: Option<u64>, want_wait: bool, cur_waiting: bool, wait_id: u64,
+    cur_urgent: Option<String>, cur_spoken: bool,
+    /// The sound playing is the answer to a control word (start, command, done, cancel): speech does not cut it.
+    cur_cue: bool, gate_since: Option<u64>, want_wait: bool, cur_waiting: bool, wait_id: u64,
     arrived: bool, last_why: Option<&'static str>,
     /// Reading is due and held only until the human's speech or a switch settles: the human waits for the next message (the waiting sound plays).
     held_for_speech: bool,
@@ -228,6 +230,10 @@ pub struct Core {
     empty_run: u32,
     /// Transcripts of speech that began after the end word, held until the reply has gone.
     held_late: Vec<(u64, String, bool, Option<(u64, f64, f64)>)>,
+    /// The shell's recognizer streams (it reports `Segment`s, nvim): its transcripts lag the speech and an utterance is numbered only when its first words arrive.
+    stream_seen: bool,
+    /// Since the spotter heard the end word, a transcript carrying it arrived.
+    end_heard: bool,
     /// Since when the reading's audio is loading (`Waiting(true)`), `None` when it is not.
     loading_since: Option<u64>,
     /// The connection is offline: no waiting sound (offline is not loading).
@@ -348,10 +354,10 @@ impl Core {
             Ev::ThreadChanged { name, playable } => self.on_thread(name, playable),
             Ev::Tap(t) => self.on_tap(t),
             Ev::TimerFired(t) => { if std::mem::take(&mut self.armed[t as usize]) { self.on_timer(t); } }
-            Ev::Segment { start_ms, text } => { if let Some(s) = &mut self.s { s.segs.push((start_ms, text)); } }
+            Ev::Segment { start_ms, text } => { self.stream_seen = true; if let Some(s) = &mut self.s { s.segs.push((start_ms, text)); } }
             Ev::LogDone { ok } => { if ok { self.earcon(Earcon::Done); } else { self.say(Prompt::LogFailed); } }
             Ev::Urgent { topic } => { if self.urgent.is_empty() { self.urgent.push(topic); } }
-            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = crate::sound::done(self.cur_sound, id); self.cur_urgent = None; self.cur_spoken = false; self.cur_waiting = false; self.cur_notice = None; self.cur_announce = None; self.pump(); } }
+            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = crate::sound::done(self.cur_sound, id); self.cur_urgent = None; self.cur_spoken = false; self.cur_cue = false; self.cur_waiting = false; self.cur_notice = None; self.cur_announce = None; self.pump(); } }
             // an older shell's cue for a lost connection is the connection's state
             Ev::Cue(Earcon::Disconnected) => self.on_conn(ConnState::Offline),
             Ev::Cue(Earcon::Interrupted) if self.offline => self.log("cue Interrupted not played: the connection is lost (said once)"),
@@ -482,6 +488,7 @@ impl Core {
                     self.gate_since = None; self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id);
                     self.cur_urgent = if let Sound::Urgent(t, _) = &sound { Some(t.clone()) } else { None };
                     self.cur_spoken = matches!(sound, Sound::Say(_) | Sound::Announce(_));
+                    self.cur_cue = matches!(sound, Sound::Earcon(Earcon::Ready | Earcon::Command | Earcon::Done | Earcon::Cancel));
                     self.cur_announce = if let Sound::Announce(n) = &sound { Some((n.clone(), self.now)) } else { None };
                     self.cur_notice = if let Sound::Say(p @ Prompt::Notice(_)) = &sound { let again = self.retold.iter().position(|r| r == p).map(|i| self.retold.remove(i)).is_some(); Some((p.clone(), again)) } else { None };
                     self.out.push(Act::Sound { id, sound });
@@ -568,6 +575,7 @@ impl Core {
         self.disarm(Timer::End); self.disarm(Timer::Empty);
         let now = self.now;
         if let Some(s) = &mut self.s { s.verifying = true; s.verify_at = now; }
+        self.end_heard = false;
         self.out.push(Act::Flush);
         // 🧑 the end word on an empty reply plays Cancel only, never Done: when nothing was heard (the recorder may still hold speech: the flush brings it) the Done waits for the reply, and the send decides
         let likely = !normalize(&self.text()).is_empty() || self.has_pending() || self.s.as_ref().is_some_and(|s| self.last_speech_ms >= s.opened);
@@ -581,6 +589,9 @@ impl Core {
         if !s.verifying { return; }
         // speech that goes on for ever (a noisy room) cannot hold the reply back: after VERIFY_MS it goes
         if self.has_pending() && self.now.saturating_sub(s.verify_at) < VERIFY_MS { self.arm(Timer::Verify, VERIFY_GRACE_MS); return; }
+        // 🧑 2026-12-13 nvim log 16:41:00-16:41:02: a streaming recognizer delivers the words said before the end word about 2 s after it was spotted; the reply waits for the
+        // transcript that carries the end word (at most VERIFY_MS), else "What do you reckon, Tomato?" was sent without "What do you reckon"
+        if self.stream_seen && !self.end_heard && self.now.saturating_sub(s.verify_at) < VERIFY_MS { self.arm(Timer::Verify, VERIFY_GRACE_MS); return; }
         self.send("end word (heard on device)");
     }
 
@@ -644,7 +655,8 @@ impl Core {
         self.pending.insert(utt, self.now); self.clipped.remove(&utt);
         // 🧑 the human's speech wins at once: whatever the app is saying stops
         // (not an urgent notice: a noisy room would cut it for ever; a control word still does)
-        if self.cur_sound.is_some() && self.cur_urgent.is_none() { self.out.push(Act::StopSound); self.cur_waiting = false; self.keep_notices(); }
+        // (nor the start, command, done or cancel sound: the answer to the control word just said, cut by the speech that holds it: 🧑 2026-12-13 "it doesn't play. starting indicator sound some of the times")
+        if self.cur_sound.is_some() && self.cur_urgent.is_none() && !self.cur_cue { self.out.push(Act::StopSound); self.cur_waiting = false; self.keep_notices(); }
         self.keep_queued_notices();
         self.jobs.retain(|j| matches!(j, Job::Then(_)));   // the sounds go, what they were announcing (a navigation, reading) still happens
         if let Some(s) = &mut self.s { if s.verifying { s.after.push(utt); } }
@@ -701,7 +713,13 @@ impl Core {
         self.max_utt = self.max_utt.max(utt);
         // speech that began after the end word is not the reply: held until the reply has gone, then heard as a new utterance
         // (a later utterance that carries the end word itself is the reply's tail: 🧑 2026-12-04 "neovim, tomato.")
-        if self.s.as_ref().is_some_and(|s| s.verifying && s.after.contains(&utt)) && !(fin && strip_end(&text, &self.cfg.end).is_some()) { self.held_late.push((utt, text, fin, q)); return; }
+        // 🧑 2026-12-13 nvim log 16:41:02: the stream numbers an utterance when its first words arrive, so words said just before the spotted end word can come as an utterance
+        // that began "after" it; one whose text (partial or final) carries the end word is the reply's tail: it joins, and the send waits for its final
+        if self.s.as_ref().is_some_and(|s| s.verifying) && strip_end(&text, &self.cfg.end).is_some() { self.end_heard = true; }
+        if self.s.as_ref().is_some_and(|s| s.verifying && s.after.contains(&utt)) {
+            if strip_end(&text, &self.cfg.end).is_some() { if let Some(s) = &mut self.s { s.after.retain(|u| *u != utt); } }
+            else { self.held_late.push((utt, text, fin, q)); return; }
+        }
         let onset = if fin { self.clipped.remove(&utt); self.pending.remove(&utt) } else { None };
         let skip = self.closed.filter(|c| c.0 == utt).map_or(0, |c| c.1);
         if (utt <= self.floor_utt && skip == 0) || self.dictating { if fin { self.note_transcript_end(); } return; }   // the reply this belongs to was already sent or discarded

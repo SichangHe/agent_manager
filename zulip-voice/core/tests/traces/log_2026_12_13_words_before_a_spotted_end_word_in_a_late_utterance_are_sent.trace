@@ -1,0 +1,15 @@
+# 🧑 2026-12-13 "The voice input cutting off my. Input is unacceptable" (nvim log 16:40:59-16:41:03 PST): the stream numbers an utterance when its first words arrive, so the
+# utterance "What do you reckon, Tomato?" got its onset after the spotter heard TOMATO; the core counted it as speech after the end word, held it, and sent without it.
+topics oak_human_mgr|terminal_viz
+0 kw ATTENTION
+200 onset 44
+2000 final 44 Attention.
+2100 seg 0 Attention.
+2500 onset 45
+20000 final 45 I am debating whether we should have. Main manager and human manager separate because the human manager is always. Having stale information about what's going on.
+21000 kw TOMATO
+22500 onset 46
+22500 partial 46 What do you reckon, Tomato?
+23500 final 46 What do you reckon, Tomato?
+expect sends 1
+expect send I am debating whether we should have. Main manager and human manager separate because the human manager is always. Having stale information about what's going on. What do you reckon,
