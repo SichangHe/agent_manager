@@ -217,3 +217,32 @@ pub fn thread_elsewhere(settings: &Settings, store: &crate::store::Store, tag: &
     }
     Ok(!latest(serde_json::json!(stream), "1")?.is_empty())
 }
+
+/// Whether the human's thread `tag`, of a task this machine has no file for, belongs to a machine that reads its own threads:
+/// a bot of a machine in `zulip.own_intake_machines` posted among its latest 50 messages.
+// 🧑 about the M1 agents: "They haven't messaged me. I can't message them." (nslm1 keeps its work logs on its own branch, so oak has no task file for its threads)
+pub fn thread_of_own_reader(settings: &Settings, tag: &str) -> Result<bool, String> {
+    let Ok(id) = crate::settings::get(settings, "zulip.stream_id").parse::<u64>() else {
+        return Ok(false);
+    };
+    if crate::settings::get(settings, "zulip.own_intake_machines").trim().is_empty() {
+        return Ok(false);
+    }
+    let narrow = serde_json::json!([{"operator":"stream","operand":id},{"operator":"topic","operand":tag}]);
+    let found = crate::zulip::api(
+        settings,
+        "GET",
+        "messages",
+        &[
+            ("anchor", "newest".to_owned()),
+            ("num_before", "50".to_owned()),
+            ("num_after", "0".to_owned()),
+            ("narrow", narrow.to_string()),
+        ],
+    )?;
+    Ok(found["messages"].as_array().into_iter().flatten().any(|message| {
+        let sender = message["sender_email"].as_str().unwrap_or_default();
+        let user = sender.split('@').next().unwrap_or_default();
+        user.strip_suffix("-bot").is_some_and(|name| reads_own_threads(settings, name))
+    }))
+}
