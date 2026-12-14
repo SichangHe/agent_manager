@@ -224,7 +224,7 @@ pub struct Core {
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
     cur_urgent: Option<String>, cur_spoken: bool,
     /// The sound playing is the answer to a control word (start, command, done, cancel): speech does not cut it.
-    cur_cue: bool, gate_since: Option<u64>, want_wait: bool, cur_waiting: bool, wait_id: u64,
+    cur_cue: bool, cur_cmd_cue: bool, early_cmd: Option<(u64, String)>, gate_since: Option<u64>, want_wait: bool, cur_waiting: bool, wait_id: u64,
     arrived: bool, last_why: Option<&'static str>,
     /// Reading is due and held only until the human's speech or a switch settles: the human waits for the next message (the waiting sound plays).
     held_for_speech: bool,
@@ -361,7 +361,7 @@ impl Core {
             Ev::Segment { start_ms, text } => { self.stream_seen = true; if let Some(s) = &mut self.s { s.segs.push((start_ms, text)); } }
             Ev::LogDone { ok } => { if ok { self.earcon(Earcon::Done); } else { self.say(Prompt::LogFailed); } }
             Ev::Urgent { topic } => { if self.urgent.is_empty() { self.urgent.push(topic); } }
-            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = crate::sound::done(self.cur_sound, id); self.cur_urgent = None; self.cur_spoken = false; self.cur_cue = false; self.cur_waiting = false; self.cur_notice = None; self.cur_announce = None; self.pump(); } }
+            Ev::SoundDone(id) => { if self.cur_sound == Some(id) { self.cur_sound = crate::sound::done(self.cur_sound, id); self.cur_urgent = None; self.cur_spoken = false; self.cur_cue = false; self.cur_cmd_cue = false; self.cur_waiting = false; self.cur_notice = None; self.cur_announce = None; self.run_early_cmd(); self.pump(); } }
             // an older shell's cue for a lost connection is the connection's state
             Ev::Cue(Earcon::Disconnected) => self.on_conn(ConnState::Offline),
             Ev::Cue(Earcon::Interrupted) if self.offline => self.log("cue Interrupted not played: the connection is lost (said once)"),
@@ -493,6 +493,7 @@ impl Core {
                     self.cur_urgent = if let Sound::Urgent(t, _) = &sound { Some(t.clone()) } else { None };
                     self.cur_spoken = matches!(sound, Sound::Say(_) | Sound::Announce(_));
                     self.cur_cue = matches!(sound, Sound::Earcon(Earcon::Ready | Earcon::Command | Earcon::Done | Earcon::Cancel));
+                    self.cur_cmd_cue = matches!(sound, Sound::Earcon(Earcon::Command));
                     self.cur_announce = if let Sound::Announce(n) = &sound { Some((n.clone(), self.now)) } else { None };
                     self.cur_notice = if let Sound::Say(p @ Prompt::Notice(_)) = &sound { let again = self.retold.iter().position(|r| r == p).map(|i| self.retold.remove(i)).is_some(); Some((p.clone(), again)) } else { None };
                     self.out.push(Act::Sound { id, sound });
@@ -760,7 +761,7 @@ impl Core {
         if fin { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
         if mode == Mode::Command {
             // 🧑 2026-12-14 commands start ~4 s late: a partial that already is one complete command, which no longer command extends ("next" waits for "next message"), runs now; its final is then skipped (`done_cmd`)
-            if !fin { if after_start(&heard, &self.cfg.start).is_none() && self.complete_command(&heard) { self.command_final(utt, &heard); } return; }
+            if !fin { if after_start(&heard, &self.cfg.start).is_none() && self.complete_command(&heard) { self.clipped.insert(utt); if self.cur_cmd_cue { self.early_cmd = Some((utt, heard)); } else { self.command_final(utt, &heard); } } return; }   // the command is said: its speech no longer holds sounds (the waiting sound after a switch)
             let first_is_cmd = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
             // The spotter mistook the start word for the command word, or a reply follows the start word: never a mode switch inside a session; this one ends and a new input session opens.
             // 🧑 lost speech 2026-12-01: the start word in command mode with no command is a reply, never thrown away
@@ -893,6 +894,12 @@ impl Core {
         if cmds.len() != 1 || matches!(cmds[0], Cmd::Unknown(_) | Cmd::SwitchTo(_)) { return false; }
         let prefix = format!("{body} ");
         !crate::grammar::COMMANDS.iter().any(|d| d.en.starts_with(&prefix))
+    }
+
+    /// A command said while the command earcon still plays runs when it ends: a switch run under it found the sound slot busy, so no waiting sound came while beta loaded (🧑 2026-12-14, e2e loading_sound_after_switch).
+    fn run_early_cmd(&mut self) {
+        let Some((utt, heard)) = self.early_cmd.take() else { return };
+        if self.mode == Mode::Command && self.s.is_some() { self.command_final(utt, &heard); }
     }
 
     fn command_final(&mut self, utt: u64, heard: &str) {
