@@ -860,6 +860,22 @@ fn store_guest_mail(
 // 🧑 "They will need their own. Account. On Zulip. ... And hook them up to this setup."
 fn take_in_guest_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
     let all = guest::addresses(settings).join(", ");
+    // 🤖 Guests' posts reached no agent for days after the move to oak: oak's bot was not in their private channels, and a query there returns nothing without an error.
+    static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if CHECKED.get().is_none() {
+        let subscribed: Vec<String> = crate::zulip::api(settings, "GET", "users/me/subscriptions", &[])?["subscriptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["name"].as_str().map(str::to_owned))
+            .collect();
+        let _ = CHECKED.set(());
+        for stream in crate::zulip::guest_streams(settings) {
+            if !subscribed.contains(&stream) {
+                log(&format!("guest channel {stream}: this machine's bot is not subscribed, so the guest's posts reach no agent; an administrator must add the bot"));
+            }
+        }
+    }
     for stream in crate::zulip::guest_streams(settings) {
         let key = format!("amh-zulip-guest-cursor-{stream}.txt");
         let mut cursor = store.record(&key)?.trim().parse::<u64>().unwrap_or(0);
