@@ -1241,6 +1241,24 @@ pub fn incoming(settings: &Settings, cursor: u64) -> Result<(Vec<Value>, u64), S
     Ok((found.iter().filter(wanted).cloned().collect(), seen))
 }
 
+/// The ID of the human's newest message the bot can see; 0 when there is none.
+pub fn newest_human_id(settings: &Settings) -> Result<u64, String> {
+    let human: u64 = settings::get(settings, "zulip.human_id").parse().map_err(|_| "invalid zulip.human_id")?;
+    let result = api(
+        settings,
+        "GET",
+        "messages",
+        &[
+            ("anchor", "newest".to_owned()),
+            ("num_before", "1".to_owned()),
+            ("num_after", "0".to_owned()),
+            ("apply_markdown", "false".to_owned()),
+            ("narrow", json!([{"operator":"sender","operand":human}]).to_string()),
+        ],
+    )?;
+    Ok(result["messages"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_u64()).max().unwrap_or(0))
+}
+
 /// The bot's latest message before `id` in the same report channel and topic: what the human replies to.
 pub fn replied_to(settings: &Settings, message: &Value) -> Option<String> {
     let id = message["id"].as_u64()?;
