@@ -80,7 +80,7 @@ pub fn context_file(settings: &Settings, topic: &str) -> std::path::PathBuf {
 /// The goal of a topic's dedicated agent; the topic's context file, when the guest agent prepared one, is part of it, so the first answer already knows it.
 pub fn topic_goal_with_context(settings: &Settings, stream: &str, topic: &str) -> String {
     let file = context_file(settings, topic);
-    let goal = topic_goal(stream, topic);
+    let goal = topic_goal(stream, topic) + &persona(settings);
     match std::fs::read_to_string(&file) {
         Ok(text) if !text.trim().is_empty() => format!(
             "{goal}\nWhat the guest agent prepared for this topic ({}), to use from your first answer:\n\n{}\n",
@@ -148,9 +148,29 @@ pub fn zulip_origin(stored: &str) -> Option<(String, String)> {
     Some((stream, field("Subject: ").unwrap_or_default()))
 }
 
+/// How the guest agents present themselves: `guest.agent_name` (default 小助手 when `guest.language` is zh) and `guest.language`.
+// 🧑 "for the. Guests, we need to name the agents with Chinese. Names, and then obviously we don't need underscores. So I guess, all in all, we need kind of a language setting"
+pub fn persona(settings: &Settings) -> String {
+    let language = settings::get(settings, "guest.language").trim();
+    let name = match (settings::get(settings, "guest.agent_name").trim(), language) {
+        ("", "zh") => "小助手",
+        (name, _) => name,
+    };
+    let mut text = String::new();
+    if !name.is_empty() {
+        text += &format!("- To the guest your name is {name}: sign and introduce yourself only as {name}, never by a task file, topic, or any name with underscores\n");
+    }
+    match language {
+        "" => {}
+        "zh" => text += "- Write to the guest in Chinese (简体中文) unless the guest writes in another language; keep task names, file paths and other internal names out of your replies\n",
+        other => text += &format!("- Write to the guest in {other} unless the guest writes in another language; keep task names, file paths and other internal names out of your replies\n"),
+    }
+    text
+}
+
 /// The standing goal of the guest agent.
-pub fn goal(address: &str) -> String {
-    format!(
+pub fn goal(settings: &Settings, address: &str) -> String {
+    persona(settings) + &format!(
         "Answer the emails of the guests, who write to the agent mailbox from {address}; amh replies to whichever guest sent the email.
 
 - Each guest email reaches you as a message naming its stored file; read the file and answer what it asks
@@ -344,7 +364,7 @@ mod tests {
             (task_name(&unset), stored_name(&unset, "5")),
             ("guest_guest.md".to_owned(), "guest-5.txt".to_owned())
         );
-        assert!(goal(GUEST).starts_with(&format!(
+        assert!(goal(&Settings::new(), GUEST).starts_with(&format!(
             "Answer the emails of the guests, who write to the agent mailbox from {GUEST}; amh replies to whichever guest sent the email.\n\n- Each"
         )));
     }
@@ -448,4 +468,16 @@ mod tests {
         }
         assert_ne!(zh, topic_task(&s, "guest-1935618556", "书2").unwrap());
     }
+
+    #[test]
+    fn a_chinese_guest_setting_names_the_agent_and_its_language() {
+        let mut s = Settings::new();
+        assert_eq!(persona(&s), "");
+        s.insert("guest.language".into(), "zh".into());
+        assert!(persona(&s).contains("小助手") && persona(&s).contains("中文"));
+        s.insert("guest.agent_name".into(), "阿福".into());
+        assert!(persona(&s).contains("阿福") && !persona(&s).contains("小助手"));
+        assert!(goal(&s, GUEST).contains("阿福"));
+    }
+
 }
