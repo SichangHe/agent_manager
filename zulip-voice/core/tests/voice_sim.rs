@@ -1022,3 +1022,25 @@ fn slow_announce_does_not_hold_back_the_loading_sound() {
     e.ev(Ev::Waiting(false)); e.after(3000);
     assert_eq!(sounds(&e).iter().filter(|s| s.contains("Announce")).count(), 2, "the announce was not said after loading\n{}", e.acts());
 }
+
+/// 🧑 2026-12-14 Neovim commands started ~4 s late (waiting for the end of speech): a partial that already is one complete command runs at once, once;
+/// a partial that a longer command extends ("next" -> "next message") waits for more.
+#[test]
+fn complete_command_runs_from_its_partial() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.after(100);
+    e.utt += 1; let utt = e.utt;
+    e.ev(Ev::Onset { utt });
+    e.after(300); e.ev(Ev::Partial { utt, text: "Switch back".into() });
+    let at = e.now;
+    assert!(e.acts.iter().any(|(t, a)| *t == at && matches!(a, Act::SwitchBack)), "{}", e.acts());
+    e.after(1500); e.ev(Ev::Final { utt, text: "Switch back.".into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
+    assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::SwitchBack)).count(), 1, "{}", e.acts());
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.after(100);
+    e.utt += 1; let utt = e.utt;
+    e.ev(Ev::Onset { utt }); e.after(300); e.ev(Ev::Partial { utt, text: "Next".into() });
+    assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_) | Act::SwitchNext(_))), "{}", e.acts());
+    e.after(300); e.ev(Ev::Final { utt, text: "Next message.".into(), speech_ms: 900, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
+    assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::Navigate(_))).count(), 1, "{}", e.acts());
+}
