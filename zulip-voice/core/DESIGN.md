@@ -6,6 +6,8 @@ Done: voice control (`voice.rs`), the hold policy of nvim's player (`hold.rs`), 
 
 ## What the human asked
 
+- 🧑 2026-12-14 (end word): "For send, you should just send. And then, if we need to resume, you send the second half. Basically, you let agent handle the cut off. Instead of trying to preserve it": an end-word hit sends at once, never held for confirmation; if it was a false hit and the human keeps talking, the rest goes as a new message
+
 - 2026-12-11 problem/status cues: `earcon` turns error, nothing, updated, interrupted, disconnected, limited, notice and reload into `Prompt::Notice` sentences in the configured language; existing wire key `help` carries literal core text, so released shells already speak it through the sound queue
   - ready, command, done, cancel, empty, tick and session pulses remain tones
   - regressions: `problem_cues_are_sentences_through_the_sound_queue`, `cue_waits_its_turn_and_reading_goes_on`, `waiting_sound_yields_to_everything`
