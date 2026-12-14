@@ -559,6 +559,12 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
             store.set_record(cursor_file, &cursor.to_string())?;
             continue;
         }
+        if main && thread_task.is_none() && !report && !tag.is_empty() && crate::remote::thread_of_own_reader(settings, tag)? {
+            log(&format!("Zulip {id} -> {tag}: no task here; left to the machine whose bot posts there, which reads its own threads"));
+            cursor = id;
+            store.set_record(cursor_file, &cursor.to_string())?;
+            continue;
+        }
         // The human's message in the thread of a task on another machine goes there through the agents' channel.
         if !report && !tag.is_empty() && crate::remote::thread_elsewhere(settings, store, tag)? {
             let text = format!("{HUMAN_MARK}{tag}:\n{body}");
