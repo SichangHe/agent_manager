@@ -214,7 +214,11 @@ pub fn finish(task: &mut Task, given: &str, evidence: &str) -> Result<Request, S
     }
     request.evidence = evidence.to_owned();
     // Items on the human's own task are the human's to resolve, whoever asked.
-    request.stage = if request.creator == "human" || task.name == crate::tasks::HUMAN_TASK {
+    // 🤖 exxact_migration.md: "amh todo done on an agent's own items unexpectedly asks for an approve step": an item the task gave itself needs no approval.
+    request.stage = if request.creator == "human"
+        || task.name == crate::tasks::HUMAN_TASK
+        || request.creator == task.name
+    {
         Stage::Resolved
     } else {
         Stage::Requested
@@ -933,6 +937,17 @@ mod tests {
         Ok(())
     }
 
+    /// An item a task gave itself resolves at once; there is no one else to approve it.
+    #[test]
+    fn an_own_item_resolves_without_approval() -> Result<(), String> {
+        let mut worker = task("worker.md", false);
+        let text = worker.items[0].clone();
+        register(&mut worker, &text, "worker.md", "amh todo add")?;
+        assert_eq!(finish(&mut worker, &text, "done")?.stage, Stage::Resolved);
+        assert!(worker.items.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn external_waits_hold_only_their_item_survive_resolution_and_clear() -> Result<(), String> {
         let mut owner = task("owner.md", false);
@@ -1050,6 +1065,8 @@ mod tests {
     fn dependencies_release_only_on_final_resolution_and_notify_once() -> Result<(), String> {
         let mut dependent = task("dependent.md", false);
         let mut blocker = task("blocker.md", false);
+        let text = blocker.items[0].clone();
+        register(&mut blocker, &text, "creator.md", "amh task give")?;
         let dependent_id = sync(&mut dependent)?[0].id.clone();
         let blocker_id = sync(&mut blocker)?[0].id.clone();
         let all = [dependent.clone(), blocker.clone()];
@@ -1072,7 +1089,7 @@ mod tests {
         assert!(finish(&mut dependent, &dependent_id, "finished").is_err());
         finish(&mut blocker, &blocker_id, "delivered")?;
         assert!(!unblock(&mut dependent, &[])?);
-        decide(&mut blocker, &blocker_id, "blocker.md", true, "")?;
+        decide(&mut blocker, &blocker_id, "creator.md", true, "")?;
         assert!(unblock(&mut dependent, std::slice::from_ref(&blocker_id))?);
         assert_eq!(notifications(&dependent)?.len(), 1);
         assert!(!unblock(&mut dependent, std::slice::from_ref(&blocker_id))?);

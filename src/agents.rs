@@ -583,12 +583,8 @@ pub fn start_task(settings: &Settings, store: &Store, new: &NewTask) -> Result<S
         }
         fields.push(("account".to_owned(), account.to_owned()));
     }
-    // 🧑 "Task file names MUST be unique, descriptive, and shorter than 25 characters."
-    let file_name = new.name.rsplit('/').next().unwrap_or(new.name);
-    if !store.contains(new.name)? && file_name.trim_end_matches(".md").chars().count() + 3 >= 25 {
-        return Err(format!(
-            "amh: task file name {file_name:?} must be shorter than 25 characters, `.md` included"
-        ));
+    if !store.contains(new.name)? {
+        check_name(new.name)?;
     }
     if store.contains(new.name)? {
         let old = store.load(new.name)?;
@@ -693,3 +689,14 @@ mod account_tests {
     }
 }
 
+
+/// 🧑 "Task file names MUST be unique, descriptive, and shorter than 25 characters."
+pub fn check_name(name: &str) -> Result<(), String> {
+    let file_name = name.rsplit('/').next().unwrap_or(name);
+    if file_name.trim_end_matches(".md").chars().count() + 3 >= 25 {
+        return Err(format!(
+            "amh: task file name {file_name:?} must be shorter than 25 characters, `.md` included"
+        ));
+    }
+    Ok(())
+}
