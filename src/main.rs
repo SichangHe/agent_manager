@@ -262,6 +262,15 @@ fn main() -> ExitCode {
             | (Some("manager"), Some("rotate"))
     ) && !detached
     {
+        // 🤖 exxact_migration.md: "two migrated tasks silently failed to start": a start queued in the background printed its refusal only to a file; a bad name is refused here, before queueing.
+        if values["action"].as_str() == Some("start")
+            && let Some(task) = values.get("task").and_then(|t| t.as_str())
+            && let Err(error) = agents::check_name(&work::task_name(task))
+            && settings::load().is_ok_and(|s| !store::Store::new(&s).contains(&work::task_name(task)).unwrap_or(true))
+        {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
         let ahead = omnigent::start_backlog();
         if ahead > 0 {
             match detach() {

@@ -1510,7 +1510,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             let _lock = store.lock()?;
             request_effects(&store)?;
             format!(
-                "resolved {} human request(s); agent requests await their creator\n{hint}{}",
+                "resolved {} item(s); items another task gave you await that task's approval\n{hint}{}",
                 done.len(),
                 tasks::close_hint(&task)
             )
