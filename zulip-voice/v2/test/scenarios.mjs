@@ -1110,6 +1110,39 @@ scenarios.directiveSwitchesAfterItsMessageIsHeardOnce = async ctx => {
   await app.waitFor('switched to beta again', () => window.__voice.current() === 'beta', undefined, 15000);
 };
 
+// 🧑 2026-12-13 the relay posted a voice reply at its deadline ("...reach the internet, but.") and added the late clips by an edit (log 00:25:42 "message 649800555 edited");
+// the web app kept showing the text before the edit while nvim showed the whole reply.
+scenarios.ownMessageEditIsShown = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: fake => { fake.post({topic: 'alpha', content: report('Alpha here'), unread: false}); }});
+  const id = fake.post({sender: IDS.HUMAN, topic: 'alpha', content: 'I can now reach the internet, but.', unread: false});
+  await app.waitFor('reply shown', () => document.querySelector('#feed')?.textContent.includes('reach the internet, but.'));
+  fake.edit(id, 'I can now reach the internet, but. I still cannot reach quad eight.');
+  await app.waitFor('edit shown', () => document.querySelector('#feed')?.textContent.includes('cannot reach quad eight'), undefined, 5000);
+};
+
+// 🧑 2026-12-13 (likely cause of "the web app shows my reply ending at 'but,'", message 649800555): a message edited while the page was not running (iOS reloads
+// suspended tabs) kept its cached text: a fetch never replaced a message already in the model. The server's newer text wins.
+scenarios.editWhileClosedIsShownAfterReload = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: fake => { fake.post({topic: 'alpha', content: report('Alpha here'), unread: false}); }});
+  const id = fake.post({sender: IDS.HUMAN, topic: 'alpha', content: 'I can now reach the internet, but.', unread: false});
+  await app.waitFor('reply shown', () => document.querySelector('#feed')?.textContent.includes('reach the internet, but.'));
+  await sleep(1200);   // the cache is written 800 ms after a change
+  const url = app.page.url();
+  await app.page.goto('about:blank');
+  fake.edit(id, 'I can now reach the internet, but. I still cannot reach quad eight.');
+  await app.page.goto(url);
+  await app.waitFor('edit shown after reload', () => document.querySelector('#feed')?.textContent.includes('cannot reach quad eight'), undefined, 10000);
+};
+
+// 🧑 2026-12-13 "it doesn't play. starting indicator sound some of the times": every sound the core asks for, and its end, is in the log, so a missing one can be checked.
+scenarios.soundsAreLogged = async ctx => {
+  const {app} = await world(ctx, {prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
+  await app.waitLog(/sound \d+: earcon ready/, 5000);
+  await app.waitLog(/sound \d+ ended/, 5000);
+};
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];

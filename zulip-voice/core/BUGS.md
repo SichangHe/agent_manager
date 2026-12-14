@@ -154,6 +154,14 @@ Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 - kept fixed by: core `cancel_word.rs`
 - deployment: core pushed
 
+## Web: an edit made while the page was not running never shown
+- symptom: the web app showed a voice reply cut at "but" (message 649800555) while nvim showed the whole reply (2026-12-13, iPhone)
+- date: 2026-12-13
+- cause: likely, not confirmed. The relay posted at its deadline (00:25:33Z) and added the late clips by an edit (00:25:42Z); the uploaded log shows the page received and applied that edit (`message 649800555 edited`), and the live edit replays correctly. A real bug that gives this symptom: a fetched message already in the model (from the page's cache) kept its cached text, so an edit made while the page was not running (iOS reloads suspended tabs) was never shown. No log shows a reload here
+- fix: `v2/app.mjs` `addFetched`: the server's text replaces a cached copy (as an edit)
+- kept fixed by: scenarios `editWhileClosedIsShownAfterReload` (failed before), `ownMessageEditIsShown`
+- deployment: pending web deploy (`v2/deploy.sh`)
+
 ## amh
 
 ### Question to the human silently not delivered (2026-12-10)

@@ -237,7 +237,7 @@ const topicQuery = key => [{operator: 'stream', operand: streamOf(key)}, {operat
 async function loadTopic(topic) {
   const r = await zulip.call('GET', 'messages', {narrow: topicQuery(topic), anchor: 'newest', num_before: 40, num_after: 0, apply_markdown: false});
   if (!r.ok) return [];
-  const fresh = r.data.messages.map(ing).filter(m => model.add(m));
+  const fresh = r.data.messages.map(ing).filter(addFetched);
   model.markRead(reads.pending());   // our reads the server has not confirmed yet stay read
   model.markLoaded(topic);
   if (topic === current) { if (fresh.length === r.data.messages.length) hasEarlier = !r.data.found_oldest; for (const m of fresh) appendMessage(m); }
@@ -248,7 +248,7 @@ async function loadEarlier() {
   const oldest = model.messages(current)[0];
   const r = await zulip.call('GET', 'messages', {narrow: topicQuery(current), anchor: oldest?.id ?? 'newest', num_before: 40, num_after: 0, include_anchor: false, apply_markdown: false});
   if (!r.ok) return toast(r.error);
-  for (const m of r.data.messages) model.add(ing(m));
+  for (const m of r.data.messages) addFetched(ing(m));
   hasEarlier = !r.data.found_oldest;
   const before = feed.scrollHeight - feed.scrollTop;
   renderFeed();
@@ -258,11 +258,11 @@ async function loadEarlier() {
 /** Latest messages of the whole channel, so the agent list can show a snippet per agent. */
 async function loadRecent() {
   const r = await zulip.call('GET', 'messages', {narrow: [{operator: 'stream', operand: cfg.streamId}], anchor: 'newest', num_before: 800, num_after: 0, apply_markdown: false});   // one call buckets every topic, so a switch never waits for the network
-  if (r.ok) for (const m of r.data.messages) model.add(ing(m));
+  if (r.ok) for (const m of r.data.messages) addFetched(ing(m));
   for (const id of includedChannels()) {   // one call per extra channel buckets all its topics
     if (!channelNames.has(id)) continue;
     const x = await zulip.call('GET', 'messages', {narrow: [{operator: 'stream', operand: id}], anchor: 'newest', num_before: 300, num_after: 0, apply_markdown: false});
-    if (x.ok) for (const m of x.data.messages) model.add(ing(m));
+    if (x.ok) for (const m of x.data.messages) addFetched(ing(m));
   }
   model.markRead(reads.pending());
 }
@@ -410,6 +410,13 @@ function replaceNode(m) {
   const node = els.get(m.id); if (!node) return;
   const fresh = model.isAgent(m) ? agentEl(m, attUrl) : mineEl(m.content, 'sent', {}, attUrl);
   fresh.dataset.id = m.id; node.replaceWith(fresh); els.set(m.id, fresh);
+}
+/** Adds a fetched message; returns whether it was new. The server's text wins over a cached copy: an edit made while the page was not running
+ *  (🧑 2026-12-13, likely cause of message 649800555 shown cut at "but") never reached this page as an event. */
+function addFetched(m) {
+  const old = model.find(m.id);
+  if (old && typeof m.content === 'string' && old.content !== m.content) onMessageEdited(m.id, m.content);
+  return model.add(m);
 }
 function onMessageEdited(id, content) {
   if (!model.find(id)) return;
@@ -679,7 +686,7 @@ async function loadTopicUntilLoaded(topic) {
   for (let attempt = 0; current === topic; attempt++) {
     const r = await zulip.call('GET', 'messages', {narrow: topicQuery(topic), anchor: 'newest', num_before: 40, num_after: 0, apply_markdown: false});
     if (r.ok) {
-      for (const m of r.data.messages) model.add(ing(m));   // channel topics are keyed "channel · topic": adding the raw message made a second, unkeyed row
+      for (const m of r.data.messages) addFetched(ing(m));   // channel topics are keyed "channel · topic": adding the raw message made a second, unkeyed row
       model.markLoaded(topic);
       if (current !== topic) return;
       hasEarlier = !r.data.found_oldest && r.data.messages.length >= 40;
