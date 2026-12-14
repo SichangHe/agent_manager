@@ -622,15 +622,38 @@ fn merge_file(
     if mf.is_empty() && of.is_empty() {
         return union(dir, base, mine, other);
     }
-    let body = union(dir, bb, mb, ob)?;
+    let body = dedupe_removals(&String::from_utf8_lossy(&union(dir, bb, mb, ob)?)).into_bytes();
+    let base_body = dedupe_removals(&String::from_utf8_lossy(bb));
     // Another machine's task: its frontmatter is that machine's to write, so origin's wins.
     let elsewhere = [mf, of].iter().any(|front| machine_of(&String::from_utf8_lossy(front)).is_some_and(foreign));
     let mut merged = match elsewhere && !of.is_empty() {
         true => of.to_vec(),
-        false => merge_frontmatter(path, bf, mf, of, &String::from_utf8_lossy(bb), &String::from_utf8_lossy(&body), notes),
+        false => merge_frontmatter(path, bf, mf, of, &base_body, &String::from_utf8_lossy(&body), notes),
     };
     merged.extend(body);
     Ok(merged)
+}
+
+/// The body with each `(removed open item: ...)` note kept once, at its first place.
+// 🤖 human.md reached 6.3 MB, over the commit limit: each union merge of two machines' bodies repeated the removal notes (24,952 notes, 598 distinct).
+pub fn dedupe_removals(body: &str) -> String {
+    const MARK: &str = "(removed open item: ";
+    let Some(first) = body.find(MARK) else {
+        return body.to_owned();
+    };
+    let mut out = body[..first].to_owned();
+    let mut seen = std::collections::BTreeSet::new();
+    let rest = &body[first..];
+    let starts: Vec<usize> = rest.match_indices(MARK).map(|(at, _)| at).collect();
+    for (i, &at) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).copied().unwrap_or(rest.len());
+        let entry = rest[at..end].trim();
+        if seen.insert(entry.to_owned()) {
+            out.push_str(entry);
+            out.push_str("\n\n");
+        }
+    }
+    out
 }
 
 /// Where `commit` keeps the task file `path` of the root after it was filed under a month folder.
@@ -1262,4 +1285,15 @@ mod frontmatter_tests {
         fs::write(std::env::var("FM_OUT").unwrap(), got).unwrap();
         eprintln!("{notes:?}");
     }
+
+    #[test]
+    fn repeated_removal_notes_are_kept_once() {
+        let body = "intro\n\n(removed open item: a; evidence: x)\n\n(removed open item: b)\n(removed open item: a; evidence: x)\n\n";
+        assert_eq!(
+            super::dedupe_removals(body),
+            "intro\n\n(removed open item: a; evidence: x)\n\n(removed open item: b)\n\n"
+        );
+        assert_eq!(super::dedupe_removals("no notes\n"), "no notes\n");
+    }
+
 }
