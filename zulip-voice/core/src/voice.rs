@@ -135,6 +135,8 @@ pub enum Act {
     Warm(Vec<String>),
     StartTimer(Timer, u64), CancelTimer(Timer),
     UploadLog,
+    /// 🧑 2026-12-14 "the preview should be moved to core, and then each app will have different ways to show": what the microphone heard, in every state (also with no session open): a control word (`HEARD_KW` prefix) or the transcript so far. The shell shows it; it changes nothing.
+    Heard(String),
 }
 
 #[derive(Clone, Debug)]
@@ -330,15 +332,15 @@ impl Core {
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
             Ev::VoiceOn(on) => { self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; }
             Ev::Dictating(d) => self.dictating = d,
-            Ev::Keyword { word, end_ms } => { self.last_final = None; self.on_keyword(word, end_ms) }
+            Ev::Keyword { word, end_ms } => { self.out.push(Act::Heard(format!("[{word:?}]").to_uppercase())); self.last_final = None; self.on_keyword(word, end_ms) }
             Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }
             // 🧑 2026-12-06 "the pause before reading resumes after the end word is too long": noise clips each held reading until their transcript came back (~1.5 s each, ~15 s in all). Speech ends at the clip's end, so reading is held no longer than the speech.
             Ev::MicLost { reason } => { if !std::mem::replace(&mut self.mic_lost, true) { self.log(&format!("microphone lost: {reason}")); self.say(Prompt::MicLost(reason)); } }
             Ev::MicBack => { if std::mem::replace(&mut self.mic_lost, false) { self.earcon(Earcon::Ready); } }
             Ev::ClipEnd { utt } => { if self.pending.contains_key(&utt) { self.clipped.insert(utt); } }
-            Ev::Partial { utt, text } => self.on_text(utt, text, false, None),
+            Ev::Partial { utt, text } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); } self.on_text(utt, text, false, None) }
             // idempotent: the same final delivered again straight away (a shell retry) changes nothing
-            Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))); } }
+            Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); } if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))); } }
             Ev::Failed { utt } => { self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => {
                 self.playing = true; self.content = true; self.play_tries = 0; self.disarm(Timer::PlayAck);
