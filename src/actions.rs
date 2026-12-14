@@ -149,7 +149,7 @@ fn owe_first_reply(store: &Store, address: &str, since_s: i64) {
 }
 
 /// Told after a plain `tell human` that asks something: only the urgent channel reaches the human's phone.
-const ASK_HINT: &str = "amh: this message asks the human something but is not urgent, so it does not reach their phone. If you cannot go on without the answer, also ask it with `amh todo ask-human 'THE QUESTION'` (posted as urgent) and wait for the ID it prints.\n";
+const ASK_HINT: &str = "amh: this message asks the human something. If you cannot go on without the answer, also ask it with `amh todo ask-human 'THE QUESTION'` and wait for the ID it prints; add --urgent only if it cannot wait hours.\n";
 
 /// Whether the unread-merge gate may hold this message back: never a question.
 fn gate_applies(body: &str) -> bool {
@@ -171,18 +171,25 @@ const WAIT_HOW: &str = "amh: wait only on a task file (OTHER.md), an item ID (NA
 
 /// Post the human's new item `item` in the urgent Zulip channel under the asking task's topic: an item is something the human must do before an agent can go on.
 // 🧑 "the uiclient experiments that needed my attention was [urgent]"; and (via human_mgr.md) "I think agents should make \"urgent\" human pending items? Or just human pending items that agents tasks are blocked on?"
-fn post_human_item(settings: &Settings, task: &Task, item: &str, what: &str) {
-    if !crate::zulip::enabled(settings) || crate::zulip::urgent_stream(settings).is_none() {
+// 🧑 "agents seem to be. Abusing urgent messages sometimes for things that don't actually need me immediately. That needs to be addressed.": urgent is opt-in (`--urgent`); otherwise the item goes to the task's own thread only.
+fn post_human_item(settings: &Settings, task: &Task, item: &str, what: &str, urgent_now: bool) {
+    if !crate::zulip::enabled(settings) {
         return;
     }
-    let mut urgent = settings.clone();
-    urgent.insert(crate::zulip::URGENT_NOW.to_owned(), "true".to_owned());
     let body = format!(
         "{} needs you: {}\n({item}; your reply here goes to {})",
         task.name,
         what.trim(),
         task.name
     );
+    if !urgent_now || crate::zulip::urgent_stream(settings).is_none() {
+        if let Err(error) = mail::send(settings, &settings::state_dir(), task.tag(), "", &body, task.address(), &[]) {
+            eprintln!("amh: the human's item was not posted in the task's thread: {error}");
+        }
+        return;
+    }
+    let mut urgent = settings.clone();
+    urgent.insert(crate::zulip::URGENT_NOW.to_owned(), "true".to_owned());
     if let Err(error) = mail::send(&urgent, &settings::state_dir(), task.tag(), "", &body, task.address(), &[]) {
         eprintln!("amh: the human's item was not posted in the urgent channel: {error}");
     }
@@ -1616,7 +1623,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                     })
                     .ok_or("amh: that request waits on nothing in words; give the human an item with `amh todo ask-human`")?;
                 let item = ask_human(&store, &task.name, &reason)?;
-                post_human_item(&settings, &task, &item, &reason);
+                post_human_item(&settings, &task, &item, &reason, false);
                 requests::wait_to_item(&mut task, need("id"), &item)?;
                 said = format!(
                     "{} now waits for the human's item {item}: {reason}\n",
@@ -1631,14 +1638,19 @@ pub fn run(values: &Value) -> Result<u8, String> {
             let task = store.own(text("task_file"))?;
             let item = ask_human(&store, &task.name, need("text"))?;
             drop(lock);
-            post_human_item(&settings, &task, &item, need("text"));
+            post_human_item(&settings, &task, &item, need("text"), flag("urgent"));
             // The human-items watcher hears of it now, not at the next minute's scan.
             if let Err(error) = crate::watch::tell_human_items(&settings, &store) {
                 eprintln!("amh: the human-items watcher was not told yet (the next scan will): {error}");
             }
             format!(
-                "{item}\nWait for it with `amh todo wait YOUR_ID --for {item}` or `amh task status {} blocked --on {item}`. It is posted to the human in the urgent channel.\n",
-                task.name
+                "{item}\nWait for it with `amh todo wait YOUR_ID --for {item}` or `amh task status {} blocked --on {item}`. {}\n",
+                task.name,
+                if flag("urgent") {
+                    "It is posted in the urgent channel, which pushes to the human's phone, and in your thread."
+                } else {
+                    "It is posted in your thread, not the urgent channel; pass --urgent only when it cannot wait hours."
+                }
             )
         }
         ("todo", "creator") => {
