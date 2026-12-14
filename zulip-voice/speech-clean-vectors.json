@@ -452,6 +452,18 @@
   {
    "in": "Dec is a word",
    "out": "Dec is a word"
+  },
+  {
+   "in": "Ask AMH and STT.",
+   "out": "Ask A, M, H and S, T, T."
+  },
+  {
+   "in": "the plug-in and e-mail, 2-3",
+   "out": "the plug in and e mail, 2-3"
+  },
+  {
+   "in": "OK, 16GB RAM",
+   "out": "OK, sixteen gigabytes RAM"
   }
  ]
 }
