@@ -759,7 +759,8 @@ impl Core {
         let (mode, unconfirmed) = (self.mode, self.s.as_ref().is_some_and(|s| s.unconfirmed));
         if fin { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
         if mode == Mode::Command {
-            if !fin { return; }   // a command line runs once, from its final transcript
+            // 🧑 2026-12-14 commands start ~4 s late: a partial that already is one complete command, which no longer command extends ("next" waits for "next message"), runs now; its final is then skipped (`done_cmd`)
+            if !fin { if after_start(&heard, &self.cfg.start).is_none() && self.complete_command(&heard) { self.command_final(utt, &heard); } return; }
             let first_is_cmd = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
             // The spotter mistook the start word for the command word, or a reply follows the start word: never a mode switch inside a session; this one ends and a new input session opens.
             // 🧑 lost speech 2026-12-01: the start word in command mode with no command is a reply, never thrown away
@@ -880,6 +881,18 @@ impl Core {
         if !self.in_command() { return; }
         self.close_session();
         if !self.suspended { self.earcon(Earcon::Done); }
+    }
+
+    /// `heard` (a command-mode partial) is exactly one known command that no longer phrase starts with and that takes no name.
+    fn complete_command(&self, heard: &str) -> bool {
+        let body = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
+        let ws: Vec<&str> = body.split(' ').filter(|w| !w.is_empty() && !is_command_word(w, &self.cfg.command)).collect();
+        if ws.is_empty() { return false; }
+        let body = ws.join(" ");
+        let cmds = parse_commands(&body, &self.cfg.command, &self.cfg.cancel);
+        if cmds.len() != 1 || matches!(cmds[0], Cmd::Unknown(_) | Cmd::SwitchTo(_)) { return false; }
+        let prefix = format!("{body} ");
+        !crate::grammar::COMMANDS.iter().any(|d| d.en.starts_with(&prefix))
     }
 
     fn command_final(&mut self, utt: u64, heard: &str) {
