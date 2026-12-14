@@ -46,6 +46,19 @@ pub fn task_retired(settings: &Settings, task: &crate::tasks::Task) -> bool {
     task.field("machine").is_some_and(|name| !name.is_empty() && retired(settings, name))
 }
 
+/// Whether machine `name` reads the human's messages in its own tasks' threads itself (`zulip.own_intake_machines`, comma-separated),
+/// so the main machine leaves those threads to it instead of forwarding them through the agents' channel.
+// 🧑 "Why does my message to through oak to reach you? Shouldn't each machine subscribe to their own amh threads?"
+pub fn reads_own_threads(settings: &Settings, name: &str) -> bool {
+    !name.is_empty()
+        && crate::settings::get(settings, "zulip.own_intake_machines").split(',').any(|listed| listed.trim() == name)
+}
+
+/// Whether this machine takes in the human's messages: the main machine does, and so does one that reads its own threads.
+pub fn takes_in_human(settings: &Settings) -> bool {
+    is_main(settings) || machine(settings).is_some_and(|me| reads_own_threads(settings, &me))
+}
+
 /// Whether task file `name` exists here and runs on this machine.
 pub fn here(settings: &Settings, store: &crate::store::Store, name: &str) -> Result<bool, String> {
     Ok(store.contains(name)? && !task_elsewhere(settings, &store.load(name)?))

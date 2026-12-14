@@ -499,11 +499,19 @@ const HUMAN_MARK: &str = "Human (verbatim), in their Zulip thread ";
 
 fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
     let poll_started_at = chrono::Local::now().to_rfc3339();
-    let mut cursor = store
-        .record("amh-zulip-cursor.txt")?
-        .trim()
-        .parse::<u64>()
-        .unwrap_or(0);
+    let main = crate::remote::is_main(settings);
+    // A machine reading only its own threads keeps its own cursor; on its first run it starts at the newest message, so it never replays what the main machine already handled.
+    let cursor_file = if main { "amh-zulip-cursor.txt" } else { "amh-zulip-own-cursor.txt" };
+    let mut cursor = match store.record(cursor_file)?.trim().parse::<u64>() {
+        Ok(cursor) => cursor,
+        Err(_) if !main => {
+            let newest = crate::zulip::newest_human_id(settings)?;
+            store.set_record(cursor_file, &newest.to_string())?;
+            log(&format!("Zulip own-thread intake starts after message {newest}"));
+            return Ok(());
+        }
+        Err(_) => 0,
+    };
     let (messages, seen) = crate::zulip::incoming(settings, cursor)?;
     for message in messages {
         let id = message["id"].as_u64().ok_or("Zulip message has no ID")?;
@@ -530,14 +538,34 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
             }
             None => body,
         };
-        // The human's message in the thread of a task on another machine goes there through the agents' channel.
         let tag = crate::mail::tag_of(&subject).map(crate::zulip::task_topic).unwrap_or_default();
+        let thread_task = (!report && !tag.is_empty() && store.contains(&format!("{tag}.md"))?)
+            .then(|| store.load(&format!("{tag}.md")))
+            .transpose()?;
+        // A machine reading its own threads takes only those of its own tasks; the main machine takes the rest.
+        if !main && !thread_task.as_ref().is_some_and(|task| !crate::remote::task_elsewhere(settings, task)) {
+            cursor = id;
+            store.set_record(cursor_file, &cursor.to_string())?;
+            continue;
+        }
+        // The thread of a task on a machine that reads its own threads is that machine's to take in.
+        if main
+            && let Some(task) = &thread_task
+            && crate::remote::task_elsewhere(settings, task)
+            && crate::remote::reads_own_threads(settings, task.field("machine").unwrap_or_default())
+        {
+            log(&format!("Zulip {id} -> {tag}: left to its machine, which reads its own threads"));
+            cursor = id;
+            store.set_record(cursor_file, &cursor.to_string())?;
+            continue;
+        }
+        // The human's message in the thread of a task on another machine goes there through the agents' channel.
         if !report && !tag.is_empty() && crate::remote::thread_elsewhere(settings, store, tag)? {
             let text = format!("{HUMAN_MARK}{tag}:\n{body}");
             let posted = crate::remote::post(settings, tag, &text)?;
             log(&format!("Zulip {id} -> {tag} on another machine (agents' channel {posted})"));
             cursor = id;
-            store.set_record("amh-zulip-cursor.txt", &cursor.to_string())?;
+            store.set_record(cursor_file, &cursor.to_string())?;
             continue;
         }
         let name = format!("zulip-{id}.txt");
@@ -592,11 +620,11 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
             }
         }
         cursor = id;
-        store.set_record("amh-zulip-cursor.txt", &cursor.to_string())?;
+        store.set_record(cursor_file, &cursor.to_string())?;
     }
     // The human's posts in other channels were skipped; the cursor moves past them too.
     if seen > cursor {
-        store.set_record("amh-zulip-cursor.txt", &seen.to_string())?;
+        store.set_record(cursor_file, &seen.to_string())?;
     }
     Ok(())
 }
@@ -2119,9 +2147,9 @@ fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     let phase = Instant::now();
     let mut lap = Instant::now();
     let mut parts_ms = Vec::new();
-    // Only the main machine takes in the human's messages, so none is handled twice; its manager passes on what belongs elsewhere.
+    // The main machine takes in the human's messages and passes on what belongs elsewhere; a machine in `zulip.own_intake_machines` takes those in its own tasks' threads itself.
     if crate::zulip::enabled(settings)
-        && crate::remote::is_main(settings)
+        && crate::remote::takes_in_human(settings)
         && let Err(error) = take_in_zulip(settings, store)
     {
         log(&format!("Zulip intake failed: {error}"));
