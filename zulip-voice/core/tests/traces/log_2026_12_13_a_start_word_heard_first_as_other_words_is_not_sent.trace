@@ -1,0 +1,13 @@
+# 🧑 2026-12-13 reply "要电视。 What paper?" (nvim log 16:36:36-16:36:40 PST): after the on-device ATTENTION the stream first heard the start word as "要电视。", then revised the
+# same utterance to "Attention. What paper?"; the earlier wording was kept as unsure text ("when unsure, keep the text") and sent with the reply. A revision that now starts
+# with the start word shows the earlier wording was that start word: it is not kept.
+topics oak_human_mgr|terminal_viz
+0 kw ATTENTION
+100 onset 28
+1000 partial 28 要电视。
+3000 partial 28 Attention. What paper?
+3100 kw TOMATO
+4000 partial 28 Attention! What paper? Tomato.
+6000 final 28 Attention! What paper? Tomato.
+expect sends 1
+expect send What paper?

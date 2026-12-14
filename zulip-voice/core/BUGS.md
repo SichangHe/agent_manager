@@ -162,6 +162,14 @@ Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 - kept fixed by: scenarios `editWhileClosedIsShownAfterReload` (failed before), `ownMessageEditIsShown`
 - deployment: pending web deploy (`v2/deploy.sh`)
 
+## Start word's first hearing sent with the reply
+- symptom: reply "要电视。 What paper?" (2026-12-13 16:36 PST, nvim, message 649802991)
+- date: 2026-12-13
+- cause (nvim log 16:36:36-16:36:40 PST): after the on-device ATTENTION the stream heard utterance 28 first as "要电视。", then revised it to "Attention. What paper?"; the core keeps a piece's earlier wording when the new one is unrelated ("when unsure, keep the text"), so "要电视。" went out with the reply. It was the start word's first hearing
+- fix: `voice.rs` `add_text`/`piece_set`: when the revised wording starts with the start word, the earlier wording of that utterance is not kept (words before the start word are never part of a reply)
+- kept fixed by: trace `log_2026_12_13_a_start_word_heard_first_as_other_words_is_not_sent`
+- deployment: core pushed; web and nvim take it with the next core build
+
 ## amh
 
 ### Question to the human silently not delivered (2026-12-10)
