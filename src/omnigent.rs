@@ -1007,7 +1007,6 @@ fn unrestricted(tool: &str) -> Vec<String> {
 /// Where an agent starts: `workdir`; a work-log directory is refused, so agents run from their own repos.
 // 🧑 "Why are you editing work log files? Aren't those read-only and manipulated using amh?"
 // 🤖 The Omnigent UI shows file writes under a session's workspace as that agent's edits, so amh's own work-log writes looked like the agent's.
-// 🧑 "I think we keep that directory, but put a README there saying that agents must not use that directory." (agent_scratch)
 fn workspace(
     settings: &BTreeMap<String, String>,
     workdir: &str,
@@ -1016,7 +1015,7 @@ fn workspace(
     let logs = crate::settings::work_logs(settings);
     let logs = std::fs::canonicalize(&logs).unwrap_or(logs);
     let dir = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.into());
-    if dir.starts_with(&logs) || dir.components().any(|c| c.as_os_str() == "agent_scratch") {
+    if dir.starts_with(&logs) {
         return Err(format!(
             "{workdir} is not a valid agent directory: pass --dir with the task's own repository"
         ));
@@ -1279,13 +1278,13 @@ mod workspace_tests {
     use super::*;
 
     #[test]
-    fn work_logs_and_agent_scratch_refused_others_unchanged() {
+    fn work_logs_refused_others_unchanged() {
         let root = std::env::temp_dir().join(format!("amh-ws-{}", std::process::id()));
         let logs = root.join("work_logs");
         std::fs::create_dir_all(logs.join("202611")).unwrap();
         let settings =
             BTreeMap::from([("work_logs".to_owned(), logs.to_string_lossy().into_owned())]);
-        for bad in [logs.clone(), logs.join("202611"), root.join("agent_scratch").join("t")] {
+        for bad in [logs.clone(), logs.join("202611")] {
             assert!(workspace(&settings, &bad.to_string_lossy(), "t").is_err());
         }
         let other = root.to_string_lossy().into_owned();
