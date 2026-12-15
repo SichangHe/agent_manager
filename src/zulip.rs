@@ -359,7 +359,7 @@ pub fn consolidation_reminder(
         Ok(stream) => ids.extend(
             mergeable(settings, stream, tag, messages, bot, &[current.to_owned()])?
                 .into_iter()
-                .map(|(id, _)| id)
+                .map(|(id, text)| format!("{id} {}", preview(&text)))
                 .take(NEWEST),
         ),
         Err(_) => {
@@ -372,7 +372,8 @@ pub fn consolidation_reminder(
             {
                 // A message the human replied after cannot be replaced, so asking to merge it only repeats.
                 if unread_by_human(settings, id)? && !answered(settings, id)? {
-                    ids.push(format!("zulip:{id}"));
+                    let text = without_header(prior.iter().find(|m| m["id"].as_u64() == Some(id)).and_then(|m| m["content"].as_str()).unwrap_or_default(), tag);
+                    ids.push(format!("zulip:{id} {}", preview(&text)));
                 }
             }
         }
@@ -384,16 +385,28 @@ pub fn consolidation_reminder(
     }
     if current.is_empty() {
         return Ok(format!(
-            "The human has not read {} of your updates of this task: {}. Merge them now: read them with `amh mail unread`, send ONE update that holds everything still worth reading from them, with --replaces for each of these IDs. Human messages, and yours that the human replied after, are never replaced.",
+            "The human has not read {} of your updates of this task:\n{}\nMerge them now: read them with `amh mail unread`, send ONE update that holds everything still worth reading from them, with --replaces for each of these IDs (the zulip:N part). Human messages, and yours that the human replied after, are never replaced.",
             ids.len(),
-            ids.join(", ")
+            ids.iter().map(|id| format!("- {id}")).collect::<Vec<_>>().join("\n")
         ));
     }
     Ok(format!(
-        "The human has not read {} earlier update(s) of this task: {}. Merge them now: read them with `amh mail unread`, send ONE update that holds everything still worth reading from them and from the message you just sent, with --replaces for each of these IDs and for the message you just sent. Human messages, and yours that the human replied after, are never replaced.",
+        "The human has not read {} earlier update(s) of this task:\n{}\nMerge them now: read them with `amh mail unread`, send ONE update that holds everything still worth reading from them and from the message you just sent, with --replaces for each of these IDs (the zulip:N part) and for the message you just sent. Human messages, and yours that the human replied after, are never replaced.",
         ids.len(),
-        ids.join(", ")
+        ids.iter().map(|id| format!("- {id}")).collect::<Vec<_>>().join("\n")
     ))
+}
+
+/// An update as the agent sees it in a merge reminder: its first 20 characters and how many more there are.
+// 🧑 "Include perhaps twenty characters per message. Abbreviated by how many characters are omitted when agents try to replace them. ... So they don't just see a, ID."
+pub fn preview(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let total = flat.chars().count();
+    let head: String = flat.chars().take(20).collect();
+    match total.saturating_sub(20) {
+        0 => format!("\"{head}\""),
+        more => format!("\"{head}…\" (+{more} chars)"),
+    }
 }
 
 /// The task's earlier updates the human has not read and did not reply after, newest first; PB reports and IDs in `skip` are left out.
@@ -1453,6 +1466,12 @@ mod uncertain_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_merge_preview_shows_20_characters_and_the_rest_counted() {
+        assert_eq!(super::preview("short"), "\"short\"");
+        assert_eq!(super::preview("The relay restarted and both\nguests pass"), "\"The relay restarted …\" (+20 chars)");
+    }
+
     #[test]
     fn replaces_and_the_merge_reminder_never_take_a_question() {
         assert!(!super::mergeable_content("[t]\nShould agents push them now?"));
