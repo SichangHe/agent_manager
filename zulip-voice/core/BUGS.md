@@ -3,6 +3,13 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## Web scenarios never started reading in Chromium on macOS (found by an agent, 2026-12-15)
+- symptom: web scenarios `pauseSuspendsEverythingUntilCommandResume`, `dailyUrgentWhileReading` timed out waiting for playing on the M1, every run (Linux CI green)
+- cause: headless Chromium on macOS has no microphone permission, so `getUserMedia` never settles (on Linux it rejects at once). With the recorder's AudioContext open while it is pending, Chromium keeps every `<audio>` at HAVE_METADATA (no `canplay`); a bare page with an AudioContext and a pending getUserMedia does the same. Test environment, not app logic
+- fix: the harness gives Chromium without `fakeMic` a host without a microphone (getUserMedia rejects with NotFoundError), as CI has
+- kept fixed by: the two scenarios (5/5 each on the M1); the full Chromium suite passes
+- open: in real Chrome on a Mac, reading may wait while the microphone permission prompt is unanswered (the recorder opens its AudioContext before asking); not changed (the order serves iOS's gesture rule)
+
 ## A send nobody answered never showed as failed (found by an agent, 2026-12-15)
 - symptom: web scenario `sendTheRelayNeverAnswersEndsFailedWithRetry` failed on the M1 every run ("a send nobody answered never ended as failed"); the page log shows "out of time, failed (tap to retry)" and, milliseconds later, the send posting again
 - cause: the core's send event 7 ("the connection is back") retries failed sends. The web sent it on every connection report while live (each poll and every 3 s), nvim on every sidebar refresh the server answered, so a failed send went back to "Sending..." at once: the human never saw it fail and never got its Retry button (and it retried for ever). Timing decided whether a test caught the short failed state
