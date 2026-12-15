@@ -9,6 +9,10 @@
       - an API failure, model change, replacement session, or different task does not match
     - `manager.tools` lists normal manager tools (default `claude`) for starts, rotations and replacements
     - `manager.outage_tools = "codex"` also permits Codex managers while a Claude quota snapshot under 30 minutes old says exhausted
+        - 🧑 "amh should switch main managers automatically when out of quota"
+        - each watcher checks every two minutes and switches its own `main_manager` to `launch.codex.manager_model` after any active turn ends
+        - `zulip.main_bot` updates one post in `zulip.agent_stream` under `amh-claude-quota` with only the Claude pool state and observation time
+        - other machines read that bot's post for automatic switches and manual starts, ignoring stale or unknown quota
         - once fresh quota says available, the watcher returns idle temporary Codex managers to Claude, including earlier explicit replacements
         - explicitly selected Codex workers keep their tool
   - `zulip.human_id` identifies the human by numeric Zulip user ID

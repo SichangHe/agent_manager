@@ -7,13 +7,14 @@ use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use crate::quota_core::{Snapshot, Status};
-use crate::{settings, store::Store};
+use crate::{remote, settings, store::Store, tasks::Task, zulip};
+use serde_json::{Value, json};
 
 type Settings = BTreeMap<String, String>;
 
 /// A quota snapshot older than this says nothing about now.
 const FRESH_S: i64 = 1800;
-/// Seconds between passes that move a Codex agent back.
+/// Seconds between automatic switches.
 const EVERY_S: i64 = 120;
 
 fn status(snapshot: &Snapshot, now_s: i64) -> Status {
@@ -26,9 +27,76 @@ fn status(snapshot: &Snapshot, now_s: i64) -> Status {
     Status::Unknown
 }
 
-fn quota(state_dir: &Path, now_s: i64) -> Status {
-    crate::quota_observer::load_snapshot(state_dir)
-        .map_or(Status::Unknown, |snapshot| status(&snapshot, now_s))
+const TOPIC: &str = "amh-claude-quota";
+
+fn shared(snapshot: &Snapshot, now_s: i64) -> String {
+    json!({"generated_at": snapshot.generated_at, "pools": {
+        "claude": {"state": status(snapshot, now_s).name()}
+    }})
+    .to_string()
+}
+
+fn publish(
+    settings: &Settings,
+    store: &Store,
+    snapshot: &Snapshot,
+    now_s: i64,
+) -> Result<(), String> {
+    let content = shared(snapshot, now_s);
+    let last = store.record(TOPIC)?;
+    if let Some((id, previous)) = last.split_once(' ') {
+        if previous == content {
+            return Ok(());
+        }
+        if zulip::api(
+            settings,
+            "PATCH",
+            &format!("messages/{id}"),
+            &[("content", content.clone())],
+        )
+        .is_ok()
+        {
+            return store.set_record(TOPIC, &format!("{id} {content}"));
+        }
+    }
+    let id = remote::post(settings, TOPIC, &content)?;
+    store.set_record(TOPIC, &format!("{id} {content}"))
+}
+
+fn quota(settings: &Settings, state_dir: &Path, now_s: i64) -> Result<Status, String> {
+    let main = settings::get(settings, "zulip.main_bot");
+    if remote::is_main(settings) || remote::stream(settings).is_none() {
+        return Ok(crate::quota_observer::load_snapshot(state_dir)
+            .map_or(Status::Unknown, |snapshot| status(&snapshot, now_s)));
+    }
+    let narrow = json!([
+        {"operator":"channel","operand":remote::stream(settings)},
+        {"operator":"topic","operand":TOPIC},
+        {"operator":"sender","operand":main}
+    ]);
+    let found = zulip::api(
+        settings,
+        "GET",
+        "messages",
+        &[
+            ("narrow", narrow.to_string()),
+            ("anchor", "newest".into()),
+            ("num_before", "1".into()),
+            ("num_after", "0".into()),
+            ("apply_markdown", "false".into()),
+        ],
+    )?;
+    Ok(received(&found["messages"][0], main, now_s))
+}
+
+fn received(post: &Value, main: &str, now_s: i64) -> Status {
+    if post["sender_email"].as_str() != Some(main) {
+        return Status::Unknown;
+    }
+    post["content"]
+        .as_str()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .map_or(Status::Unknown, |v| status(&Snapshot::from_json(&v), now_s))
 }
 
 #[derive(PartialEq, Debug)]
@@ -73,56 +141,158 @@ pub fn allowed(
 ) -> bool {
     match policy(settings, tool, manager, asked) {
         Policy::Normal => true,
-        Policy::Temporary => quota(state_dir, chrono::Utc::now().timestamp()) == Status::Exhausted,
+        Policy::Temporary => matches!(
+            quota(settings, state_dir, chrono::Utc::now().timestamp()),
+            Ok(Status::Exhausted)
+        ),
         Policy::Denied => false,
     }
 }
 
-/// While Claude has quota, return one idle temporary agent per pass to Claude.
+// 🧑 "amh should switch main managers automatically when out of quota"
+fn target(settings: &Settings, task: &Task, state: Status) -> Option<&'static str> {
+    let tool = task.field("tool")?;
+    let manager = task.field("is_manager") == Some("true");
+    let asked = task.field(crate::agents::CODEX_ASKED) == Some("true");
+    match state {
+        Status::Exhausted
+            if manager
+                && tool == "claude"
+                && task.address() == settings::get(settings, "main_manager")
+                && policy(settings, "codex", true, false) == Policy::Temporary =>
+        {
+            Some("codex")
+        }
+        Status::Available
+            if policy(settings, tool, manager, asked) == Policy::Temporary
+                && policy(settings, "claude", manager, false) == Policy::Normal =>
+        {
+            Some("claude")
+        }
+        _ => None,
+    }
+}
+
+/// Switch at most one agent per pass, leaving active turns and deliberate holds alone.
 pub fn pass(settings: &Settings, store: &Store, now_s: i64) -> Vec<String> {
     static LAST: AtomicI64 = AtomicI64::new(0);
-    if now_s - LAST.load(Ordering::Relaxed) < EVERY_S
-        || quota(&store.state_dir, now_s) != Status::Available
-    {
+    if now_s - LAST.load(Ordering::Relaxed) < EVERY_S {
         return Vec::new();
     }
     LAST.store(now_s, Ordering::Relaxed);
-    let Ok(tasks) = store.all() else {
-        return Vec::new();
+    let mut lines = Vec::new();
+    let state = if remote::is_main(settings) {
+        let Some(snapshot) = crate::quota_observer::load_snapshot(&store.state_dir) else {
+            return lines;
+        };
+        if remote::stream(settings).is_some()
+            && !settings::get(settings, "zulip.main_bot").is_empty()
+            && let Err(error) = publish(settings, store, &snapshot, now_s)
+        {
+            lines.push(format!("cannot share Claude quota: {error}"));
+        }
+        status(&snapshot, now_s)
+    } else {
+        match quota(settings, &store.state_dir, now_s) {
+            Ok(state) => state,
+            Err(error) => return vec![format!("cannot read shared Claude quota: {error}")],
+        }
     };
-    let Some(task) = tasks.iter().find(|task| {
-        let tool = task.field("tool").unwrap_or_default();
-        let manager = task.field("is_manager") == Some("true");
-        let asked = task.field(crate::agents::CODEX_ASKED) == Some("true");
-        task.status() != "done"
-            && policy(settings, tool, manager, asked) == Policy::Temporary
-            && policy(settings, "claude", manager, false) == Policy::Normal
-            && !crate::remote::task_elsewhere(settings, task)
-            && task.address().starts_with(crate::omnigent::PREFIX)
-            && crate::omnigent::status(settings, task.address()).0 == "ready"
-    }) else {
-        return Vec::new();
-    };
-    let why = "back on Claude: Claude has quota again";
-    vec![match crate::agents::replace(
-        settings,
-        store,
-        &task.name,
-        why,
-        Some(("claude", "", "")),
-        why,
-    ) {
-        Ok(new) => format!("{}: {why}; now at {new}", task.name),
-        Err(error) => format!(
-            "{}: moving back to Claude failed, retried later: {error}",
-            task.name
-        ),
-    }]
+    if state == Status::Unknown {
+        return lines;
+    }
+    let Ok(tasks) = store.all() else { return lines };
+    for task in tasks {
+        let Some(tool) = target(settings, &task, state) else {
+            continue;
+        };
+        if task.status() == "done"
+            || task.field("agent_stopped") == Some("true")
+            || remote::task_elsewhere(settings, &task)
+            || !task.address().starts_with(crate::omnigent::PREFIX)
+            || crate::omnigent::held(task.address()).is_some()
+        {
+            continue;
+        }
+        let (session, detail) = crate::omnigent::fetched_status(settings, task.address());
+        if session != "ready"
+            && session != "error"
+            && !(session == "paused" && detail.starts_with("provider session quota"))
+        {
+            continue;
+        }
+        if !store
+            .load(&task.name)
+            .is_ok_and(|current| current.address() == task.address())
+        {
+            continue;
+        }
+        let why = if tool == "codex" {
+            "temporary switch to Codex: Claude quota exhausted; return to Claude when quota recovers"
+        } else {
+            "back on Claude: Claude has quota again"
+        };
+        lines.push(
+            match crate::agents::replace(
+                settings,
+                store,
+                &task.name,
+                why,
+                Some((tool, "", "")),
+                why,
+            ) {
+                Ok(new) => format!("{}: {why}; now at {new}", task.name),
+                Err(error) => format!(
+                    "{}: switch to {tool} failed, retrying later: {error}",
+                    task.name
+                ),
+            },
+        );
+        break;
+    }
+    lines
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_local_main_manager_switches_on_exhaustion() {
+        let mut settings = Settings::new();
+        settings.insert("manager.outage_tools".into(), "codex".into());
+        let mut task = crate::work::tests::task(
+            "manager.md",
+            &[
+                ("runat", "omnigent://main"),
+                ("tool", "claude"),
+                ("is_manager", "true"),
+            ],
+            &[],
+            "",
+        );
+        assert_eq!(target(&settings, &task, Status::Exhausted), None);
+        settings.insert("main_manager".into(), task.address().into());
+        assert_eq!(target(&settings, &task, Status::Unknown), None);
+        assert_eq!(target(&settings, &task, Status::Exhausted), Some("codex"));
+        crate::work::record_start(&mut task, &[], "omnigent://temporary", "codex", "");
+        assert_eq!(target(&settings, &task, Status::Exhausted), None);
+        assert_eq!(target(&settings, &task, Status::Available), Some("claude"));
+    }
+
+    #[test]
+    fn sharing_preserves_observation_time_and_requires_the_main_bot() {
+        let snapshot = Snapshot::from_json(&json!({
+            "generated_at": 100, "pools": {"claude": {"state": "exhausted"}},
+            "seen": ["private"]
+        }));
+        let content = shared(&snapshot, 110);
+        assert!(!content.contains("private"));
+        let post = json!({"sender_email":"main", "content": content});
+        assert_eq!(received(&post, "main", 120), Status::Exhausted);
+        assert_eq!(received(&post, "other", 120), Status::Unknown);
+        assert_eq!(received(&post, "main", 100 + FRESH_S), Status::Unknown);
+    }
 
     #[test]
     fn only_fresh_quota_decides() {
