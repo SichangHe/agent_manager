@@ -273,14 +273,16 @@ impl Store {
         lock.set_len(0).map_err(failed)?;
         lock.write_all(format!("pid {} {}", std::process::id(), me.join(" ")).as_bytes())
             .map_err(failed)?;
-        let mut database = Database::open(&self.state_dir.join("amh.sqlite3"))?;
+        let db_path = self.state_dir.join("amh.sqlite3");
+        // Check before open: creating a missing database can reuse the deleted file's inode.
+        let existing = inode(&db_path);
+        let mut database = Database::open(&db_path)?;
         // Both one-time steps below, once done, stay done: checked once per process, not inside every lock (a first read after other writers costs milliseconds).
         static SET_UP: std::sync::Mutex<Vec<(std::path::PathBuf, u64)>> =
             std::sync::Mutex::new(Vec::new());
-        let db_path = self.state_dir.join("amh.sqlite3");
-        let set_up = SET_UP
+        let set_up = existing != 0 && SET_UP
             .lock()
-            .is_ok_and(|done| done.contains(&(db_path.clone(), inode(&db_path))));
+            .is_ok_and(|done| done.contains(&(db_path.clone(), existing)));
         if !set_up && !database.initialized()? {
             self.recover_transfer()?;
             let mut tasks = self.markdown_tasks()?;
