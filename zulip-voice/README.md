@@ -64,6 +64,8 @@ Behaviour that matters to whoever runs the service
 
 ## Debugging
 
+When something goes wrong, point your coding agent at the voice-doctor guide, [`zulip-voice/skills/voice-doctor/SKILL.md`](https://github.com/SichangHe/agent_manager/blob/main/zulip-voice/skills/voice-doctor/SKILL.md): where the logs and audio land, how to replay a failure, and how to turn it into a test and a fix.
+
 - debug view: tap the connection dot; shows connection, event queue, voice service, player, API call rate, and a timeline
   - Send to server: stores the log on the server (also sent automatically after outages and errors)
 - self-test: debug view > Self-test; one tap runs every check (ping, audio unlock, speech, microphone, reconnect, resume) and sends a report
