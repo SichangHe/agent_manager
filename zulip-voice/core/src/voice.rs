@@ -795,6 +795,8 @@ impl Core {
         let verifying = self.s.as_ref().is_some_and(|s| s.verifying);
         if let Some(rest) = rest {
             self.piece_set(utt, clean(&ws.join(" "), &self.cfg), fin);
+            // the spotter's hit of this same end word may come just after: it is that word again, not a new control word, so it must not cut the end tone queued by the send
+            if self.word_is(&self.cfg.end, "tomato") { self.kw_ms[Kw::Tomato as usize] = Some(self.now); }
             self.send("end word");
             self.close_utt(self.cur_ntok - rest.split_whitespace().count());
             if fin && !rest.trim().is_empty() { self.cur_ntok = rest.split_whitespace().count(); self.standby_final(&rest, None); }
