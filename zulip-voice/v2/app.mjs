@@ -1065,11 +1065,13 @@ function renderConn(info) {
   zulip.setOnline(!down, info.state === 'offline');
   document.body.classList.toggle('offline', down);
   // 🧑 "when we lose connection while playing ... play the loading sound, and as soon as we get a connection back, resume, unless that's cancelled"
+  // only a real outage ending revives failed sends: the connection reports "live" every poll and every 3 s, and a kick (a frozen page) goes live -> connecting -> live without being down;
+  // sending "online" on each of those turned a failed send back to "Sending..." within milliseconds, so the human never saw it fail or got a Retry button
+  if (info.state === 'live' && wasDown) sendStep(7, []);
   if (info.state === 'live' && wasDown) { const st = player.position().status, act = tap.step(TAP.reconnected, {status: st}); if (act !== 'nothing') log('audio', `connection back: ${act} (player ${st})`); doTap(act); }   // the core: resume unless the human holds it
   wasDown = down;
   $('net').hidden = !down && !zulip.rateLimitedForMs();
   $('net').textContent = zulip.rateLimitedForMs() ? t('net.limited', {s: Math.ceil(zulip.rateLimitedForMs() / 1000)}) : t('net.off');
-  if (info.state === 'live') sendStep(7, []);
   $('conn').dataset.state = info.state;
   $('conn-text').textContent = info.state === 'live' ? '' : info.state === 'offline' ? t('conn.offline') : t('conn.reconnecting');
   if (document.querySelector('#debug-sheet[open]')) renderDebug();

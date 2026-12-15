@@ -3,6 +3,18 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## A send nobody answered never showed as failed (found by an agent, 2026-12-15)
+- symptom: web scenario `sendTheRelayNeverAnswersEndsFailedWithRetry` failed on the M1 every run ("a send nobody answered never ended as failed"); the page log shows "out of time, failed (tap to retry)" and, milliseconds later, the send posting again
+- cause: the core's send event 7 ("the connection is back") retries failed sends. The web sent it on every connection report while live (each poll and every 3 s), nvim on every sidebar refresh the server answered, so a failed send went back to "Sending..." at once: the human never saw it fail and never got its Retry button (and it retried for ever). Timing decided whether a test caught the short failed state
+- fix: the web sends 7 only when the connection comes back from being down (`wasDown`); nvim only on the first answer after a failed refresh (or the first at start)
+- kept fixed by: web scenario `sendTheRelayNeverAnswersEndsFailedWithRetry` (fails before the fix), nvim `tests/outbox_online.lua` (fails before the fix)
+- deployment: pending web deploy and plugin update (no core change)
+
+## nvim tests/pause_after_start.lua died of SIGPIPE at exit (found by an agent, 2026-12-15)
+- symptom: `tests/all.sh` on the M1: "FAILED: tests/pause_after_start.lua (exit 141)" with no output, 11 of 12 runs; every check had passed
+- cause: `os.exit` right after `player.stop()` killed the fake player; exiting before its exit was handled died of SIGPIPE. Test bug
+- fix: the test waits a moment after the stop before exiting
+
 ## nvim e2e urgent scenarios depended on the host's laptop lid (found by an agent, 2026-12-15)
 - symptom: nvim e2e `urgent_while_reading`, `urgent_while_dictating` failed on every run on the M1 (no notice beep, the thread never named); Linux CI green
 - cause: the plugin skips urgent notices when the lid is closed (`notify.lid_closed`, `ioreg AppleClamshellState`); the M1 runs with its lid closed, so the test world inherited the host's lid. Test bug, not a plugin bug
