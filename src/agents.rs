@@ -212,23 +212,19 @@ fn shown(args: &[&str]) -> Result<(String, String), String> {
 
 /// Launch an agent for a task, record where it runs in the task file, give it its first prompt, and return its address.
 pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<String, String> {
-    if store.contains(start.name)? {
-        let existing = store.load(start.name)?;
-        if omnigent::status(settings, existing.address()).0 == "paused"
-            && existing.field("tool") == Some(start.tool)
-        {
-            return Err(format!(
-                "amh: {} is paused for its provider session quota; keep its goals until reset",
-                start.name
-            ));
-        }
+    let previous = store.contains(start.name)?.then(|| store.load(start.name)).transpose()?;
+    if let Some(existing) = &previous
+        && omnigent::status(settings, existing.address()).0 == "paused"
+        && existing.field("tool") == Some(start.tool)
+    {
+        return Err(format!(
+            "amh: {} is paused for its provider session quota; keep its goals until reset",
+            start.name
+        ));
     }
     let account = match start.fields.iter().find(|(key, _)| key == "account") {
         Some((_, value)) => Some(value.clone()),
-        None if store.contains(start.name)? => {
-            store.load(start.name)?.field("account").map(str::to_owned)
-        }
-        None => None,
+        None => previous.as_ref().and_then(|task| task.field("account")).map(str::to_owned),
     };
     let model = &pinned_model(account.as_deref(), start.model);
     let agent = |error: String| format!("amh: {error}");
@@ -240,18 +236,18 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
         .collect::<Result<_, _>>()?;
     let prompt = work::first_prompt(start.name, &guides, start.request);
     let title = start.name.strip_suffix(".md").unwrap_or(start.name);
-    // 🧑 "I thought we banned Codex for manager roles? Switch everything to Claude ASAP!!" / "Manager only" / "Codex was only for playing the games": managers never start on Codex.
-    let is_manager = start.fields.iter().any(|(k, v)| k == "is_manager" && v == "true")
-        || store.load(start.name).is_ok_and(|task| task.field("is_manager") == Some("true"));
-    if start.tool == "codex" && is_manager {
-        return Err(format!("amh: {} is a manager: managers never run on Codex; start it on Claude", start.name));
-    }
-    // 🧑 "I want to never talk to Codex unless we are otherwise out of quota"
-    // 🧑 "Complain to amh agent. We should be able to use Codex workers": a worker whose start or replacement named Codex (`--tool codex`) runs on Codex anyway.
-    let asked = start.fields.iter().any(|(k, v)| k == CODEX_ASKED && v == "true")
-        || store.load(start.name).is_ok_and(|task| task.field(CODEX_ASKED) == Some("true"));
-    if start.tool == "codex" && !asked && crate::claude_first::claude_available(&store.state_dir) {
-        return Err(format!("amh: {}: Claude has quota, and Codex is only for when Claude is out of quota; start it on Claude", start.name));
+    let flag = |key: &str| {
+        start.fields.iter().any(|(k, v)| k == key && v == "true")
+            || previous.as_ref().is_some_and(|task| task.field(key) == Some("true"))
+    };
+    let is_manager = flag("is_manager");
+    if !crate::claude_first::allowed(settings, &store.state_dir, start.tool, is_manager, flag(CODEX_ASKED)) {
+        let reason = if is_manager {
+            "check manager.tools and manager.outage_tools (requires confirmed Claude exhaustion)"
+        } else {
+            "Claude exhaustion unconfirmed; use Claude or explicitly request Codex"
+        };
+        return Err(format!("amh: {} cannot start on {}: {reason}", start.name, start.tool));
     }
     let address = omnigent::launch(
         settings,
@@ -272,7 +268,7 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
         };
         let old = task.address().to_owned();
         work::record_start(&mut task, start.fields, &address, start.tool, start.record);
-        if start.tool != "codex" {
+        if start.tool != "codex" || is_manager {
             task.fields.retain(|(key, _)| key != CODEX_ASKED);
         }
         // 🧑 "change the task metadata to include which machine it runs on"
@@ -617,12 +613,6 @@ pub fn start_task(settings: &Settings, store: &Store, new: &NewTask) -> Result<S
             crate::fallback::default_tool(settings, tool)
         }
     });
-    if new.as_manager && !settings::allows(settings, "manager.tools", tool) {
-        return Err(format!(
-            "amh: a manager must run on {}, not {tool}: the human wants only those to make top-level decisions",
-            settings::get(settings, "manager.tools")
-        ));
-    }
     let (model, effort) = omnigent::launch_default(settings, tool, new.as_manager)
         .map_err(|error| format!("amh: {error}"))?;
     let quoted = match given(new.email) {

@@ -7,7 +7,10 @@
     - `human.writers = "claude"`: `amh tell human` refuses a task on any other tool and tells it to report to its manager; unset allows every tool
     - `human.writer_sessions.SESSION_ID = "TASK_TAG:TOOL:MODEL"` permits one exact task/session/tool/model combination after checking the live session model
       - an API failure, model change, replacement session, or different task does not match
-    - `manager.tools = "claude"`: `amh task start --manager` refuses any other tool
+    - `manager.tools` lists normal manager tools (default `claude`) for starts, rotations and replacements
+    - `manager.outage_tools = "codex"` also permits Codex managers while a Claude quota snapshot under 30 minutes old says exhausted
+        - once fresh quota says available, the watcher returns idle temporary Codex managers to Claude, including earlier explicit replacements
+        - explicitly selected Codex workers keep their tool
   - `zulip.human_id` identifies the human by numeric Zulip user ID
   - `zulip.env_file` points to a private credential file
     - `ZULIP_SITE`, `ZULIP_BOT_EMAIL`, `ZULIP_BOT_API_KEY`
