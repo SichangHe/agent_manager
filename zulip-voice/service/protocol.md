@@ -39,6 +39,7 @@ ops
 - `ack`: `{"op":"ack","id":..,"ids":[request ids]}` deletes those results and uploads now (`ids` optional, defaults to `id`)
 - `log`: `{"op":"log","id":..,"label":"..","text":"<=9500 chars"}` appends client debug text to `client.log` in the service state dir
   - long logs: send several requests in order, labelled `part i/n` (the service appends each; a request holds at most 9500 chars)
+  - optional `"audio":"/user_uploads/..."`: the client's recent voice (a tar of segments `HHMMSS.mmmZ.<ext>` and `timeline.txt`), unpacked into `recent/<time>_<id>/` beside `client.log` with `all.m4a` joined by ffmpeg; the log entry names the directory; the newest 10 per user are kept, none past 14 days
   - rotates at 1 MiB to `client.log.1` (disk use under 2 MiB); result `{"of":"log","bytes":n}` is tiny and cleaned like other results
   - clients should delete their own request message after the result (the web client does)
 - `ping`: `{"op":"ping","id":..,"t":<client ms>}`

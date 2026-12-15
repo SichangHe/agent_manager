@@ -4,10 +4,11 @@
  * Run by `unit.mjs`; also `node test/guest-isolation.mjs`.
  */
 import assert from 'node:assert/strict';
-import {mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, mkdirSync} from 'node:fs';
+import {mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, mkdirSync, readdirSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
-import {createAPI, createRelay, readGuests} from '../../service/relay.mjs';
+import {createAPI, createRelay, readGuests, parseRequest} from '../../service/relay.mjs';
 
 const SITE = 'https://z.test';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -225,6 +226,29 @@ const humanClip = await clip(ID.HUMAN, 'HUMAN SECRET CLIP'), aClip = await clip(
   assert.ok(!existsSync(resolve(state, 'guests', 'guest-b', 'client.log')));
   const humanLog = readFileSync(resolve(state, 'client.log'), 'utf8');
   assert.ok(humanLog.includes('LOG FROM HUMAN') && !humanLog.includes('LOG FROM A'), 'guest log is not in the human log');
+}
+
+// 10b. A log with recent voice: the tar of segments is unpacked beside the log, joined into all.m4a; a guest cannot attach another user's upload.
+{
+  const src = mkdtempSync(tmpdir() + '/zv-recent-');
+  writeFileSync(resolve(src, '120000.000Z.wav'), wav); writeFileSync(resolve(src, '120020.000Z.wav'), wav);
+  writeFileSync(resolve(src, 'timeline.txt'), '12:00:00.100 +0:00.1 120000.000Z.wav  heard: hello\n'); writeFileSync(resolve(src, 'junk.sh'), 'x');
+  execFileSync('tar', ['-cf', resolve(src, 'v.tar'), '120000.000Z.wav', '120020.000Z.wav', 'timeline.txt', 'junk.sh'], {cwd: src});
+  const up = async who => (await z.api(who).call('POST', 'user_uploads', (() => { const f = new FormData(); f.append('file', new Blob([readFileSync(resolve(src, 'v.tar'))]), 'recent-voice.tar'); return f; })())).uri;
+  const uri = await up(ID.HUMAN);
+  await ask(ID.HUMAN, ID.HR, 'log', {label: 'with voice', text: 'LOG WITH VOICE', audio: uri});
+  const humanLog = readFileSync(resolve(state, 'client.log'), 'utf8');
+  const line = humanLog.split('\n').find(l => l.startsWith('recent voice: '));
+  assert.ok(line && /2 segments, all\.m4a/.test(line), 'the log names the kept voice: ' + line);
+  const kept = line.slice('recent voice: '.length).split(' (')[0];
+  assert.ok(kept.startsWith(resolve(state, 'recent')), 'kept next to client.log');
+  assert.deepEqual(readdirSync(kept).sort(), ['120000.000Z.wav', '120020.000Z.wav', 'all.m4a', 'timeline.txt'], 'only the expected files');
+  assert.ok(readFileSync(resolve(kept, 'timeline.txt'), 'utf8').includes('heard: hello'));
+  await ask(ID.A, ID.AR, 'log', {label: 'x', text: 'A TRIES HUMAN VOICE', audio: uri});
+  const aLog = readFileSync(resolve(state, 'guests', 'guest-a', 'client.log'), 'utf8');
+  assert.ok(aLog.includes('A TRIES HUMAN VOICE') && aLog.includes('recent voice: not kept'), 'a foreign upload is not kept, the log still is');
+  assert.ok(!existsSync(resolve(state, 'guests', 'guest-a', 'recent')) || !readdirSync(resolve(state, 'guests', 'guest-a', 'recent')).some(d => readdirSync(resolve(state, 'guests', 'guest-a', 'recent', d)).length), 'nothing of the human reaches A');
+  assert.equal(parseRequest({type: 'stream', stream_id: 5, sender_id: 1, subject: 'log', content: JSON.stringify({voice: 1, id: 'log-00000001', op: 'log', text: 'x', audio: 'https://evil/x'})}, 1, 5).invalid, 'invalid log request');
 }
 
 // 11. Pre-rendered speech: an agent message in A's channel is rendered for A only; one in the task channel for the human only.

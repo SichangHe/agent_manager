@@ -87,6 +87,7 @@ self-test and log shipping
   - results are sent to the service after every step; Copy also works
 - debug "Send to server" and an automatic send after each outage (at most every 2 min) use the relay `log` op
 - server file: `~/.local/state/zulip-voice/relay/client.log` (rotates at 1 MiB); client log in localStorage capped at 800 lines
+- recent voice (setting "Keep recent voice", `recent.mjs`): MediaRecorder segments of 20 s Opus while the microphone is open, in memory; the core (`recent.rs`) drops the oldest past 4 MiB (keeping at least 5 min up to 8 MiB) and says whether a log uploads them (not on cellular or data saver); a sent log is followed by one tar upload (segments + `timeline.txt`) that the relay unpacks into `relay/recent/<time>_<id>/` with `all.m4a`; Debug > Recent voice plays each segment with the log lines heard in it
 
 cleanup (storage)
 - clients delete their own request messages right after the result; relay deletes results after ack or 120 s, pre-rendered speech after 15 min

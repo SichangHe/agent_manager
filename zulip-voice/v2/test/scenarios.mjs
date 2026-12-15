@@ -259,6 +259,27 @@ scenarios.sendLogQuoteHeavyLog = async ctx => {
   assert.ok(logs.length >= 1, 'a quote-heavy log never reached the relay');
 };
 
+// 🧑 2026-12-15 "record recent voice ... if the user sends a log ... we don't do it if the user is on cellular" and "I also want to hear what the recording sound like":
+// with "Keep recent voice" on and the microphone open, a sent log is followed by a log carrying the recent voice upload; the debug sheet plays the segments;
+// on cellular the audio stays on the phone and the log says why.
+scenarios.recentVoiceGoesWithALog = async ctx => {
+  const {fake, app} = await world(ctx, {fakeMic: true, prefs: {'voice2-recent': true}});
+  await app.page.locator('#mic').click();
+  await app.waitFor('recording', () => document.getElementById('composer').classList.contains('rec'));
+  await sleep(2500);
+  await app.page.evaluate(() => { document.getElementById('debug-sheet').showModal(); document.getElementById('dbg-recent').click(); });
+  await app.waitFor('a playable segment', () => document.querySelectorAll('#recent-list audio').length >= 1, undefined, 8000);
+  await app.page.evaluate(() => document.getElementById('dbg-send').click());
+  await app.waitFor('recent voice sent', () => window.__voice.log.lines().some(l => l.cat === 'recent' && /recent voice sent/.test(l.msg)), undefined, 10000);
+  const withAudio = fake.relayRequests.filter(r => r.op === 'log' && r.audio);
+  assert.equal(withAudio.length, 1, 'one log carries the recent voice');
+  assert.ok(withAudio[0].audio.startsWith('/user_uploads/') && /segments from/.test(withAudio[0].text));
+  await app.page.evaluate(() => Object.defineProperty(navigator, 'connection', {value: {type: 'cellular'}, configurable: true}));
+  await app.page.evaluate(() => document.getElementById('dbg-send').click());
+  await app.waitFor('skipped on cellular', () => window.__voice.log.lines().some(l => l.cat === 'recent' && /not uploaded: metered/.test(l.msg)), undefined, 10000);
+  assert.equal(fake.relayRequests.filter(r => r.op === 'log' && r.audio).length, 1, 'no audio on cellular');
+};
+
 // Every command, said right after the command word (no pause), reaches its action with the real spotter configuration.
 scenarios.commandsEndToEnd = async ctx => {
   const {fake, app} = await commandWorld(ctx);

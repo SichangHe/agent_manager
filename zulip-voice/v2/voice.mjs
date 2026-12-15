@@ -187,10 +187,18 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     return logInFlight;
   }
 
+  /** 🧑 "if the user sends a log ... record recent voice": uploads `blob` (the tar of recent voice) and logs it with `text`; the relay keeps it beside `client.log`. */
+  async function sendRecent(label, text, blob) {
+    const form = new FormData(); form.append('file', blob, `recent-voice-${Date.now()}.tar`);
+    const up = await zulip.call('POST', 'user_uploads', form, {timeoutMs: 60000});
+    if (!up.ok) return {ok: false, error: up.error ?? t('err.upload')};
+    return request('log', {label, text, audio: up.data.uri}, 60000);
+  }
+
   async function ping() {
     const r = await request('ping', {t: Date.now()}, 15000);
     return r.ok ? {ok: true, ...r.result, totalMs: r.totalMs} : r;
   }
 
-  return {sttStats, sttMsPerAudioS, onMessage, backfill, catchUp, sendVoice, bundleFor, chunkIndex, ttsBatch, preparedEntries: () => [...bundles.values()].flat(), sendLog, stt, clipUrl, ping, gateClear: () => zulip.gateClear(), limitedMs: () => zulip.rateLimitedForMs(), callsLastMinute: () => zulip.callsLastMinute(), preparedCount: () => bundles.size, pendingCount: () => pending.size};
+  return {sttStats, sttMsPerAudioS, onMessage, backfill, catchUp, sendVoice, bundleFor, chunkIndex, ttsBatch, preparedEntries: () => [...bundles.values()].flat(), sendLog, sendRecent, stt, clipUrl, ping, gateClear: () => zulip.gateClear(), limitedMs: () => zulip.rateLimitedForMs(), callsLastMinute: () => zulip.callsLastMinute(), preparedCount: () => bundles.size, pendingCount: () => pending.size};
 }
