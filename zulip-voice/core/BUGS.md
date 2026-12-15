@@ -3,6 +3,13 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## nvim: opening a thread while a sound played could lose "Now on X" (found by an agent, 2026-12-15)
+- symptom: nvim e2e `urgent_thread_opens_the_agent_thread` (unmasked once the e2e lid was open): "Now on beta" never said, "There is nothing new to play here." instead; 3 of 4 runs on the M1
+- cause: nvim told the core of one switch in two messages from two places: the announce from the load (`decide_playback` -> `handsfree.announce`) and the thread change from a 100 ms poll (`watch`). When the poll came second, the core's thread change interrupted every sound and dropped the queued announce (and the voice-on start tone)
+- fix: `handsfree.announce` tells the core the thread change first (`sync_thread`), so the order is always thread change, then announce
+- kept fixed by: nvim e2e `urgent_thread_opens_the_agent_thread` (8/8 after; 1 of 4 before)
+- deployment: pending plugin update (no core change)
+
 ## Web scenarios never started reading in Chromium on macOS (found by an agent, 2026-12-15)
 - symptom: web scenarios `pauseSuspendsEverythingUntilCommandResume`, `dailyUrgentWhileReading` timed out waiting for playing on the M1, every run (Linux CI green)
 - cause: headless Chromium on macOS has no microphone permission, so `getUserMedia` never settles (on Linux it rejects at once). With the recorder's AudioContext open while it is pending, Chromium keeps every `<audio>` at HAVE_METADATA (no `canplay`); a bare page with an AudioContext and a pending getUserMedia does the same. Test environment, not app logic
