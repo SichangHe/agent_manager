@@ -618,6 +618,10 @@ fn request(
             .delete(&url)
             .header("Authorization", &format!("Basic {auth}"))
             .call(),
+        "PATCH" => agent
+            .patch(&url)
+            .header("Authorization", &format!("Basic {auth}"))
+            .send_form(fields.iter().map(|(key, value)| (*key, value.as_str()))),
         _ => agent
             .post(&url)
             .header("Authorization", &format!("Basic {auth}"))
