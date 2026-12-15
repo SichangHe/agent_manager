@@ -233,3 +233,22 @@ fn queues_after_the_first_message_start_at_chunk_zero() {
     let q = n.ask(K, Ask::Autoplay, 0).play.unwrap().0;
     assert!(q.iter().skip(1).all(|e| e.1 == 0), "{q:?}");
 }
+
+/// 🧑 2026-12-14 "it switches to a thread. But since the final message just has a pending item change, it doesn't actually. Play it ... And if I switch to another agent and I do
+/// switch next, it always comes back to here.": an unread message that is only an amh footer has no chunks. Autoplay plays nothing and marks it read (`mark_heard`), so the thread
+/// stops counting as unread for "switch next"; an earlier unread with speech still plays first.
+#[test]
+fn autoplay_marks_an_unread_message_with_nothing_to_say_read() {
+    let mut n = Nav::new();
+    n.event(K, Ev::Msgs(vec![m(1, true, 2), m(2, false, 0)]));
+    let o = n.ask(K, Ask::Autoplay, 0);
+    assert!(o.nothing && o.play.is_none(), "{o:?}");
+    assert_eq!(o.mark_heard, vec![2]);
+    n.event(K, Ev::Msgs(vec![m(1, true, 2), m(2, true, 0)]));
+    assert!(n.ask(K, Ask::Autoplay, 0).mark_heard.is_empty(), "marked once");
+    let mut n = Nav::new();
+    n.event(K, Ev::Msgs(vec![m(1, false, 2), m(2, false, 0)]));
+    let o = n.ask(K, Ask::Autoplay, 0);
+    assert_eq!(o.play, Some((vec![(1, 0)], 0)));
+    assert_eq!(o.mark_heard, vec![2], "the footer-only message after it is read with it");
+}

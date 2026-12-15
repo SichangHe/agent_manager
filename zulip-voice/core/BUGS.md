@@ -3,6 +3,14 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## A footer-only message keeps its thread first for "switch next"
+- symptom: "I just have this problem on the web app. Where it switches to a thread. But since the final message just has a pending item change, it doesn't actually. Play it, and it also doesn't play any indicator sound of a finish. And if I switch to another agent and I do switch next, it always comes back to here."
+- date: 2026-12-14
+- cause: an amh message that is only a footer ("pending item created:" / "open items:" with bullets) has no speech chunks. On a voice switch the web told the core the thread had nothing to read (`ThreadChanged.playable` was "some unread message has chunks", nvim sends "any unread"), so after "Now on X" the core never asked for autoplay. The web's own autoplay try ran while the human was still speaking the command (`autoplay_gate`: speaking -> No, no retry) and nothing asked again. So `plan::autoplay`'s `mark_heard` for the chunkless message never ran: it stayed unread, the thread stayed first in `rank_threads`, and no end sound came
+- fix: the web sends `playable` = any unread message from others (as nvim); the core then asks for reading after the announce; autoplay marks the chunkless message read (`Heard`) and, nothing to play, the web gives the end-of-messages beep (`QueueEnd`) instead of "nothing new"
+- kept fixed by: web scenario `footerOnlyMessageIsReadOnSwitch` (fails before the fix: no end beep, message unread, "switch next" returns to the thread); core `switch_to_unread_with_nothing_to_say_still_asks_for_autoplay`, `autoplay_marks_an_unread_message_with_nothing_to_say_read`
+- deployment: pending web deploy (no core ABI change)
+
 ## Reading past an unread message threw (found by an agent, 2026-12-12)
 - symptom (not reported; found while moving the read state): on the web, starting a reading at a message with an earlier unread message (a tap on a later message, a skip, autoplay after a resume) left the highlight on the old message and the earlier messages unread; the log shows `unhandled: markRead is not defined`
 - cause: 667d15e removed the web's `markRead` but `onItemStart` still called it; the ReferenceError stopped `onItemStart` before `nowMsgId` and the highlight were set. No test started a reading past an unread message

@@ -82,7 +82,8 @@ pub enum Ev {
     MessageArrived { here: bool, own: bool, id: u64, sender: u64 },
     /// 🧑 "Playback cuts off mid-message while reading an agent's reply.": a message of the thread shown was deleted (an agent replaces a message by deleting it and posting the new text). `chunk`: the chunk of it being read, `None` when it was not being read. The shell has stopped its speech already.
     MessageDeleted { id: u64, sender: u64, chunk: Option<u32> },
-    /// The thread shown changed (any reason); `playable`: it has something to read.
+    /// The thread shown changed (any reason); `playable`: it has unread messages from others, also ones with nothing to say (an amh footer alone): the core then asks for
+    /// autoplay, whose answer (`nav.rs` over `plan.rs`) reads them or marks them read and ends with the end beep (🧑 2026-12-14 "since the final message just has a pending item change, it doesn't actually. Play it").
     ThreadChanged { name: String, playable: bool },
     Tap(Tap),
     TimerFired(Timer),

@@ -502,7 +502,10 @@ function maybeAutoplay() {
   if (!queue.length) {
     hideBanner();
     // 🧑 "after I've just switched agent, [I need to know] whether I'm expecting something to play or not": nothing to play here -> the end-of-queue sound and a note
-    if (switchedTo === current && model.isLoaded(current)) { switchedTo = null; log('audio', `switched to ${current}: nothing to play`); vctl.cue('nothing'); toast(t('toast.nothingNew')); }
+    // 🧑 2026-12-14 "the final message just has a pending item change ... it also doesn't play any indicator sound of a finish": unread messages with nothing to say (an amh
+    // footer) were reached and are now read: that is the end of this thread's messages, so the end-of-messages beep, as after a reading
+    if (switchedTo === current && a.heard.length) { switchedTo = null; log('audio', `switched to ${current}: unread messages with nothing to say, read: end beep`); vctl.queueEnd(); }
+    else if (switchedTo === current && model.isLoaded(current)) { switchedTo = null; log('audio', `switched to ${current}: nothing to play`); vctl.cue('nothing'); toast(t('toast.nothingNew')); }
     return;
   }
   if (switchedTo === current) switchedTo = null;   // something will play: that is the answer
