@@ -16,15 +16,39 @@ const WAIT: Duration = Duration::from_secs(90);
 const STARTS_PER_MIN: usize = 2;
 
 /// Starts allowed per minute: `launch.starts_per_minute` in config.toml, else `STARTS_PER_MIN`; read on every check so a change applies at once.
-fn starts_per_min() -> usize {
-    crate::settings::load()
-        .ok()
-        .and_then(|s| {
-            s.get("launch.starts_per_minute")
-                .and_then(|v| v.parse().ok())
-        })
+fn starts_per_min(settings: &Settings) -> usize {
+    settings.get("launch.starts_per_minute")
+        .and_then(|v| v.parse().ok())
         .filter(|n| *n > 0)
         .unwrap_or(STARTS_PER_MIN)
+}
+
+fn memory_low(settings: &Settings) -> bool {
+    let Some(min) = settings.get("launch.min_available_mib").and_then(|v| v.parse().ok()) else {
+        return false;
+    };
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    below_reserve(&meminfo, min)
+}
+
+fn below_reserve(meminfo: &str, min_mib: u64) -> bool {
+    let available = meminfo.lines().find_map(|line| {
+        line.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok()
+    });
+    available.is_none_or(|kib| kib / 1024 < min_mib)
+}
+
+fn waiters(text: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<Value>>(text)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|waiter| match waiter {
+            Value::Number(pid) => Some(format!("{pid}:{pid}")),
+            Value::String(waiter) => Some(waiter),
+            _ => None,
+        })
+        .filter(|waiter| waiter.split_once(':').is_some_and(|(pid, tid)| thread_alive(pid, tid)))
+        .collect()
 }
 
 /// Wait until starting one more agent keeps the machine within `STARTS_PER_MIN`, then record the start.
@@ -41,19 +65,14 @@ pub static NO_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub fn start_backlog() -> usize {
     let path = crate::settings::state_dir().join("amh-starts.json");
     let read = |p: &std::path::Path| std::fs::read_to_string(p).ok();
-    let queue: Vec<u32> = read(&path.with_extension("queue.json"))
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    let waiting = queue
-        .iter()
-        .filter(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists())
-        .count();
+    let settings = crate::settings::load().unwrap_or_default();
+    let waiting = waiters(&read(&path.with_extension("queue.json")).unwrap_or_default()).len();
     let now_s = chrono::Utc::now().timestamp();
     let starts: Vec<i64> = read(&path)
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
-    let full = starts.iter().filter(|at| now_s - **at < 60).count() >= starts_per_min();
-    waiting + usize::from(full)
+    let full = starts.iter().filter(|at| now_s - **at < 60).count() >= starts_per_min(&settings);
+    waiting + usize::from(full || memory_low(&settings))
 }
 
 #[cfg(target_os = "linux")]
@@ -88,7 +107,7 @@ thread_local! {
     pub static HUMAN_ORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn start_slot() -> Result<(), String> {
+fn start_slot(title: &str) -> Result<(), String> {
     if HUMAN_ORDER.with(|order| order.get()) {
         return Ok(());
     }
@@ -97,31 +116,19 @@ fn start_slot() -> Result<(), String> {
     let queue_path = path.with_extension("queue.json");
     // One waiter per thread: the daemon serves many starts in one process.
     let me = format!("{}:{}", std::process::id(), thread_id());
-    let alive = |waiter: &String| {
-        let (pid, tid) = waiter.split_once(':').unwrap_or((waiter, waiter));
-        thread_alive(pid, tid)
-    };
     // The watcher does not wait for slots; a request it serves does.
     let wait = crate::request::serving() || !NO_WAIT.load(std::sync::atomic::Ordering::Relaxed);
     let given_up = Instant::now() + Duration::from_secs(1800);
     loop {
+        let settings = crate::settings::load()?;
+        let priority = crate::settings::priority_tasks(&settings).any(|tag| tag == title);
+        let blocked = !priority && memory_low(&settings);
         let lock = std::fs::File::create(path.with_extension("lock"))
             .map_err(|e| format!("cannot open the start lock: {e}"))?;
         lock.lock()
             .map_err(|e| format!("cannot lock the start record: {e}"))?;
         // Older amh binaries write bare pids (numbers); read both, so neither kind drops the other's waiters.
-        let mut queue: Vec<String> = std::fs::read_to_string(&queue_path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|waiter| match waiter {
-                Value::Number(pid) => Some(format!("{pid}:{pid}")),
-                Value::String(waiter) => Some(waiter),
-                _ => None,
-            })
-            .collect();
-        queue.retain(|waiter| *waiter == me || alive(waiter));
+        let mut queue = waiters(&std::fs::read_to_string(&queue_path).unwrap_or_default());
         if wait && !queue.contains(&me) {
             queue.push(me.clone());
         }
@@ -131,8 +138,8 @@ fn start_slot() -> Result<(), String> {
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         starts.retain(|at| now_s - at < 60);
-        let my_turn = queue.first().is_none_or(|head| *head == me);
-        let outcome = if starts.len() < starts_per_min() && my_turn {
+        let my_turn = priority || queue.first().is_none_or(|head| *head == me);
+        let outcome = if !blocked && starts.len() < starts_per_min(&settings) && my_turn {
             starts.push(now_s);
             queue.retain(|waiter| *waiter != me);
             crate::taskfile::write(&path, &json!(starts).to_string())
@@ -486,8 +493,11 @@ fn send_checked(
         ));
     }
     // A message to a session whose runner is offline starts that runner again.
-    if slot_checked && current["runner_online"] != true {
-        start_slot()?;
+    if slot_checked && current["runner_online"] != true
+        && let Err(error) = start_slot(current["title"].as_str().unwrap_or_default())
+    {
+        quota_paused(address, &current, crate::quota::Attempt::Release)?;
+        return Err(error);
     }
     let claude = current["harness"]
         .as_str()
@@ -644,7 +654,7 @@ pub fn status(settings: &Settings, address: &str) -> (&'static str, String) {
     {
         return known;
     }
-    fetched_status(settings, address)
+    read_status(settings, address, false)
 }
 
 // 🧑 "Zulip delay feels very large now": the watcher's minute scan asked ~600 sessions one by one three times,
@@ -664,7 +674,7 @@ pub fn begin_scan(settings: &Settings, addresses: &[String]) {
                 while let Some(address) =
                     addresses.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 {
-                    let found = fetched_status(settings, address);
+                    let found = read_status(settings, address, false);
                     if let Ok(mut known) = known.lock() {
                         known.insert(address.clone(), found);
                     }
@@ -761,11 +771,16 @@ pub fn end_scan() {
 }
 
 pub fn fetched_status(settings: &Settings, address: &str) -> (&'static str, String) {
+    read_status(settings, address, true)
+}
+
+/// Refreshing model options contacts the runner and resets its idle timer.
+fn read_status(settings: &Settings, address: &str, refresh: bool) -> (&'static str, String) {
     let found = session(address).and_then(|id| {
         api(
             settings,
             "GET",
-            &format!("/v1/sessions/{id}?include_items=false&refresh_state=true"),
+            &format!("/v1/sessions/{id}?include_items=false&include_usage=false&include_live_status={refresh}&refresh_state={refresh}"),
             None,
         )
     });
@@ -1032,7 +1047,7 @@ pub fn launch(
     workdir: &str,
     title: &str,
 ) -> Result<String, String> {
-    start_slot()?;
+    start_slot(title)?;
     let wanted = format!("{tool}-native-ui");
     let agents = api(settings, "GET", "/v1/agents?limit=1000", None)?;
     let hosts = api(settings, "GET", "/v1/hosts", None)?;
@@ -1156,6 +1171,21 @@ pub fn launch_default(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn memory_reserve_uses_available_including_reclaimable_pages() {
+        let meminfo = "MemFree: 150 kB\nMemAvailable:   4194304 kB\n";
+        assert!(!super::below_reserve(meminfo, 4096));
+        assert!(super::below_reserve(meminfo, 4097));
+        assert!(super::below_reserve("", 4096));
+    }
+
+    #[test]
+    fn mixed_queue_preserves_live_waiter_order() {
+        let pid = std::process::id();
+        let me = format!("{pid}:{}", super::thread_id());
+        let text = serde_json::json!([pid, &me, "invalid"]).to_string();
+        assert_eq!(super::waiters(&text), [format!("{pid}:{pid}"), me]);
+    }
     #[test]
     fn the_launched_model_wins_over_a_cleared_override() {
         use serde_json::json;

@@ -1916,7 +1916,8 @@ pub fn run(values: &Value) -> Result<u8, String> {
             String::new()
         }
         ("task", "priorities") => {
-            let ranked = tasks::by_priority(store.active()?, &crate::urgent::tags(&store));
+            let pinned: Vec<_> = settings::priority_tasks(&settings).collect();
+            let ranked = tasks::by_priority(store.active()?, &crate::urgent::tags(&store), &pinned);
             match flag("json") {
                 // Written by hand so the keys keep priority order.
                 true => {

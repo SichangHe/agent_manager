@@ -260,8 +260,8 @@ pub fn pin(task: &mut Task, section: &str) -> Result<(), String> {
 pub const PRIORITY: &str = "priority";
 
 /// Task tags with their priorities, lower first, tasks without one last, ties by tag.
-/// Tasks with an unread urgent message (`urgent`, oldest first) come first, all at one value below every set priority; then the rest by priority.
-pub fn by_priority(tasks: Vec<Task>, urgent: &[String]) -> Vec<(String, Option<i64>)> {
+/// Configured tasks precede unread urgent messages, then the rest by priority.
+pub fn by_priority(tasks: Vec<Task>, urgent: &[String], pinned: &[&str]) -> Vec<(String, Option<i64>)> {
     // e.g. 1000 a, 2000 b, unset c
     let mut ranked: Vec<(String, Option<i64>)> = tasks
         .iter()
@@ -273,14 +273,20 @@ pub fn by_priority(tasks: Vec<Task>, urgent: &[String]) -> Vec<(String, Option<i
         })
         .collect();
     ranked.sort_by(|a, b| (a.1.is_none(), a.1, &a.0).cmp(&(b.1.is_none(), b.1, &b.0)));
-    let top = ranked.iter().filter_map(|r| r.1).min().unwrap_or(1).min(1) - 1;
+    let top = ranked.iter().filter_map(|r| r.1).min().unwrap_or(1).min(1).saturating_sub(1);
+    let mut result = Vec::new();
+    for (i, &tag) in pinned.iter().enumerate() {
+        if let Some(index) = ranked.iter().position(|r| r.0 == tag) {
+            result.push((ranked.remove(index).0, Some(top.saturating_sub((pinned.len() - i) as i64))));
+        }
+    }
     let (mut first, rest): (Vec<_>, Vec<_>) = ranked
         .into_iter()
         .partition(|(tag, _)| urgent.contains(tag));
     first.sort_by_key(|(tag, _)| urgent.iter().position(|u| u == tag));
-    first
+    result.into_iter().chain(first
         .into_iter()
-        .map(|(tag, _)| (tag, Some(top)))
+        .map(|(tag, _)| (tag, Some(top))))
         .chain(rest)
         .collect()
 }

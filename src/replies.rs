@@ -180,7 +180,7 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
             );
             continue;
         }
-        let state = omnigent::fetched_status(settings, &address).0;
+        let state = omnigent::status(settings, &address).0;
         if state != "ready" && state != "running" {
             continue;
         }
