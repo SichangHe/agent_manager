@@ -101,6 +101,14 @@ pub fn get<'a>(values: &'a BTreeMap<String, String>, key: &str) -> &'a str {
     values.get(key).map(String::as_str).unwrap_or_default()
 }
 
+// 🧑 "The dw rebuttal is now the highest priority. Other tasks must not knock it off"
+pub fn priority_tasks(values: &BTreeMap<String, String>) -> impl Iterator<Item = &str> {
+    get(values, "launch.priority_tasks")
+        .split(',')
+        .map(|name| name.trim().trim_end_matches(".md"))
+        .filter(|tag| !tag.is_empty())
+}
+
 /// The work-log root holding task files, `TODO.md`, and stored human mail.
 pub fn work_logs(values: &BTreeMap<String, String>) -> PathBuf {
     match values.get("work_logs") {

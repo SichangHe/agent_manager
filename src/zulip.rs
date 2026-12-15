@@ -1699,7 +1699,8 @@ mod tests {
 /// `closed`: topics of the task channel whose task file was archived (`YYYYMM/NAME.md`) and that are not active. Returns the message ID.
 pub fn publish_state(settings: &Settings, store: &crate::store::Store, known: Option<u64>, last: &str) -> Result<(Option<u64>, String), String> {
     let active = store.active()?;
-    let ranked = crate::tasks::by_priority(active.clone(), &crate::urgent::tags(store));
+    let pinned: Vec<_> = settings::priority_tasks(settings).collect();
+    let ranked = crate::tasks::by_priority(active.clone(), &crate::urgent::tags(store), &pinned);
     let priorities: serde_json::Map<String, Value> = ranked
         .iter()
         .filter_map(|(tag, priority)| priority.map(|n| (tag.clone(), Value::from(n))))

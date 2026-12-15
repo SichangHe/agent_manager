@@ -8,6 +8,13 @@
     - with `zulip.agent_stream` set, each machine reads the human's messages in its own tasks' Zulip threads itself; the main machine takes the rest (no setting needed; `zulip.forwarded_machines` lists a machine still on an amh older than d1c45f5, whose threads the main machine forwards)
     - scheduled jobs, standing agents, email, and the human's Zulip messages are handled only on the main machine, so the other entries do nothing elsewhere
 - per machine, never committed: the state folder (`$XDG_STATE_HOME/amh`, else `~/.local/state/amh`)
+    - optional `env.toml` settings under `[launch]`
+        - Linux `min_available_mib` reserves RAM for the machine by deferring ordinary starts and offline resumes below that much `MemAvailable`
+        - `priority_tasks` lists comma-separated task files in display order before urgent threads
+            - these tasks can use the reserve and skip the FIFO, still subject to the machine start rate
+            - direct human orders retain their existing bypass
+    - for idle cleanup set `runner.idle_timeout_s` in Omnigent's global config before starting runners
+        - background status scans avoid refreshing runner state so Omnigent can park inactive sessions and resume them on the next message
     - `zulip.env`: this machine's own Zulip bot (`ZULIP_SITE`, `ZULIP_BOT_EMAIL`, `ZULIP_BOT_API_KEY`), mode 600
         - a new bot: Zulip Settings > Personal > Bots > generic bot, then subscribe it to the agents' channel
     - `env.toml`:

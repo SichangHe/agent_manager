@@ -183,9 +183,12 @@ pub fn pass(
             Step::Wait | Step::Capped => {}
             Step::Resume if resumes_left == 0 => {}
             Step::Resume => {
-                resumes_left -= 1;
                 let text = "amh: your session failed or stopped. Resume your task from where you left off: check your open items with `amh todo list`.";
-                let sent = omnigent::send_now_traced(settings, task.address(), text, None);
+                let sent = omnigent::send(settings, task.address(), text);
+                if sent.as_ref().is_err_and(|error| error == omnigent::NO_SLOT) {
+                    continue;
+                }
+                resumes_left -= 1;
                 logs.push(format!(
                     "{name}: down ({evidence}); resume sent: {}",
                     sent.as_ref()

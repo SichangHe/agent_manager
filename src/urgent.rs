@@ -108,13 +108,18 @@ mod tests {
             task("c.md", None),
             task("d.md", None),
         ];
-        let ranked = by_priority(tasks.clone(), &["d".into(), "a".into()]);
+        let urgent = ["d".into(), "a".into()];
+        let pinned = by_priority(tasks.clone(), &urgent, &["c", "a"]);
+        assert_eq!(pinned[0], ("c".into(), Some(-8)));
+        assert_eq!(pinned[1], ("a".into(), Some(-7)));
+        assert_eq!(pinned[2], ("d".into(), Some(-6)));
+        let ranked = by_priority(tasks.clone(), &urgent, &[]);
         let tags: Vec<&str> = ranked.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(tags.len(), 4);
         assert_eq!(&tags[..2], [tasks[3].tag(), tasks[0].tag()]);
         assert_eq!(ranked[0].1, Some(-6));
         assert_eq!(ranked[2], (tasks[1].tag().to_owned(), Some(-5)));
-        assert_eq!(by_priority(tasks, &[])[0].1, Some(-5));
+        assert_eq!(by_priority(tasks, &[], &[])[0].1, Some(-5));
     }
 
     #[test]
