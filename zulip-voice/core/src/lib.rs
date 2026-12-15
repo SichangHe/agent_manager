@@ -26,6 +26,8 @@ pub mod ratecap;
 #[cfg(not(verus_keep_ghost))]
 pub mod reads;
 #[cfg(not(verus_keep_ghost))]
+pub mod recent;
+#[cfg(not(verus_keep_ghost))]
 pub mod read;
 pub mod sound;
 #[cfg(not(verus_keep_ghost))]

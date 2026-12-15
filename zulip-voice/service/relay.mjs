@@ -6,7 +6,7 @@ import {mkdir, readFile, writeFile, rename, appendFile, stat, readdir} from 'nod
 import {resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {tmpdir} from 'node:os';
-import {unlink} from 'node:fs/promises';
+import {unlink, rm} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {createRateCap} from '../v2/ratecap.mjs';
 import {canonZh, speechPieces, assembleReply, removeControlWords, stripTrailingControl, leadingControlCount, DOMAIN_PROMPT, DOMAIN_PROMPT_ZH} from './text.mjs';
@@ -32,6 +32,7 @@ const MAX_SEND_ITEMS = 1000;   // a long dictation is many clips: 54 at 40 was d
 const MAX_LOG_REQUEST_CHARS = 9500;
 const LOG_ROTATE_BYTES = 100 * 1024 * 1024;
 const LOG_MAX_AGE_MS = 14 * 86400000;
+const RECENT_KEEP = 10;   // recent-voice uploads kept per user (each a few MB at most), next to `client.log` in `recent/`; older ones and any past LOG_MAX_AGE_MS are deleted
 const GUEST_MAX_INFLIGHT = 20;   // one guest cannot fill the queue of the human's requests
 const GUEST_LOG_ROTATE_BYTES = 1024 * 1024;
 const GUEST_PRIORITY_PENALTY = 0.5;   // the human's explicit requests run before a guest's, a guest's before the human's pre-rendering
@@ -51,7 +52,7 @@ export function parseRequest(message, humanId, streamId) {
   if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return invalid;
   if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return invalid;
   if (request.op === 'send' && request.zhWords !== undefined && (typeof request.zhWords !== 'object' || request.zhWords === null || Object.entries(request.zhWords).some(([k, v]) => !['start', 'command', 'end', 'cancel'].includes(k) || typeof v !== 'string' || v.length > 20))) return invalid;
-  if (request.op === 'log' && (typeof request.text !== 'string' || request.text.length > MAX_LOG_REQUEST_CHARS)) return invalid;
+  if (request.op === 'log' && (typeof request.text !== 'string' || request.text.length > MAX_LOG_REQUEST_CHARS || (request.audio !== undefined && (typeof request.audio !== 'string' || !request.audio.startsWith('/user_uploads/'))))) return invalid;
   if (request.op === 'ack' && !(request.ids ?? [request.id]).every(id => typeof id === 'string')) return invalid;
   return request;
 }
@@ -413,12 +414,41 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     const path = resolve(tenant.dir, 'client.log');
     const size = await stat(path).then(s => s.size, () => 0);
     if (size > tenant.logRotate) await rename(path, path + '.1');   // two files of at most 100 MiB: about 200 MiB in all
-    await appendFile(path, `=== ${new Date(now()).toISOString()} ${String(request.label ?? '').slice(0, 80)}\n${request.text}\n`, {mode: 0o600});
+    let text = request.text;
+    if (request.audio) text += '\n' + await keepRecent(request, tenant).catch(error => `recent voice: not kept (${error.message})`);
+    await appendFile(path, `=== ${new Date(now()).toISOString()} ${String(request.label ?? '').slice(0, 80)}\n${text}\n`, {mode: 0o600});
     const result = {voice: 1, id: request.id, op: 'result', of: 'log', bytes: request.text.length};
     const sent = await api.call('POST', 'messages', {type: 'stream', to: tenant.relayId, topic: 'log', content: JSON.stringify(result)});
     records[keyOf(tenant, request.id)] = {created: now(), status: 'sent', responseId: sent.id, acked: true, tenant: tenant.name};
     await save();
     console.log(`log id=${request.id.slice(0, 24)} ${request.label} bytes=${request.text.length}`);
+  }
+
+  /**
+   * 🧑 2026-12-15 "if the user sends a log ... record recent voice": a log may carry the client's rolling recording (`audio`: one tar upload of independent
+   * segments named by their UTC start `HHMMSS.mmmZ.<ext>` plus `timeline.txt`, what was heard when). It is unpacked into `recent/<time>_<id>/` beside
+   * `client.log`, with `all.m4a` (every segment joined) when ffmpeg can make it; returns the line that goes in the log.
+   */
+  async function keepRecent(request, tenant) {
+    const bytes = await (tenant.human ? api : tenant.api).download(request.audio);
+    const dir = resolve(tenant.dir, 'recent', `${new Date(now()).toISOString().replace(/:/g, '')}_${String(request.id).replace(/[^\w-]/g, '')}`);
+    await mkdir(dir, {recursive: true, mode: 0o700});
+    const tar = resolve(dir, 'voice.tar');
+    await writeFile(tar, bytes, {mode: 0o600});
+    const exec = (cmd, args) => new Promise((done, fail) => { const p = spawn(cmd, args, {cwd: dir, stdio: ['ignore', 'ignore', 'pipe']}); let e = ''; p.stderr.on('data', d => { e += d; }); p.on('error', fail); p.on('close', code => code ? fail(Error(`${cmd} exit ${code}: ${e.slice(-200)}`)) : done()); });
+    await exec('tar', ['-xf', 'voice.tar']);
+    await unlink(tar);
+    const names = (await readdir(dir)).filter(n => /^[\w.-]+$/.test(n) && /^\d{6}\.\d{3}Z\.(webm|ogg|m4a|mp4|wav)$/.test(n)).sort();
+    for (const n of await readdir(dir)) if (!names.includes(n) && n !== 'timeline.txt') await unlink(resolve(dir, n)).catch(() => {});   // only the expected files stay
+    let joined = '';
+    if (names.length) {
+      const args = ['-nostdin', '-v', 'error', ...names.flatMap(n => ['-i', n]), '-filter_complex', `${names.map((_, i) => `[${i}:a]`).join('')}concat=n=${names.length}:v=0:a=1`, '-c:a', 'aac', '-b:a', '32k', '-ac', '1', '-movflags', '+faststart', '-y', 'all.m4a'];
+      joined = await exec('ffmpeg', args).then(() => ', all.m4a', error => { console.log('recent voice join failed: ' + error.message); return ''; });
+    }
+    const all = (await readdir(resolve(tenant.dir, 'recent'))).sort();
+    for (const old of all.slice(0, Math.max(0, all.length - RECENT_KEEP))) await rm(resolve(tenant.dir, 'recent', old), {recursive: true, force: true});
+    console.log(`recent voice kept: ${dir} (${names.length} segments, ${bytes.length} bytes)`);
+    return `recent voice: ${dir} (${names.length} segments${joined}, timeline.txt; ${bytes.length} bytes)`;
   }
 
   /** Drops client-log entries older than 14 days or at/before the watermark in `client.log.analyzed` (see `mark-analyzed.mjs`). */
@@ -436,6 +466,13 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
         const path = resolve(dir, name);
         if (now() - (await stat(path).then(s => s.mtimeMs, () => now())) > KEEP_MS) await unlink(path).catch(() => {});
       }
+    }
+  }
+
+  async function pruneRecent() {
+    for (const t of tenants) {
+      const base = resolve(t.dir, 'recent');
+      for (const name of await readdir(base).catch(() => [])) if (now() - (await stat(resolve(base, name)).then(s => s.mtimeMs, () => now())) > LOG_MAX_AGE_MS) await rm(resolve(base, name), {recursive: true, force: true});
     }
   }
 
@@ -705,7 +742,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       }
       await save();
       lastOrphanMs = now(); await this.sweepOrphans();
-      if (now() - lastPruneMs > 3600000) { lastPruneMs = now(); await pruneLogs().catch(error => console.log('log prune failed: ' + error.message)); await pruneKept().catch(error => console.log('keep prune failed: ' + error.message)); }
+      if (now() - lastPruneMs > 3600000) { lastPruneMs = now(); await pruneLogs().catch(error => console.log('log prune failed: ' + error.message)); await pruneKept().catch(error => console.log('keep prune failed: ' + error.message)); await pruneRecent().catch(error => console.log('recent prune failed: ' + error.message)); }
     },
   };
 }

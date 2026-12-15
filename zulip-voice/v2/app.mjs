@@ -14,6 +14,7 @@ import {createReads} from './reads.mjs';
 import {createVoiceControl} from './voicecontrol.mjs';
 import {createDictation} from './dictation.mjs';
 import {rankTopics} from './grammar.mjs';
+import {createRecent} from './recent.mjs';
 import {t, applyStatic, onLangChange, setLang, getLang} from './i18n.mjs';
 
 const BUILD = 'v2.0';
@@ -1115,11 +1116,49 @@ $('dbg-copy').onclick = async () => {
 async function sendLog(label) {
   const text = log.text() + '\n--- status ---\n' + debugStatus();
   const r = await voice.sendLog(label, text);
+  if (r.ok) sendRecentVoice(label);
   log('app', `log ${r.ok ? 'sent' : 'NOT sent, kept for the next connection'} (${label}): ${r.ok ? 'ok' : r.error}`);
   // the kept text is the same text, so its parts are the same and a retry resumes after the delivered ones
   if (!r.ok) store.set('voice2-unsent-log', {label, text: text.slice(-18000), at: Date.now(), done: r.done ?? 0, tries: 0}); else store.set('voice2-unsent-log', null);
   return r;
 }
+// ---- recent voice (`recent.mjs`; what to keep and whether to upload are the core's `rc_*`) ----
+let recentOn = store.get('voice2-recent', false);
+const recent = createRecent({core, log, enabled: () => recentOn, stream: () => kept.mic?.stream ?? null});
+setInterval(() => recent.tick(), 1000);
+$('set-recent').checked = recentOn;
+$('set-recent').onchange = e => { recentOn = e.target.checked; store.set('voice2-recent', recentOn); log('recent', `keep recent voice ${recentOn ? 'on' : 'off'}`); recent.tick(); };
+const RECENT_WHY = ['', 'setting off', 'nothing recorded', 'metered network (cellular or data saver)'];
+/** After a log: the recent voice goes too when the core says so (`rc_upload`); the reason is logged when not. */
+async function sendRecentVoice(label) {
+  const why = recent.decide();
+  if (why !== 0) { if (why !== 1) log('recent', 'recent voice not uploaded: ' + RECENT_WHY[why]); return; }
+  await recent.flush();
+  const segs = recent.segments();
+  const blob = await recent.bundle(log.lines());
+  const r = await voice.sendRecent(`recent voice (${label})`.slice(0, 80), `${segs.length} segments from ${new Date(segs[0].start).toISOString()}, ${Math.round(blob.size / 1024)} KB`, blob);
+  log('recent', `recent voice ${r.ok ? 'sent' : 'NOT sent: ' + r.error} (${segs.length} segments, ${Math.round(blob.size / 1024)} KB)`);
+}
+/** The retrace view in the debug sheet: each kept segment, playable, with the log lines heard during it. */
+let recentURLs = [];
+function renderRecent() {
+  const el = $('recent-list');
+  for (const u of recentURLs) URL.revokeObjectURL(u);
+  recentURLs = [];
+  el.replaceChildren();
+  const segs = recent.segments();
+  const head = document.createElement('p'); head.className = 'muted'; head.textContent = segs.length ? t('recent.title') : t('recent.none'); el.append(head);
+  const lines = log.lines().filter(l => segs.length && l.t >= segs[0].start);
+  segs.forEach((s, i) => {
+    const box = document.createElement('div'); box.className = 'recent-seg';
+    const title = document.createElement('b'); title.textContent = `${new Date(s.start).toLocaleTimeString()} (${Math.round((s.end - s.start) / 1000)} s, ${Math.round(s.blob.size / 1024)} KB)`;
+    const audio = document.createElement('audio'); audio.controls = true; audio.preload = 'none'; audio.src = URL.createObjectURL(s.blob); recentURLs.push(audio.src);
+    const heard = document.createElement('pre');
+    heard.textContent = lines.filter(l => recent.locate(l.t) === i).map(l => `+${((l.t - s.start) / 1000).toFixed(1)}s ${l.cat} ${l.msg}`).join('\n');
+    box.append(title, audio, heard); el.append(box);
+  });
+}
+$('dbg-recent').onclick = async () => { const el = $('recent-list'); if (!el.hidden) { el.hidden = true; return; } await recent.flush(); el.hidden = false; renderRecent(); };
 const KEPT_LOG_TRIES = 5;
 async function sendKeptLog() {
   const kept = store.get('voice2-unsent-log', null);
@@ -1287,6 +1326,7 @@ function stop() {
   step('voice control', () => vctl.detach());   // the microphone stays open in `kept`
   step('player', () => player.detach());
   step('wake lock', () => { wakeLock?.release().catch(() => {}); wakeLock = null; });
+  step('recent voice', () => recent.stop());
   step('log', () => log.flush());
   return handoff;
 }

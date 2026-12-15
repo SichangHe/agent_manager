@@ -807,3 +807,39 @@ pub unsafe extern "C" fn nav_step(h: u32, p: *const u8, len: u32, now: f64) -> u
     });
     NAV_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
 }
+
+// ---- recent voice (`recent.rs`) ----
+// Optional for nvim_zulip (guarded with pcall), so the ABI number stays.
+
+thread_local! { static RECENTS: RefCell<Vec<crate::recent::Recent>> = const { RefCell::new(Vec::new()) }; }
+
+/// A rolling recording's bookkeeping: `max_bytes` and `min_ms` as in `recent.rs`; NaN takes the defaults (4 MiB, 5 min).
+#[no_mangle]
+pub extern "C" fn rc_new(max_bytes: f64, min_ms: f64) -> u32 {
+    let d = |x: f64, def: u64| if x.is_nan() || x <= 0.0 { def } else { x as u64 };
+    RECENTS.with(|r| add(r, crate::recent::Recent::new(d(max_bytes, crate::recent::MAX_BYTES), d(min_ms, crate::recent::MIN_MS))))
+}
+/// One finished segment (ms times, size in bytes); returns how many of the oldest segments to delete now.
+#[no_mangle]
+pub extern "C" fn rc_add(h: u32, start: f64, end: f64, bytes: f64) -> u32 {
+    RECENTS.with_borrow_mut(|l| l.get_mut(h as usize).map_or(0, |r| r.add(start as u64, end as u64, bytes.max(0.0) as u64) as u32))
+}
+/// Start (ms) of the oldest kept segment, NaN when none.
+#[no_mangle]
+pub extern "C" fn rc_oldest(h: u32) -> f64 { RECENTS.with_borrow(|l| l.get(h as usize).and_then(|r| r.oldest()).map_or(f64::NAN, |x| x as f64)) }
+/// Which kept segment (0 = oldest) holds time `t`: NaN for none, the count for the segment still being recorded. See `Recent::locate`.
+#[no_mangle]
+pub extern "C" fn rc_locate(h: u32, t: f64) -> f64 { RECENTS.with_borrow(|l| l.get(h as usize).and_then(|r| r.locate(t as u64)).map_or(f64::NAN, |i| i as f64)) }
+#[no_mangle]
+pub extern "C" fn rc_count(h: u32) -> u32 { RECENTS.with_borrow(|l| l.get(h as usize).map_or(0, |r| r.len() as u32)) }
+#[no_mangle]
+pub extern "C" fn rc_bytes(h: u32) -> f64 { RECENTS.with_borrow(|l| l.get(h as usize).map_or(0.0, |r| r.bytes() as f64)) }
+#[no_mangle]
+pub extern "C" fn rc_clear(h: u32) { RECENTS.with_borrow_mut(|l| if let Some(r) = l.get_mut(h as usize) { r.clear() }) }
+/// Whether a log also uploads the recent voice: 0 yes, 1 the setting is off, 2 nothing recorded, 3 metered network.
+/// `net`: 0 unknown, 1 unmetered (Wi-Fi, wired), 2 cellular, 3 data saver.
+#[no_mangle]
+pub extern "C" fn rc_upload(enabled: u32, segments: u32, net: u32) -> u32 {
+    use crate::recent::{upload, Net, Upload};
+    match upload(enabled != 0, segments as usize, Net::from_u32(net)) { Upload::Yes => 0, Upload::Off => 1, Upload::Empty => 2, Upload::Metered => 3 }
+}

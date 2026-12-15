@@ -123,6 +123,7 @@ button.wide.danger { color: var(--danger); }
 pre { margin: 0; font: 12px/1.35 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #debug-status { background: var(--panel); padding: 10px; border-radius: 10px; max-height: 30dvh; overflow: auto; -webkit-overflow-scrolling: touch; }
 #debug-log { flex: 1 1 0; min-height: 120px; overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; user-select: text; -webkit-user-select: text; }
+#recent-list { max-height: 45vh; overflow: auto; } .recent-seg { margin: 8px 0; } .recent-seg audio { display: block; width: 100%; } .recent-seg pre { margin: 4px 0; white-space: pre-wrap; font-size: 12px; }
 .debug-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .debug-actions button { padding: 9px 14px; border-radius: 10px; background: var(--panel); font-weight: 600; }
 

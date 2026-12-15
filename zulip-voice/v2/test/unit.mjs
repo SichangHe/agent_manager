@@ -387,6 +387,23 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   console.log('ok ratecap');
 }
 
+{   // recent voice (recent.mjs): the tar the relay unpacks, the timeline against the segments, the network kinds the core's rc_upload takes
+  const {tar, timeline, netKind, segName} = await import('../recent.mjs');
+  const {mkdtempSync: mk, writeFileSync: wf, readFileSync: rf} = await import('node:fs');
+  const d = mk((await import('node:os')).tmpdir() + '/zv-tar-');
+  const big = new Uint8Array(1000).map((_, i) => i % 251);
+  wf(d + '/v.tar', Buffer.from(await tar([{name: '120000.000Z.webm', bytes: big}, {name: 'timeline.txt', bytes: new TextEncoder().encode('hi\n')}]).arrayBuffer()));
+  assert.deepEqual(execFileSync('tar', ['-tf', 'v.tar'], {cwd: d, encoding: 'utf8'}).trim().split('\n'), ['120000.000Z.webm', 'timeline.txt']);
+  execFileSync('tar', ['-xf', 'v.tar'], {cwd: d});
+  assert.deepEqual([...rf(d + '/120000.000Z.webm')], [...big], 'tar keeps the bytes');
+  assert.equal(segName(Date.UTC(2026, 11, 15, 12, 0, 20, 5)), '120020.005Z');
+  const t0 = Date.UTC(2026, 11, 15, 12, 0, 0);
+  const segs = [{start: t0, end: t0 + 20000, name: 'a.webm'}, {start: t0 + 30000, end: t0 + 50000, name: 'b.webm'}];
+  const locate = t => { const i = segs.findIndex(s => s.start <= t && t < s.end); return i >= 0 ? i : t >= segs[1].end ? 2 : NaN; };
+  const tl = timeline([{t: t0 - 1, cat: 'vc', msg: 'before'}, {t: t0 + 1500, cat: 'vc', msg: 'heard: hello'}, {t: t0 + 25000, cat: 'vc', msg: 'gap'}, {t: t0 + 95000, cat: 'kws', msg: 'POTATO'}, {t: t0 + 60000, cat: 'x', msg: 'now'}], segs, locate);
+  assert.ok(!tl.includes('before') && /a\.webm \+0:01\.5 +vc +heard: hello/.test(tl) && /\(gap\).*gap/.test(tl) && /\(recording\)/.test(tl), tl);
+  assert.deepEqual([undefined, {type: 'wifi'}, {type: 'cellular'}, {saveData: true, type: 'wifi'}, {type: 'other'}].map(c => netKind(c ?? null)), [0, 1, 2, 3, 0]);
+}
 await import('./guest-isolation.mjs');   // the relay's guests: isolation between users
 
 // The command spotter is rebuilt only when its phrases change (not when the thread list re-sorts), and late audio frames are noticed.

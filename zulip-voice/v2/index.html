@@ -96,6 +96,7 @@
     <label class="row"><span data-i18n="set.silence">Long silence finishes a reply (seconds, 0 = off)</span><input id="set-silence" type="number" min="0" max="30" step="1" style="width:70px;font:inherit;padding:6px 10px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:inherit"></label>
     <label class="row"><span data-i18n="set.kws">On-device keyword recognition (on by default; uses about 300 MB more memory, turn off if the page reloads on its own)</span><input id="set-kws" type="checkbox"></label>
     <label class="row"><span data-i18n="set.switchConfirm">Ask "Switch to X?" before a voice switch with one clear match (off: switch at once; say switch again if it is wrong)</span><input id="set-switch-confirm" type="checkbox"></label>
+    <label class="row"><span data-i18n="set.recent">Keep recent voice (the last minutes of the microphone, a few MB in memory; sent with a log, not on cellular)</span><input id="set-recent" type="checkbox"></label>
     <label class="row"><span data-i18n="set.hideAtt">Hide attachments</span><input id="set-hide-att" type="checkbox"></label>
     <label class="row"><span><span data-i18n="set.speed">Speed</span> <b id="set-rate-text"></b></span><input id="set-rate" type="range" min="0.5" max="3" step="0.1"></label>
   </section>
@@ -116,7 +117,8 @@
 <dialog id="debug-sheet" data-i18n-aria="debug.title" aria-label="Debug"><div class="sheet full">
   <div class="sheet-head"><h2>Debug</h2><button class="close icon" data-close data-i18n-aria="close" aria-label="Close"><svg viewBox="0 0 24 24" class="i"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
   <pre id="debug-status"></pre>
-  <div class="debug-actions"><button id="dbg-copy" data-i18n="dbg.copy">Copy all</button><button id="dbg-send" data-i18n="dbg.send">Send to server</button><button id="dbg-ping" data-i18n="dbg.ping">Test voice</button><button id="dbg-kick" data-i18n="dbg.kick">Reconnect</button><button id="dbg-clear" data-i18n="dbg.clear">Clear</button><button onclick="location.href='test.html'" data-i18n="dbg.self">Self-test</button></div>
+  <div class="debug-actions"><button id="dbg-copy" data-i18n="dbg.copy">Copy all</button><button id="dbg-send" data-i18n="dbg.send">Send to server</button><button id="dbg-ping" data-i18n="dbg.ping">Test voice</button><button id="dbg-kick" data-i18n="dbg.kick">Reconnect</button><button id="dbg-recent" data-i18n="dbg.recent">Recent voice</button><button id="dbg-clear" data-i18n="dbg.clear">Clear</button><button onclick="location.href='test.html'" data-i18n="dbg.self">Self-test</button></div>
+  <div id="recent-list" hidden></div>
   <pre id="debug-log"></pre>
 </div></dialog>
 
