@@ -2135,7 +2135,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 &store,
                 &name,
                 message,
-                text("tool").map(|tool| (tool, "", "")),
+                text("tool").map(|tool| (tool, text("model").unwrap_or_default(), "")),
                 "on the human's order",
             );
             work::NEW_DIR.with_borrow_mut(|new| *new = None);
