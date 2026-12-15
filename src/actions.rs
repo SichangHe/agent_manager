@@ -469,6 +469,7 @@ pub fn deliver_requests(settings: &Settings, store: &Store) -> Result<(), String
             serde_json::json!({"id":id,"to":to,"text":text,"address":address}),
         );
         database.complete_message(id, &[(task.name.clone(), task.render())], &[event])?;
+        drop(_lock);
         store.refresh_exports()?;
     }
     let _lock = store.lock()?;

@@ -689,6 +689,7 @@ fn route_mail(
                 if crate::database::Database::open(&store.state_dir.join("amh.sqlite3"))?
                     .received_mail(&key)?
                 {
+                    drop(_lock);
                     store.refresh_exports()?;
                     return Ok(false);
                 }
