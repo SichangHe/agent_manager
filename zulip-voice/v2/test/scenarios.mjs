@@ -1043,6 +1043,32 @@ scenarios.endOfQueueIsABeep = async ctx => {
   assert.deepEqual(said, [], 'words at the end of the reading: ' + JSON.stringify(said));
 };
 
+// 🧑 2026-12-14 "it switches to a thread. But since the final message just has a pending item change, it doesn't actually. Play it, and it also doesn't play any indicator
+// sound of a finish. And if I switch to another agent and I do switch next, it always comes back to here.": an unread message that is only an amh footer has nothing to say.
+// Switching to it says "Now on X", then the end-of-messages beep; the message counts read once reached, so the next "switch next" moves on.
+scenarios.footerOnlyMessageIsReadOnSwitch = async ctx => {
+  let footer;
+  const {fake, app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true, seed: f => {
+    f.post({topic: 'alpha', content: report('Here', 'Only paragraph.'), unread: false});
+    f.post({topic: 'gamma', content: report('Gamma news', 'Gamma paragraph.')});
+    footer = f.post({topic: 'beta', content: '[beta] beta: items\n\npending item created:\n- "check the build"\n\nopen items:\n- "check the build"'});   // the newest: beta is listed first
+  }});
+  await app.unlock();
+  await app.waitFor('spotter ready', () => window.__voice.log.text().includes('kws    ready in'), undefined, 30000);
+  await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__micGain.gain.value = 0; });
+  await recordSounds(app);
+  await sleep(1500);
+  await inCommand(app, 'Switch next.');
+  await app.waitFor('on beta', () => window.__voice.current() === 'beta', undefined, 10000);
+  await app.waitFor('"Now on beta" said', () => window.__said.some(t => /Now on beta/.test(t)), undefined, 10000);
+  await app.waitFor('the end beep', () => window.__beeps.includes('587/440'), undefined, 10000);
+  for (let i = 0; i < 50 && !fake.isRead(footer); i++) await sleep(100);
+  assert.equal(fake.isRead(footer), true, 'the footer-only message stayed unread');
+  await sleep(1500);
+  await inCommand(app, 'Switch next.');
+  await app.waitFor('on gamma', () => window.__voice.current() === 'gamma', undefined, 10000);
+};
+
 // 🧑 2026-12-12 "the web app currently doesn't have much many bugs, other than the showing agent response at my. Sent message.": the human's sent message vanished from the feed and the agent's
 // answer showed in its place. The echo of a sent message replaced the local bubble with `local.node.replaceWith`, but a feed redrawn while the bubble waited (here: a switch away and back
 // before the echo was shown) had detached that node, so the server copy went nowhere. The server copy is now placed by id like any message and the bubble removed.

@@ -12,7 +12,6 @@ import {createRecorder, EARCON_NOTES, EARCON_NOTE_S} from './recorder.mjs';
 import {createKeywordSpotter} from './kws.mjs';
 import {DOMAIN_PROMPT, DOMAIN_PROMPT_ZH, ROLE_TOKEN, ZH_DEFAULTS, hasHan} from './text.mjs';
 import {t as tr, getLang, onLangChange} from './i18n.mjs';
-import {itemsOf} from './model.mjs';
 import {$, toast} from './chrome.mjs';
 import {normalize, commandPhrases, ZH_COMMAND_PROMPT, LONG_SILENCE_DEFAULT_S} from './grammar.mjs';
 import {createVoiceCore, TAG, KW, CONN, STATE, appPolicy} from './vcore.mjs';
@@ -366,7 +365,7 @@ export function createVoiceControl(ctx) {
     /** Where opening `name` goes (urgent-channel threads redirect to the agent's thread): the core's answer, or null. */
     redirect(name) { vs(TAG.threads, threadLines()); return vcore.redirect(name); },
     /** A switch happened (any way): the core clicks or says "Now on X", then reading follows. */
-    announceSwitch(topic) { vs(TAG.threads, threadLines()); vs(TAG.thread, topic, model.unreadAgentMessages(topic).some(m => itemsOf(m).length) ? 1 : 0); },
+    announceSwitch(topic) { vs(TAG.threads, threadLines()); vs(TAG.thread, topic, model.unreadAgentMessages(topic).length ? 1 : 0); },   // any unread, also one with nothing to say (an amh footer): the core then asks for autoplay, which marks it read (🧑 2026-12-14)
     /** The player's status changed: reading progress for the core. */
     playback(status) { if (status === 'playing' || status === 'loading') vs(TAG.chunkStarted); else vs(TAG.chunkEnded, '', 1); },
     /** An app swap: this version lets go of the microphone without closing it (the next one takes it from `kept`) and frees the spotter. */

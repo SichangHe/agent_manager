@@ -1044,3 +1044,22 @@ fn complete_command_runs_from_its_partial() {
     e.after(300); e.ev(Ev::Final { utt, text: "Next message.".into(), speech_ms: 900, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
     assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::Navigate(_))).count(), 1, "{}", e.acts());
 }
+
+/// 🧑 2026-12-14 "it switches to a thread. But since the final message just has a pending item change, it doesn't actually. Play it, and it also doesn't play any indicator sound
+/// of a finish": the web told the core such a thread had nothing to read (`playable` false), so after "Now on X" the core never asked for autoplay; the web's own try came while
+/// the human still spoke the command and was dropped, so the footer-only message was never marked read and no end beep came. A thread with unread messages asks for reading
+/// after the announce, also when what is unread has nothing to say (the shell's autoplay marks it read and beeps the end).
+#[test]
+fn switch_to_unread_with_nothing_to_say_still_asks_for_autoplay() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.speak("switch to terminal viz");
+    let n = e.acts.len();
+    e.after(5000);
+    assert!(e.acts[n..].iter().any(|(_, a)| matches!(a, Act::Sound { sound: Sound::Announce(_), .. })), "{}", e.acts());
+    assert!(e.acts[n..].iter().any(|(_, a)| matches!(a, Act::Play)), "no autoplay asked after the announce:\n{}", e.acts());
+    // nothing to say: the shell plays nothing and says the reading ended; the end beep comes, no further asks
+    e.ev(Ev::ChunkEnded { more: false }); e.ev(Ev::QueueEnd);
+    let m = e.acts.len(); e.after(10_000);
+    assert!(e.acts[m - 1..].iter().any(|(_, a)| matches!(a, Act::Sound { sound: Sound::Earcon(Earcon::End), .. })), "no end beep:\n{}", e.acts());
+    assert!(!e.acts[m..].iter().any(|(_, a)| matches!(a, Act::Play)), "autoplay asked again:\n{}", e.acts());
+}
