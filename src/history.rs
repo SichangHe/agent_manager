@@ -243,6 +243,9 @@ fn own_commit(
             .is_ok_and(|tree| tree == head_tree);
     if !reusable {
         private.out(&["read-tree", &head_tree], None)?;
+        // read-tree leaves stat data empty. Without a refresh, diff-files sends every
+        // unchanged task through a separate git show while the export lock is held.
+        private.out(&["update-index", "-q", "--refresh"], None)?;
     }
     let spec = |first: &'static [&'static str]| -> Vec<&'static str> {
         first
