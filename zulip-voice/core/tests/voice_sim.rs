@@ -1063,3 +1063,20 @@ fn switch_to_unread_with_nothing_to_say_still_asks_for_autoplay() {
     assert!(e.acts[m - 1..].iter().any(|(_, a)| matches!(a, Act::Sound { sound: Sound::Earcon(Earcon::End), .. })), "no end beep:\n{}", e.acts());
     assert!(!e.acts[m..].iter().any(|(_, a)| matches!(a, Act::Play)), "autoplay asked again:\n{}", e.acts());
 }
+
+/// 2026-12-15 nvim e2e `end_word_kws_and_final` on the M1: the transcript carried the end word while the start tone still played (the reply went, its end tone queued
+/// behind the start tone), then the on-device spotter's hit of the same end word came as a control word and cut every sound, so the end tone was never heard.
+#[test]
+fn end_word_spotted_after_the_transcript_keeps_the_end_tone() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);   // the start tone plays
+    e.utt += 1; let u = e.utt;
+    e.ev(Ev::Onset { utt: u });
+    e.ev(Ev::Partial { utt: u, text: "please fix the build tomato".into() });   // the reply goes; the start tone is still playing
+    assert_eq!(e.sent, ["please fix the build"], "{}", e.acts());
+    e.kw(Kw::Tomato);   // the spotter's hit of the same end word
+    e.after(3000);
+    let done = e.acts.iter().filter(|(_, a)| matches!(a, Act::Sound { sound: Sound::Earcon(Earcon::Done), .. })).count();
+    assert_eq!(done, 1, "the end tone must play once\n{}", e.acts());
+    e.ok();
+}

@@ -3,6 +3,13 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## End tone lost when the spotter confirms the end word after the transcript (found by an agent, 2026-12-15)
+- symptom (nvim e2e `end_word_kws_and_final`, `end_word_final_twice` on the M1, every run): after "... tomato" the reply was sent but no end tone played
+- cause: the transcript carried the end word first, so the core sent the reply and queued the end tone behind the start tone still playing. A moment later the on-device spotter's TOMATO hit arrived with no session open, and every control word "cuts every sound" (`on_keyword` -> `interrupt`), so the queued end tone was dropped. On a faster machine the start tone had already ended and the end tone was playing (it was cut but still logged as started), so Linux CI passed
+- fix: an end word acted on from the transcript stamps the spotter's TOMATO time (`kw_ms`), so its own hit within `SAME_KW_MS` is "the same word again" and stops only spoken prompts, never the end tone
+- kept fixed by: core `end_word_spotted_after_the_transcript_keeps_the_end_tone` (fails before the fix); nvim e2e `end_word_kws_and_final`, `end_word_final_twice`
+- deployment: pending voice-core release (no ABI change)
+
 ## A footer-only message keeps its thread first for "switch next"
 - symptom: "I just have this problem on the web app. Where it switches to a thread. But since the final message just has a pending item change, it doesn't actually. Play it, and it also doesn't play any indicator sound of a finish. And if I switch to another agent and I do switch next, it always comes back to here."
 - date: 2026-12-14
