@@ -66,6 +66,12 @@ export async function openApp({srv, fake, prefs = {}, fakeMic = false, phone = f
   if (!fakeMic && browserName === 'firefox') await page.addInitScript(() => {   // Firefox's fake device beeps without end, which the page hears as speech: a stream of silence instead
     Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async () => { const c = new AudioContext(), d = c.createMediaStreamDestination(), o = c.createOscillator(), g = c.createGain(); g.gain.value = 0; o.connect(g).connect(d); o.start(); return d.stream; }});
   });
+  // Chromium with no fake microphone: a host without one, as on CI (Linux: NotFoundError at once). On macOS headless Chromium has no microphone permission and
+  // getUserMedia never settles; with the recorder's AudioContext open meanwhile, Chromium keeps every <audio> at HAVE_METADATA (no canplay), so reading never
+  // started (2026-12-15, the M1: pauseSuspendsEverythingUntilCommandResume, dailyUrgentWhileReading). Reproduced with a bare page: AudioContext + pending getUserMedia
+  if (!fakeMic && browserName === 'chromium') await page.addInitScript(() => {
+    Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async () => { throw new DOMException('Requested device not found', 'NotFoundError'); }});
+  });
   if (fakeMic) await page.addInitScript(silent => {   // a live stream (no microphone here), a tone (heard as speech that never ends) unless `fakeMic === 'silent'`: after a dictation whether the page hears the tone depends on its noise-floor timing, which made the urgent scenario fail 1 in 6 in WebKit; `window.__gum` counts the permission requests
     window.__gum = 0;
     Object.defineProperty(MediaDevices.prototype, 'getUserMedia', {configurable: true, value: async (constraints) => { window.__gum++; window.__gumConstraints = constraints; const c = new AudioContext(), d = c.createMediaStreamDestination(), o = c.createOscillator(), g = c.createGain(); g.gain.value = silent ? 0.0002 : 1; window.__micGain = g; o.connect(g).connect(d); o.start(); return d.stream; }});
@@ -88,7 +94,7 @@ export async function openApp({srv, fake, prefs = {}, fakeMic = false, phone = f
       const start = Date.now();
       for (;; await sleep(50)) {
         if (await page.evaluate(fn, arg)) return Date.now() - start;
-        if (Date.now() - start > timeoutMs) throw Error(`timeout waiting for ${what}\n` + (await app.log()).split('\n').slice(-25).join('\n'));
+        if (Date.now() - start > timeoutMs) throw Error(`timeout waiting for ${what}\n` + (await app.log()).split("\n").slice(-Number(process.env.LOG_TAIL || 25)).join('\n'));
       }
     },
     log: () => page.evaluate(() => window.__voice.log.text()),
