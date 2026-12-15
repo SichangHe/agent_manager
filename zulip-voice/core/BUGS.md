@@ -3,6 +3,18 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## nvim e2e urgent scenarios depended on the host's laptop lid (found by an agent, 2026-12-15)
+- symptom: nvim e2e `urgent_while_reading`, `urgent_while_dictating` failed on every run on the M1 (no notice beep, the thread never named); Linux CI green
+- cause: the plugin skips urgent notices when the lid is closed (`notify.lid_closed`, `ioreg AppleClamshellState`); the M1 runs with its lid closed, so the test world inherited the host's lid. Test bug, not a plugin bug
+- fix: the lid probe is the option `notify.lid_cmd`; the e2e world sets it to `tests/e2e/fake/lid` (open unless `E2E_LID_CLOSED`)
+- kept fixed by: the two scenarios now run against the fake lid on every host
+
+## nvim e2e relay_*_local_voice read the timeline before the prompt played (found by an agent, 2026-12-15)
+- symptom: `relay_hung_local_voice`, `relay_refused_local_voice`: "the prompt plays within 2 s of the command: never", most runs on the M1
+- cause: the check looked for the prompt's `play_start` the moment "Now on beta" was made by wtts; the play starts ~40 ms later. The next step ("pause") then cut the prompt. Test race
+- fix: the scenario waits (within the same 2 s budget) for the prompt's `play_start`
+- kept fixed by: the scenarios themselves (5/5 each on the M1)
+
 ## End tone lost when the spotter confirms the end word after the transcript (found by an agent, 2026-12-15)
 - symptom (nvim e2e `end_word_kws_and_final`, `end_word_final_twice` on the M1, every run): after "... tomato" the reply was sent but no end tone played
 - cause: the transcript carried the end word first, so the core sent the reply and queued the end tone behind the start tone still playing. A moment later the on-device spotter's TOMATO hit arrived with no session open, and every control word "cuts every sound" (`on_keyword` -> `interrupt`), so the queued end tone was dropped. On a faster machine the start tone had already ended and the end tone was playing (it was cut but still logged as started), so Linux CI passed
