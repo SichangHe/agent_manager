@@ -37,6 +37,7 @@ mod request;
 mod requests;
 mod revive;
 mod settings;
+mod sessions;
 mod store;
 mod taskfile;
 mod tasks;

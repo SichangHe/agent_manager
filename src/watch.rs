@@ -539,6 +539,11 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
             None => body,
         };
         let tag = crate::mail::tag_of(&subject).map(crate::zulip::task_topic).unwrap_or_default();
+        if !report && crate::sessions::accept(settings, store, &message, main)? {
+            cursor = id;
+            store.set_record(cursor_file, &cursor.to_string())?;
+            continue;
+        }
         let thread_task = (!report && !tag.is_empty() && store.contains(&format!("{tag}.md"))?)
             .then(|| store.load(&format!("{tag}.md")))
             .transpose()?;
@@ -2184,6 +2189,12 @@ fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     }
     parts_ms.push(lap.elapsed().as_millis());
     lap = Instant::now();
+    if crate::zulip::enabled(settings)
+        && crate::remote::is_main(settings)
+        && let Err(error) = crate::sessions::dispatch(settings, store)
+    {
+        log(&format!("Zulip sessions: {error}"));
+    }
     if crate::zulip::enabled(settings)
         && crate::remote::is_main(settings)
         && let Err(error) = take_in_guest_zulip(settings, store)

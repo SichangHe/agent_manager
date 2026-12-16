@@ -1,6 +1,18 @@
 # Zulip human messages
 (authored by agents unless marked 🧑)
 
+- 🧑 “Maybe we should be able. To both spawn both agent and chat section sessions through messaging.”
+    - start a message in the main AMH channel with `New chat. Why does TCP back off?` or `New agent. Check disk space on Oak.`
+    - voice and typed messages use the same commands, ignoring case
+    - only the configured human can open a session
+    - the main watcher creates a topic from the command and Zulip message ID and sends a switch directive in the original topic
+    - chat replies use `pb-ai-search ask` with ChatGPT Instant
+        - AMH saves turns in local SQLite and includes that topic’s history with each follow-up
+        - exit 75 resumes the pending answer
+    - agents start in the main machine’s home directory with the normal launch limits and receive follow-ups through task routing
+    - the watcher queues commands before moving the cursor and runs at most one turn per topic at once
+        - after a restart it reports interrupted turns without submitting them again
+
 - 🧑 "Set it up s.t. we do Zulip instead of emails, and start messaging me with Zulip"
 - `human.transport = "zulip"` switches all human updates from SMTP to Zulip
 - 🧑 "I want a setup where I only talk to Claude agents and only Claude writes and make top level decisions."
