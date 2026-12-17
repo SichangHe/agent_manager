@@ -37,7 +37,7 @@ pub fn command() -> Command {
         .arg(Arg::new("as_manager").short('m').long("manager").action(ArgAction::SetTrue).help("the new agent is a manager"))
         .arg(Arg::new("tool").short('t').long("tool").value_name("TOOL").value_parser(["claude", "codex", "cursor", "antigravity"]).help("default: claude"))
     )
-    .subcommand(Command::new("ls").about("The human: the tree of running agents with their open items."))
+    .subcommand(Command::new("ls").about("Show agents and open items. Summarize retired machines. Use amh agent tree for all records in the tree."))
     .subcommand(Command::new("view").about("The human: open an agent's live terminal; detach to leave it running.")
         .arg(Arg::new("who").required(true).value_name("NAME"))
         .arg(Arg::new("read_only").short('r').long("read-only").action(ArgAction::SetTrue).help("only watch"))
