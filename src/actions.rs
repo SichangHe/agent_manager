@@ -872,7 +872,11 @@ fn short(values: &Value) -> Result<u8, String> {
         run(&object)
     };
     match values["action"].as_str().unwrap_or_default() {
-        "ls" => long("agent", "tree", serde_json::json!({})),
+        "ls" => long(
+            "agent",
+            "tree",
+            serde_json::json!({"summarize_retired": true}),
+        ),
         "view" => long(
             "agent",
             "view",
@@ -2022,7 +2026,11 @@ pub fn run(values: &Value) -> Result<u8, String> {
             &decide::parse_stalls(&store.record("amh-stalls.txt").unwrap_or_default()),
         ),
         ("agent", "tree") => {
-            work::tree(&store.active()?, settings::get(&settings, "main_manager")) + "\n"
+            work::listing(
+                store.active()?,
+                settings::get(&settings, "main_manager"),
+                |task| flag("summarize_retired") && crate::remote::task_retired(&settings, task),
+            ) + "\n"
         }
         ("agent", "status") => {
             let at = agents::address_of(&store, need("who"))?;

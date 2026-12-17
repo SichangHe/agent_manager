@@ -16,6 +16,7 @@ what a plugin can call today; every command prints plain text and exits non-zero
         - only append; never rewrite the file, other writers append to it at any time
         - a blank line ends the block, so `amh task edit` is the way for text with paragraphs
 - look
+    - `amh ls`: same tree with tasks on retired machines summarized by task and open item counts
     - `amh agent tree`: who reports to whom, with open items
     - `amh agent list`: one line per active task: `STATE: NAME.md [status] ADDRESS evidence`; states `running`, `ready`, `stuck`, `error`, `missing`
     - `amh agent status WHO`

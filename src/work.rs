@@ -301,6 +301,35 @@ fn draw<'a>(
     }
 }
 
+/// Summarize retired machines without removing live reports of retired managers.
+// 🧑 "I see a m h l s giving an enormous output. It needs to be pruned."
+pub fn listing(
+    mut tasks: Vec<Task>,
+    main_manager: &str,
+    retired: impl Fn(&Task) -> bool,
+) -> String {
+    let total = tasks.len();
+    let mut open = 0;
+    tasks.retain(|task| {
+        if retired(task) {
+            open += task.items.len();
+            return false;
+        }
+        true
+    });
+    let mut output = tree(&tasks, main_manager);
+    let hidden = total - tasks.len();
+    if hidden > 0 {
+        if !output.is_empty() {
+            output.push('\n');
+        }
+        output.push_str(&format!(
+            "Tasks on retired machines: {hidden}. Open items: {open}. See amh agent tree for details."
+        ));
+    }
+    output
+}
+
 /// Draw who reports to whom among active tasks, starting from the main manager.
 pub fn tree(tasks: &[Task], main_manager: &str) -> String {
     let (mut drawn, mut lines) = (Vec::new(), Vec::new());
@@ -807,6 +836,21 @@ pub mod tests {
             self_closed(&sub),
             "<agent_message from=\"omnigent://s2\">\nt_sub.md had no open work left and closed itself.\n</agent_message>"
         );
+    }
+
+    #[test]
+    fn retired_manager_is_summarized_but_live_report_remains() {
+        let tasks = vec![
+            made("old.md", "running", MAIN, "", &["pending"]),
+            made("live.md", "blocked", "omnigent://s", MAIN, &["waiting"]),
+        ];
+        let full = tree(&tasks, MAIN);
+        assert!(full.contains("pending"));
+        assert_eq!(listing(tasks.clone(), MAIN, |_| false), full);
+        let brief = listing(tasks, MAIN, |task| task.address() == MAIN);
+        assert!(!brief.contains("old.md"));
+        assert!(brief.contains("waiting"));
+        assert!(brief.contains("Tasks on retired machines: 1. Open items: 1."));
     }
 
     #[test]
