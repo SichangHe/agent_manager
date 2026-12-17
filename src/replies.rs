@@ -17,6 +17,8 @@ use crate::{actions, agents, omnigent, work};
 const EXPIRY_S: i64 = 12 * 3600;
 /// A session that stays `running` with an assistant text as its newest item for this long ended its turn and waits on background commands.
 const QUIET_S: i64 = 180;
+/// The same, when Omnigent reports no active response: the turn ended, though background tasks keep the session `running`.
+const ENDED_S: i64 = 10;
 /// A reply that keeps failing to send is given up this long after the latest human message.
 const RETRY_S: i64 = 600;
 
@@ -200,14 +202,18 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
             }
         };
         // Claude sessions stay `running` after the turn ends while background commands run.
+        // 🧑 "Your message before your waiting for the subagent did not reach me, due to how AMH detects. Idle. ... Basically, it should reach me." (it went out only after QUIET_S)
+        let responding = || {
+            omnigent::api(settings, "GET", &format!("/v1/sessions/{id}?include_items=false"), None)
+                .map_or(true, |session| !session["active_response_id"].is_null())
+        };
         let quiet = items
             .iter()
             .find(|item| item["type"] != "resource_event")
-            .is_some_and(|item| {
-                text_of(item).is_some()
-                    && item["created_at"]
-                        .as_i64()
-                        .is_some_and(|at| now_s() - at >= QUIET_S)
+            .and_then(|item| text_of(item).and(item["created_at"].as_i64()))
+            .is_some_and(|at| {
+                let age = now_s() - at;
+                age >= QUIET_S || (age >= ENDED_S && state == "running" && !responding())
             });
         let Some((text, answered)) = reply(&items, &asked_s, state == "ready" || quiet) else {
             continue;
