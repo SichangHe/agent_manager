@@ -20,6 +20,7 @@
     - `human.writer_sessions.SESSION_ID = "TASK_TAG:TOOL:MODEL"` permits one exact task/session/tool/model combination after checking the live session model
       - an API failure, model change, replacement session, or different task does not match
     - `manager.tools` lists normal manager tools (default `claude`) for starts, rotations and replacements
+    - `manager.keep_codex` lists comma-separated manager task filenames allowed to start on Codex and stay there after Claude recovers
     - `manager.outage_tools = "codex"` also permits Codex managers while a Claude quota snapshot under 30 minutes old says exhausted
         - 🧑 "amh should switch main managers automatically when out of quota"
         - each watcher checks every two minutes and switches its own `main_manager` to `launch.codex.manager_model` after any active turn ends

@@ -132,6 +132,13 @@ fn policy(settings: &Settings, tool: &str, manager: bool, asked: bool) -> Policy
     }
 }
 
+// 🧑 "Replace this agent with Codex"
+pub fn keep_codex(settings: &Settings, name: &str) -> bool {
+    settings::get(settings, "manager.keep_codex")
+        .split(',')
+        .any(|entry| !entry.trim().is_empty() && entry.trim() == name)
+}
+
 pub fn allowed(
     settings: &Settings,
     state_dir: &Path,
@@ -164,7 +171,8 @@ fn target(settings: &Settings, task: &Task, state: Status) -> Option<&'static st
             Some("codex")
         }
         Status::Available
-            if policy(settings, tool, manager, asked) == Policy::Temporary
+            if !(manager && tool == "codex" && keep_codex(settings, &task.name))
+                && policy(settings, tool, manager, asked) == Policy::Temporary
                 && policy(settings, "claude", manager, false) == Policy::Normal =>
         {
             Some("claude")
@@ -277,6 +285,13 @@ mod tests {
         assert_eq!(target(&settings, &task, Status::Exhausted), Some("codex"));
         crate::work::record_start(&mut task, &[], "omnigent://temporary", "codex", "");
         assert_eq!(target(&settings, &task, Status::Exhausted), None);
+        assert_eq!(target(&settings, &task, Status::Available), Some("claude"));
+        settings.insert("manager.keep_codex".into(), "manager.md".into());
+        assert_eq!(target(&settings, &task, Status::Available), None);
+        task.fields
+            .push((crate::agents::CODEX_ASKED.into(), "true".into()));
+        assert_eq!(target(&settings, &task, Status::Available), None);
+        task.name = "other_manager.md".into();
         assert_eq!(target(&settings, &task, Status::Available), Some("claude"));
     }
 

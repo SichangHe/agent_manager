@@ -241,7 +241,12 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
             || previous.as_ref().is_some_and(|task| task.field(key) == Some("true"))
     };
     let is_manager = flag("is_manager");
-    if !crate::claude_first::allowed(settings, &store.state_dir, start.tool, is_manager, flag(CODEX_ASKED)) {
+    let keep_codex = is_manager
+        && start.tool == "codex"
+        && crate::claude_first::keep_codex(settings, start.name);
+    if !keep_codex
+        && !crate::claude_first::allowed(settings, &store.state_dir, start.tool, is_manager, flag(CODEX_ASKED))
+    {
         let reason = if is_manager {
             "check manager.tools and manager.outage_tools (requires confirmed Claude exhaustion)"
         } else {
