@@ -278,6 +278,17 @@ fn bare_back_navigates() {
     assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(n) if n.dir == -1 && n.count == 1)), "{}", e.acts());
 }
 
+/// 🧑 2026-12-17 "I got cut off": the spotter fired POTATO and ATTENTION on one "Attention."; the dictation after it is a reply, never commands.
+#[test]
+fn start_word_heard_as_command_word_opens_reply() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.kw(Kw::Attention); e.speak("Attention.");
+    assert!(!e.core.in_command() && e.core.session_open(), "{}", e.acts());
+    e.speak("I think we go back to the old plan."); e.kw(Kw::Tomato); e.after(3000);
+    assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_))), "{}", e.acts());
+    assert_eq!(e.sent, ["I think we go back to the old plan."], "{}", e.acts()); e.ok();
+}
+
 /// 🧑 standing rule: input mode and command mode never switch into each other. POTATO during dictation is not a command and not text.
 #[test]
 fn potato_in_dictation_is_dropped() {

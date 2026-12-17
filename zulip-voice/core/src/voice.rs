@@ -768,6 +768,15 @@ impl Core {
             // 🧑 lost speech 2026-12-01: the start word in command mode with no command is a reply, never thrown away
             let only_unknown = parse_commands(&heard, &self.cfg.command, &self.cfg.cancel).iter().all(|c| matches!(c, Cmd::Unknown(_)));
             let started = after_start(&heard, &self.cfg.start).is_some_and(|r| !r.trim().is_empty());
+            // 🧑 2026-12-17 "I got cut off" (web log 18:34:37Z): the spotter fired the command word and the start word 11 ms apart on one "Attention."; command mode took
+            // the 15 s dictation after it as commands. The clip of an unconfirmed command word that is only the start word opens a reply instead.
+            let start_only = after_start(&heard, &self.cfg.start).is_some_and(|r| r.trim().is_empty());
+            if start_only && unconfirmed && !self.suspended {
+                self.log("the command word was the start word: reply opened");
+                self.close_session();
+                self.open(Mode::Input);
+                return;
+            }
             if started && !self.suspended && ((unconfirmed && !first_is_cmd) || only_unknown) {
                 self.close_session();
                 self.standby_final(&heard, None);
