@@ -499,7 +499,7 @@ pub fn replace(
     }
     let record = format!("(agent replaced {why}: {old} handed over to a fresh agent)\n");
     let asked: Vec<(String, String)> = to
-        .is_some_and(|to| to.0 == "codex")
+        .is_some_and(|to| to.0 == "codex" && why != crate::claude_first::TO_CODEX)
         .then(|| (CODEX_ASKED.to_owned(), "true".to_owned()))
         .into_iter()
         .collect();
