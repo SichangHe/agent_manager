@@ -100,10 +100,23 @@ fn an_urgent_thread_redirects_to_its_thread_in_either_naming() {
 #[test]
 fn echo_of_the_waiting_sound_does_not_spend_the_start_word_checks() {
     let mut checks = 1;   // 00:21:49 clip 32, during playback
-    for _ in 34..=38 { if start_clip(true, 351, checks, true, false) == StartClip::Check { checks += 1; } }
+    for _ in 34..=38 { if start_clip(true, 351, checks, true, false, 0.30) == StartClip::Check { checks += 1; } }
     assert_eq!(checks, 1, "clips over the waiting sound took no check");
-    for ms in [2697, 905, 1289, 991, 1204] { assert_eq!(start_clip(true, ms, checks, false, false), StartClip::Check, "the human's clip {ms} ms"); checks += 1; }
-    assert_eq!(start_clip(true, 900, 6, false, false), StartClip::Drop, "still at most 6 a minute");
-    assert_eq!(start_clip(false, 351, 6, true, false), StartClip::Upload, "an on-device keyword always goes");
-    assert_eq!(start_clip(true, 5000, 0, false, false), StartClip::Drop, "a long clip without a keyword is not a start word");
+    for ms in [2697, 905, 1289, 991, 1204] { assert_eq!(start_clip(true, ms, checks, false, false, 1.0), StartClip::Check, "the human's clip {ms} ms"); checks += 1; }
+    assert_eq!(start_clip(true, 900, 6, false, false, 1.0), StartClip::Drop, "still at most 6 a minute");
+    assert_eq!(start_clip(false, 351, 6, true, false, 0.30), StartClip::Upload, "an on-device keyword always goes");
+    assert_eq!(start_clip(true, 5000, 0, false, false, 1.0), StartClip::Drop, "a long clip without a keyword is not a start word");
+}
+
+/// 🧑 2026-12-18 "I keep getting cut off, mid input" (web log 03:08Z, build 5beb27f7e7, iPhone): the human spoke while the waiting sound played and every clip was
+/// dropped untranscribed ("start-word clip with no local keyword over the waiting sound: not uploaded"). The echo stays dropped, the human's clips are checked.
+#[test]
+fn the_humans_clips_over_the_waiting_sound_are_checked() {
+    let mut checks = 0;
+    for (ms, peak) in [(564, 1.00), (777, 0.42), (2100, 1.00), (735, 0.39), (948, 0.51)] {   // clips 22, 25, 27, 28, 30
+        assert_eq!(start_clip(true, ms, checks, true, false, peak), StartClip::Check, "clip {ms} ms peak {peak}"); checks += 1;
+    }
+    for (ms, peak) in [(351, 0.30), (308, 0.31)] { assert_eq!(start_clip(true, ms, 0, true, false, peak), StartClip::Drop, "echo {ms} ms peak {peak}"); }
+    assert_eq!(start_clip(true, 351, 0, false, false, 0.30), StartClip::Check, "the same quiet clip without the waiting sound is checked");
+    assert_eq!(start_clip(true, 2100, 6, true, false, 1.0), StartClip::Drop, "still at most 6 a minute");
 }
