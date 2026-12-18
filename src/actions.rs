@@ -1081,6 +1081,7 @@ fn tail(path: &Path, bytes: u64) -> String {
 fn tell_guest(
     settings: &BTreeMap<String, String>,
     store: &Store,
+    task_file: Option<&str>,
     mail_name: &str,
     file: &str,
     images: &[&str],
@@ -1091,6 +1092,19 @@ fn tell_guest(
     };
     let body = read(Path::new(file))?;
     let name = Path::new(mail_name).file_name().unwrap_or_default();
+    // Each guest's messages live in that guest's own folder; the answer goes back to that guest only.
+    let view = guest::profile_of_stored(settings, &store.root, &name.to_string_lossy())
+        .ok_or_else(|| format!("amh: no guest's mail folder holds {}", name.to_string_lossy()))?;
+    // 🧑 "I don't share their tasks or agents": only that guest's agent, or an agent it started, answers that guest.
+    if guest::profiles(settings).len() > 1 {
+        let caller = store.own(task_file)?;
+        let tasks = store.active()?;
+        let mine = guest::subtree(&[guest::task_name(&view)], &tasks);
+        if !mine.contains(&caller.name) {
+            return Err(format!("amh: {} is not one of {}'s agents, so it cannot answer this guest", caller.name, guest::task_name(&view)));
+        }
+    }
+    let settings = &view;
     let stored = read(&store.root.join(guest::mail_dir(settings)).join(name))?;
     let plan = guest::reply_plan(&stored, &body)?;
     // A guest post from Zulip is answered in its channel and topic.
@@ -1415,9 +1429,12 @@ pub fn run(values: &Value) -> Result<u8, String> {
         // 🤖 guest_demo.md: it "needs to open new guest topics with a welcome message from bot A so their per-topic agents start, but has no way to post in a topic".
         ("tell", "guest") if text("topic").is_some() => {
             let task = store.own(text("task_file"))?;
-            if task.name != guest::task_name(&settings) {
-                return Err(format!("amh: only {} opens guest topics", guest::task_name(&settings)));
-            }
+            // Each guest agent opens topics in its own guest's channels only.
+            let Some(view) = guest::profile_of_agent(&settings, &task.name) else {
+                let agents: Vec<String> = guest::profiles(&settings).iter().map(guest::task_name).collect();
+                return Err(format!("amh: only a guest agent ({}) opens guest topics", agents.join(", ")));
+            };
+            let settings = view;
             let (channel, topic) = need("topic")
                 .split_once(':')
                 .map(|(c, t)| (c.trim(), t.trim()))
@@ -1436,6 +1453,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
         ("tell", "guest") => tell_guest(
             &settings,
             &store,
+            text("task_file"),
             need("mail"),
             need("file"),
             &many("image"),

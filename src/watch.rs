@@ -865,17 +865,24 @@ fn store_guest_mail(
 /// Take in the guests' posts in their Zulip channels (`guest.zulip_streams`) as guest items, like their emails.
 // 🧑 "They will need their own. Account. On Zulip. ... And hook them up to this setup."
 fn take_in_guest_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
+    for view in guest::profiles(settings) {
+        take_in_one_guest_zulip(&view, store)?;
+    }
+    Ok(())
+}
+
+fn take_in_one_guest_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
     let all = guest::addresses(settings).join(", ");
     // 🤖 Guests' posts reached no agent for days after the move to oak: oak's bot was not in their private channels, and a query there returns nothing without an error.
-    static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    if CHECKED.get().is_none() {
+    static CHECKED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    let first = CHECKED.lock().is_ok_and(|mut seen| seen.insert(guest::task_name(settings)));
+    if first {
         let subscribed: Vec<String> = crate::zulip::api(settings, "GET", "users/me/subscriptions", &[])?["subscriptions"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|s| s["name"].as_str().map(str::to_owned))
             .collect();
-        let _ = CHECKED.set(());
         for stream in crate::zulip::guest_streams(settings) {
             if !subscribed.contains(&stream) {
                 log(&format!("guest channel {stream}: this machine's bot is not subscribed, so the guest's posts reach no agent; an administrator must add the bot"));
@@ -927,6 +934,18 @@ fn take_in_guest_mail(
     mailbox: &mut Mailbox,
     routed: &BTreeSet<String>,
 ) -> Result<(), IntakeError> {
+    for view in guest::profiles(settings) {
+        take_in_one_guest_mail(&view, store, mailbox, routed)?;
+    }
+    Ok(())
+}
+
+fn take_in_one_guest_mail(
+    settings: &Settings,
+    store: &Store,
+    mailbox: &mut Mailbox,
+    routed: &BTreeSet<String>,
+) -> Result<(), IntakeError> {
     let addresses = guest::addresses(settings);
     let all = addresses.join(", ");
     for address in &addresses {
@@ -951,7 +970,7 @@ fn take_in_guest_mail(
 
 /// The message for an agent from a pending block; a stored human email is inlined verbatim.
 fn delivery_text(
-    settings: &Settings,
+    _settings: &Settings,
     store: &Store,
     task: &Task,
     block: &[String],
@@ -961,7 +980,7 @@ fn delivery_text(
     let remind = RandomState::new().build_hasher().finish().is_multiple_of(8);
     Ok(match decide::source_of(&block[0]) {
         Source::Guest => {
-            guest::delivery_text(&store.root.join(guest::mail_dir(settings)), &block[0])
+            guest::delivery_text(&store.root, &block[0])
         }
         Source::Mail(name) => {
             let file = Path::new(name).file_name().unwrap_or_default();
