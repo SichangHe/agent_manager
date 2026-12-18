@@ -22,6 +22,7 @@
     - `manager.tools` lists normal manager tools (default `claude`) for starts, rotations and replacements
     - `manager.keep_codex` lists comma-separated manager task filenames allowed to start on Codex and stay there after Claude recovers
     - `launch.claude_only` lists comma-separated task filenames that never start on Codex: amh refuses a Codex start or replacement and skips them in the main manager's exhaustion switch
+    - `launch.outage_codex` lists worker task filenames that move to Codex while Claude quota is exhausted and back to Claude when it returns (idle sessions only)
     - `manager.outage_tools = "codex"` also permits Codex managers while a Claude quota snapshot under 30 minutes old says exhausted
         - 🧑 "amh should switch main managers automatically when out of quota"
         - each watcher checks every two minutes and switches its own `main_manager` to `launch.codex.manager_model` after any active turn ends

@@ -147,6 +147,17 @@ pub fn claude_only(settings: &Settings, name: &str) -> bool {
         .any(|entry| !entry.trim().is_empty() && entry.trim() == name)
 }
 
+// 🧑 (Verus learning) "If quota runs out, it doesn't make sense. I don't think we should have this kind of design."
+/// Workers in `launch.outage_codex` move to Codex while Claude quota is exhausted and back to Claude once it returns.
+pub fn outage_codex(settings: &Settings, name: &str) -> bool {
+    settings::get(settings, "launch.outage_codex")
+        .split(',')
+        .any(|entry| !entry.trim().is_empty() && entry.trim() == name)
+}
+
+/// Why a quota switch replaces an agent; a switch to Codex for this reason is temporary, not a request for Codex.
+pub const TO_CODEX: &str = "temporary switch to Codex: Claude quota exhausted; return to Claude when quota recovers";
+
 pub fn allowed(
     settings: &Settings,
     state_dir: &Path,
@@ -170,6 +181,11 @@ fn target(settings: &Settings, task: &Task, state: Status) -> Option<&'static st
     let manager = task.field("is_manager") == Some("true");
     let asked = task.field(crate::agents::CODEX_ASKED) == Some("true");
     match state {
+        Status::Exhausted
+            if !manager && tool == "claude" && outage_codex(settings, &task.name) && !claude_only(settings, &task.name) =>
+        {
+            Some("codex")
+        }
         Status::Exhausted
             if !claude_only(settings, &task.name)
                 && manager
@@ -245,7 +261,7 @@ pub fn pass(settings: &Settings, store: &Store, now_s: i64) -> Vec<String> {
             continue;
         }
         let why = if tool == "codex" {
-            "temporary switch to Codex: Claude quota exhausted; return to Claude when quota recovers"
+            TO_CODEX
         } else {
             "back on Claude: Claude has quota again"
         };
@@ -273,6 +289,21 @@ pub fn pass(settings: &Settings, store: &Store, now_s: i64) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outage_codex_workers_switch_both_ways() {
+        let mut settings = Settings::new();
+        let mut task = crate::work::tests::task("v.md", &[("runat", "omnigent://v"), ("tool", "claude")], &[], "");
+        assert_eq!(target(&settings, &task, Status::Exhausted), None);
+        settings.insert("launch.outage_codex".into(), "v.md".into());
+        assert_eq!(target(&settings, &task, Status::Exhausted), Some("codex"));
+        assert_eq!(target(&settings, &task, Status::Available), None);
+        crate::work::record_start(&mut task, &[], "omnigent://t", "codex", "");
+        assert_eq!(target(&settings, &task, Status::Exhausted), None);
+        assert_eq!(target(&settings, &task, Status::Available), Some("claude"));
+        let other = crate::work::tests::task("w.md", &[("runat", "omnigent://w"), ("tool", "claude")], &[], "");
+        assert_eq!(target(&settings, &other, Status::Exhausted), None);
+    }
 
     #[test]
     fn claude_only_tasks_never_switch_to_codex() {
