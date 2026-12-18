@@ -2076,6 +2076,17 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
         if cursor.is_some() && post["sender_email"].as_str() != Some(&own) {
             let topic = post["subject"].as_str().unwrap_or_default();
             let text = post["content"].as_str().unwrap_or_default();
+            // 🧑 (via exxact_fix.md) "Let's make sure we stop everything we were doing on Exxact before except the troubleshooting after the reboot":
+            // a retired machine that comes back would replay its stale outbox; its posts are set aside unread in the Zulip channel, not delivered or acted on.
+            let machine = post["sender_email"]
+                .as_str()
+                .and_then(|email| email.split_once('@'))
+                .map(|(user, _)| user.strip_suffix("-bot").unwrap_or(user));
+            if machine.is_some_and(|name| crate::remote::retired(settings, name)) {
+                log(&format!("Zulip agent post {id} from retired machine {}: not delivered (topic {topic})", machine.unwrap_or_default()));
+                store.set_record(CURSOR, &id.to_string())?;
+                continue;
+            }
             // A request to start a task beside one of this machine's tasks: start it here and answer its manager.
             if let Some(request) = text.strip_prefix(crate::remote::START_MARK) {
                 if crate::remote::here(settings, store, &format!("{topic}.md"))? {
