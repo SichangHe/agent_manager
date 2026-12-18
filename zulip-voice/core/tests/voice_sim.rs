@@ -153,10 +153,12 @@ impl Env {
             Act::Play | Act::ReadFrom { .. } => {
                 if let Act::ReadFrom { chunk, .. } = a { if chunk > 4 { self.err(format!("reading resumed at chunk {chunk}, past the chunk reached")); } }
                 self.stuck_since = None;   // each ask restarts the wait for its answer
+                // a polling shell answers every ask at its next poll, also when its player already played (else the core's wait for `ChunkStarted` runs out while it plays)
+                if self.poll == Some(Poll::Run) { self.was_playing = false; }
                 if self.core.session_open() && !matches!(self.acts.iter().rev().nth(1), Some((_, Act::Navigate(_)))) && self.core.in_command() { self.err("Play inside a command session".into()); }
                 if self.deaf > 0 { self.deaf -= 1; } else if self.content && !self.playing { if self.sound_over_reading() { self.err("reading started over a sound".into()); } self.playing = true; if self.poll.is_some() { if matches!(a, Act::ReadFrom { .. }) { self.run += 1; } } else { q.push(Ev::ChunkStarted); } }
             }
-            Act::Navigate(_) => { if self.content { if self.sound_over_reading() { self.err("navigation started reading over a sound".into()); } if self.poll.is_some() { self.run += 1; } else if !self.playing { q.push(Ev::ChunkStarted); } self.playing = true; } }
+            Act::Navigate(_) => { if self.poll == Some(Poll::Run) { self.was_playing = false; } if self.content { if self.sound_over_reading() { self.err("navigation started reading over a sound".into()); } if self.poll.is_some() { self.run += 1; } else if !self.playing { q.push(Ev::ChunkStarted); } self.playing = true; } }
             // a polling shell's core now knows nothing plays: the next poll that sees the player play reports a start (nvim_zulip 2026-12-18; `Poll::Stale` before)
             Act::Pause => { self.playing = false; if self.poll == Some(Poll::Run) { self.was_playing = false; } }
             Act::Sound { id, ref sound } => {
@@ -619,7 +621,8 @@ fn fuzz_run_with(seed: u64, swap: bool, poll: Option<Poll>) -> (Vec<String>, Str
                 if r.below(5) > 0 { e.after(300 + r.below(1500)); e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100 + r.below(2000), no_speech: 0.0, logprob: -0.2 }); if dup_rng.below(6) == 0 { e.dup = true; e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100, no_speech: 0.0, logprob: -0.2 }); e.dup = false; } if r.below(4) == 0 { e.ev(Ev::Partial { utt: u, text: full.clone() }); e.ev(Ev::Final { utt: u, text: full, speech_ms: 800, no_speech: 0.0, logprob: -0.2 }); } }
                 else if r.below(2) == 0 { e.ev(Ev::Failed { utt: u }); }
             }
-            6 => { let more = r.below(2) == 0; e.playing = false; e.content = more; if e.poll.is_none() { e.ev(Ev::ChunkEnded { more }); } }
+            // (a polling shell's chunk lasts at least one poll: a chunk is seconds of speech)
+            6 => if e.poll.is_none() || !e.playing || e.was_playing { let more = r.below(2) == 0; e.playing = false; e.content = more; if e.poll.is_none() { e.ev(Ev::ChunkEnded { more }); } },
             7 => { e.msg += 1; let id = e.msg; e.ev(Ev::MessageArrived { here: r.below(2) == 0, own: false, id, sender: 7 + r.below(2) }) }
             8 => e.ev(Ev::Tap(if r.below(2) == 0 { Tap::SendDraft } else { Tap::TogglePause })),
             9 => e.ev(Ev::Dictating(r.below(3) == 0)),
