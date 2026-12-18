@@ -447,6 +447,22 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   assert.match(nav.dump(), /^AMH%20·%20a%20b 11 0 /m, 'recorded once the debounce is over');
   console.log('ok nav: position, legacy migration, debounce');
 }
+{ // on-device spotter gain: a pause does not raise the gain, so the next word is not amplified 12x at its onset and cut back inside its first syllable (research-kws/agc-hold.md)
+  const {readFileSync} = await import('node:fs');
+  const src = readFileSync(new URL('../kws-worker.js', import.meta.url), 'utf8');
+  const agc = new Function(src.match(/const agcState = \{peak: 0\}/)[0] + ';\n' + src.match(/function agc\([^]*?\n\}/)[0] + '\nreturn agc;')();
+  const frame = a => Float32Array.from({length: 1365}, (_, i) => a * Math.sin(i / 3));
+  const gainOf = (a, out) => Math.max(...out.map(Math.abs)) / Math.max(...frame(a).map(Math.abs));
+  for (let i = 0; i < 10; i++) agc(frame(0.5), false);   // speech at a normal level
+  for (let i = 0; i < 1500; i++) agc(frame(0.002), false);   // 2 min of a quiet room
+  assert.ok(gainOf(0.05, agc(frame(0.05), false)) < 1.01, 'the soft onset of the next word keeps the speech gain (1x), not 6x');
+  const quiet = new Function(src.match(/const agcState = \{peak: 0\}/)[0] + ';\n' + src.match(/function agc\([^]*?\n\}/)[0] + '\nreturn agc;')();
+  for (let i = 0; i < 10; i++) quiet(frame(0.03), false);   // a phone at arm's length
+  for (let i = 0; i < 1500; i++) quiet(frame(0.001), false);
+  assert.ok(gainOf(0.03, quiet(frame(0.03), false)) > 9, 'a quiet speaker still gets ~10x');
+}
+
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers
+
 

@@ -15,7 +15,10 @@ function makeKws(keywords, threshold) {
 function agc(samples, ownSound) {
   let p = 0; for (let i = 0; i < samples.length; i++) { const a = Math.abs(samples[i]); if (a > p) p = a; }
   // 🧑 2026-11-30 "Keywords don't. Really get detected": the mode beat now plays while the user speaks; its echo set the peak, cutting the gain for ~4 s. Our own sounds leave the peak as it was.
-  if (!ownSound) agcState.peak = Math.max(p, agcState.peak * 0.9985);   // ~4 s memory at 12 chunks a second
+  // 🧑 Dec 14 "keyword detection is garbage in echoey or quiet rooms": the peak decayed in silence too, so after a long pause (minutes) the gain sat at 12x and dropped to 1x inside the
+  // first syllable of the next word (a level step the model was not trained on). The peak now decays only while speech goes on (a frame above a quarter of it): after a pause
+  // the gain is the one the last speech needed. Kept clips (research-kws/agc-hold.md): attention 89 -> 94%, potato 62 -> 64% at the clips' level.
+  if (!ownSound) agcState.peak = p > agcState.peak ? p : p > 0.25 * agcState.peak ? agcState.peak * 0.9985 : agcState.peak;   // half-life ~40 s of speech at 12 chunks a second
   const gain = Math.max(1, Math.min(12, 0.3 / Math.max(agcState.peak, 0.01)));
   if (gain === 1) return samples;
   const out = new Float32Array(samples.length); for (let i = 0; i < samples.length; i++) out[i] = Math.max(-1, Math.min(1, samples[i] * gain));
