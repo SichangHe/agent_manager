@@ -288,6 +288,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("dir").long("dir").required(true).value_name("DIR").help("folder inside your guest's work directory (relative to it, or absolute); created if missing"))
                 .arg(Arg::new("from").long("from").value_name("N").default_value("0").help("first link to fetch, counting from 0 in the post's order"))
                 .arg(Arg::new("count").long("count").value_name("N").default_value("50").help("links to fetch in this run, at most 100"))
+                .arg(Arg::new("verify").long("verify").action(ArgAction::SetTrue).help("only check the files already saved from this post: counts verified and unverifiable; downloads and opens nothing"))
             )
             .subcommand(Command::new("recent").about("List what the human wrote recently across all tasks, oldest first; run it before compiling anything for the human.").long_about("List what the human wrote recently across all tasks, oldest first: time, task, stored file and the first line the human wrote.\n\nRead the full file for anything relevant. Covers the human's Zulip messages and emails, not routed notifications.")
                 .arg(Arg::new("hours").long("hours").value_name("HOURS").default_value("24").help("how far back to look"))

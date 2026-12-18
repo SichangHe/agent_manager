@@ -25,6 +25,45 @@ pub fn links(content: &str) -> Vec<String> {
         .collect()
 }
 
+/// The links of a post this guest may download, all or nothing:
+/// the sender is one of the guest's own Zulip accounts (`guest.KEY.zulip_senders`), and every link is an upload that account owns
+/// (from that account's own `GET /attachments`, `owned`). Anything unverifiable fails closed.
+// The main manager (#113): "Require trusted sender and attachment ownership or an equivalent guest-scoped authorization boundary. Fail closed if unverifiable."
+pub fn verified_links(sender: Option<u64>, senders: &[u64], links: &[String], owned: Option<&[String]>) -> Result<Vec<String>, String> {
+    if senders.is_empty() {
+        return Err("the guest's Zulip accounts are not configured (guest.KEY.zulip_senders); nothing is downloaded".to_owned());
+    }
+    if !sender.is_some_and(|id| senders.contains(&id)) {
+        return Err("the post was not sent by the guest's own Zulip account; nothing is downloaded".to_owned());
+    }
+    let Some(owned) = owned else {
+        return Err("the guest's uploads cannot be listed (guest.KEY.fetch_env_file unset), so ownership is unverified; nothing is downloaded".to_owned());
+    };
+    let owns = |link: &String| owned.iter().any(|path| path == link || percent_decode(path) == percent_decode(link));
+    let foreign: Vec<usize> = links.iter().enumerate().filter(|(_, link)| !owns(link)).map(|(index, _)| index).collect();
+    if !foreign.is_empty() {
+        return Err(format!("links {foreign:?} are not the guest's own uploads; nothing is downloaded"));
+    }
+    Ok(links.to_vec())
+}
+
+/// For links already saved (the manifest's indexes): how many pass `verified_links` link by link, and how many do not; no file is opened.
+// The main manager (#113): "verify sender and attachment authorization for existing manifest entries too, without opening document contents or re-downloading. Do not treat a prior save as authorization. Report any unverifiable files by count only."
+pub fn audit_saved(dir: &Path, message: &str, sender: Option<u64>, senders: &[u64], links: &[String], owned: Option<&[String]>) -> (usize, usize) {
+    let manifest: BTreeMap<usize, String> = fs::read_to_string(dir.join(format!(".amh-guest-files-{message}.json")))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let mut ok = 0;
+    for index in manifest.keys() {
+        let passes = links.get(*index).is_some_and(|link| verified_links(sender, senders, std::slice::from_ref(link), owned).is_ok());
+        if passes {
+            ok += 1;
+        }
+    }
+    (ok, manifest.len() - ok)
+}
+
 fn valid_path(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     parts.len() == 3
@@ -181,6 +220,35 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap_or_default();
         dir
+    }
+
+    #[test]
+    fn only_the_guest_s_own_account_and_uploads_pass() {
+        let links = vec!["1/A/a.docx".to_owned(), "1/B/%E5%A4%A7.docx".to_owned()];
+        let owned = vec!["1/A/a.docx".to_owned(), "1/B/大.docx".to_owned(), "1/C/other.docx".to_owned()];
+        assert_eq!(verified_links(Some(7), &[7], &links, Some(&owned)).map(|l| l.len()), Ok(2));
+        // other sender, no configured sender, unverifiable ownership: refused
+        assert!(verified_links(Some(8), &[7], &links, Some(&owned)).is_err());
+        assert!(verified_links(None, &[7], &links, Some(&owned)).is_err());
+        assert!(verified_links(Some(7), &[], &links, Some(&owned)).is_err());
+        assert!(verified_links(Some(7), &[7], &links, None).is_err());
+        // a copied foreign link (someone else's upload) refuses the whole post
+        let copied = vec!["1/A/a.docx".to_owned(), "1/Z/steven.docx".to_owned()];
+        assert!(verified_links(Some(7), &[7], &copied, Some(&owned)).unwrap_err().contains("[1]"));
+    }
+
+    #[test]
+    fn saved_files_are_audited_by_count_without_trusting_the_save() -> Result<(), String> {
+        let dir = temp("audit");
+        let links: Vec<String> = (0..4).map(|i| format!("1/K{i}/f{i}.docx")).collect();
+        let mut fetch = |_: &str, _| Ok(vec![1]);
+        save_batch(&dir, "m", &links, 0, 3, &mut fetch)?;
+        let owned: Vec<String> = links[..2].to_vec();
+        assert_eq!(audit_saved(&dir, "m", Some(7), &[7], &links, Some(&owned)), (2, 1));
+        assert_eq!(audit_saved(&dir, "m", Some(8), &[7], &links, Some(&owned)), (0, 3));
+        assert_eq!(audit_saved(&dir, "m", Some(7), &[7], &links, None), (0, 3));
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]

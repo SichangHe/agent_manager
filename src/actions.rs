@@ -2213,7 +2213,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             clear_stopped(&store, &at)?;
             String::new()
         }
-        ("mail", "guest-files") => {
+        ("mail", "guest-files") => 'gf: {
             let caller = store.own(text("task_file"))?;
             let name = Path::new(need("mail")).file_name().unwrap_or_default().to_string_lossy().into_owned();
             let view = guest::profile_of_stored(&settings, &store.root, &name)
@@ -2234,10 +2234,42 @@ pub fn run(values: &Value) -> Result<u8, String> {
             if post["display_recipient"].as_str() != Some(stream.as_str()) || post["subject"].as_str().map(str::trim) != Some(topic.trim()) {
                 return Err("amh: the post is no longer in the guest's channel and topic it was stored from".to_owned());
             }
-            if post["sender_email"].as_str() == Some(crate::remote::me(&view)?.as_str()) {
-                return Err("amh: the post is this machine's own, not the guest's".to_owned());
+            // Uploads are read with the guest's own Zulip account (`guest.KEY.fetch_env_file`): its `GET /attachments` proves ownership,
+            // and Zulip lets it fetch only what the guest may see. Oak's bot cannot see who uploaded what.
+            let fetcher = match settings::get(&view, "guest.fetch_env_file") {
+                "" => None,
+                file => {
+                    let mut fetcher = view.clone();
+                    fetcher.insert("zulip.env_file".to_owned(), file.to_owned());
+                    Some(fetcher)
+                }
+            };
+            let owned: Option<Vec<String>> = match &fetcher {
+                Some(fetcher) => Some(
+                    crate::zulip::api(fetcher, "GET", "attachments", &[])
+                        .map_err(|e| format!("amh: cannot list the guest's uploads: {e}"))?["attachments"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|a| a["path_id"].as_str().map(str::to_owned))
+                        .collect(),
+                ),
+                None => None,
+            };
+            let senders: Vec<u64> = settings::get(&view, "guest.zulip_senders")
+                .split(',')
+                .filter_map(|id| id.trim().parse().ok())
+                .collect();
+            let linked = crate::guest_files::links(post["content"].as_str().unwrap_or_default());
+            if flag("verify") {
+                let dir = crate::guest_files::destination(settings::get(&view, "guest.workdir"), need("dir")).map_err(|e| format!("amh: {e}"))?;
+                let (ok, bad) = crate::guest_files::audit_saved(&dir, &id.to_string(), post["sender_id"].as_u64(), &senders, &linked, owned.as_deref());
+                break 'gf format!("{} link(s) in the post; of the files already saved, {ok} verified, {bad} unverifiable; nothing downloaded or opened\n", linked.len());
             }
-            let all = crate::guest_files::links(post["content"].as_str().unwrap_or_default());
+            // All links, saved ones included, pass before any run: an earlier save is no authorization.
+            let all = crate::guest_files::verified_links(post["sender_id"].as_u64(), &senders, &linked, owned.as_deref())
+                .map_err(|e| format!("amh: {e}"))?;
+            let view = fetcher.ok_or("amh: no guest account to download with")?;
             let dir = crate::guest_files::destination(settings::get(&view, "guest.workdir"), need("dir")).map_err(|e| format!("amh: {e}"))?;
             let number = |key: &str| text(key).unwrap_or("0").parse::<usize>().map_err(|_| format!("amh: --{key} must be a number"));
             let (from, count) = (number("from")?, number("count")?);
