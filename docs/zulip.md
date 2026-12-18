@@ -71,6 +71,7 @@
     - `amh tell agent NAME.md` for a task this machine lacks posts to topic `NAME` (`remote::topic_for`)
     - any send to an address this machine's Omnigent answers 404 for (or, off the main machine, with no Omnigent) posts to topic = the address (`remote::elsewhere`, in `omnigent::send_checked`); so `amh tell manager` reaches a manager on another machine
     - the post is the usual `<agent_message from=...>` envelope, so the receiver can answer with `amh tell agent ADDRESS`
+    - `--attach PATH` (repeatable; 25 MB each, 100 MB a message; regular files only) uploads each file to Zulip and adds a line `amh file: [NAME](/user_uploads/...) SIZE bytes`; the receiving machine, for posts from a machine bot only, saves each upload as a new private file `STATE/received/ZULIP_ID/NAME` (folder 700, file 600) and the agent sees `amh file: saved at PATH (SIZE bytes)`; a failed fetch is named in that line. On one machine the file is copied to `STATE/received/local-TIME/NAME` the same way
   - receiving: each watcher reads the channel (`take_in_agent_posts`), skips its own bot's posts, and sends a post to the open task of that tag or the agent of that address here; else the main machine's main manager; other machines leave it
     - cursor `amh-zulip-agents-cursor.txt` advances only after the send: at least once; a first run starts after the newest post
     - a post not from amh (no envelope) is wrapped as from `SENDER in Zulip #CHANNEL > TOPIC`

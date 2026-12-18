@@ -9,6 +9,7 @@ macro_rules! eprintln {
 }
 
 mod actions;
+mod agent_files;
 mod agents;
 mod archive;
 mod claude_first;
