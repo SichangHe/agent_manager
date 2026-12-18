@@ -2,6 +2,8 @@
 //! Scripted scenarios (one per bug of the week), replays of real log excerpts (`tests/traces/*.trace`), and seeded fuzzing.
 //! The shell checks the invariants on every action: never two sounds at once, never a sound over reading, one send per session,
 //! no control word in a sent text, reading never started inside a session, and (once calm) reading not stuck held with no session open.
+//! Since 2026-12-18 also: the Verus-checked reply ledger agrees with the session; every dictated word ends up exactly once (`fuzz_dictated_words_end_up_once`);
+//! the flaky-race class of the e2e runs (a polling shell, a reload mid-utterance, the announce and thread change of a switch in either order) is explored by seed.
 //! `SIM_RUNS=N`, `SIM_SEED=S` as in the other simulations.
 use voice_core::grammar::{after_start, has_cancel_word, is_command_word, sounds_like, Topic};
 use voice_core::voice::{ConnState, Act, Cfg, Core, Earcon, Ev, Kw, Sound, Tap, Timer};
@@ -38,11 +40,28 @@ struct Env {
     /// The compose box as the web shell keeps it (`voicecontrol.mjs`): before a step with no session open the box becomes the base; `Act::Draft` shows the dictated text after
     /// the base (empty: the base alone); `Act::Send` sends the base with the text and empties the box. `kept`: bases that went out with a send. Text in the box is not lost.
     kept: Vec<String>, base: String, dict: String,
+    /// A shell that learns of its player's state only by polling it (nvim `handsfree.watch`, every `POLL_MS`): Play starts the player and nothing is reported until the poll.
+    /// `run`: the reading the player holds (a new one on `ReadFrom`, a jump, or a switch that resumes the thread at once); `was_*`: what the last poll saw.
+    poll: Option<Poll>, run: u64, was_playing: bool, was_run: u64, had_content: bool, prng: u64,
+    /// Guarantee (nvim_zulip 54390bc): since when a reading plays that the core does not know of (nothing could pause it).
+    unknown_since: Option<u64>, overlap_since: Option<u64>,
 }
+/// How the polling shell tells a reading start.
+#[derive(Clone, Copy, PartialEq)]
+enum Poll {
+    /// nvim_zulip after 54390bc: a reading that replaced the one playing between two polls is a new start (`ChunkEnded`, then `ChunkStarted`).
+    Run,
+    /// Before 54390bc: only a change of playing / not playing was reported.
+    Edge,
+    /// 54390bc as it was: what the poll saw stays its memory even when the core paused the player since (in its answer to the poll, or for any sound), so a chunk
+    /// that played again before the next poll looked unchanged and was never reported.
+    Stale,
+}
+const POLL_MS: u64 = 250;
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new() };
+        let mut e = Env { swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new(), poll: None, run: 0, was_playing: false, was_run: 0, had_content: false, prng: 0x9E37_79B9_7F4A_7C15, unknown_since: None, overlap_since: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -52,7 +71,7 @@ impl Env {
     fn calm(&self) -> bool { !self.core.session_open() && !self.core.suspended() && !self.core.held() && !self.core.speaking() && !self.typing && self.sound.is_none() && !self.core.sound_busy() && self.deaf == 0 && self.content }
     fn err(&mut self, m: String) { self.errs.push(format!("t={} {m}", self.now)); }
     fn ev(&mut self, ev: Ev) {
-        if let Ev::MessageDeleted { chunk: Some(_), .. } = &ev { self.gap_since = Some(self.now); }
+        if let Ev::MessageDeleted { chunk: Some(_), .. } = &ev { self.gap_since = Some(self.now); if self.poll == Some(Poll::Run) { self.was_playing = false; } }   // the core takes it as the reading stopped
         if let Ev::Onset { utt } = &ev { self.onset_at.insert(*utt, self.now); self.clipped.remove(utt); }
         if let Ev::ClipEnd { utt } = &ev { self.clipped.insert(*utt); }
         if let Ev::Final { utt, .. } | Ev::Failed { utt } = &ev { self.clipped.remove(utt); }
@@ -78,7 +97,11 @@ impl Env {
             let acts = self.core.step(ev, self.now);
             for a in acts { self.apply(a, &mut q); }
             // Guarantee (2026-12-07): one queue owns all audio; message chunks count too: after every step a sound (the waiting ringback aside) and a chunk never play together
-            if self.playing && self.sound.is_some_and(|(id, _)| !self.acts.iter().any(|(_, a)| matches!(a, Act::Sound { id: i, sound: Sound::Waiting } if *i == id))) { self.err("a chunk plays over a sound (two audio streams at once)".into()); }
+            // (a polling shell's player may start a chunk by itself; the core hears of it at the next poll and pauses it then: overlaps up to one poll are the shell's)
+            if self.playing && self.sound.is_some_and(|(id, _)| !self.acts.iter().any(|(_, a)| matches!(a, Act::Sound { id: i, sound: Sound::Waiting } if *i == id))) {
+                let since = *self.overlap_since.get_or_insert(self.now);
+                if self.poll.is_none() || self.now.saturating_sub(since) > POLL_MS + 50 { self.err("a chunk plays over a sound (two audio streams at once)".into()); }
+            } else { self.overlap_since = None; }
             // Guarantee (2026-12-06, #537): the state saves and loads back whole; with `swap` the core is replaced by its own restored copy whenever no sound is queued or playing, and nothing may change
             let snap = self.core.save();
             match Core::load(&snap, self.now) {
@@ -131,10 +154,11 @@ impl Env {
                 if let Act::ReadFrom { chunk, .. } = a { if chunk > 4 { self.err(format!("reading resumed at chunk {chunk}, past the chunk reached")); } }
                 self.stuck_since = None;   // each ask restarts the wait for its answer
                 if self.core.session_open() && !matches!(self.acts.iter().rev().nth(1), Some((_, Act::Navigate(_)))) && self.core.in_command() { self.err("Play inside a command session".into()); }
-                if self.deaf > 0 { self.deaf -= 1; } else if self.content && !self.playing { if self.sound_over_reading() { self.err("reading started over a sound".into()); } self.playing = true; q.push(Ev::ChunkStarted); }
+                if self.deaf > 0 { self.deaf -= 1; } else if self.content && !self.playing { if self.sound_over_reading() { self.err("reading started over a sound".into()); } self.playing = true; if self.poll.is_some() { if matches!(a, Act::ReadFrom { .. }) { self.run += 1; } } else { q.push(Ev::ChunkStarted); } }
             }
-            Act::Navigate(_) => { if self.content { if self.sound_over_reading() { self.err("navigation started reading over a sound".into()); } if !self.playing { q.push(Ev::ChunkStarted); } self.playing = true; } }
-            Act::Pause => self.playing = false,
+            Act::Navigate(_) => { if self.content { if self.sound_over_reading() { self.err("navigation started reading over a sound".into()); } if self.poll.is_some() { self.run += 1; } else if !self.playing { q.push(Ev::ChunkStarted); } self.playing = true; } }
+            // a polling shell's core now knows nothing plays: the next poll that sees the player play reports a start (nvim_zulip 2026-12-18; `Poll::Stale` before)
+            Act::Pause => { self.playing = false; if self.poll == Some(Poll::Run) { self.was_playing = false; } }
             Act::Sound { id, ref sound } => {
                 // the one rule for unsolicited sound: never while the human speaks (an onset younger than the core's stale limit) or types, never in a session
                 if matches!(sound, Sound::Urgent(..)) {
@@ -143,7 +167,8 @@ impl Env {
                     if self.core.session_open() || self.typing || speaking { self.err(format!("unsolicited sound while the human speaks or in a session ({a:?}; session {}, typing {}, speaking {speaking}; heard {:?} now {})", self.core.session_open(), self.typing, self.heard, self.now)); }
                 }
                 if self.sound.is_some() { self.err(format!("two sounds at once ({a:?})")); }
-                if self.playing && !matches!(sound, Sound::Waiting) { self.err(format!("sound over reading ({a:?})")); }
+                // (a polling shell's reading the core has not heard of yet is paused at the next poll: the overlap check after each step bounds it)
+                if self.playing && !matches!(sound, Sound::Waiting) && (self.poll.is_none() || self.core.playing()) { self.err(format!("sound over reading ({a:?})")); }
                 self.sound = Some((id, self.now + match sound { Sound::Earcon(_) => EARCON_MS, Sound::Waiting => u64::MAX / 4, _ => SAY_MS }));
             }
             Act::StopSound => { if let Some((id, _)) = self.sound { self.sound = Some((id, self.now)); } }
@@ -191,7 +216,13 @@ impl Env {
             for (i, t) in self.timers.iter().enumerate() { if let Some(t) = t { consider(*t, 0, i); } }
             if let Some((_, t)) = self.sound { consider(t, 1, 0); }
             for (i, (t, _)) in self.later.iter().enumerate() { consider(*t, 2, i); }
+            if self.poll.is_some() { consider((self.now / POLL_MS + 1) * POLL_MS, 3, 0); }
             let Some((t, k, i)) = next else { break };
+            // Guarantee (nvim_zulip 54390bc, "nothing is read while paused"): every reading that plays is one the core knows of, so a sound, a session or "pause" can stop it
+            if self.poll.is_some() && self.playing && !self.core.playing() {
+                let since = *self.unknown_since.get_or_insert(self.now);
+                if t.saturating_sub(since) > 1000 { self.err(format!("a reading plays that the core does not know of since {since} (a pause or a sound cannot stop it)")); self.unknown_since = Some(t); }
+            } else { self.unknown_since = None; }
             // Guarantee (2026-12-06, #579): in an open session with nothing playing, the keep-alive beat comes at least every `BEAT_GAP_MS`
             if self.core.session_open() && !self.core.suspended() && self.sound.is_none() && !self.playing {
                 let since = *self.beat_since.get_or_insert(self.now);
@@ -209,12 +240,36 @@ impl Env {
             match k {
                 0 => { self.timers[i] = None; self.ev(Ev::TimerFired(TIMERS[i])); }
                 1 => { let (id, _) = self.sound.take().unwrap_or_else(|| unreachable!()); self.ev(Ev::SoundDone(id)); }
-                _ => { let (_, e) = self.later.remove(i); if let Ev::ThreadChanged { .. } = e { self.playing = false; self.content = true; self.gap_since = None; } self.ev(e); }
+                2 => {
+                    let (_, e) = self.later.remove(i);
+                    if let Ev::ThreadChanged { .. } = e {
+                        self.content = true; self.gap_since = None;
+                        // a polling shell may resume the new thread's reading at once (nvim: a switch back), a new reading the core has not been told of
+                        self.playing = self.poll.is_some() && self.coin() && !self.core.session_open() && !self.core.held();
+                        if self.playing { self.run += 1; }
+                    }
+                    self.ev(e);
+                }
+                _ => self.poll_player(),
             }
         }
         self.now = self.now.max(until);
     }
     fn after(&mut self, ms: u64) { self.run_to(self.now + ms); }
+    fn coin(&mut self) -> bool { self.prng ^= self.prng << 13; self.prng ^= self.prng >> 7; self.prng ^= self.prng << 17; self.prng & 1 == 0 }
+    /// nvim `handsfree.watch`: what the player does now, against what the last poll saw.
+    fn poll_player(&mut self) {
+        let Some(rule) = self.poll else { return };
+        let (playing, content, run) = (self.playing, self.content, self.run);
+        // what the core is told now is what it knows after the poll; a `Pause` in its answer (a chunk that started over a sound) makes it "not playing" again (`apply`)
+        let mut was = std::mem::replace(&mut self.was_playing, playing);
+        let had = std::mem::replace(&mut self.had_content, content);
+        if rule != Poll::Edge && playing && was && run != self.was_run { self.ev(Ev::ChunkEnded { more: true }); was = false; }
+        self.was_run = run;
+        if playing && !was { self.ev(Ev::ChunkStarted); }
+        else if (!playing && was) || (!playing && content != had) { self.ev(Ev::ChunkEnded { more: content }); }
+        if rule != Poll::Run { self.was_playing = playing; }
+    }
     fn kw(&mut self, k: Kw) { self.ev(Ev::Keyword { word: k, end_ms: self.now }); }
     /// One utterance: onset, `partials` as it grows, the final transcript; speech takes `ms` in all.
     fn say(&mut self, partials: &[&str], fin: &str, ms: u64) -> u64 {
@@ -543,9 +598,11 @@ const WORDS: [&str; 30] = ["hello", "world", "attention", "Attention.", "tomato"
 
 fn fuzz(seed: u64) { fuzz_run(seed, false); }
 /// One fuzz run; its actions as text. With `swap` the core is restored from its own snapshot all the time.
-fn fuzz_run(seed: u64, swap: bool) -> String {
+fn fuzz_run(seed: u64, swap: bool) -> String { let (errs, acts) = fuzz_run_with(seed, swap, None); assert!(errs.is_empty(), "seed {seed}: {:#?}\n{acts}", errs); acts }
+/// One fuzz run with a shell that reports its player as `poll` says (`None`: at once); the errors and the actions as text.
+fn fuzz_run_with(seed: u64, swap: bool, poll: Option<Poll>) -> (Vec<String>, String) {
     let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
-    let mut e = env(); e.swap = swap; e.redirect = r.below(2) == 0; e.start();
+    let mut e = env(); e.swap = swap; e.poll = poll; e.prng ^= seed.wrapping_mul(0xD1B54A32D192ED03); e.redirect = r.below(2) == 0; e.start();
     let mut dup_rng = Rng(seed.wrapping_mul(0xD1B54A32D192ED03) | 1);   // its own stream: injecting repeats must not change the events of a seed
     for _ in 0..120 {
         e.run_to(e.now + 1 + r.below(2500));
@@ -562,7 +619,7 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
                 if r.below(5) > 0 { e.after(300 + r.below(1500)); e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100 + r.below(2000), no_speech: 0.0, logprob: -0.2 }); if dup_rng.below(6) == 0 { e.dup = true; e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100, no_speech: 0.0, logprob: -0.2 }); e.dup = false; } if r.below(4) == 0 { e.ev(Ev::Partial { utt: u, text: full.clone() }); e.ev(Ev::Final { utt: u, text: full, speech_ms: 800, no_speech: 0.0, logprob: -0.2 }); } }
                 else if r.below(2) == 0 { e.ev(Ev::Failed { utt: u }); }
             }
-            6 => { let more = r.below(2) == 0; e.playing = false; e.content = more; e.ev(Ev::ChunkEnded { more }); }
+            6 => { let more = r.below(2) == 0; e.playing = false; e.content = more; if e.poll.is_none() { e.ev(Ev::ChunkEnded { more }); } }
             7 => { e.msg += 1; let id = e.msg; e.ev(Ev::MessageArrived { here: r.below(2) == 0, own: false, id, sender: 7 + r.below(2) }) }
             8 => e.ev(Ev::Tap(if r.below(2) == 0 { Tap::SendDraft } else { Tap::TogglePause })),
             9 => e.ev(Ev::Dictating(r.below(3) == 0)),
@@ -574,7 +631,7 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
             17 => e.ev(Ev::Waiting(r.below(2) == 0)),
             18 => match r.below(4) { 0 => e.ev(Ev::Conn(ConnState::Offline)), 1 => e.ev(Ev::Conn(ConnState::Retrying)), 2 => e.ev(Ev::Conn(ConnState::Live)), _ => { if !e.playing { e.ev(Ev::QueueEnd) } } },
             // the shell's own player starts the next chunk by itself, whatever the line holds
-            19 | 20 => { if e.content && !e.core.session_open() && !e.core.held() && !e.core.suspended() { e.playing = true; e.ev(Ev::ChunkStarted); } }
+            19 | 20 => { if e.content && !e.core.session_open() && !e.core.held() && !e.core.suspended() { e.playing = true; if e.poll.is_none() { e.ev(Ev::ChunkStarted); } } }
             // the message being read is deleted; its replacement comes within 6 s, or never
             21 | 22 => if e.playing {
                 e.playing = false; e.msg += 1; let id = e.msg; e.msg += 1;
@@ -590,10 +647,28 @@ fn fuzz_run(seed: u64, swap: bool) -> String {
     // calm: every timer runs out, sounds finish
     e.run_to(e.now + 200_000);
     let held = e.core.held();
+    if poll.is_some() { return (std::mem::take(&mut e.errs), e.acts()); }
     assert!(e.errs.is_empty(), "seed {seed}: {:#?}\n{}", e.errs, e.acts());
     assert!(!e.core.session_open(), "seed {seed}: a session stayed open\n{}", e.acts().lines().filter(|l| !l.contains("Pulse")).collect::<Vec<_>>().into_iter().rev().take(14).collect::<Vec<_>>().join("\n"));
     if !e.core.suspended() && !held && !e.core.choice_open() && e.content && e.core.idle() { assert!(e.playing || !e.content, "seed {seed}: reading stuck with no session open\n{}", e.acts()); }
-    e.acts()
+    (vec![], e.acts())
+}
+/// The flaky-race class of the e2e runs (nvim_zulip 54390bc): the shell learns of its player only every 250 ms, and a switch may resume the new thread's reading
+/// at once, between two polls. Every invariant of `fuzz_invariants` holds, and every reading that plays is one the core knows of.
+#[test]
+fn fuzz_polling_shell() {
+    let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let seeds: Vec<u64> = match std::env::var("SIM_SEED").ok().and_then(|v| v.parse().ok()) { Some(s) => vec![s], None => (1..=runs).collect() };
+    for seed in seeds { let (errs, acts) = fuzz_run_with(seed, seed % 2 == 0, Some(Poll::Run)); assert!(errs.is_empty(), "seed {seed}: {:#?}\n{acts}", errs); }
+}
+/// The invariant catches the old polls: before 54390bc a reading that replaced the playing one between two polls was never reported; with 54390bc as it was, a chunk
+/// the core paused in its answer to the poll and resumed later was never reported again. Either way it played on unknown to the core.
+#[test]
+fn old_polls_miss_a_reading_and_are_caught() {
+    for rule in [Poll::Edge, Poll::Stale] {
+        let caught = (1..=300).filter(|s| fuzz_run_with(*s, false, Some(rule)).0.iter().any(|e| e.contains("does not know of"))).count();
+        assert!(caught > 0, "no seed caught the old poll");
+    }
 }
 #[test]
 fn fuzz_swap_changes_nothing() {
@@ -1408,4 +1483,41 @@ fn fuzz_dictated_words_end_up_once() {
 fn old_reload_handover_doubles_words_and_is_caught() {
     let caught = (1..=200).filter(|s| dictation_run(*s, Handover::Old).iter().any(|e| e.contains("ended up 2 times"))).count();
     assert!(caught > 0, "no seed caught the old handover");
+}
+
+/// BUGS 2026-12-15 "opening a thread while a sound played could lose Now on X": a switch by hand reaches the core as two messages from two places of the shell
+/// (the announce from the load, the thread change from a poll), in either order and moments apart, while sounds play or wait and reading goes on.
+/// Whatever the order, "Now on X" is said once the human is quiet (no session, speech or dictation in these runs).
+#[test]
+fn fuzz_hand_switch_announce_in_either_order() {
+    let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let seeds: Vec<u64> = match std::env::var("SIM_SEED").ok().and_then(|v| v.parse().ok()) { Some(s) => vec![s], None => (1..=runs).collect() };
+    let names = ["human_mgr", "terminal_viz", "paper_writeup"];
+    for seed in seeds {
+        let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+        let mut e = env(); e.poll = (r.below(2) == 0).then_some(Poll::Run); e.start();
+        for _ in 0..12 {
+            // something holds the line or waits in it: a sentence, the end beep, an urgent notice, the waiting sound, a reading
+            for _ in 0..r.below(3) {
+                match r.below(5) {
+                    0 => e.ev(Ev::Cue([Earcon::Nothing, Earcon::Updated, Earcon::Limited, Earcon::Notice][r.below(4) as usize])),
+                    1 => if !e.playing { e.ev(Ev::QueueEnd) },
+                    2 => e.ev(Ev::Urgent { topic: "terminal_viz".into() }),
+                    3 => e.ev(Ev::Waiting(r.below(2) == 0)),
+                    _ => e.ev(Ev::MessageArrived { here: true, own: false, id: 0, sender: 0 }),
+                }
+                e.after(r.below(400));
+            }
+            let name = names[r.below(3) as usize].to_string();
+            let from = e.acts.len();
+            let gap = r.below(150);
+            if r.below(2) == 0 { e.ev(Ev::Announce(name.clone())); e.after(gap); e.ev(Ev::ThreadChanged { name: name.clone(), playable: true }); }
+            else { e.ev(Ev::ThreadChanged { name: name.clone(), playable: true }); e.after(gap); e.ev(Ev::Announce(name.clone())); }
+            e.after(6000 + r.below(3000));
+            let said = e.acts[from..].iter().any(|(_, a)| matches!(a, Act::Sound { sound: Sound::Announce(n), .. } if *n == name));
+            if !said { e.err(format!("a switch by hand to {name} never said \"Now on {name}\"")); }
+        }
+        e.after(60_000);
+        assert!(e.errs.is_empty(), "seed {seed}: {:#?}\n{}", e.errs, e.acts());
+    }
 }

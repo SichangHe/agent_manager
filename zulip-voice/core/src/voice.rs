@@ -1177,6 +1177,9 @@ impl Core {
     }
     /// "Now on X" after a switch; reading follows by itself (autoplay).
     fn on_thread(&mut self, name: String, playable: bool) {
+        // BUGS 2026-12-15 "opening a thread while a sound played could lose Now on X": a shell's "Now on X" for a switch by hand can reach the core before the change
+        // to X itself (two messages from two places of the shell, in either order): the change to X does not cut the announce of X, it is said after it
+        let announced = self.cur_announce.as_ref().is_some_and(|(n, _)| *n == name) || self.jobs.iter().any(|j| matches!(j, Job::Sound(Sound::Announce(n)) if *n == name));
         let prev = std::mem::replace(&mut self.cur_thread, name.clone());
         if !self.all_threads.is_empty() { self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
         if self.on { self.warm(&prev); }
@@ -1191,6 +1194,7 @@ impl Core {
         // a redirect (an urgent thread sending you back) is a second change within moments: the thread you land on is the one announced
         self.switching = false;
         let confirmed = self.voice_switch.is_some_and(|t| self.now.saturating_sub(t) < SWITCH_WINDOW_MS);
+        if announced && !(self.dictating || self.s.is_some() || self.speaking()) { self.log(&format!("the announce of {name} came before the change to it: said after it")); self.sound(Sound::Announce(name)); return; }
         if !self.on || self.suspended || self.s.is_some() || !confirmed { return; }
         self.sound(Sound::Announce(name));
     }
