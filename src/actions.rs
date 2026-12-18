@@ -1085,6 +1085,7 @@ fn tell_guest(
     mail_name: &str,
     file: &str,
     images: &[&str],
+    attach: &[&str],
 ) -> Result<String, String> {
     let read = |path: &Path| {
         fs::read_to_string(path)
@@ -1108,6 +1109,20 @@ fn tell_guest(
     let stored = read(&store.root.join(guest::mail_dir(settings)).join(name))?;
     let plan = guest::reply_plan(&stored, &body)?;
     // A guest post from Zulip is answered in its channel and topic.
+    if !attach.is_empty() {
+        let caller = store.own(task_file)?;
+        let origin = guest::zulip_origin(&stored);
+        let files = guest::attachments(settings, &caller, origin.as_ref().map(|(s, t)| (s.as_str(), t.as_str())), attach)?;
+        let (stream, topic) = origin.ok_or("amh: --attach works only for Zulip replies")?;
+        let id = guest::reply_with_files(
+            &body,
+            &files,
+            &mut |path| crate::zulip::upload(settings, path),
+            &mut |content| crate::zulip::post_in(settings, &stream, &topic, content),
+        )
+        .map_err(|error| format!("amh: {error}"))?;
+        return Ok(format!("Posted to the guest in Zulip channel {stream} with {} file(s).\nMessage-ID: {id}\n", files.len()));
+    }
     if let Some((stream, topic)) = guest::zulip_origin(&stored) {
         if !images.is_empty() {
             return Err("amh: images in Zulip answers to guests are not supported yet; describe them in words".to_owned());
@@ -1457,6 +1472,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             need("mail"),
             need("file"),
             &many("image"),
+            &many("attach"),
         )?,
         // Read without the lock; only a list that gains request records is saved, under it.
         ("todo", "list") => {

@@ -68,6 +68,70 @@ pub fn paused_tasks(settings: &Settings, tasks: &[crate::tasks::Task]) -> std::c
     subtree(&roots, tasks)
 }
 
+// The main manager (#108): "implement amh tell guest --attach FILE for .docx replies as A to the originating Zulip guest topic. Enforce guest, topic, active agent, pause state and guest-owned file scope before upload."
+/// The files a guest reply may attach, checked before anything is uploaded: the reply goes to a Zulip topic, the guest is not paused,
+/// the caller is that guest's agent (the guest agent, or the topic's own agent for its topic), and each file is a regular `.docx`
+/// (no symlink) inside that guest's work directory, at most 20 MB in all. Returns the canonical paths.
+pub fn attachments(
+    view: &Settings,
+    caller: &crate::tasks::Task,
+    origin: Option<(&str, &str)>,
+    files: &[&str],
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let Some((stream, topic)) = origin else {
+        return Err("amh: --attach works only for replies to a guest's Zulip post, not email".to_owned());
+    };
+    if paused(view) {
+        return Err(format!("amh: {} is paused (guest.paused); nothing is sent", task_name(view)));
+    }
+    if caller.status() == "done" || caller.field("agent_stopped") == Some("true") {
+        return Err(format!("amh: {} has no active agent", caller.name));
+    }
+    let topic_agent = topic_task(view, stream, topic);
+    if caller.name != task_name(view) && topic_agent.as_deref() != Some(caller.name.as_str()) {
+        return Err(format!("amh: {} is not the agent of topic {topic:?} in {stream}", caller.name));
+    }
+    let home = std::fs::canonicalize(settings::get(view, "guest.workdir"))
+        .map_err(|e| format!("amh: the guest's work directory is unusable: {e}"))?;
+    let mut total = 0u64;
+    let mut kept = Vec::new();
+    for file in files {
+        let path = Path::new(file);
+        let meta = std::fs::symlink_metadata(path).map_err(|e| format!("amh: cannot read {file}: {e}"))?;
+        if !meta.file_type().is_file() {
+            return Err(format!("amh: {file} is not a regular file (symlinks are refused)"));
+        }
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("docx")) {
+            return Err(format!("amh: {file} is not a .docx"));
+        }
+        let real = std::fs::canonicalize(path).map_err(|e| format!("amh: cannot resolve {file}: {e}"))?;
+        if !real.starts_with(&home) {
+            return Err(format!("amh: {file} is outside this guest's work directory {}", home.display()));
+        }
+        total += meta.len();
+        if total > 20 << 20 {
+            return Err("amh: attachments exceed 20 MB".to_owned());
+        }
+        kept.push(real);
+    }
+    Ok(kept)
+}
+
+/// The Zulip reply with each file uploaded and linked under the text; `upload` and `post` do the sending, so tests can mock them.
+pub fn reply_with_files(
+    body: &str,
+    files: &[std::path::PathBuf],
+    upload: &mut dyn FnMut(&Path) -> Result<(String, String), String>,
+    post: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    let mut content = body.to_owned();
+    for file in files {
+        let (name, url) = upload(file)?;
+        content.push_str(&format!("\n\n[{}]({url})", name.replace(['[', ']'], "_")));
+    }
+    post(&content)
+}
+
 /// The profile whose guest agent is `task`, if any.
 pub fn profile_of_agent(settings: &Settings, task: &str) -> Option<Settings> {
     profiles(settings).into_iter().find(|view| task_name(view) == task)
@@ -398,6 +462,71 @@ mod tests {
     use super::*;
 
     const GUEST: &str = "guest@example.org";
+
+    #[test]
+    fn guest_attachments_are_checked_before_a_mocked_upload() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("amh-attach-{}", std::process::id()));
+        let (mine, other) = (base.join("g1"), base.join("g2"));
+        for dir in [&mine, &other] {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let doc = mine.join("a.docx");
+        std::fs::write(&doc, b"PK").map_err(|e| e.to_string())?;
+        std::fs::write(other.join("b.docx"), b"PK").map_err(|e| e.to_string())?;
+        std::fs::write(mine.join("c.txt"), b"x").map_err(|e| e.to_string())?;
+        let _ = symlink(other.join("b.docx"), mine.join("link.docx"));
+        let mut settings = Settings::new();
+        for (key, dir, stream) in [("g1", &mine, "guest-1111"), ("g2", &other, "guest-2222")] {
+            settings.insert(format!("guest.{key}.name"), key.into());
+            settings.insert(format!("guest.{key}.workdir"), dir.display().to_string());
+            settings.insert(format!("guest.{key}.zulip_streams"), stream.into());
+        }
+        let views = profiles(&settings);
+        let view = &views[0];
+        let t = |name: &str| crate::work::tests::task(name, &[("runat", "omnigent://x")], &[], "");
+        let agent = t("guest_g1.md");
+        let topic_agent = t(&topic_task(view, "guest-1111", "book").unwrap_or_default());
+        let doc_s = doc.display().to_string();
+        let origin = Some(("guest-1111", "book"));
+        // allowed: the guest agent, and the topic's own agent for its topic
+        assert_eq!(attachments(view, &agent, origin, &[&doc_s])?.len(), 1);
+        assert_eq!(attachments(view, &topic_agent, origin, &[&doc_s])?.len(), 1);
+        // refused: email, unrelated topic, other guest's agent, paused, stopped agent, outside path, symlink, not .docx
+        let refused = |caller: &crate::tasks::Task, origin, file: &str, view: &Settings| attachments(view, caller, origin, &[file]).is_err();
+        assert!(refused(&agent, None, &doc_s, view));
+        assert!(refused(&topic_agent, Some(("guest-1111", "other")), &doc_s, view));
+        assert!(refused(&t("guest_g2.md"), origin, &doc_s, view));
+        let mut paused_view = view.clone();
+        paused_view.insert("guest.paused".into(), "true".into());
+        assert!(refused(&agent, origin, &doc_s, &paused_view));
+        let mut stopped = t("guest_g1.md");
+        stopped.fields.push(("agent_stopped".into(), "true".into()));
+        assert!(refused(&stopped, origin, &doc_s, view));
+        assert!(refused(&agent, origin, &other.join("b.docx").display().to_string(), view));
+        assert!(refused(&agent, origin, &mine.join("link.docx").display().to_string(), view));
+        assert!(refused(&agent, origin, &mine.join("c.txt").display().to_string(), view));
+        assert!(refused(&agent, origin, &mine.join("../g2/b.docx").display().to_string(), view));
+        // mocked upload and post: the link goes under the text, in one post
+        let files = attachments(view, &agent, origin, &[&doc_s])?;
+        let (mut uploaded, mut posted) = (Vec::new(), Vec::new());
+        let id = reply_with_files(
+            "text",
+            &files,
+            &mut |path| {
+                uploaded.push(path.to_path_buf());
+                Ok(("a.docx".into(), "/user_uploads/1/x/a.docx".into()))
+            },
+            &mut |content| {
+                posted.push(content.to_owned());
+                Ok("42".into())
+            },
+        )?;
+        assert_eq!((id.as_str(), uploaded.len(), posted.len()), ("42", 1, 1));
+        assert_eq!(posted[0], "text\n\n[a.docx](/user_uploads/1/x/a.docx)");
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
 
     #[test]
     fn each_guest_section_is_its_own_profile() {
