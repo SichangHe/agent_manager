@@ -48,6 +48,8 @@ pub fn profiles(settings: &Settings) -> Vec<Settings> {
                     view.insert(format!("guest.{field}"), value.clone());
                 }
             }
+            // Which `[guest.KEY]` this view is, e.g. to bind an ownership attestation to it.
+            view.insert("guest.key".to_owned(), profile);
             view
         })
         .collect()

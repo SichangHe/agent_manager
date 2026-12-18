@@ -2111,6 +2111,11 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
                 store.set_record(CURSOR, &id.to_string())?;
                 continue;
             }
+            // An ownership attestation is read on demand by `amh mail guest-files`, not delivered to an agent.
+            if text.starts_with(crate::guest_files::ATTEST_MARK) {
+                store.set_record(CURSOR, &id.to_string())?;
+                continue;
+            }
             // A request to start a task beside one of this machine's tasks: start it here and answer its manager.
             if let Some(request) = text.strip_prefix(crate::remote::START_MARK) {
                 if crate::remote::here(settings, store, &format!("{topic}.md"))? {

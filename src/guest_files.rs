@@ -47,21 +47,245 @@ pub fn verified_links(sender: Option<u64>, senders: &[u64], links: &[String], ow
     Ok(links.to_vec())
 }
 
-/// For links already saved (the manifest's indexes): how many pass `verified_links` link by link, and how many do not; no file is opened.
-// The main manager (#113): "verify sender and attachment authorization for existing manifest entries too, without opening document contents or re-downloading. Do not treat a prior save as authorization. Report any unverifiable files by count only."
-pub fn audit_saved(dir: &Path, message: &str, sender: Option<u64>, senders: &[u64], links: &[String], owned: Option<&[String]>) -> (usize, usize) {
-    let manifest: BTreeMap<usize, String> = fs::read_to_string(dir.join(format!(".amh-guest-files-{message}.json")))
+/// The first line of an ownership attestation in the agents' channel (topic `ATTEST_TOPIC`), followed by its JSON.
+pub const ATTEST_MARK: &str = "amh guest attestation\n";
+pub const ATTEST_TOPIC: &str = "guest-attest";
+/// Characters of links per attestation post, well under Zulip's 10000 per message.
+const PART_CHARS: usize = 6000;
+
+/// Ownership of one post's uploads, as the guest's own Zulip account reports it on the machine that holds its key:
+/// the machine's bot posts it in the agents' channel, so Zulip, not its text, says which machine it came from.
+// The main manager (#113): "Accept only an authenticated M1 ownership result bound to the configured guest account, post ID and exact upload path.
+// No guest-supplied evidence or index-only matches."
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attestation {
+    /// The guest profile key (`guest.KEY`).
+    pub guest: String,
+    /// The Zulip user whose own `GET /attachments` was read.
+    pub account: u64,
+    pub message: u64,
+    /// The post's sender, stream and topic as that account saw them.
+    pub sender: u64,
+    pub stream: String,
+    pub topic: String,
+    /// Each exact upload path in the post's order, and whether `account` owns it.
+    pub links: Vec<String>,
+    pub owned: Vec<bool>,
+}
+
+impl Attestation {
+    /// Built where the guest's key is: `post` is that account's `GET messages/ID` message, `uploads` its `GET /attachments` path IDs.
+    pub fn of(guest: &str, account: u64, post: &serde_json::Value, uploads: &[String]) -> Result<Self, String> {
+        let message = post["id"].as_u64().ok_or("the post has no ID")?;
+        let links = links(post["content"].as_str().unwrap_or_default());
+        let owned = links
+            .iter()
+            .map(|link| uploads.iter().any(|path| path == link || percent_decode(path) == percent_decode(link)))
+            .collect();
+        Ok(Attestation {
+            guest: guest.to_owned(),
+            account,
+            message,
+            sender: post["sender_id"].as_u64().ok_or("the post has no sender")?,
+            stream: post["display_recipient"].as_str().unwrap_or_default().to_owned(),
+            topic: post["subject"].as_str().unwrap_or_default().trim().to_owned(),
+            links,
+            owned,
+        })
+    }
+
+    /// The posts that carry it: Zulip takes at most 10000 characters a message, so the links go in parts of at most
+    /// `PART_CHARS` characters, each with the whole's `run` (when it was made), `from` (its first link's place) and `total`.
+    pub fn texts(&self, run: u64) -> Vec<String> {
+        let mut texts = Vec::new();
+        let mut from = 0;
+        while from < self.links.len() || (from == 0 && texts.is_empty()) {
+            let mut to = from;
+            let mut size = 0;
+            while to < self.links.len() && (to == from || size + self.links[to].len() + 12 <= PART_CHARS) {
+                size += self.links[to].len() + 12;
+                to += 1;
+            }
+            let json = serde_json::json!({
+                "guest": self.guest, "account": self.account, "message": self.message, "sender": self.sender,
+                "stream": self.stream, "topic": self.topic, "run": run, "from": from, "total": self.links.len(),
+                "links": self.links[from..to], "owned": self.owned[from..to],
+            });
+            texts.push(format!("{ATTEST_MARK}{json}"));
+            if to == self.links.len() {
+                break;
+            }
+            from = to;
+        }
+        texts
+    }
+
+    /// One part of an attestation: the attestation of its links, and its run, first link's place and total.
+    pub fn parse(text: &str) -> Option<(Self, u64, usize, usize)> {
+        let json: serde_json::Value = serde_json::from_str(text.strip_prefix(ATTEST_MARK)?.trim()).ok()?;
+        let strings = |key: &str| -> Option<Vec<String>> { json[key].as_array()?.iter().map(|v| v.as_str().map(str::to_owned)).collect() };
+        let part = Attestation {
+            guest: json["guest"].as_str()?.to_owned(),
+            account: json["account"].as_u64()?,
+            message: json["message"].as_u64()?,
+            sender: json["sender"].as_u64()?,
+            stream: json["stream"].as_str()?.to_owned(),
+            topic: json["topic"].as_str()?.to_owned(),
+            links: strings("links")?,
+            owned: json["owned"].as_array()?.iter().map(serde_json::Value::as_bool).collect::<Option<_>>()?,
+        };
+        Some((part, json["run"].as_u64()?, json["from"].as_u64()? as usize, json["total"].as_u64()? as usize))
+    }
+
+    /// The whole attestation from the parts of one run (any order), if they agree and cover every link exactly once.
+    pub fn assemble(parts: &[(Self, usize, usize)]) -> Option<Self> {
+        let (first, _, total) = parts.first()?;
+        let mut whole = Attestation { links: vec![String::new(); *total], owned: vec![false; *total], ..first.clone() };
+        let mut seen = vec![false; *total];
+        for (part, from, part_total) in parts {
+            let same = part.guest == first.guest
+                && part.account == first.account
+                && part.message == first.message
+                && part.sender == first.sender
+                && part.stream == first.stream
+                && part.topic == first.topic;
+            if !same || part_total != total || part.links.len() != part.owned.len() || from + part.links.len() > *total {
+                return None;
+            }
+            for (offset, (link, owned)) in part.links.iter().zip(&part.owned).enumerate() {
+                if std::mem::replace(&mut seen[from + offset], true) {
+                    return None;
+                }
+                whole.links[from + offset] = link.clone();
+                whole.owned[from + offset] = *owned;
+            }
+        }
+        seen.iter().all(|seen| *seen).then_some(whole)
+    }
+}
+
+/// The upload paths an attestation proves the guest's own account owns, if it is bound to this guest, this post as Zulip
+/// has it now (`post`: Oak's own `GET messages/ID`), and exactly its links in order; otherwise why not. `attester` is the
+/// Zulip sender of the attestation post, which must be one of `attesters`.
+pub fn attested_uploads(
+    attestation: &Attestation,
+    attester: Option<u64>,
+    attesters: &[u64],
+    guest: &str,
+    senders: &[u64],
+    post: &serde_json::Value,
+) -> Result<Vec<String>, String> {
+    let wrong = |what: &str| Err(format!("the ownership attestation {what}; nothing is downloaded"));
+    if !attester.is_some_and(|id| attesters.contains(&id)) {
+        return wrong("was not posted by a configured attesting bot (guest.KEY.attest_bots)");
+    }
+    if guest.is_empty() || attestation.guest != guest {
+        return wrong("is for another guest");
+    }
+    if !senders.contains(&attestation.account) {
+        return wrong("was read with an account that is not the guest's (guest.KEY.zulip_senders)");
+    }
+    if Some(attestation.message) != post["id"].as_u64() {
+        return wrong("is for another post");
+    }
+    if Some(attestation.sender) != post["sender_id"].as_u64()
+        || Some(attestation.stream.as_str()) != post["display_recipient"].as_str()
+        || Some(attestation.topic.as_str()) != post["subject"].as_str().map(str::trim)
+    {
+        return wrong("saw another sender, channel or topic than the post has now");
+    }
+    if attestation.links != links(post["content"].as_str().unwrap_or_default()) {
+        return wrong("lists other links or another order than the post has now (edited since?)");
+    }
+    if attestation.owned.len() != attestation.links.len() {
+        return wrong("is malformed");
+    }
+    Ok(attestation.links.iter().zip(&attestation.owned).filter(|(_, owned)| **owned).map(|(link, _)| link.clone()).collect())
+}
+
+/// A manifest entry: the saved file's name and, since #113's reconciliation, the exact upload path it came from.
+/// Older entries are a bare name.
+type Manifest = BTreeMap<usize, serde_json::Value>;
+
+fn manifest_path(dir: &Path, message: &str) -> PathBuf {
+    dir.join(format!(".amh-guest-files-{message}.json"))
+}
+
+fn read_manifest(dir: &Path, message: &str) -> Manifest {
+    fs::read_to_string(manifest_path(dir, message))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    let mut ok = 0;
-    for index in manifest.keys() {
-        let passes = links.get(*index).is_some_and(|link| verified_links(sender, senders, std::slice::from_ref(link), owned).is_ok());
-        if passes {
-            ok += 1;
+        .unwrap_or_default()
+}
+
+/// Whether `name` is what `free_name` could have made of `local`: `local` itself or `stem (N).ext` with N >= 2.
+fn name_fits(name: &str, local: &str) -> bool {
+    if name == local {
+        return true;
+    }
+    let (stem, ext) = match local.rfind('.') {
+        Some(at) if at > 0 => (&local[..at], &local[at..]),
+        _ => (local, ""),
+    };
+    name.strip_prefix(stem)
+        .and_then(|rest| rest.strip_suffix(ext))
+        .and_then(|rest| rest.strip_prefix(" (")?.strip_suffix(')'))
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|n| n >= 2)
+}
+
+/// Whether manifest entry `index` is the post's link `index` today, opening nothing: the saved file is a regular file
+/// (no symlink), and the entry's recorded path is exactly that link, or, for an entry without a path, its name could come
+/// only from that link (no other link in the post would be saved under the same name).
+// The main manager (#113): "Reconcile the 10 existing manifest entries against original paths and report any ambiguity before use."
+pub fn reconciled(dir: &Path, links: &[String], index: usize, entry: &serde_json::Value) -> Result<(), &'static str> {
+    let link = links.get(index).ok_or("the post has no such link now")?;
+    let name = entry.as_str().or_else(|| entry["name"].as_str()).ok_or("the entry names no file")?;
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return Err("the entry's file name is not a plain name");
+    }
+    if !fs::symlink_metadata(dir.join(name)).is_ok_and(|meta| meta.is_file()) {
+        return Err("the saved file is missing or not a regular file");
+    }
+    match entry["path"].as_str() {
+        Some(path) if path == link => Ok(()),
+        Some(_) => Err("the entry's path is not the post's link at that place"),
+        None => {
+            let local = local_name(link);
+            if !name_fits(name, &local) {
+                return Err("the file name does not come from the post's link at that place");
+            }
+            if links.iter().filter(|other| local_name(other) == local).count() > 1 {
+                return Err("several links in the post would be saved under that name");
+            }
+            Ok(())
         }
     }
-    (ok, manifest.len() - ok)
+}
+
+/// What the audit of saved files found, by count only.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Audit {
+    pub verified: usize,
+    pub unverifiable: usize,
+    pub ambiguous: usize,
+}
+
+/// For links already saved (the manifest's entries): how many reconcile with the post's links and pass `verified_links`
+/// link by link, how many reconcile but do not pass, and how many cannot be reconciled; no file is opened.
+// The main manager (#113): "verify sender and attachment authorization for existing manifest entries too, without opening document contents or re-downloading. Do not treat a prior save as authorization. Report any unverifiable files by count only."
+pub fn audit_saved(dir: &Path, message: &str, sender: Option<u64>, senders: &[u64], links: &[String], owned: Option<&[String]>) -> Audit {
+    let mut audit = Audit::default();
+    for (index, entry) in &read_manifest(dir, message) {
+        if reconciled(dir, links, *index, entry).is_err() {
+            audit.ambiguous += 1;
+        } else if verified_links(sender, senders, std::slice::from_ref(&links[*index]), owned).is_ok() {
+            audit.verified += 1;
+        } else {
+            audit.unverifiable += 1;
+        }
+    }
+    audit
 }
 
 fn valid_path(path: &str) -> bool {
@@ -148,16 +372,19 @@ pub fn save_batch(
     fetch: &mut dyn FnMut(&str, u64) -> Result<Vec<u8>, String>,
 ) -> Result<Outcome, String> {
     let count = count.clamp(1, MAX_BATCH);
-    let manifest_path = dir.join(format!(".amh-guest-files-{message}.json"));
-    let mut manifest: BTreeMap<usize, String> = fs::read_to_string(&manifest_path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let manifest_path = manifest_path(dir, message);
+    let mut manifest = read_manifest(dir, message);
+    // An entry that no longer matches the post (edited or reordered since) stops the run: nothing is skipped or saved on a guess.
+    for (index, entry) in &manifest {
+        if let Err(why) = reconciled(dir, all, *index, entry) {
+            return Err(format!("saved entry {index} does not reconcile with the post: {why}; nothing is downloaded"));
+        }
+    }
     let mut outcome = Outcome { total: all.len(), ..Outcome::default() };
     let mut used = 0u64;
     let end = (from + count).min(all.len());
     for (index, path) in all.iter().enumerate().take(end).skip(from) {
-        if manifest.get(&index).is_some_and(|name| dir.join(name).is_file()) {
+        if manifest.contains_key(&index) {
             outcome.skipped += 1;
             continue;
         }
@@ -173,7 +400,7 @@ pub fn save_batch(
             .open(&target)
             .map_err(|error| format!("cannot create {}: {error}", target.display()))?;
         file.write_all(&bytes).map_err(|error| format!("cannot write {}: {error}", target.display()))?;
-        manifest.insert(index, name.clone());
+        manifest.insert(index, serde_json::json!({"name": name, "path": path}));
         fs::write(&manifest_path, serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?)
             .map_err(|error| format!("cannot write the manifest: {error}"))?;
         outcome.saved.push((index, name));
@@ -244,9 +471,100 @@ mod tests {
         let mut fetch = |_: &str, _| Ok(vec![1]);
         save_batch(&dir, "m", &links, 0, 3, &mut fetch)?;
         let owned: Vec<String> = links[..2].to_vec();
-        assert_eq!(audit_saved(&dir, "m", Some(7), &[7], &links, Some(&owned)), (2, 1));
-        assert_eq!(audit_saved(&dir, "m", Some(8), &[7], &links, Some(&owned)), (0, 3));
-        assert_eq!(audit_saved(&dir, "m", Some(7), &[7], &links, None), (0, 3));
+        let audit = |verified, unverifiable| Audit { verified, unverifiable, ambiguous: 0 };
+        assert_eq!(audit_saved(&dir, "m", Some(7), &[7], &links, Some(&owned)), audit(2, 1));
+        assert_eq!(audit_saved(&dir, "m", Some(8), &[7], &links, Some(&owned)), audit(0, 3));
+        assert_eq!(audit_saved(&dir, "m", Some(7), &[7], &links, None), audit(0, 3));
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    fn post(links: &[String]) -> serde_json::Value {
+        let content: String = links.iter().map(|l| format!("[f](/user_uploads/{l}) ")).collect();
+        serde_json::json!({"id": 5, "sender_id": 7, "display_recipient": "guest-1", "subject": "书", "content": content})
+    }
+
+    #[test]
+    fn attestations_split_under_zulip_s_limit_and_reassemble_in_any_order() {
+        let links: Vec<String> = (0..122).map(|i| format!("2/{i:024}/{}.docx", "%E5%A4%A7".repeat(12))).collect();
+        let whole = Attestation::of("hees", 7, &post(&links), &links[..100]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(whole.owned.iter().filter(|o| **o).count(), 100);
+        let texts = whole.texts(1);
+        assert!(texts.len() > 1 && texts.iter().all(|t| t.chars().count() < 10_000));
+        let mut parts: Vec<_> = texts.iter().filter_map(|t| Attestation::parse(t)).map(|(a, _, from, total)| (a, from, total)).collect();
+        parts.reverse();
+        assert_eq!(Attestation::assemble(&parts), Some(whole.clone()));
+        // a missing or doubled part is no attestation
+        assert_eq!(Attestation::assemble(&parts[1..]), None);
+        let mut doubled = parts.clone();
+        doubled.push(parts[0].clone());
+        assert_eq!(Attestation::assemble(&doubled), None);
+        assert_eq!(Attestation::parse(&texts[0].replacen(ATTEST_MARK, "", 1)), None);
+    }
+
+    #[test]
+    fn an_attestation_counts_only_for_its_guest_account_post_and_exact_links() {
+        let links: Vec<String> = (0..3).map(|i| format!("1/K{i}/f{i}.docx")).collect();
+        let now = post(&links);
+        let good = Attestation::of("hees", 7, &now, &links).unwrap_or_else(|e| panic!("{e}"));
+        let check = |a: &Attestation, attester: u64, post: &serde_json::Value| attested_uploads(a, Some(attester), &[90], "hees", &[7], post);
+        assert_eq!(check(&good, 90, &now), Ok(links.clone()));
+        assert!(check(&good, 91, &now).is_err(), "another bot");
+        assert!(attested_uploads(&good, None, &[90], "hees", &[7], &now).is_err());
+        assert!(attested_uploads(&good, Some(90), &[90], "g6337", &[7], &now).is_err(), "another guest");
+        assert!(attested_uploads(&good, Some(90), &[90], "", &[7], &now).is_err(), "no profile");
+        let other_account = Attestation { account: 8, ..good.clone() };
+        assert!(check(&other_account, 90, &now).is_err(), "read with a non-guest account");
+        let other_post = Attestation { message: 6, ..good.clone() };
+        assert!(check(&other_post, 90, &now).is_err());
+        let mut moved = now.clone();
+        moved["subject"] = "other".into();
+        assert!(check(&good, 90, &moved).is_err(), "moved topic");
+        // edited (a link swapped for someone else's) or reordered since the attestation: refused
+        let edited = post(&[links[0].clone(), "1/Z/steven.docx".to_owned(), links[2].clone()]);
+        assert!(check(&good, 90, &edited).unwrap_err().contains("edited"));
+        let reordered = post(&[links[1].clone(), links[0].clone(), links[2].clone()]);
+        assert!(check(&good, 90, &reordered).is_err());
+        // a link the account does not own stays out, so the whole post is refused downstream
+        let partial = Attestation::of("hees", 7, &now, &links[..2]).unwrap_or_else(|e| panic!("{e}"));
+        let owned = check(&partial, 90, &now).unwrap_or_default();
+        assert!(verified_links(Some(7), &[7], &links, Some(&owned)).unwrap_err().contains("[2]"));
+    }
+
+    #[test]
+    fn saved_entries_reconcile_by_exact_path_or_an_unambiguous_name() -> Result<(), String> {
+        let dir = temp("reconcile");
+        let links: Vec<String> = vec!["1/A/a.docx".into(), "1/B/b.docx".into(), "1/C/a.docx".into(), "1/D/d.docx".into()];
+        for name in ["a.docx", "b.docx", "a (2).docx", "d (2).docx"] {
+            fs::write(dir.join(name), "x").map_err(|e| e.to_string())?;
+        }
+        let bare = |name: &str| serde_json::Value::from(name);
+        // an old bare-name entry reconciles when only that link could have made the name
+        assert_eq!(reconciled(&dir, &links, 1, &bare("b.docx")), Ok(()));
+        assert_eq!(reconciled(&dir, &links, 3, &bare("d (2).docx")), Ok(()));
+        assert!(reconciled(&dir, &links, 0, &bare("a.docx")).is_err(), "two links make a.docx");
+        assert!(reconciled(&dir, &links, 1, &bare("d (2).docx")).is_err(), "index-only match");
+        assert!(reconciled(&dir, &links, 9, &bare("b.docx")).is_err());
+        assert!(reconciled(&dir, &links, 1, &bare("../b.docx")).is_err());
+        assert!(reconciled(&dir, &links, 3, &bare("d (3).docx")).is_err(), "missing file");
+        // a new entry carries its path, which must be the link at that place
+        let full = |name: &str, path: &str| serde_json::json!({"name": name, "path": path});
+        assert_eq!(reconciled(&dir, &links, 2, &full("a (2).docx", "1/C/a.docx")), Ok(()));
+        assert!(reconciled(&dir, &links, 0, &full("a (2).docx", "1/C/a.docx")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_reordered_post_stops_a_resumed_batch_and_shows_in_the_audit() -> Result<(), String> {
+        let dir = temp("reorder");
+        let links: Vec<String> = (0..3).map(|i| format!("1/K{i}/f{i}.docx")).collect();
+        let mut fetch = |_: &str, _| Ok(vec![1]);
+        save_batch(&dir, "m", &links, 0, 2, &mut fetch)?;
+        let reordered = vec![links[1].clone(), links[0].clone(), links[2].clone()];
+        assert!(save_batch(&dir, "m", &reordered, 0, 3, &mut fetch).unwrap_err().contains("reconcile"));
+        let audit = audit_saved(&dir, "m", Some(7), &[7], &reordered, Some(&links));
+        assert_eq!(audit, Audit { verified: 0, unverifiable: 0, ambiguous: 2 });
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

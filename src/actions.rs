@@ -2234,8 +2234,17 @@ pub fn run(values: &Value) -> Result<u8, String> {
             if post["display_recipient"].as_str() != Some(stream.as_str()) || post["subject"].as_str().map(str::trim) != Some(topic.trim()) {
                 return Err("amh: the post is no longer in the guest's channel and topic it was stored from".to_owned());
             }
-            // Uploads are read with the guest's own Zulip account (`guest.KEY.fetch_env_file`): its `GET /attachments` proves ownership,
-            // and Zulip lets it fetch only what the guest may see. Oak's bot cannot see who uploaded what.
+            let senders: Vec<u64> = settings::get(&view, "guest.zulip_senders")
+                .split(',')
+                .filter_map(|id| id.trim().parse().ok())
+                .collect();
+            let attesters: Vec<u64> = settings::get(&view, "guest.attest_bots")
+                .split(',')
+                .filter_map(|id| id.trim().parse().ok())
+                .collect();
+            // Ownership comes from the guest's own Zulip account, the only one Zulip tells who uploaded what (Oak's bot is no admin):
+            // either an attestation that account's machine posted (`guest.KEY.attest_bots`, its key never leaves that machine),
+            // or that account's key here (`guest.KEY.fetch_env_file`). With neither, or a refused attestation, nothing is downloaded.
             let fetcher = match settings::get(&view, "guest.fetch_env_file") {
                 "" => None,
                 file => {
@@ -2244,32 +2253,46 @@ pub fn run(values: &Value) -> Result<u8, String> {
                     Some(fetcher)
                 }
             };
-            let owned: Option<Vec<String>> = match &fetcher {
-                Some(fetcher) => Some(
-                    crate::zulip::api(fetcher, "GET", "attachments", &[])
-                        .map_err(|e| format!("amh: cannot list the guest's uploads: {e}"))?["attachments"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|a| a["path_id"].as_str().map(str::to_owned))
-                        .collect(),
-                ),
-                None => None,
+            let owned: Option<Vec<String>> = if !attesters.is_empty() {
+                let guest_key = settings::get(&view, "guest.key").to_owned();
+                let (attester, attestation) = crate::zulip::latest_attestation(&view, &attesters, &guest_key, id)
+                    .map_err(|e| format!("amh: cannot read ownership attestations: {e}"))?
+                    .ok_or_else(|| format!("amh: no ownership attestation for post {id} yet (run `amh mail guest-attest` where the guest's key is); nothing is downloaded"))?;
+                Some(
+                    crate::guest_files::attested_uploads(&attestation, Some(attester), &attesters, &guest_key, &senders, post)
+                        .map_err(|e| format!("amh: {e}"))?,
+                )
+            } else {
+                match &fetcher {
+                    Some(fetcher) => Some(
+                        crate::zulip::api(fetcher, "GET", "attachments", &[])
+                            .map_err(|e| format!("amh: cannot list the guest's uploads: {e}"))?["attachments"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|a| a["path_id"].as_str().map(str::to_owned))
+                            .collect(),
+                    ),
+                    None => None,
+                }
             };
-            let senders: Vec<u64> = settings::get(&view, "guest.zulip_senders")
-                .split(',')
-                .filter_map(|id| id.trim().parse().ok())
-                .collect();
             let linked = crate::guest_files::links(post["content"].as_str().unwrap_or_default());
             if flag("verify") {
                 let dir = crate::guest_files::destination(settings::get(&view, "guest.workdir"), need("dir")).map_err(|e| format!("amh: {e}"))?;
-                let (ok, bad) = crate::guest_files::audit_saved(&dir, &id.to_string(), post["sender_id"].as_u64(), &senders, &linked, owned.as_deref());
-                break 'gf format!("{} link(s) in the post; of the files already saved, {ok} verified, {bad} unverifiable; nothing downloaded or opened\n", linked.len());
+                let audit = crate::guest_files::audit_saved(&dir, &id.to_string(), post["sender_id"].as_u64(), &senders, &linked, owned.as_deref());
+                break 'gf format!(
+                    "{} link(s) in the post; of the files already saved, {} verified, {} unverifiable, {} not reconciled with the post's links; nothing downloaded or opened\n",
+                    linked.len(),
+                    audit.verified,
+                    audit.unverifiable,
+                    audit.ambiguous
+                );
             }
             // All links, saved ones included, pass before any run: an earlier save is no authorization.
             let all = crate::guest_files::verified_links(post["sender_id"].as_u64(), &senders, &linked, owned.as_deref())
                 .map_err(|e| format!("amh: {e}"))?;
-            let view = fetcher.ok_or("amh: no guest account to download with")?;
+            // With an attestation, Oak's own bot downloads: Zulip serves it an upload only from a message it can read.
+            let view = fetcher.unwrap_or(view);
             let dir = crate::guest_files::destination(settings::get(&view, "guest.workdir"), need("dir")).map_err(|e| format!("amh: {e}"))?;
             let number = |key: &str| text(key).unwrap_or("0").parse::<usize>().map_err(|_| format!("amh: --{key} must be a number"));
             let (from, count) = (number("from")?, number("count")?);
@@ -2286,6 +2309,45 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 None => "All links done.\n".to_owned(),
             };
             out
+        }
+        // The main manager (#113): verification "on M1 only. No transfer or copying of keys to Oak ... a scoped verification result bound to guest,
+        // post and exact attachment identifiers without exposing credentials, contents or unrelated metadata."
+        ("mail", "guest-attest") => {
+            let guest = need("guest");
+            let id: u64 = need("message").parse().map_err(|_| "amh: --message takes a Zulip message ID".to_owned())?;
+            let mut account_view = settings.clone();
+            account_view.insert("zulip.env_file".to_owned(), need("account_env").to_owned());
+            let account = crate::zulip::api(&account_view, "GET", "users/me", &[])
+                .map_err(|e| format!("amh: cannot read the guest account: {e}"))?["user_id"]
+                .as_u64()
+                .ok_or("amh: Zulip gave no user ID for the guest account")?;
+            let post = crate::zulip::api(&account_view, "GET", &format!("messages/{id}"), &[("apply_markdown", "false".to_owned())])
+                .map_err(|e| format!("amh: the guest account cannot read post {id}: {e}"))?;
+            let uploads: Vec<String> = crate::zulip::api(&account_view, "GET", "attachments", &[])
+                .map_err(|e| format!("amh: cannot list the guest account's uploads: {e}"))?["attachments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a["path_id"].as_str().map(str::to_owned))
+                .collect();
+            let attestation = crate::guest_files::Attestation::of(guest, account, &post["message"], &uploads).map_err(|e| format!("amh: {e}"))?;
+            let owned = attestation.owned.iter().filter(|owned| **owned).count();
+            let summary = format!(
+                "post {id}: {} link(s), {owned} owned by account {account}, {} not",
+                attestation.links.len(),
+                attestation.links.len() - owned
+            );
+            if flag("dry_run") {
+                format!("{summary}; not posted (--dry-run)\n")
+            } else {
+                // Posted by this machine's own bot, so Oak knows from Zulip which machine attests.
+                let run = chrono::Utc::now().timestamp_millis() as u64;
+                let mut posted = Vec::new();
+                for text in attestation.texts(run) {
+                    posted.push(crate::remote::post(&settings, crate::guest_files::ATTEST_TOPIC, &text).map_err(|e| format!("amh: {e}"))?.to_string());
+                }
+                format!("{summary}; attestation posted as message(s) {}\n", posted.join(", "))
+            }
         }
         ("mail", "recent") => {
             let hours: u64 = need("hours")

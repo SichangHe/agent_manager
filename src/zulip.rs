@@ -1245,6 +1245,57 @@ pub fn channel_posts(settings: &Settings, stream: &str, cursor: Option<u64>) -> 
         .clone())
 }
 
+/// The newest ownership attestation for guest `guest`'s post `message` that one of the bots `attesters` posted in the agents'
+/// channel, with the bot's Zulip user ID (from Zulip, not the text). Only the newest counts: an older one never stands in for it.
+pub fn latest_attestation(
+    settings: &Settings,
+    attesters: &[u64],
+    guest: &str,
+    message: u64,
+) -> Result<Option<(u64, crate::guest_files::Attestation)>, String> {
+    let stream = settings::get(settings, "zulip.agent_stream");
+    if stream.is_empty() {
+        return Err("zulip.agent_stream is not set".to_owned());
+    }
+    // Parts by (attesting bot, run); the run of the newest part wins.
+    let mut runs: BTreeMap<(u64, u64), Vec<(crate::guest_files::Attestation, usize, usize)>> = BTreeMap::new();
+    let mut newest: Option<(u64, (u64, u64))> = None;
+    for attester in attesters {
+        let narrow = json!([
+            {"operator": "channel", "operand": stream},
+            {"operator": "topic", "operand": crate::guest_files::ATTEST_TOPIC},
+            {"operator": "sender", "operand": attester},
+        ]);
+        let result = api(
+            settings,
+            "GET",
+            "messages",
+            &[
+                ("anchor", "newest".to_owned()),
+                ("num_before", "1000".to_owned()),
+                ("num_after", "0".to_owned()),
+                ("apply_markdown", "false".to_owned()),
+                ("narrow", narrow.to_string()),
+            ],
+        )?;
+        for post in result["messages"].as_array().into_iter().flatten() {
+            let (Some(id), Some(sender)) = (post["id"].as_u64(), post["sender_id"].as_u64()) else { continue };
+            let Some((part, run, from, total)) = crate::guest_files::Attestation::parse(post["content"].as_str().unwrap_or_default()) else { continue };
+            if part.guest != guest || part.message != message {
+                continue;
+            }
+            if newest.is_none_or(|(at, _)| id > at) {
+                newest = Some((id, (sender, run)));
+            }
+            runs.entry((sender, run)).or_default().push((part, from, total));
+        }
+    }
+    let Some((_, key)) = newest else { return Ok(None) };
+    let whole = crate::guest_files::Attestation::assemble(&runs[&key])
+        .ok_or("the newest attestation's parts are incomplete or disagree")?;
+    Ok(Some((key.0, whole)))
+}
+
 /// Post `content` in channel `stream` under `topic`; returns the message ID.
 pub fn post(settings: &Settings, stream: &str, topic: &str, content: &str) -> Result<u64, String> {
     let fields = [
