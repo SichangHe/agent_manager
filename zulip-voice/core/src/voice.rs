@@ -194,7 +194,8 @@ struct Session { fixed: String, stash: Vec<(u64, String)>, pieces: BTreeMap<u64,
 /// `n`: the session count when the hit acted (a later session makes the check stale); `denied`: the transcript came, with words and without the keyword;
 /// `undo`: for the cancel word, the reply it discarded, its mode and the floor before it.
 #[derive(Clone, Debug)]
-struct KwCheck { kw: Kw, utt: u64, n: u64, denied: bool, undo: Option<(Session, Mode, u64)> }
+/// `held`: finals of other utterances of the discarded reply that arrived while the cancel word waited for its transcript (replayed if the cancel is undone).
+struct KwCheck { kw: Kw, utt: u64, n: u64, denied: bool, undo: Option<(Session, Mode, u64)>, held: Vec<(u64, String)> }
 #[derive(Clone, Debug)]
 struct Choice { names: Vec<String>, confirm: bool }
 /// One queue owns all audio: a sound, a reading (message chunks: `Play`), or an action that waits its turn.
@@ -261,6 +262,8 @@ pub struct Core {
     cur_announce: Option<(String, u64)>, announce_after: Option<String>,
     /// The spotter hit waiting for its transcript (`KwCheck`).
     check: Option<KwCheck>,
+    /// The session restored by undoing a false cancel word (its `n_opened`): only the end word sends it.
+    restored: Option<u64>,
 }
 
 impl Core {
@@ -582,7 +585,7 @@ impl Core {
                 if let (Some(s), Mode::Input) = (&self.s, self.mode) {
                     let undo = (s.clone(), self.mode, self.floor_utt);
                     self.cancel_session();
-                    if let Some(utt) = bind { self.check = Some(KwCheck { kw: k, utt, n: self.n_opened, denied: false, undo: Some(undo) }); }
+                    if let Some(utt) = bind { self.check = Some(KwCheck { kw: k, utt, n: self.n_opened, denied: false, undo: Some(undo), held: vec![] }); }
                     false
                 } else { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } false }
             }
@@ -591,7 +594,7 @@ impl Core {
             (Kw::Tomato, Some((Mode::Input, false))) if self.word_is(&self.cfg.end, "tomato") => { if let Some(s) = &mut self.s { s.cut = Some(end_ms.saturating_sub(END_WORD_MS)); } self.start_end_check(); true }
             _ => false,
         };
-        if acted { if let Some(utt) = bind { self.check = Some(KwCheck { kw: k, utt, n: self.n_opened, denied: false, undo: None }); } }
+        if acted { if let Some(utt) = bind { self.check = Some(KwCheck { kw: k, utt, n: self.n_opened, denied: false, undo: None, held: vec![] }); } }
     }
     /// The transcript `text` holds control word `kw` (as the transcript side matches it everywhere: sound-alikes, Chinese hearings).
     fn kw_heard(&self, kw: Kw, text: &str) -> bool {
@@ -625,6 +628,8 @@ impl Core {
                 let alone = self.s.as_ref().is_some_and(|s| s.fixed.trim().is_empty() && s.stash.is_empty() && s.pieces.iter().all(|(u, p)| *u == utt || p.0.trim().is_empty()) && !s.verifying);
                 let others = self.pending.keys().any(|u| *u > self.floor_utt && *u != utt);
                 if !(same && self.mode == Mode::Input && alone) { return false; }
+                // review of 1c49371: a garbled start word ("Tension. Fix the build.") with real dictation after it: the dictation is kept, the reply stays open
+                if Self::real_content(text) { self.log(&format!("start word not in the transcript ({text:?}), but it holds dictation: the reply stays open")); return false; }
                 // 🧑 never lose dictated words: speech after it may be the reply the start word opened, so the session stays
                 if others { self.log(&format!("start word not in the transcript ({text:?}), but more speech follows: the reply stays open")); return false; }
                 self.log(&format!("false start word: not in the transcript ({text:?}): the session closes, reading goes on"));
@@ -636,6 +641,8 @@ impl Core {
             Kw::Potato => {
                 self.check = None;
                 if !(same && self.mode == Mode::Command) || self.done_cmd.contains(&utt) || after_start(text, &self.cfg.start).is_some() { return false; }
+                // a sentence after a garbled command word is kept as command mode keeps any sentence (as a draft reply)
+                if Self::real_content(text) { return false; }
                 // a transcript that is all known commands is the command the spotter heard, its word dropped by the transcriber
                 let heard = normalize(&zh_to_en(&self.zh_fix(text)));
                 if parse_commands(&heard, &self.cfg.command, &self.cfg.cancel).iter().any(|c| !matches!(c, Cmd::Unknown(_))) { return false; }
@@ -652,6 +659,9 @@ impl Core {
                 self.open(mode);
                 self.s = Some(Session { verifying: false, cut: None, done_played: false, after: vec![], shown: String::new(), ..s });
                 self.floor_utt = floor.min(self.floor_utt);
+                // 🧑 review of 1c49371 #3: a restored reply is sent only by the end word, never by the silence timer (a misheard cancel word may be a real cancel)
+                self.restored = Some(self.n_opened);
+                for (u, t) in c.held { self.on_text(u, t, true, None); }
                 self.show();
                 false
             }
@@ -659,6 +669,8 @@ impl Core {
             Kw::Tomato => { if let Some(c) = &mut self.check { c.denied = true; } false }
         }
     }
+    /// More than 3 words outside Han script: dictation, not a stray noise (background Chinese stays noise: nvim 2026-12-17 16:44).
+    fn real_content(text: &str) -> bool { normalize(&drop_han(text)).split_whitespace().count() > 3 }
     /// The transcript of `utt` is used up: its speech is over and later wording of it is dropped.
     fn drop_utt(&mut self, utt: u64) { self.pending.remove(&utt); self.clipped.remove(&utt); self.floor_utt = self.floor_utt.max(utt); }
 
@@ -782,7 +794,9 @@ impl Core {
                 self.empty_closed_at = Some(self.now);
                 self.earcon(Earcon::Empty);
             }
-            Timer::End => { if self.s.is_none() { return; } if self.has_pending() { self.arm(Timer::End, 1500); } else { self.send("end timer"); } }
+            Timer::End => { if self.s.is_none() { return; } if self.has_pending() { self.arm(Timer::End, 1500); }
+                else if self.restored == Some(self.n_opened) { self.log("a reply restored after a false cancel word is not sent by the timer: closed, draft kept"); self.close_session(); self.earcon(Earcon::Empty); }
+                else { self.send("end timer"); } }
             // 🧑 2026-12-03 "command mode is practically unusable": the window never closes on someone still speaking (the clip of a slow command arrives after the 8 s)
             Timer::Command => { if self.s.is_some() && !self.pending.is_empty() { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
             Timer::Choice => self.cancel_choice(),
@@ -820,6 +834,12 @@ impl Core {
     fn on_text(&mut self, utt: u64, text: String, fin: bool, q: Option<(u64, f64, f64)>) {
         self.max_utt = self.max_utt.max(utt);
         if !self.dictating && self.check_kw(utt, &text, fin) { self.note_transcript_end(); return; }
+        // a final of the reply a cancel word discarded, while that word waits for its transcript: kept, in case the cancel is undone
+        if fin && !self.dictating && self.s.is_none() && utt <= self.floor_utt {
+            if let Some(c) = self.check.as_mut().filter(|c| c.kw == Kw::Tornado && c.utt != utt && c.undo.as_ref().is_some_and(|u| utt > u.2)) {
+                c.held.push((utt, text)); self.pending.remove(&utt); self.clipped.remove(&utt); return;
+            }
+        }
         // speech that began after the end word is not the reply: held until the reply has gone, then heard as a new utterance
         // (a later utterance that carries the end word itself is the reply's tail: 🧑 2026-12-04 "neovim, tomato.")
         // 🧑 2026-12-13 nvim log 16:41:02: the stream numbers an utterance when its first words arrive, so words said just before the spotted end word can come as an utterance
@@ -1297,7 +1317,8 @@ impl Core {
         w.b(self.cur_notice.is_some()); let (p, again) = self.cur_notice.clone().unwrap_or((Prompt::Notice(String::new()), false)); w.s(&note(&p)); w.b(again);
         w.list(&self.notices_again, |w, p| w.s(&note(p))); w.list(&self.retold, |w, p| w.s(&note(p))); w.o(self.last_interrupt); w.b(self.cur_announce.is_some()); let (n, t) = self.cur_announce.clone().unwrap_or_default(); w.s(&n); w.u(t); w.s(self.announce_after.as_deref().unwrap_or("")); w.b(self.announce_after.is_some());
         w.b(self.check.is_some());
-        if let Some(c) = &self.check { w.u(c.kw as u64); w.u(c.utt); w.u(c.n); w.b(c.denied); w.b(c.undo.is_some()); if let Some((s, m, f)) = &c.undo { w_session(&mut w, s); w.u(mode_u(*m)); w.u(*f); } }
+        if let Some(c) = &self.check { w.u(c.kw as u64); w.u(c.utt); w.u(c.n); w.b(c.denied); w.b(c.undo.is_some()); if let Some((s, m, f)) = &c.undo { w_session(&mut w, s); w.u(mode_u(*m)); w.u(*f); } w.list(&c.held, |w, (u, t)| { w.u(*u); w.s(t); }); }
+        w.o(self.restored);
         w.0.join("\x1f")
     }
 
@@ -1338,8 +1359,10 @@ impl Core {
         if ver >= SNAPSHOT_VERSION && r.b()? {
             let (kw, utt, n, denied) = (KWS.get(r.u()? as usize).copied()?, r.u()?, r.u()?, r.b()?);
             let undo = if r.b()? { Some((r_session(&mut r)?, u_mode(r.u()?), r.u()?)) } else { None };
-            c.check = Some(KwCheck { kw, utt, n, denied, undo });
+            let held = r.list(|r| Some((r.u()?, r.s()?)))?;
+            c.check = Some(KwCheck { kw, utt, n, denied, undo, held });
         }
+        if ver >= SNAPSHOT_VERSION { c.restored = r.o()?; }
         // the clock of the next shell is not the old one's: times kept in the state move by the difference, so "3 s ago" stays 3 s ago
         let shift = now as i64 - saved_now as i64;
         let mv = |t: u64| (t as i64 + shift).max(0) as u64;
