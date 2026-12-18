@@ -678,8 +678,9 @@ impl Core {
                 self.show();
                 false
             }
-            // the end word is undone only when the reply would go: a later utterance may still carry it (a streaming recognizer numbers late; `end_check_done`)
-            Kw::Tomato => { if let Some(c) = &mut self.check { c.denied = true; } false }
+            // 🧑 2026-12-04 "the end sound means the session is over": a transcript without the end word never takes it back; its words join the reply that goes
+            // (1c49371 reopened the reply here, against that rule: web scenario endSoundEndsTheSessionForGood passed only while a repeated VoiceOn lost the utterance)
+            Kw::Tomato => { self.check = None; false }
         }
     }
     /// More than 3 words outside Han script: dictation, not a stray noise (background Chinese stays noise: nvim 2026-12-17 16:44).
@@ -711,23 +712,7 @@ impl Core {
         // 🧑 2026-12-13 nvim log 16:41:00-16:41:02: a streaming recognizer delivers the words said before the end word about 2 s after it was spotted; the reply waits for the
         // transcript that carries the end word (at most VERIFY_MS), else "What do you reckon, Tomato?" was sent without "What do you reckon"
         if self.stream_seen && !self.end_heard && self.now.saturating_sub(s.verify_at) < VERIFY_MS { self.arm(Timer::Verify, VERIFY_GRACE_MS); return; }
-        // 🧑 "if the server thinks that's not the end word, we would send that message information back to the client": the transcript of the hit came without the end word,
-        // and nothing since carried it: the reply reopens with its text, nothing is sent
-        if !self.end_heard && self.check.as_ref().is_some_and(|c| c.kw == Kw::Tomato && c.denied && c.n == self.n_opened) { self.reopen_reply(); return; }
         self.send(Why::EndHeard);
-    }
-
-    /// A false end word: the reply that was about to go stays open with all its words, and speech held as "after the end word" joins it.
-    fn reopen_reply(&mut self) {
-        self.check = None;
-        self.log("false end word: not in the transcript: the reply stays open, nothing sent");
-        if let Some(s) = &mut self.s { s.verifying = false; s.cut = None; s.done_played = false; s.after.clear(); }
-        self.reply(reply::Ev::Reopen);
-        self.disarm(Timer::Verify);
-        self.earcon(Earcon::Ready);
-        for (utt, text, fin, q) in std::mem::take(&mut self.held_late) { self.on_text(utt, text, fin, q); }
-        self.show();
-        self.arm_session_timer();
     }
 
     // ---- session ----

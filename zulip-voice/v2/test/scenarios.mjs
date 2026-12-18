@@ -609,7 +609,7 @@ scenarios.endSoundEndsTheSessionForGood = async ctx => {
   await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
   await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 25000).catch(async e => { throw new Error(e.message + '\n' + (await app.page.evaluate(() => window.__voice.log.text())).split('\n').slice(-14).join('\n')); });
   await sleep(500);
-  assert.ok(!/end word not confirmed/.test(await app.page.evaluate(() => window.__voice.log.text())), 'input mode was reopened');
+  assert.ok(!/end word not confirmed|false end word/.test(await app.page.evaluate(() => window.__voice.log.text())), 'input mode was reopened');
   assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), false, 'the session stayed open');
   assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /weather is nice/.test(m.content)), 'the reply was not posted');
 };

@@ -275,8 +275,10 @@ export function createVoiceControl(ctx) {
     if (ctx.dictating() || (suspended() && !sessionOpen())) return;
     meta = {...meta, endAt: Date.now()};   // the clip's window, for whether the waiting sound played during it (it may start again while we wait below)
     const standby = !(bits() & (STATE.session | STATE.choice));
-    if (standby && kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500) { await new Promise(r => setTimeout(r, LATE_HIT_WAIT_MS)); if (ctx.dictating()) return; }   // 🧑 2026-11-26 a start word's hit arrived 0.1 s after its clip was dropped as keyword-less
+    // the utterance is bound before any wait: an onset during the wait below is the next speech's, and taking it gave this clip that speech's id
+    // (its `failed` ended the next speech in the core, whose reply piece then came under an id with no onset: the end word sent before its transcript, which was lost)
     const utt = uttOf(meta), final = !meta.piece || !!meta.final;
+    if (standby && kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500) { await new Promise(r => setTimeout(r, LATE_HIT_WAIT_MS)); if (ctx.dictating()) { vs(TAG.failed, '', utt); return; } }   // 🧑 2026-11-26 a start word's hit arrived 0.1 s after its clip was dropped as keyword-less
     blobs.set(utt, blob);
     clipsInFlight++; if (meta.piece && !final) pieceBusy = true;
     try { await transcribe(blob, meta, utt, final); }
@@ -377,7 +379,7 @@ export function createVoiceControl(ctx) {
     enabled: () => voiceControl,
     suspended,
     /** For tests and the debug page: what the device or the transcript would deliver. */
-    hear: {keyword: onKwsHit, commands: text => finalText(++utteranceCount, text, 800, 0, 0), on: () => { voiceControl = true; vs(TAG.voiceOn, '', 1); }, onset: utt => vs(TAG.onset, '', utt), failed: utt => vs(TAG.failed, '', utt)},
+    hear: {keyword: onKwsHit, commands: text => finalText(++utteranceCount, text, 800, 0, 0), on: () => { if (voiceControl) return; voiceControl = true; vs(TAG.voiceOn, '', 1); }, onset: utt => vs(TAG.onset, '', utt), failed: utt => vs(TAG.failed, '', utt)},
     sessionOpen,
     /** 🧑 2026-12-06 "the core owns every sound": the app asks for an earcon (`updated`, `interrupted`, `disconnected`, `limited`, `nothing`, `error`, `tick`, ...) and the core queues, drops or plays it. */
     cue: kind => vs(TAG.cue, kind),   // spoken by the core: `upload_failed`, `transcribe_failed`, `no_previous`, `no_other`, `nothing`, `updated`, `limited`, ...; `interrupted` throttled by the core; `error` plays nothing

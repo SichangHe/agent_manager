@@ -1241,14 +1241,12 @@ fn kw_check_potato() {
 }
 #[test]
 fn kw_check_tomato() {
-    // a false end word: the reply reopens with all its words, nothing is sent; the real end word later sends it once
+    // 🧑 2026-12-04 "the end sound means the session is over": a transcript without the end word never reopens the reply; its words go with it
     let mut e = env(); e.start();
     e.kw(Kw::Attention); e.speak("Please check the logs");
     hit_in(&mut e, Kw::Tomato, "and the tests too"); e.after(5000);
-    assert!(e.sent.is_empty() && e.core.session_open(), "{}", e.acts());
-    assert_eq!(e.draft, "Please check the logs and the tests too", "{}", e.acts());
-    e.kw(Kw::Tomato); e.after(3000);
-    assert_eq!(e.sent, ["Please check the logs and the tests too"], "{}", e.acts()); e.ok();
+    assert_eq!(e.sent, ["Please check the logs and the tests too"], "{}", e.acts());
+    assert!(!e.core.session_open() && !e.acts().contains("false end word"), "{}", e.acts()); e.ok();
     // a true end word sends at once
     let mut e = env(); e.start();
     e.kw(Kw::Attention); e.speak("Please check the logs");
@@ -1416,7 +1414,7 @@ impl Dict {
             }
             // the end word spotted while it is said, confirmed by the transcript
             7 => { let ws = self.toks(k); let at = ws.len(); self.utter(ws, Some((Kw::Tomato, at)), "Tomato.", None); }
-            // a false end word: spotted while the human speaks, not in the transcript: the reply stays open
+            // an end word spotted while the human speaks, not in the transcript: the end sound still ends the reply (🧑 2026-12-04)
             8 => { let ws = self.toks(k); let at = 1 + self.r.below(ws.len() as u64) as usize; self.utter(ws, Some((Kw::Tomato, at)), "", None); }
             // a real cancel: spotted after the speech, or spotted while said and in the transcript
             // (the spotter's repeat of a word within `SAME_KW_MS` is the same word again: only a cancel that closed the reply counts)
@@ -1476,7 +1474,7 @@ fn fuzz_dictated_words_end_up_once() {
     for seed in &seeds { let (errs, acts) = dictation_run_acts(*seed, Handover::EndUtterance); assert!(errs.is_empty(), "seed {seed}: {}", errs.join("\n")); all.push_str(&acts); }
     // the runs reach every way a reply ends or comes back
     if seeds.len() > 100 {
-        for what in ["end word: sending now", "end word (heard on device): sending now", "end timer: sending now", "false end word", "false cancel word", "draft kept", "cancel: reply discarded", "Send("] {
+        for what in ["end word: sending now", "end word (heard on device): sending now", "end timer: sending now", "false cancel word", "draft kept", "cancel: reply discarded", "Send("] {
             assert!(all.contains(what), "no run reached {what:?}");
         }
     }
@@ -1523,4 +1521,20 @@ fn fuzz_hand_switch_announce_in_either_order() {
         e.after(60_000);
         assert!(e.errs.is_empty(), "seed {seed}: {:#?}\n{}", e.errs, e.acts());
     }
+}
+#[test]
+fn end_sound_waits_for_a_slow_transcript_of_the_reply() {
+    // web scenario endSoundEndsTheSessionForGood under load (2026-12-18): the reply's speech began before the start word, the end word was spotted at once,
+    // and its transcript (no end word in it) came 2.6 s later, past the grace: the reply waits for it, sends it, and never reopens
+    let mut e = env(); e.start();
+    e.ev(Ev::Onset { utt: 1 }); e.after(10_000);
+    e.ev(Ev::Onset { utt: 2 }); e.after(450);
+    e.ev(Ev::ClipEnd { utt: 1 }); e.ev(Ev::Failed { utt: 1 });
+    e.after(2640); e.kw(Kw::Attention); e.after(116); e.kw(Kw::Tomato);
+    e.after(30); e.ev(Ev::ClipEnd { utt: 2 }); e.after(80); e.ev(Ev::Onset { utt: 3 });
+    e.after(2500);
+    e.ev(Ev::Final { utt: 2, text: "the weather is nice today".into(), speech_ms: 3380, no_speech: 0.0, logprob: 0.0 });
+    e.after(10_000);
+    assert_eq!(e.sent, ["the weather is nice today"], "{}", e.acts());
+    assert!(!e.core.session_open() && !e.acts().contains("false end word"), "{}", e.acts());
 }
