@@ -35,11 +35,14 @@ struct Env {
     last_urgent_snd: Option<u64>, shown_thread: String, text_thread: Option<String>, switched: bool, dup: bool, sent_hi: u64,
     /// Guarantee: after an end, no new session opens without a start keyword. Whether a start or command word (spotted or in a transcript) came since the last session ended.
     start_seen: bool,
+    /// The compose box as the web shell keeps it (`voicecontrol.mjs`): before a step with no session open the box becomes the base; `Act::Draft` shows the dictated text after
+    /// the base (empty: the base alone); `Act::Send` sends the base with the text and empties the box. `kept`: bases that went out with a send. Text in the box is not lost.
+    kept: Vec<String>, base: String, dict: String,
 }
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None };
+        let mut e = Env { swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new() };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -71,6 +74,7 @@ impl Env {
             let ev_start = match &ev { Ev::Keyword { word: Kw::Attention | Kw::Potato, .. } => true, Ev::Partial { text, .. } | Ev::Final { text, .. } | Ev::Segment { text, .. } => text.split_whitespace().any(|w| sounds_like("attention", &[w]) || is_command_word(w, "potato")), _ => false };
             if ev_start { self.start_seen = true; }
             let by_timeout = matches!(ev, Ev::TimerFired(voice_core::voice::Timer::Empty));   // designed: speech within GRACE_MS of an empty session's timeout is the reply (`standby_final`)
+            if !self.core.session_open() { self.base = self.compose_box(); self.dict.clear(); }
             let acts = self.core.step(ev, self.now);
             for a in acts { self.apply(a, &mut q); }
             // Guarantee (2026-12-07): one queue owns all audio; message chunks count too: after every step a sound (the waiting ringback aside) and a chunk never play together
@@ -149,7 +153,11 @@ impl Env {
                 if let Some(t) = self.spoke_ms { if self.now.saturating_sub(t) < voice_core::voice::EMPTY_HOLD_MS { self.err(format!("a session timed out as empty {} ms after a partial of plain words", self.now - t)); } }
             }
             // Guarantee: the agent shown equals the agent a reply is sent to: the last non-empty draft was put in the thread shown at the send
-            Act::Draft(t) => { if !t.is_empty() { self.text_thread = Some(self.shown_thread.clone()); } self.draft = t; }
+            Act::Draft(t) => {
+                if !t.is_empty() { self.text_thread = Some(self.shown_thread.clone()); }
+                self.dict = t.clone();
+                self.draft = t;
+            }
             Act::Send(t) => {
                 if let Some(dt) = self.text_thread.take() { if dt != self.shown_thread { self.err(format!("reply drafted in {dt:?} but sent while {:?} is shown", self.shown_thread)); } }
                 if after_start(&t, "attention").is_some() { self.err(format!("start word in the sent text: {t:?}")); }
@@ -166,6 +174,7 @@ impl Env {
                 self.last_sent = Some((t.clone(), self.now)); self.sent_hi = self.utt;
                 let end_kw = self.end_kw.take(); self.used = self.texts.iter().filter(|(u, _)| self.touched.contains(u) && end_kw.is_none_or(|k| self.onset_at.get(u).is_none_or(|o| *o <= k))).map(|(u, t)| (*u, t.clone())).collect();
                 self.sent.push(t);
+                if !self.base.is_empty() { self.kept.push(std::mem::take(&mut self.base)); } self.dict.clear();
             }
             Act::StartTimer(t, ms) => self.timers[t as usize] = Some(self.now + ms),
             Act::CancelTimer(t) => self.timers[t as usize] = None,
@@ -1234,4 +1243,169 @@ fn kw_check_restored_reply_never_auto_sends() {
     hit_in(&mut e, Kw::Tornado, "卷风 and more"); e.after(60_000);
     assert!(e.sent.is_empty() && !e.core.session_open(), "{}", e.acts());
     assert!(!e.draft.is_empty(), "draft kept: {}", e.acts()); e.ok();
+}
+
+// ---- dictated words are never lost or doubled (2026-12-18, `reply.rs` R1-R4, and the flaky-race class of nvim_zulip 54390bc) ----
+// Every word is a unique token, so where each one ended up can be counted: in a sent reply, or in the compose box (a draft kept unsent).
+// A token spoken into an open reply (input mode, before the end word) must end up exactly once, unless a real cancel discarded its reply; no token ever ends up twice.
+// The run mixes the end word (spotted, in the transcript, both in either order), the silence timer, real and false cancel words, false end words, overlapping
+// utterances, snapshot swaps after any step, and a live reload in the middle of an utterance (the shell ends the utterance at the handover: 54390bc).
+
+/// How the shell hands an utterance still going on across a live reload.
+#[derive(Clone, Copy, PartialEq)]
+enum Handover {
+    /// nvim_zulip after 54390bc: the utterance is ended at the handover (its words so far are its final); what follows is a new utterance.
+    EndUtterance,
+    /// nvim_zulip before 54390bc: the stream kept the utterance open, and after the reload it came again whole under a new id ("please please fix the build").
+    Old,
+}
+
+struct Dict { e: Env, r: Rng, n: u64, protected: Vec<String>, dropped: Vec<String>, cur: Vec<String>, handover: Handover }
+impl Dict {
+    fn tok(&mut self) -> String {
+        const SYL: [&str; 12] = ["bix", "dov", "fum", "gaz", "hep", "jor", "kel", "lun", "mev", "nop", "rab", "sid"];
+        self.n += 1; format!("{}{}", SYL[self.r.below(12) as usize], self.n)
+    }
+    fn toks(&mut self, k: u64) -> Vec<String> { (0..k).map(|_| self.tok()).collect() }
+    /// Words spoken now go into the open reply (protected) or not (before a start word, after the end word, in a command session).
+    fn into_reply(&self) -> bool { self.e.core.session_open() && !self.e.core.in_command() && !self.e.core.verifying() }
+    fn protect(&mut self, ws: &[String]) { self.protected.extend(ws.iter().cloned()); self.cur.extend(ws.iter().cloned()); }
+    /// A real cancel: the words of the reply it ended are discarded (not those already sent or kept: a cancel word after the end word may still catch the reply before it goes).
+    fn cancelled(&mut self) {
+        let gone: String = self.e.sent.iter().chain(self.e.kept.iter()).cloned().chain(std::iter::once(self.e.compose_box())).collect::<Vec<_>>().join(" ");
+        let gone: Vec<&str> = gone.split_whitespace().collect();
+        for w in std::mem::take(&mut self.cur) { if !gone.contains(&w.as_str()) { self.dropped.push(w); } }
+    }
+    fn fin(&mut self, utt: u64, text: String) { self.e.ev(Ev::Final { utt, text, speech_ms: 900, no_speech: 0.0, logprob: -0.1 }); }
+    /// One utterance of `ws` with growing partials; `kw`: a spotter hit while it is still being transcribed; `tail`: words of the final after the tokens.
+    /// `reload`: a live reload after this many words have come as partials.
+    fn utter(&mut self, ws: Vec<String>, kw: Option<(Kw, usize)>, tail: &str, reload: Option<usize>) {
+        if self.into_reply() { self.protect(&ws); }
+        self.e.utt += 1; let mut u = self.e.utt;
+        self.e.ev(Ev::Onset { utt: u });
+        let mut from = 0;   // the first word of the utterance going on now
+        for k in 1..=ws.len() {
+            self.e.after(100 + self.r.below(500));
+            self.e.ev(Ev::Partial { utt: u, text: ws[from..k].join(" ") });
+            if kw.is_some_and(|(_, at)| at == k) { self.e.kw(kw.unwrap().0); }
+            if reload == Some(k) && k < ws.len() {
+                match self.handover {
+                    Handover::EndUtterance => { self.fin(u, ws[from..k].join(" ")); from = k; }
+                    Handover::Old => {}
+                }
+                self.e.reload();
+                self.e.utt += 1; u = self.e.utt;
+                self.e.ev(Ev::Onset { utt: u });
+                if self.handover == Handover::Old { from = 0; }
+            }
+        }
+        if self.r.below(3) == 0 { self.e.after(50 + self.r.below(200)); self.e.ev(Ev::ClipEnd { utt: u }); }
+        self.e.after(200 + self.r.below(1300));
+        let text = format!("{} {tail}", ws[from..].join(" ")).trim().to_string();
+        self.fin(u, text);
+    }
+    fn step(&mut self) {
+        let open = self.e.core.session_open() && !self.e.core.in_command();
+        let reload = (self.r.below(5) == 0).then(|| 1 + self.r.below(3) as usize);
+        let k = 1 + self.r.below(4);
+        match self.r.below(if open { 12 } else { 3 }) {
+            // the start word: spotted alone, or spotted while it is said and confirmed by its transcript, which carries the first words
+            0 | 1 if !open => { self.e.kw(Kw::Attention); self.e.after(200 + self.r.below(800)); }
+            2 if !open => {
+                self.e.utt += 1; let u = self.e.utt; self.e.ev(Ev::Onset { utt: u });
+                self.e.after(300); self.e.kw(Kw::Attention);
+                let ws = self.toks(k); self.protect(&ws);
+                self.e.after(300 + self.r.below(800)); self.fin(u, format!("Attention. {}", ws.join(" ")));
+            }
+            // dictation
+            0..=3 => { let ws = self.toks(k); self.utter(ws, None, "", reload); }
+            // two utterances that overlap: the second begins before the first one's transcript is back
+            4 => {
+                let k2 = 1 + self.r.below(3); let (a, b) = (self.toks(k), self.toks(k2));
+                if self.into_reply() { self.protect(&a); self.protect(&b); }
+                self.e.utt += 2; let (u1, u2) = (self.e.utt - 1, self.e.utt);
+                self.e.ev(Ev::Onset { utt: u1 }); self.e.after(300); self.e.ev(Ev::Partial { utt: u1, text: a[0].clone() });
+                self.e.after(200); self.e.ev(Ev::ClipEnd { utt: u1 }); self.e.ev(Ev::Onset { utt: u2 });
+                self.e.after(100 + self.r.below(600));
+                if self.r.below(2) == 0 { self.fin(u1, a.join(" ")); self.e.after(400); self.fin(u2, b.join(" ")); } else { self.fin(u2, b.join(" ")); self.e.after(100 + self.r.below(500)); self.fin(u1, a.join(" ")); }
+            }
+            // the end word spotted after the speech
+            5 => { self.e.kw(Kw::Tomato); }
+            // the end word in the transcript; its own spotter hit may come after it, within the same-word window (BUGS 2026-12-15 "End tone lost")
+            6 => {
+                let ws = self.toks(k); self.utter(ws, None, "Tomato.", reload);
+                if self.r.below(2) == 0 { self.e.after(self.r.below(1400)); self.e.kw(Kw::Tomato); }
+            }
+            // the end word spotted while it is said, confirmed by the transcript
+            7 => { let ws = self.toks(k); let at = ws.len(); self.utter(ws, Some((Kw::Tomato, at)), "Tomato.", None); }
+            // a false end word: spotted while the human speaks, not in the transcript: the reply stays open
+            8 => { let ws = self.toks(k); let at = 1 + self.r.below(ws.len() as u64) as usize; self.utter(ws, Some((Kw::Tomato, at)), "", None); }
+            // a real cancel: spotted after the speech, or spotted while said and in the transcript
+            // (the spotter's repeat of a word within `SAME_KW_MS` is the same word again: only a cancel that closed the reply counts)
+            9 => { self.e.kw(Kw::Tornado); if !self.e.core.session_open() { self.cancelled(); } }
+            10 => { let ws = self.toks(k); let at = ws.len(); self.utter(ws, Some((Kw::Tornado, at)), "Tornado.", None); if !self.e.core.session_open() { self.cancelled(); } }
+            // a false cancel: spotted while the human speaks, not in the transcript: the reply comes back
+            11 => { let ws = self.toks(k); let at = 1 + self.r.below(ws.len() as u64) as usize; self.utter(ws, Some((Kw::Tornado, at)), "", None); }
+            _ => {}
+        }
+        // a pause: sometimes long enough for the silence timer (20 s) to send the reply
+        let gap = if self.r.below(6) == 0 { 21_000 + self.r.below(5000) } else { self.r.below(2500) };
+        self.e.after(gap);
+    }
+    /// Where every token ended up.
+    fn check(&mut self) {
+        let mut out: Vec<String> = self.e.sent.clone();
+        out.extend(self.e.kept.iter().cloned()); out.push(self.e.compose_box());
+        let mut count: std::collections::BTreeMap<String, usize> = Default::default();
+        for t in &out { for w in t.split_whitespace() { *count.entry(voice_core::grammar::normalize(w)).or_default() += 1; } }
+        for (w, n) in &count { if *n > 1 && w.chars().any(|c| c.is_ascii_digit()) { self.e.err(format!("dictated word {w:?} ended up {n} times (sent {:?}, sent from the box {:?}, box {:?})", self.e.sent, self.e.kept, self.e.compose_box())); } }
+        for w in self.protected.clone() { if !self.dropped.contains(&w) && !count.contains_key(&w) { self.e.err(format!("dictated word {w:?} was lost (sent {:?}, sent from the box {:?}, box {:?})", self.e.sent, self.e.kept, self.e.compose_box())); } }
+    }
+}
+
+impl Env {
+    fn compose_box(&self) -> String { format!("{} {}", self.base, self.dict).trim().to_string() }
+    /// A live reload: the shell's sounds end with the old modules; the new core is the old one's snapshot, its timers started again.
+    fn reload(&mut self) {
+        let (c, acts) = Core::load(&self.core.save(), self.now).expect("a live reload's snapshot was refused");
+        self.core = c; self.sound = None; self.timers = [None; 9];
+        let mut q = vec![];
+        for a in acts { self.apply(a, &mut q); }
+        while let Some(ev) = q.pop() { self.ev(ev); }
+    }
+}
+
+fn dictation_run(seed: u64, handover: Handover) -> Vec<String> { dictation_run_acts(seed, handover).0 }
+/// The errors of one run, and its actions as text.
+fn dictation_run_acts(seed: u64, handover: Handover) -> (Vec<String>, String) {
+    let mut r = Rng(seed.wrapping_mul(0x2545F4914F6CDD1D) | 1);
+    let mut e = env(); e.swap = r.below(2) == 0; e.start();
+    let mut d = Dict { e, r, n: 0, protected: vec![], dropped: vec![], cur: vec![], handover };
+    for _ in 0..40 { d.step(); }
+    d.e.run_to(d.e.now + 60_000);
+    d.check();
+    if d.e.core.session_open() { d.e.err("a session stayed open".into()); }
+    let mut errs = std::mem::take(&mut d.e.errs);
+    let acts = d.e.acts();
+    if !errs.is_empty() { errs.push(acts.lines().filter(|l| !l.contains("Pulse") && !l.contains("Timer")).collect::<Vec<_>>().join("\n")); }
+    (errs, acts)
+}
+#[test]
+fn fuzz_dictated_words_end_up_once() {
+    let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let seeds: Vec<u64> = match std::env::var("SIM_SEED").ok().and_then(|v| v.parse().ok()) { Some(s) => vec![s], None => (1..=runs).collect() };
+    let mut all = String::new();
+    for seed in &seeds { let (errs, acts) = dictation_run_acts(*seed, Handover::EndUtterance); assert!(errs.is_empty(), "seed {seed}: {}", errs.join("\n")); all.push_str(&acts); }
+    // the runs reach every way a reply ends or comes back
+    if seeds.len() > 100 {
+        for what in ["end word: sending now", "end word (heard on device): sending now", "end timer: sending now", "false end word", "false cancel word", "draft kept", "cancel: reply discarded", "Send("] {
+            assert!(all.contains(what), "no run reached {what:?}");
+        }
+    }
+}
+/// The invariant catches the old handover (nvim_zulip before 54390bc): an utterance carried across a reload and delivered again whole doubles its first words.
+#[test]
+fn old_reload_handover_doubles_words_and_is_caught() {
+    let caught = (1..=200).filter(|s| dictation_run(*s, Handover::Old).iter().any(|e| e.contains("ended up 2 times"))).count();
+    assert!(caught > 0, "no seed caught the old handover");
 }
