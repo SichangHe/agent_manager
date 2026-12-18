@@ -23,6 +23,7 @@ pub mod plan;
 pub mod pace;
 pub mod play;
 pub mod ratecap;
+pub mod reply;
 #[cfg(not(verus_keep_ghost))]
 pub mod reads;
 #[cfg(not(verus_keep_ghost))]

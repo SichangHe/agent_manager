@@ -7,6 +7,7 @@ The logic of the voice web app (`../v2`, as WASM) and nvim_zulip (as a native li
 
 - `src/ratecap.rs`: per-key Zulip call cap. Verus proves at most `cap` starts in any window
 - `src/outbox.rs`: one outgoing message. Verus proves one request in flight at a time, check before re-posting after an unknown outcome, final states stay, nothing goes out offline
+- `src/reply.rs`: the ledger of dictated replies, through which `voice.rs` opens, ends, cancels, restores and closes every session. Verus proves: a reply (its words, across a false cancel undone) is sent at most once; only the end word or the silence timer sends, never an empty reply or one with the cancel word, and the timer never sends a reply restored after a false cancel; words said anew are never dropped (sent, or kept as a draft); a reply is discarded only by a cancel or when nothing in it can be sent; a false cancel brings back the very reply it discarded
 - `src/sound.rs`: the one sound slot. Verus proves a start never replaces the playing sound and only its own `SoundDone` frees it
 - `src/reads.rs`, `src/marks.rs`: the mark-read policy (which messages count as read: heard, cursor past, by hand, replacement of a read message). Verus proves only those reasons pass the gate (`marks.rs`); `tests/reads_sim.rs` simulates it
 - `src/ffi.rs`: the one C ABI (handles, numbers as `f64`) for the web app (WASM: `../v2/zulip.mjs`, `../v2/app.mjs`, `../v2/player.mjs`) and nvim_zulip (native, LuaJIT FFI: its `lua/zulip/core.lua`); not verified, Verus skips it. Bump `ABI` on any signature change
