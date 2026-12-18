@@ -37,6 +37,34 @@ pub fn task_name(settings: &Settings) -> String {
     format!("guest_{}.md", name(settings))
 }
 
+// 🧑 "Guests should have their own tasks, and I should not see their tasks or threads by default. I should be able to audit them"
+/// The guest agent's task and the tasks it started, at any depth (by `managerat`): left out of the human's default thread list; `amh task priorities --guests` lists them.
+pub fn guest_tasks(settings: &Settings, tasks: &[crate::tasks::Task]) -> std::collections::BTreeSet<String> {
+    let guest = task_name(settings);
+    let mut managers: std::collections::BTreeSet<String> = tasks
+        .iter()
+        .filter(|task| task.name == guest && !task.address().is_empty())
+        .map(|task| task.address().to_owned())
+        .collect();
+    let mut found: std::collections::BTreeSet<String> =
+        tasks.iter().filter(|task| task.name == guest).map(|task| task.name.clone()).collect();
+    loop {
+        let more: Vec<&crate::tasks::Task> = tasks
+            .iter()
+            .filter(|task| !found.contains(&task.name) && task.field("managerat").is_some_and(|m| managers.contains(m)))
+            .collect();
+        if more.is_empty() {
+            return found;
+        }
+        for task in more {
+            found.insert(task.name.clone());
+            if !task.address().is_empty() {
+                managers.insert(task.address().to_owned());
+            }
+        }
+    }
+}
+
 /// The task of a guest's Zulip topic: each topic but the lobby (`guest.lobby_topics`, default "general chat, 聊天") gets its own dedicated agent; `None` for the lobby, which the guest agent keeps.
 // 🧑 "Have them have dedicated agents do each task. For example. When they are discussing the book. They should be talking about. Their dedicated agents, and they should learn how to switch threads. Instead of piling up everything into a single conversation."
 pub fn topic_task(settings: &Settings, stream: &str, topic: &str) -> Option<String> {
@@ -304,6 +332,21 @@ mod tests {
     use super::*;
 
     const GUEST: &str = "guest@example.org";
+
+    #[test]
+    fn guest_tasks_are_the_guest_agent_and_its_subtree() {
+        let mut settings = Settings::new();
+        settings.insert("guest.name".into(), "g".into());
+        let t = |name: &str, run: &str, mgr: &str| crate::work::tests::task(name, &[("runat", run), ("managerat", mgr)], &[], "");
+        let tasks = vec![
+            t("guest_g.md", "omnigent://g", "omnigent://main"),
+            t("g_topic.md", "omnigent://t", "omnigent://g"),
+            t("g_sub.md", "omnigent://s", "omnigent://t"),
+            t("mine.md", "omnigent://m", "omnigent://main"),
+        ];
+        let found = guest_tasks(&settings, &tasks);
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), ["g_sub.md", "g_topic.md", "guest_g.md"]);
+    }
 
     fn mail(sender: &str, authentication: &str) -> Parsed {
         Parsed {

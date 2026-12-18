@@ -1922,7 +1922,10 @@ pub fn run(values: &Value) -> Result<u8, String> {
         }
         ("task", "priorities") => {
             let pinned: Vec<_> = settings::priority_tasks(&settings).collect();
-            let ranked = tasks::by_priority(store.active()?, &crate::urgent::tags(&store), &pinned);
+            let mut active = store.active()?;
+            let hidden = crate::guest::guest_tasks(&settings, &active);
+            active.retain(|task| flag("guests") || !hidden.contains(&task.name));
+            let ranked = tasks::by_priority(active, &crate::urgent::tags(&store), &pinned);
             match flag("json") {
                 // Written by hand so the keys keep priority order.
                 true => {

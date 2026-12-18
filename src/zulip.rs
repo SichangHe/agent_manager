@@ -1698,7 +1698,9 @@ mod tests {
 /// In channel `zulip.state_stream` (default `voice-relay`), topic `amh-state`: `{"priorities": {topic: number}, "closed": [topic]}`, edited in place only when it changes.
 /// `closed`: topics of the task channel whose task file was archived (`YYYYMM/NAME.md`) and that are not active. Returns the message ID.
 pub fn publish_state(settings: &Settings, store: &crate::store::Store, known: Option<u64>, last: &str) -> Result<(Option<u64>, String), String> {
-    let active = store.active()?;
+    let mut active = store.active()?;
+    let hidden = crate::guest::guest_tasks(settings, &active);
+    active.retain(|task| !hidden.contains(&task.name));
     let pinned: Vec<_> = settings::priority_tasks(settings).collect();
     let ranked = crate::tasks::by_priority(active.clone(), &crate::urgent::tags(store), &pinned);
     let priorities: serde_json::Map<String, Value> = ranked
@@ -1723,6 +1725,10 @@ pub fn publish_state(settings: &Settings, store: &crate::store::Store, known: Op
         .map(str::to_owned)
         .collect();
     closed.sort();
+    // The guest agent's topics are hidden like closed ones (first, so the size cut below never drops them); `amh task priorities --guests` lists them for audit.
+    let guests: Vec<String> = hidden.iter().map(|name| name.strip_suffix(".md").unwrap_or(name).to_owned()).collect();
+    closed.retain(|name| !guests.contains(name));
+    closed.splice(0..0, guests);
     // One Zulip message holds at most 10000 characters: closed topics past that are left out (the clients then show them, as before).
     let mut content = serde_json::json!({"priorities": priorities, "closed": closed}).to_string();
     while content.chars().count() > 9900 && !closed.is_empty() {
