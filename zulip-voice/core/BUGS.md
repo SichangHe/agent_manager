@@ -3,6 +3,27 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## The same words said again in a new reply were dropped (found by the reply specs, 2026-12-18)
+- symptom (not reported): a reply dictated within 120 s of an earlier one with the same words ("Yes." to two questions, also in two threads) was not sent: the empty tone, the draft cleared
+- cause: `send_reply` dropped any reply equal to the last one within `DUP_MS`, a guard meant for a repeated delivery of the utterance already sent (🧑 "reply sent 3-4 times per utterance")
+- fix: the guard holds back only a replay (no word from an utterance newer than the last send); the decision is the Verus-checked `reply::step` (R3 "never drop dictated words")
+- kept fixed by: core `cancel_and_duplicates` (amended: both go), `same_final_replayed_into_a_new_session_is_not_sent_again`; Verus `reply.rs`
+- deployment: pending voice-core release (no ABI change; snapshot version 7, older snapshots still load)
+
+## "Now on X" lost when the change to X reached the core after it (found by the simulation, 2026-12-18)
+- symptom: as the 2026-12-15 entry below, for any shell that sends the announce of a switch by hand before the thread change (nvim fixed its order; the core still dropped it)
+- cause: `on_thread` cut every sound, also the announce of the thread being changed to
+- fix: the change to X keeps an announce of X that is playing or waiting; it is said after the change
+- kept fixed by: core `fuzz_hand_switch_announce_in_either_order` (fails before the fix, seed 1)
+- deployment: pending voice-core release (no ABI change)
+
+## nvim: a chunk the core paused and resumed between two polls played on unknown to the core (found by the simulation, 2026-12-18)
+- symptom (not reported; the class of nvim_zulip 54390bc): reading that "pause" or a prompt cannot stop
+- cause: `handsfree.watch` remembered what the poll saw before the core's answer; when the core paused the reading (a sound took the line) and played it again before the next poll, the poll saw "playing" both times and reported nothing, so the core's `Play` was never answered: after `PLAY_ACK_MS` it believed nothing played while the reading went on
+- fix: nvim `act.pause` and a reported deletion make the reading unknown to the core (`was_playing = false`): the next poll that sees it play reports a start
+- kept fixed by: core `fuzz_polling_shell` (the fixed rule, 1500 seeds), `old_polls_miss_a_reading_and_are_caught` (the rule as it was fails); nvim tests
+- deployment: pending plugin update
+
 ## nvim: opening a thread while a sound played could lose "Now on X" (found by an agent, 2026-12-15)
 - symptom: nvim e2e `urgent_thread_opens_the_agent_thread` (unmasked once the e2e lid was open): "Now on beta" never said, "There is nothing new to play here." instead; 3 of 4 runs on the M1
 - cause: nvim told the core of one switch in two messages from two places: the announce from the load (`decide_playback` -> `handsfree.announce`) and the thread change from a 100 ms poll (`watch`). When the poll came second, the core's thread change interrupted every sound and dropped the queued announce (and the voice-on start tone)
