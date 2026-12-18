@@ -12,7 +12,7 @@
 #        x86_64-unknown-linux-gnu-libvoice_core.so (cargo-zigbuild; the core has no native dependencies, so zig's linker suffices)
 #   2. gate: `cargo test --release` in zulip-voice/core, then nvim_zulip's main branch `tests/all.sh && tests/e2e/all.sh` against the new
 #      aarch64 dylib (the workflow runs these against the Linux .so; the Linux .so is not run here), and the web-tests workflow run for
-#      HEAD must have succeeded (it runs on every push touching zulip-voice/**, and builds the core to wasm itself); the script waits for it.
+#      the last commit touching zulip-voice/** must have succeeded (it builds the core to wasm itself); the script waits for it.
 #   3. `gh release upload voice-core-abi<N> ... --clobber`, and writes the commit into the release notes ("built from <sha>").
 # Builds HEAD (in a temporary worktree; uncommitted edits are ignored), which must be pushed to origin/main; rustup targets x86_64-apple-darwin and x86_64-unknown-linux-gnu;
 #   zig + cargo-zigbuild (`cargo install cargo-zigbuild`; zig from a ziglang.org tarball, since Homebrew builds LLVM from source on older macOS); nvim, ffmpeg, python3, curl, timeout; gh logged in.
@@ -74,13 +74,15 @@ rm -rf "$nv"
 gated=$(date +%s)
 
 if [ $web_gate -eq 1 ]; then
-    echo "== web-tests run for $sha"
+    # web-tests runs only on pushes touching zulip-voice/**, so the run that covers HEAD is the one of the last such commit.
+    wsha=$(git log -1 --format=%H "$sha" -- zulip-voice .github/workflows/web-tests.yml)
+    echo "== web-tests run for $wsha"
     while :; do
-        line=$(gh run list -w web-tests.yml --commit "$sha" --event push -L 1 --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')
+        line=$(gh run list -w web-tests.yml --commit "$wsha" --event push -L 1 --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')
         case $line in
         "completed success") break ;;
-        completed*) echo "web-tests for $sha: $line"; exit 1 ;;
-        "") echo "no web-tests run for $sha (it runs only on pushes touching zulip-voice/**): use --no-web-gate if that is expected"; exit 1 ;;
+        completed*) echo "web-tests for $wsha: $line"; exit 1 ;;
+        "") echo "no web-tests run for $wsha: use --no-web-gate if that is expected"; exit 1 ;;
         *) echo "web-tests: $line, waiting"; sleep 30 ;;
         esac
     done
