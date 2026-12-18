@@ -84,6 +84,9 @@ impl Env {
             // Guarantee (2026-12-08): voice control never turns off by itself (a lost microphone included): only `VoiceOn` changes it
             if self.core.voice_on() != self.want_on { self.err("voice control changed without VoiceOn".into()); }
             let open = self.core.session_open();
+            // Guarantee (2026-12-18): the Verus-checked reply ledger (`reply.rs`) is the session's: every open, end, cancel, restore and close went through it
+            let l = self.core.ledger();
+            if l.open != open || l.n != self.core.sessions_opened() || l.verifying != self.core.verifying() { self.err(format!("the reply ledger disagrees with the session: {l:?}, open {open}, opened {}, verifying {}", self.core.sessions_opened(), self.core.verifying())); }
             if open && !self.was_open && !self.start_seen { self.err("a session opened after an end without a start keyword".into()); }
             if !open && self.was_open { self.start_seen = ev_start || by_timeout; }
             if open && !self.was_open { self.opens += 1; if let Some((u, t)) = &trigger { if !self.core.in_command() && self.used.get(u) == Some(t) {
@@ -387,7 +390,23 @@ fn cancel_and_duplicates() {
     assert!(e.sent.is_empty() && e.playing, "{}", e.acts());
     e.kw(Kw::Attention); e.speak("Same reply. Tomato."); e.after(3000);
     e.kw(Kw::Attention); e.speak("Same reply. Tomato."); e.after(3000);
-    assert_eq!(e.sent, ["Same reply."]); e.ok();
+    // 🧑 task list 2026-12-18 "never drop dictated words": the same words said again in a new reply are new speech and go (before 2026-12-18 the second was dropped
+    // as a duplicate within 120 s); only a replay of the utterance already sent is held back (`one_send_per_utterance`, `same_final_replayed_into_a_new_session_is_not_sent_again`)
+    assert_eq!(e.sent, ["Same reply.", "Same reply."]); e.ok();
+}
+/// R1 (`reply.rs`): the words of an utterance already sent never go out again, even when a repeated delivery of it lands in a new session.
+#[test]
+fn same_final_replayed_into_a_new_session_is_not_sent_again() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    let u = e.say(&["Same reply."], "Same reply.", 1200);
+    e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!(e.sent, ["Same reply."], "{}", e.acts());
+    // the start word again, and the recognizer delivers the old utterance's text once more under its id
+    e.kw(Kw::Attention);
+    e.ev(Ev::Final { utt: u, text: "Same reply. Tomato.".into(), speech_ms: 1200, no_speech: 0.0, logprob: 0.0 });
+    e.kw(Kw::Tomato); e.after(30_000);
+    assert_eq!(e.sent, ["Same reply."], "{}", e.acts()); e.ok();
 }
 #[test]
 fn end_word_by_device_needs_the_transcript() {

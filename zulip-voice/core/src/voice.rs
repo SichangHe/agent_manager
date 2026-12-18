@@ -2,10 +2,13 @@
 //! message arrived, thread changed, tap, timer fired, sound done), actions out (play/pause, sounds, draft, send, switch thread, navigate, notify, timers, upload log).
 //! 🧑 "Everything should be in the Rust core ... The Rust core should also be. Mostly pure, so that we can hook it up into a simulation. environment"
 //! No I/O, no clock (every event carries `now`, in ms), no randomness. Shells own the microphone, the recognizer, the speaker and the UI; see `../DESIGN.md`.
-//! Port of `../v2/voicecontrol.mjs` (web) and `lua/zulip/handsfree.lua` (nvim_zulip), unified; not Verus-verified: `tests/voice_sim.rs` simulates it.
+//! Port of `../v2/voicecontrol.mjs` (web) and `lua/zulip/handsfree.lua` (nvim_zulip), unified; not Verus-verified itself: `tests/voice_sim.rs` simulates it.
+//! Every reply opens, ends, is cancelled, restored or closed through the Verus-checked ledger (`reply::step`: sent at most once, sent only by the end word or the timer,
+//! dictated words never dropped, a false cancel rolled back); the moves between modes go through the Verus-checked `mode::step`.
 use crate::grammar::*;
 pub use crate::mode::Mode;
 use crate::mode::{self, Move};
+use crate::reply::{self, Ledger, Verdict, Why};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,8 +265,10 @@ pub struct Core {
     cur_announce: Option<(String, u64)>, announce_after: Option<String>,
     /// The spotter hit waiting for its transcript (`KwCheck`).
     check: Option<KwCheck>,
-    /// The session restored by undoing a false cancel word (its `n_opened`): only the end word sends it.
-    restored: Option<u64>,
+    /// The reply ledger (`reply.rs`, Verus-checked): every open, end, cancel, restore and close of a session goes through it, and its verdict decides a send.
+    ledger: Ledger,
+    /// The newest utterance whose words the last sent reply used: a reply with words from a newer one is new speech, never a replay (`reply::Text::new_speech`).
+    last_reply_utt: u64,
 }
 
 impl Core {
@@ -285,6 +290,11 @@ impl Core {
     pub fn choice_open(&self) -> bool { self.choice.is_some() }
     /// How many sessions were opened so far (a send needs one each).
     pub fn sessions_opened(&self) -> u64 { self.n_opened }
+    /// The reply ledger, for the simulation's check that it agrees with the session.
+    pub fn ledger(&self) -> Ledger { self.ledger }
+    /// The verifying flag of the open session (the end word heard on the device, the reply being checked).
+    pub fn verifying(&self) -> bool { self.s.as_ref().is_some_and(|s| s.verifying) }
+    fn reply(&mut self, e: reply::Ev) -> Verdict { let (l, v) = reply::step(self.ledger, e); self.ledger = l; v }
     pub fn held(&self) -> bool { self.user_held }
     /// A deleted message's replacement is awaited or about to be read: a shell starts no reading of its own meanwhile.
     pub fn replacing(&self) -> bool { self.replace.is_some() || self.resume_at.is_some() }
@@ -572,7 +582,7 @@ impl Core {
         // 🧑 a control word cuts every sound and prompt at once
         if self.cur_sound.is_some() || !self.jobs.is_empty() { self.interrupt(); }
         // a start or command word right after the end word: the reply goes now and the word opens its own session, never swallowed
-        if matches!(k, Kw::Attention | Kw::Potato) && self.s.as_ref().is_some_and(|s| s.verifying) { self.send("a control word after the end word"); }
+        if matches!(k, Kw::Attention | Kw::Potato) && self.s.as_ref().is_some_and(|s| s.verifying) { self.send(Why::ControlAfterEnd); }
         // a question ("Which agent?") that the start or command word answers by opening its session
         if matches!(k, Kw::Attention | Kw::Potato) && self.choice.is_some() { self.choice = None; self.disarm(Timer::Choice); }
         let mode = self.s.as_ref().map(|s| (self.mode, s.verifying));
@@ -656,11 +666,10 @@ impl Core {
                 let Some((s, mode, floor)) = c.undo else { return false };
                 if !(same && self.s.is_none() && self.choice.is_none()) { return false; }
                 self.log(&format!("false cancel word: not in the transcript ({text:?}): the reply comes back"));
-                self.open(mode);
+                if !self.open_as(mode, reply::Ev::Undo) { return false; }
                 self.s = Some(Session { verifying: false, cut: None, done_played: false, after: vec![], shown: String::new(), ..s });
                 self.floor_utt = floor.min(self.floor_utt);
-                // 🧑 review of 1c49371 #3: a restored reply is sent only by the end word, never by the silence timer (a misheard cancel word may be a real cancel)
-                self.restored = Some(self.n_opened);
+                // 🧑 review of 1c49371 #3: a restored reply is sent only by the end word, never by the silence timer (a misheard cancel word may be a real cancel): the ledger's `restored`
                 for (u, t) in c.held { self.on_text(u, t, true, None); }
                 self.show();
                 false
@@ -680,6 +689,7 @@ impl Core {
         self.disarm(Timer::End); self.disarm(Timer::Empty);
         let now = self.now;
         if let Some(s) = &mut self.s { s.verifying = true; s.verify_at = now; }
+        self.reply(reply::Ev::EndHeard);
         self.end_heard = false;
         self.out.push(Act::Flush);
         // 🧑 the end word on an empty reply plays Cancel only, never Done: when nothing was heard (the recorder may still hold speech: the flush brings it) the Done waits for the reply, and the send decides
@@ -700,7 +710,7 @@ impl Core {
         // 🧑 "if the server thinks that's not the end word, we would send that message information back to the client": the transcript of the hit came without the end word,
         // and nothing since carried it: the reply reopens with its text, nothing is sent
         if !self.end_heard && self.check.as_ref().is_some_and(|c| c.kw == Kw::Tomato && c.denied && c.n == self.n_opened) { self.reopen_reply(); return; }
-        self.send("end word (heard on device)");
+        self.send(Why::EndHeard);
     }
 
     /// A false end word: the reply that was about to go stays open with all its words, and speech held as "after the end word" joins it.
@@ -708,6 +718,7 @@ impl Core {
         self.check = None;
         self.log("false end word: not in the transcript: the reply stays open, nothing sent");
         if let Some(s) = &mut self.s { s.verifying = false; s.cut = None; s.done_played = false; s.after.clear(); }
+        self.reply(reply::Ev::Reopen);
         self.disarm(Timer::Verify);
         self.earcon(Earcon::Ready);
         for (utt, text, fin, q) in std::mem::take(&mut self.held_late) { self.on_text(utt, text, fin, q); }
@@ -716,7 +727,10 @@ impl Core {
     }
 
     // ---- session ----
-    fn open(&mut self, kind: Mode) {
+    fn open(&mut self, kind: Mode) { self.open_as(kind, reply::Ev::Open); }
+    /// `ev`: `Open`, or `Undo` for the reply a false cancel word discarded (the caller puts its session back).
+    fn open_as(&mut self, kind: Mode, ev: reply::Ev) -> bool {
+        if self.reply(ev) != Verdict::Opened { self.log("reply ledger: the session could not open"); return false; }
         self.n_opened += 1;
         self.mode = mode::step(self.mode, Move::Close);
         self.mode = mode::step(self.mode, if kind == Mode::Command { Move::OpenCommand } else { Move::OpenInput });
@@ -730,10 +744,12 @@ impl Core {
         if !quiet { self.earcon(Earcon::Ready); }
         self.arm(Timer::Empty, EMPTY_MS);
         self.arm(Timer::Pulse, PULSE_MS);
+        true
     }
-    fn close_session(&mut self) { self.s = None; self.suggest = None; self.mode = mode::step(self.mode, Move::Close); self.disarm_all(); }
+    fn close_session(&mut self) { self.reply(reply::Ev::Close); self.s = None; self.suggest = None; self.mode = mode::step(self.mode, Move::Close); self.disarm_all(); }
     fn cancel_session(&mut self) {
         self.log("cancel: reply discarded");
+        self.reply(reply::Ev::Cancel);
         self.close_session();
         self.held_late.clear();
         self.floor_utt = self.max_utt;
@@ -795,8 +811,7 @@ impl Core {
                 self.earcon(Earcon::Empty);
             }
             Timer::End => { if self.s.is_none() { return; } if self.has_pending() { self.arm(Timer::End, 1500); }
-                else if self.restored == Some(self.n_opened) { self.log("a reply restored after a false cancel word is not sent by the timer: closed, draft kept"); self.close_session(); self.earcon(Earcon::Empty); }
-                else { self.send("end timer"); } }
+                else { self.send(Why::Timer); } }
             // 🧑 2026-12-03 "command mode is practically unusable": the window never closes on someone still speaking (the clip of a slow command arrives after the 8 s)
             Timer::Command => { if self.s.is_some() && !self.pending.is_empty() { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
             Timer::Choice => self.cancel_choice(),
@@ -929,7 +944,7 @@ impl Core {
             self.piece_set(utt, clean(&ws.join(" "), &self.cfg), fin);
             // the spotter's hit of this same end word may come just after: it is that word again, not a new control word, so it must not cut the end tone queued by the send
             if self.word_is(&self.cfg.end, "tomato") { self.kw_ms[Kw::Tomato as usize] = Some(self.now); }
-            self.send("end word");
+            self.send(Why::EndWord);
             self.close_utt(self.cur_ntok - rest.split_whitespace().count());
             if fin && !rest.trim().is_empty() { self.cur_ntok = rest.split_whitespace().count(); self.standby_final(&rest, None); }
             return;
@@ -1196,27 +1211,42 @@ impl Core {
     }
 
     // ---- sending ----
-    /// The one place a reply leaves: once per session, never with control words in it.
-    fn send(&mut self, why: &str) {
+    /// The one place a reply leaves: once per session, never with control words in it. The ledger (`reply::step`) decides; this computes what it is told of the text and carries out its verdict.
+    fn send(&mut self, why: Why) {
         if self.s.is_none() { return; }
         self.send_reply(why);
         for (utt, text, fin, q) in std::mem::take(&mut self.held_late) { self.on_text(utt, text, fin, q); }
     }
-    fn send_reply(&mut self, why: &str) {
+    fn send_reply(&mut self, why: Why) {
+        let Some(s) = &self.s else { return };
+        let raw = Self::cut_end_word(s, Self::compose(s));
+        let text = clean(&raw, &self.cfg);
+        let key = normalize(&text);
+        // the newest utterance the reply's words came from (none: only words kept from a command session)
+        let src = s.pieces.keys().chain(s.stash.iter().map(|x| &x.0)).copied().max();
+        let facts = reply::Text { empty: key.is_empty(), cancel_word: has_cancel_word(&raw, &self.cfg.cancel),
+            same_as_last: self.last_reply.0 == key && self.now.saturating_sub(self.last_reply.1) < DUP_MS, new_speech: src.is_some_and(|u| u > self.last_reply_utt) };
+        let why_s = match why { Why::EndWord => "end word", Why::EndHeard => "end word (heard on device)", Why::ControlAfterEnd => "a control word after the end word", Why::Timer => "end timer" };
+        let verdict = self.reply(reply::Ev::Finish(why, facts));
+        if verdict == Verdict::None { self.log(&format!("{why_s}: the reply ledger does not end this reply")); return; }
         let Some(s) = self.s.take() else { return };
-        self.log(&format!("{why}: sending now"));
+        self.suggest = None;
         self.mode = mode::step(self.mode, Move::Close);
         self.disarm_all();
+        if verdict == Verdict::Keep { self.log("a reply restored after a false cancel word is not sent by the timer: closed, draft kept"); self.earcon(Earcon::Empty); return; }
+        self.log(&format!("{why_s}: sending now"));
         self.floor_utt = s.after.iter().min().map_or(self.max_utt, |u| u - 1);   // speech that began after the end word is a new utterance
-        let raw = Self::cut_end_word(&s, Self::compose(&s));
-        let text = clean(&raw, &self.cfg);
         self.out.push(Act::Draft(String::new()));
-        let key = normalize(&text);
-        if key.is_empty() || has_cancel_word(&raw, &self.cfg.cancel) { self.earcon(Earcon::Cancel); return; }
-        if self.last_reply.0 == key && self.now.saturating_sub(self.last_reply.1) < DUP_MS { self.earcon(Earcon::Empty); return; }
-        self.last_reply = (key, self.now);
-        if !s.done_played { self.earcon(Earcon::Done); }
-        self.out.push(Act::Send(text));
+        match verdict {
+            Verdict::Send => {
+                self.last_reply = (key, self.now); self.last_reply_utt = src.unwrap_or(self.cur_utt);
+                if !s.done_played { self.earcon(Earcon::Done); }
+                self.out.push(Act::Send(text));
+            }
+            // the very words of the reply just sent, from no newer utterance: a replay, not sent twice
+            Verdict::Duplicate => self.earcon(Earcon::Empty),
+            _ => self.earcon(Earcon::Cancel),
+        }
     }
 }
 
@@ -1258,7 +1288,9 @@ impl R<'_> {
     fn f(&mut self) -> Option<f64> { Some(f64::from_bits(self.u()?)) }
     fn list<T>(&mut self, mut each: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> { let n = self.u()?; (0..n).map(|_| each(self)).collect() }
 }
-const SNAPSHOT_VERSION: u64 = 6;
+const SNAPSHOT_VERSION: u64 = 7;
+/// Version 6: before the reply ledger (`reply.rs`) and the utterance of the last sent reply.
+const SNAPSHOT_V6: u64 = 6;
 /// Version 5: before the spotter hit waiting for its transcript (`KwCheck`).
 const SNAPSHOT_V5: u64 = 5;
 /// Version 4: before the loading sound, the connection sentences and the notices said again were the core's (migration step 2).
@@ -1318,14 +1350,16 @@ impl Core {
         w.list(&self.notices_again, |w, p| w.s(&note(p))); w.list(&self.retold, |w, p| w.s(&note(p))); w.o(self.last_interrupt); w.b(self.cur_announce.is_some()); let (n, t) = self.cur_announce.clone().unwrap_or_default(); w.s(&n); w.u(t); w.s(self.announce_after.as_deref().unwrap_or("")); w.b(self.announce_after.is_some());
         w.b(self.check.is_some());
         if let Some(c) = &self.check { w.u(c.kw as u64); w.u(c.utt); w.u(c.n); w.b(c.denied); w.b(c.undo.is_some()); if let Some((s, m, f)) = &c.undo { w_session(&mut w, s); w.u(mode_u(*m)); w.u(*f); } w.list(&c.held, |w, (u, t)| { w.u(*u); w.s(t); }); }
-        w.o(self.restored);
+        w.o((self.ledger.open && self.ledger.restored).then_some(self.ledger.n));
+        let l = &self.ledger;
+        for x in [l.n, l.open as u64, l.lineage, l.verifying as u64, l.restored as u64, l.sent_hi, l.cancelled as u64, l.cancelled_lineage, l.cancelled_at, self.last_reply_utt] { w.u(x); }
         w.0.join("\x1f")
     }
 
     /// Restores a `save` at time `now`: `None` for a snapshot of another version or a damaged one (the caller keeps a fresh core). The actions returned start again the timers that were pending, with what remained of them.
     pub fn load(text: &str, now: u64) -> Option<(Core, Vec<Act>)> {
         let mut r = R(text.split('\x1f'));
-        let ver = r.u()?; if ver != SNAPSHOT_VERSION && ver != SNAPSHOT_V5 && ver != SNAPSHOT_V4 && ver != SNAPSHOT_V3 && ver != SNAPSHOT_V2 { return None; }
+        let ver = r.u()?; if ver != SNAPSHOT_VERSION && ver != SNAPSHOT_V6 && ver != SNAPSHOT_V5 && ver != SNAPSHOT_V4 && ver != SNAPSHOT_V3 && ver != SNAPSHOT_V2 { return None; }
         let mut c = Core::new();
         c.cfg = Cfg { start: r.s()?, command: r.s()?, end: r.s()?, cancel: r.s()?, zh: r.list(|r| Some((r.s()?, r.s()?)))?, chinese_ui: r.b()?, autoplay: r.b()?, switch_confirm: r.b()?, long_silence_ms: r.u()? };
         c.topics = r.list(r_topic)?; c.all_threads = r.list(r_topic)?;
@@ -1356,13 +1390,28 @@ impl Core {
             let (has, t, again) = (r.b()?, r.s()?, r.b()?); c.cur_notice = has.then_some((Prompt::Notice(t), again));
             c.notices_again = r.list(|r| r.s())?.into_iter().map(Prompt::Notice).collect(); c.retold = r.list(|r| r.s())?.into_iter().map(Prompt::Notice).collect(); c.last_interrupt = r.o()?; let (has, n, t) = (r.b()?, r.s()?, r.u()?); c.cur_announce = has.then_some((n, t)); let (n, has) = (r.s()?, r.b()?); c.announce_after = has.then_some(n);
         }
-        if ver >= SNAPSHOT_VERSION && r.b()? {
+        if ver >= SNAPSHOT_V6 && r.b()? {
             let (kw, utt, n, denied) = (KWS.get(r.u()? as usize).copied()?, r.u()?, r.u()?, r.b()?);
             let undo = if r.b()? { Some((r_session(&mut r)?, u_mode(r.u()?), r.u()?)) } else { None };
             let held = r.list(|r| Some((r.u()?, r.s()?)))?;
             c.check = Some(KwCheck { kw, utt, n, denied, undo, held });
         }
-        if ver >= SNAPSHOT_VERSION { c.restored = r.o()?; }
+        let restored = if ver >= SNAPSHOT_V6 { r.o()? } else { None };
+        if ver >= SNAPSHOT_VERSION {
+            let mut x = [0u64; 10]; for v in x.iter_mut() { *v = r.u()?; }
+            c.ledger = Ledger { n: x[0], open: x[1] != 0, lineage: x[2], verifying: x[3] != 0, restored: x[4] != 0, sent_hi: x[5], cancelled: x[6] != 0, cancelled_lineage: x[7], cancelled_at: x[8] };
+            c.last_reply_utt = x[9];
+        } else {
+            // an older snapshot: the ledger as the session stands (nothing of the open or cancelled reply was sent); the last reply's utterance unknown, so every one counts as a replay (the old rule)
+            let n = c.n_opened.max(1); let open = c.s.is_some();
+            let cancelled = c.check.as_ref().is_some_and(|k| k.undo.is_some()) && !open;
+            c.ledger = Ledger { n, open, lineage: n, verifying: c.s.as_ref().is_some_and(|s| s.verifying), restored: open && restored == Some(c.n_opened), sent_hi: 0, cancelled, cancelled_lineage: n, cancelled_at: n };
+            c.n_opened = n.max(c.n_opened); c.last_reply_utt = c.max_utt;
+        }
+        // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
+        let l = &c.ledger;
+        if !(l.sent_hi <= l.n && (!l.open || (l.sent_hi < l.lineage && l.lineage <= l.n)) && (!l.cancelled || (l.sent_hi < l.cancelled_lineage && l.cancelled_lineage <= l.cancelled_at && l.cancelled_at <= l.n)) && (l.open || (!l.verifying && !l.restored)) && !(l.open && l.cancelled)) { return None; }
+        if l.open != c.s.is_some() { return None; }
         // the clock of the next shell is not the old one's: times kept in the state move by the difference, so "3 s ago" stays 3 s ago
         let shift = now as i64 - saved_now as i64;
         let mv = |t: u64| (t as i64 + shift).max(0) as u64;
