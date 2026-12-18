@@ -1,8 +1,8 @@
-"""Replays kept clips through the app's spotter setup (AGC, continuous stream + onset-primed stream). Usage: ev.py OUT.json THRESH AGC_TARGET AGC_MAXGAIN KWFILE. Writes per-clip tag lists."""
+"""Replays kept clips through the app's spotter setup (AGC, continuous stream + onset-primed stream). Usage: ev.py OUT.json THRESH AGC_TARGET AGC_MAXGAIN KWFILE. Env CLIPS overrides the clip directory. Writes per-clip tag lists."""
 import sys, os, json, numpy as np, soundfile as sf, sherpa_onnx
 from multiprocessing import Pool
-M = os.path.expanduser("~/dev/agent_manager/zulip-voice/research-kws/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01")
-D = os.path.expanduser("~/.local/state/zulip-voice/relay/keep/clips")
+M = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01")
+D = os.environ.get("CLIPS") or os.path.expanduser("~/.local/state/zulip-voice/relay/keep/clips")
 out, thr, tgt, mg = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
 kwf = sys.argv[5]
 FR = 1365; MODE = os.environ.get("AGC", "step"); SCALE = float(os.environ.get("SCALE", "1")); WARM = os.environ.get("WARM") == "1"
