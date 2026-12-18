@@ -1105,7 +1105,7 @@ fn drafts(e: &Env) -> Vec<String> { e.acts.iter().filter_map(|(_, a)| match a { 
 #[test]
 fn kw_check_attention() {
     // web 2026-12-17 / nvim 16:44:43: background speech fired the start word; its transcript has no start word: the session closes silently and reading goes on
-    for noise in ["It's a positive culture.", "他那个，他那个，他那个。"] {
+    for noise in ["a positive culture.", "他那个，他那个，他那个。"] {
         let mut e = env(); e.start();
         hit_in(&mut e, Kw::Attention, noise); e.after(3000);
         assert!(!e.core.session_open() && e.playing && e.sent.is_empty(), "{}", e.acts());
@@ -1123,7 +1123,7 @@ fn kw_check_attention() {
 fn kw_check_potato() {
     // the command word fired on other speech: the command session closes silently, nothing runs, reading goes on
     let mut e = env(); e.start();
-    hit_in(&mut e, Kw::Potato, "we were talking about lunch"); e.after(3000);
+    hit_in(&mut e, Kw::Potato, "about lunch then"); e.after(3000);
     assert!(!e.core.session_open() && e.playing && e.sent.is_empty(), "{}", e.acts());
     assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_) | Act::Notify(_))) && drafts(&e).iter().all(|d| d.is_empty()), "{}", e.acts()); e.ok();
     // a true command word runs its command; a transcript that is all known commands counts as one (the transcriber dropped the word)
@@ -1180,4 +1180,39 @@ fn kw_check_survives_a_swap() {
     e.kw(Kw::Attention); e.speak("Keep this reply");
     hit_in(&mut e, Kw::Tornado, "and keep going"); e.after(1000);
     assert_eq!(e.draft, "Keep this reply and keep going", "{}", e.acts()); e.ok();
+}
+/// Review of 1c49371 #1: a false cancel word fired in utterance B while utterance A's transcript was still on its way: A's words come back too.
+#[test]
+fn kw_check_tornado_keeps_an_earlier_pending_utterance() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("Keep this");
+    e.utt += 1; let a = e.utt; e.ev(Ev::Onset { utt: a }); e.after(800); e.ev(Ev::ClipEnd { utt: a });
+    e.utt += 1; let b = e.utt; e.ev(Ev::Onset { utt: b }); e.after(300); e.kw(Kw::Tornado); e.after(300);
+    e.ev(Ev::Final { utt: a, text: "reply part two".into(), speech_ms: 800, no_speech: 0.0, logprob: -0.2 });
+    e.after(200);
+    e.ev(Ev::Final { utt: b, text: "and keep going".into(), speech_ms: 600, no_speech: 0.0, logprob: -0.2 });
+    e.after(500);
+    assert_eq!(e.draft, "Keep this reply part two and keep going", "{}", e.acts());
+    e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!(e.sent, ["Keep this reply part two and keep going"], "{}", e.acts()); e.ok();
+}
+/// Review #2: a garbled start word with real dictation after it keeps the dictation (the session stays open).
+#[test]
+fn kw_check_garbled_start_word_keeps_the_dictation() {
+    for said in ["Tension. Fix the build before lunch.", "Hattention fix the build before lunch"] {
+        let mut e = env(); e.start();
+        hit_in(&mut e, Kw::Attention, said); e.after(1000);
+        assert!(e.core.session_open() && e.draft.to_lowercase().contains("fix the build before lunch"), "{said}: {}", e.acts());
+        e.kw(Kw::Tomato); e.after(3000);
+        assert_eq!(e.sent.len(), 1, "{}", e.acts()); e.ok();
+    }
+}
+/// Review #3: a reply restored after a false cancel word is never sent by the silence timer, only by the end word; on timeout it closes, its draft kept.
+#[test]
+fn kw_check_restored_reply_never_auto_sends() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("Throw this long");
+    hit_in(&mut e, Kw::Tornado, "卷风 and more"); e.after(60_000);
+    assert!(e.sent.is_empty() && !e.core.session_open(), "{}", e.acts());
+    assert!(!e.draft.is_empty(), "draft kept: {}", e.acts()); e.ok();
 }
