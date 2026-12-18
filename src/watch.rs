@@ -2158,6 +2158,18 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
             match target {
                 Some(to) => {
                     let text = post["content"].as_str().unwrap_or_default();
+                    // Files another machine's amh sent (`amh tell agent --attach`) are saved here and the message names the local copies;
+                    // only from a machine bot, so a person's post in the channel never makes this machine download.
+                    let from_machine = post["sender_email"].as_str().is_some_and(|email| email.contains("-bot@"));
+                    let text = match from_machine && text.contains(crate::agent_files::MARK) {
+                        true => crate::agent_files::take_in(
+                            text,
+                            &|| crate::agent_files::received_dir(&settings::state_dir(), &id.to_string()),
+                            &mut |path, limit| crate::zulip::fetch_upload(settings, path, limit),
+                        ),
+                        false => text.to_owned(),
+                    };
+                    let text = text.as_str();
                     // amh's own posts already say who sent them; anything else is wrapped as from its Zulip sender.
                     let text = match text.starts_with("<agent_message") {
                         true => text.to_owned(),

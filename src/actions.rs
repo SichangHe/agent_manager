@@ -1354,8 +1354,15 @@ pub fn run(values: &Value) -> Result<u8, String> {
                     .map_err(|error| format!("amh: cannot read standard input: {error}"))?,
                 _ => return Err("amh: give the message as TEXT or as --file, not both".to_owned()),
             };
+            let attached: Vec<String> = many("attach").into_iter().map(str::to_owned).collect();
+            let attached = crate::agent_files::checked(&attached).map_err(|e| format!("amh: {e}"))?;
             // A task this machine does not have is on another machine: the message goes there through the agents' Zulip channel (`remote`).
             if let Some(topic) = crate::remote::topic_for(&settings, &store, need("who"))? {
+                let mut message = message;
+                for (path, size) in &attached {
+                    let (name, url) = crate::zulip::upload(&settings, path).map_err(failed)?;
+                    message += &format!("\n{}", crate::agent_files::upload_line(&name, &url, *size));
+                }
                 let from = omnigent::own_address()
                     .ok()
                     .or_else(|| text("from").or(text("task_file")).map(str::to_owned))
@@ -1385,6 +1392,17 @@ pub fn run(values: &Value) -> Result<u8, String> {
                     task.address().to_owned()
                 }
             };
+            // On this machine the files are copied to the same kind of private folder a remote receiver gets.
+            let mut message = message;
+            if !attached.is_empty() {
+                let id = format!("local-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+                let dir = crate::agent_files::received_dir(&settings::state_dir(), &id).map_err(|e| format!("amh: {e}"))?;
+                for (path, size) in &attached {
+                    let bytes = fs::read(path).map_err(|e| format!("amh: cannot read {}: {e}", path.display()))?;
+                    let saved = crate::agent_files::save(&dir, &crate::agent_files::plain_name(path), &bytes).map_err(|e| format!("amh: {e}"))?;
+                    message += &format!("\n{}", crate::agent_files::saved_line(&saved, *size));
+                }
+            }
             let relayed = flag("human") || decide::relays_human(&message);
             let sent_s = crate::replies::now_s();
             let message = work::envelope(&from, &message);

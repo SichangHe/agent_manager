@@ -92,6 +92,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("file").long("file").help("file holding the message, instead of TEXT"))
                 .arg(Arg::new("from").long("from").value_name("NAME").help("only for a script that is no agent, e.g. a cron job: its name, shown to the agent as the sender"))
                 .arg(Arg::new("human").long("human").action(ArgAction::SetTrue).help("the message passes on the human's words, so the agent's end-of-turn reply goes to the human; found by itself for 'Human (verbatim)', 'from the human' and the like"))
+                .arg(Arg::new("attach").long("attach").action(ArgAction::Append).value_name("PATH").help("send a file with the message, at most 25 MB each, 100 MB together; repeat as needed. The agent gets a line `amh file: saved at PATH` naming its own private copy (STATE/received/ID/NAME), on this machine or another (through the agents' Zulip channel). Never attach credentials"))
             )
             .subcommand(Command::new("guest").about("The guest agent only: answer a guest email; it goes to the guest alone.")
                 .arg(Arg::new("mail").long("mail").value_name("FILE.txt").required_unless_present("topic").conflicts_with("topic").help("name of the stored guest email being answered"))
