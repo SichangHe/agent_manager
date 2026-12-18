@@ -2213,6 +2213,48 @@ pub fn run(values: &Value) -> Result<u8, String> {
             clear_stopped(&store, &at)?;
             String::new()
         }
+        ("mail", "guest-files") => {
+            let caller = store.own(text("task_file"))?;
+            let name = Path::new(need("mail")).file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let view = guest::profile_of_stored(&settings, &store.root, &name)
+                .ok_or_else(|| format!("amh: no guest's mail folder holds {name}"))?;
+            let stored = fs::read_to_string(store.root.join(guest::mail_dir(&view)).join(&name))
+                .map_err(|e| format!("amh: cannot read {name}: {e}"))?;
+            let (stream, topic) = guest::zulip_origin(&stored).ok_or("amh: guest-files works only for a guest's Zulip post")?;
+            guest::may_act(&view, &caller, &stream, &topic)?;
+            let id: u64 = stored
+                .lines()
+                .find_map(|line| line.strip_prefix("Message-ID: zulip:"))
+                .and_then(|id| id.trim().parse().ok())
+                .ok_or("amh: the stored post has no Zulip message ID")?;
+            // Trusted metadata: the post as Zulip has it now, not the stored copy.
+            let post = crate::zulip::api(&view, "GET", &format!("messages/{id}"), &[("apply_markdown", "false".to_owned())])
+                .map_err(|e| format!("amh: {e}"))?;
+            let post = &post["message"];
+            if post["display_recipient"].as_str() != Some(stream.as_str()) || post["subject"].as_str().map(str::trim) != Some(topic.trim()) {
+                return Err("amh: the post is no longer in the guest's channel and topic it was stored from".to_owned());
+            }
+            if post["sender_email"].as_str() == Some(crate::remote::me(&view)?.as_str()) {
+                return Err("amh: the post is this machine's own, not the guest's".to_owned());
+            }
+            let all = crate::guest_files::links(post["content"].as_str().unwrap_or_default());
+            let dir = crate::guest_files::destination(settings::get(&view, "guest.workdir"), need("dir")).map_err(|e| format!("amh: {e}"))?;
+            let number = |key: &str| text(key).unwrap_or("0").parse::<usize>().map_err(|_| format!("amh: --{key} must be a number"));
+            let (from, count) = (number("from")?, number("count")?);
+            let outcome = crate::guest_files::save_batch(&dir, &id.to_string(), &all, from, count, &mut |path, limit| {
+                crate::zulip::fetch_upload(&view, path, limit)
+            })
+            .map_err(|e| format!("amh: {e} (files saved before it stay; rerun the same command to continue)"))?;
+            let mut out = format!("{} link(s) in the post; saved {} into {}, {} already saved earlier\n", outcome.total, outcome.saved.len(), dir.display(), outcome.skipped);
+            for (index, name) in &outcome.saved {
+                out += &format!("  {index}: {name}\n");
+            }
+            out += &match outcome.next {
+                Some(next) => format!("Next batch: --from {next}\n"),
+                None => "All links done.\n".to_owned(),
+            };
+            out
+        }
         ("mail", "recent") => {
             let hours: u64 = need("hours")
                 .parse()

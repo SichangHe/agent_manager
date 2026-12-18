@@ -97,6 +97,60 @@ pub fn upload(settings: &Settings, path: &Path) -> Result<(String, String), Stri
     Ok((filename, url.to_owned()))
 }
 
+/// One upload (`REALM/RANDOM/NAME`, already validated) as bytes, at most `limit`.
+/// The bot's credentials go only to this site's `/user_uploads/` path, with redirects off; a redirect (e.g. to cloud storage) is followed without credentials.
+pub fn fetch_upload(settings: &Settings, path: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let values = credentials(settings)?;
+    let site = settings::get(&values, "ZULIP_SITE").trim_end_matches('/').to_owned();
+    let auth = STANDARD.encode(format!(
+        "{}:{}",
+        settings::get(&values, "ZULIP_BOT_EMAIL"),
+        settings::get(&values, "ZULIP_BOT_API_KEY")
+    ));
+    static NO_REDIRECT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let authed = NO_REDIRECT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .into()
+    });
+    let read = |mut response: ureq::http::Response<ureq::Body>| -> Result<Vec<u8>, String> {
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(format!("download failed: HTTP {status}"));
+        }
+        let bytes = response.body_mut().with_config().limit(limit + 1).read_to_vec().map_err(|e| format!("download failed: {e}"))?;
+        if bytes.len() as u64 > limit {
+            return Err(format!("download is over the {limit}-byte limit"));
+        }
+        Ok(bytes)
+    };
+    let first = authed
+        .get(&format!("{site}/user_uploads/{path}"))
+        .header("Authorization", &format!("Basic {auth}"))
+        .call()
+        .map_err(|e| format!("download failed: {e}"))?;
+    if !first.status().is_redirection() {
+        return read(first);
+    }
+    let location = first
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("download redirect has no location")?;
+    let next = match location.starts_with('/') {
+        true => format!("{site}{location}"),
+        false => location.to_owned(),
+    };
+    if !next.starts_with("https://") {
+        return Err("download redirect is not https".to_owned());
+    }
+    // A plain agent: no credentials, redirects allowed.
+    read(http().get(&next).call().map_err(|e| format!("download failed: {e}"))?)
+}
+
 pub fn post_in(settings: &Settings, stream: &str, topic: &str, content: &str) -> Result<String, String> {
     let sent = api(
         settings,
