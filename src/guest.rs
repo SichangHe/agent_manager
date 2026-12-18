@@ -81,16 +81,7 @@ pub fn attachments(
     let Some((stream, topic)) = origin else {
         return Err("amh: --attach works only for replies to a guest's Zulip post, not email".to_owned());
     };
-    if paused(view) {
-        return Err(format!("amh: {} is paused (guest.paused); nothing is sent", task_name(view)));
-    }
-    if caller.status() == "done" || caller.field("agent_stopped") == Some("true") {
-        return Err(format!("amh: {} has no active agent", caller.name));
-    }
-    let topic_agent = topic_task(view, stream, topic);
-    if caller.name != task_name(view) && topic_agent.as_deref() != Some(caller.name.as_str()) {
-        return Err(format!("amh: {} is not the agent of topic {topic:?} in {stream}", caller.name));
-    }
+    may_act(view, caller, stream, topic)?;
     let home = std::fs::canonicalize(settings::get(view, "guest.workdir"))
         .map_err(|e| format!("amh: the guest's work directory is unusable: {e}"))?;
     let mut total = 0u64;
@@ -115,6 +106,25 @@ pub fn attachments(
         kept.push(real);
     }
     Ok(kept)
+}
+
+/// Whether `caller` may act for this guest in `topic` of `stream`: the guest is not paused, the caller has a live agent,
+/// and it is the guest agent or that topic's own agent; the channel is one of this guest's.
+pub fn may_act(view: &Settings, caller: &crate::tasks::Task, stream: &str, topic: &str) -> Result<(), String> {
+    if !crate::zulip::guest_streams(view).iter().any(|s| s == stream) {
+        return Err(format!("amh: {stream} is not a channel of {}", task_name(view)));
+    }
+    if paused(view) {
+        return Err(format!("amh: {} is paused (guest.paused); nothing is done", task_name(view)));
+    }
+    if caller.status() == "done" || caller.field("agent_stopped") == Some("true") {
+        return Err(format!("amh: {} has no active agent", caller.name));
+    }
+    let topic_agent = topic_task(view, stream, topic);
+    if caller.name != task_name(view) && topic_agent.as_deref() != Some(caller.name.as_str()) {
+        return Err(format!("amh: {} is not the agent of topic {topic:?} in {stream}", caller.name));
+    }
+    Ok(())
 }
 
 /// The Zulip reply with each file uploaded and linked under the text; `upload` and `post` do the sending, so tests can mock them.

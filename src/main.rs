@@ -18,6 +18,7 @@ mod database;
 mod decide;
 mod fallback;
 mod guest;
+mod guest_files;
 mod history;
 mod jobs;
 mod log;
