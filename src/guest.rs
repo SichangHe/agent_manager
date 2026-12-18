@@ -24,6 +24,45 @@ const IMAGE_BYTES_MAX: usize = 10 << 20;
 
 type Settings = BTreeMap<String, String>;
 
+// 🧑 "Guests should have their own tasks ... I don't share their tasks or agents ... I want to have my own threads and tasks."
+/// One settings view per guest: each `[guest.KEY]` section (`guest.KEY.name`, `.address`, `.zulip_streams`, `.workdir`, ...) overrides `[guest]` for that guest,
+/// so each guest has their own agent, mail folder, topics and work directory. Without such sections, `[guest]` alone is the one profile.
+pub fn profiles(settings: &Settings) -> Vec<Settings> {
+    let mut keys = std::collections::BTreeSet::new();
+    for key in settings.keys() {
+        if let Some((profile, field)) = key.strip_prefix("guest.").and_then(|rest| rest.split_once('.'))
+            && !field.contains('.')
+        {
+            keys.insert(profile.to_owned());
+        }
+    }
+    if keys.is_empty() {
+        return vec![settings.clone()];
+    }
+    keys.into_iter()
+        .map(|profile| {
+            let mut view = settings.clone();
+            let prefix = format!("guest.{profile}.");
+            for (key, value) in settings {
+                if let Some(field) = key.strip_prefix(&prefix) {
+                    view.insert(format!("guest.{field}"), value.clone());
+                }
+            }
+            view
+        })
+        .collect()
+}
+
+/// The profile whose guest agent is `task`, if any.
+pub fn profile_of_agent(settings: &Settings, task: &str) -> Option<Settings> {
+    profiles(settings).into_iter().find(|view| task_name(view) == task)
+}
+
+/// The profile whose mail folder holds the stored guest message `name`.
+pub fn profile_of_stored(settings: &Settings, root: &Path, name: &str) -> Option<Settings> {
+    profiles(settings).into_iter().find(|view| root.join(mail_dir(view)).join(name).is_file())
+}
+
 /// `guest.name`, which names the guest.
 fn name(settings: &Settings) -> &str {
     match settings::get(settings, "guest.name") {
@@ -40,14 +79,19 @@ pub fn task_name(settings: &Settings) -> String {
 // 🧑 "Guests should have their own tasks, and I should not see their tasks or threads by default. I should be able to audit them"
 /// The guest agent's task and the tasks it started, at any depth (by `managerat`): left out of the human's default thread list; `amh task priorities --guests` lists them.
 pub fn guest_tasks(settings: &Settings, tasks: &[crate::tasks::Task]) -> std::collections::BTreeSet<String> {
-    let guest = task_name(settings);
+    let guests: Vec<String> = profiles(settings).iter().map(task_name).collect();
+    subtree(&guests, tasks)
+}
+
+/// The tasks named `roots` and every task they started, at any depth (by `managerat`).
+pub fn subtree(guests: &[String], tasks: &[crate::tasks::Task]) -> std::collections::BTreeSet<String> {
     let mut managers: std::collections::BTreeSet<String> = tasks
         .iter()
-        .filter(|task| task.name == guest && !task.address().is_empty())
+        .filter(|task| guests.contains(&task.name) && !task.address().is_empty())
         .map(|task| task.address().to_owned())
         .collect();
     let mut found: std::collections::BTreeSet<String> =
-        tasks.iter().filter(|task| task.name == guest).map(|task| task.name.clone()).collect();
+        tasks.iter().filter(|task| guests.contains(&task.name)).map(|task| task.name.clone()).collect();
     loop {
         let more: Vec<&crate::tasks::Task> = tasks
             .iter()
@@ -268,9 +312,11 @@ fn file_name(path: &str) -> &str {
 }
 
 /// Tell the guest agent which stored email to answer and how; `folder` is the guest mail folder.
-pub fn delivery_text(folder: &Path, source_line: &str) -> String {
-    let named = source_line.strip_prefix(SOURCE).unwrap_or(source_line);
-    let name = file_name(named.trim_end_matches(')'));
+/// `root` is the work-log root; the source line names the guest's own mail folder.
+pub fn delivery_text(root: &Path, source_line: &str) -> String {
+    let named = source_line.strip_prefix(SOURCE).unwrap_or(source_line).trim_end_matches(')');
+    let folder = root.join(Path::new(named).parent().unwrap_or(Path::new("")));
+    let name = file_name(named);
     format!(
         "A guest email arrived. Read {}, answer what it asks, and send the answer with `amh tell guest --mail {name} --file ANSWER_FILE`. Then remove its open item with `amh todo done`.",
         folder.join(name).display()
@@ -332,6 +378,28 @@ mod tests {
     use super::*;
 
     const GUEST: &str = "guest@example.org";
+
+    #[test]
+    fn each_guest_section_is_its_own_profile() {
+        let mut settings = Settings::new();
+        settings.insert("guest.language".into(), "zh".into());
+        assert_eq!(profiles(&settings).len(), 1);
+        for (key, stream) in [("a", "guest-1"), ("b", "guest-2")] {
+            settings.insert(format!("guest.{key}.name"), key.into());
+            settings.insert(format!("guest.{key}.zulip_streams"), stream.into());
+        }
+        let views = profiles(&settings);
+        assert_eq!(views.iter().map(task_name).collect::<Vec<_>>(), ["guest_a.md", "guest_b.md"]);
+        assert_eq!(views[1]["guest.zulip_streams"], "guest-2");
+        assert_eq!(views[1]["guest.language"], "zh");
+        assert_eq!(mail_dir(&views[0]), "guest_a_manager_mail");
+        assert!(profile_of_agent(&settings, "guest_b.md").is_some_and(|v| v["guest.name"] == "b"));
+        assert!(profile_of_agent(&settings, "guest_c.md").is_none());
+        let t = |name: &str, run: &str, mgr: &str| crate::work::tests::task(name, &[("runat", run), ("managerat", mgr)], &[], "");
+        let tasks = vec![t("guest_a.md", "omnigent://a", "omnigent://m"), t("a_x.md", "omnigent://x", "omnigent://a"), t("guest_b.md", "omnigent://b", "omnigent://m")];
+        assert_eq!(subtree(&["guest_a.md".into()], &tasks).len(), 2);
+        assert_eq!(guest_tasks(&settings, &tasks).len(), 3);
+    }
 
     #[test]
     fn guest_tasks_are_the_guest_agent_and_its_subtree() {
@@ -458,7 +526,7 @@ mod tests {
         );
         let block = crate::taskfile::pending_blocks(&task.body).remove(0).1;
         assert_eq!(
-            delivery_text(Path::new("/root/guest_visitor_manager_mail"), &block[0]),
+            delivery_text(Path::new("/root"), &block[0]),
             "A guest email arrived. Read /root/guest_visitor_manager_mail/guest-31.txt, answer what it asks, and send the answer with `amh tell guest --mail guest-31.txt --file ANSWER_FILE`. Then remove its open item with `amh todo done`."
         );
     }
