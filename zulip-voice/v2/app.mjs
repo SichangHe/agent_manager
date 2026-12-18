@@ -14,7 +14,8 @@ import {createReads} from './reads.mjs';
 import {createVoiceControl} from './voicecontrol.mjs';
 import {createDictation} from './dictation.mjs';
 import {rankTopics} from './grammar.mjs';
-import {createRecent} from './recent.mjs';
+import {createRecent, netKind} from './recent.mjs';
+import {shouldReport, reportText} from './playwait.mjs';
 import {t, applyStatic, onLangChange, setLang, getLang} from './i18n.mjs';
 
 const BUILD = 'v2.0';
@@ -122,7 +123,7 @@ const player = createPlayer({core, kept,
     runSwitch(d);
   },
   onIdle() { navEv('Q'); nowMsgId = null; highlight(); $('jump').hidden = true; const w = directives.waits(); runSwitch(directives.idle(w !== null && !!model.find(w)?.flags?.includes('read'))); /* the core drops an unplayed message's directive */ maybeAutoplay(); },
-  onStatus: renderTransport, onInterrupt: reason => interrupted(reason),
+  onStatus: renderTransport, onInterrupt: reason => interrupted(reason), onWait: w => reportSlowPlayback(w),
 });
 player.setRate(rate);
 
@@ -1188,6 +1189,15 @@ const events = createEvents({core, zulip, log, eventTypes: ['message', 'update_m
 
 // Blank-feed watchdog and uncaught errors ship the debug log to the server.
 let lastErrLogMs = 0;
+/** 🧑 2026-12-18 "Sometimes the web app takes forever to ... play a playback. I think we should just embed something in the client side that reports these things automatically":
+ * a wait for audio over `SLOW_MS` (not counting time held for the human) sends its breakdown and the log lines around it as the log "auto: slow playback",
+ * at most once per 10 minutes (across reloads) and never on a metered network (the same check as the recent voice). */
+function reportSlowPlayback(w) {
+  const last = store.get('voice2-slow-report-at', 0), net = netKind();
+  if (!cfg.relayStreamId || !shouldReport({activeMs: w.activeMs, sinceLastMs: Date.now() - last, net})) return;
+  store.set('voice2-slow-report-at', Date.now());
+  voice.sendLog('auto: slow playback', reportText(w, log.lines()) + '\n--- status ---\n' + debugStatus()).then(r => log('app', `slow playback report ${r.ok ? 'sent' : 'NOT sent: ' + r.error} (active wait ${w.activeMs} ms)`));
+}
 const reportProblem = why => { if (!cfg.relayStreamId || Date.now() - lastErrLogMs < 60000) return; lastErrLogMs = Date.now(); log('app', 'PROBLEM ' + why); sendLog('problem: ' + why.slice(0, 40)); };
 addEventListener('error', e => reportProblem(e.message));
 addEventListener('unhandledrejection', e => reportProblem(String(e.reason?.message ?? e.reason)));

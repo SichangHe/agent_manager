@@ -467,6 +467,55 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   assert.ok(gainOf(0.03, quiet(frame(0.03), false)) > 9, 'a quiet speaker still gets ~10x');
 }
 
+{ // 🧑 2026-12-18 "the web app takes forever to play": a TTS answer that comes after the timeout is still used (log 03:08:18: it came 1 s late, was dropped, and the 5 chunks were rendered again, 23 s more)
+  const {createVoice} = await import('../voice.mjs');
+  const posted = [], logs = [];
+  const zulip = {call: async (method, path, body) => { if (path === 'messages' && method === 'POST') posted.push(JSON.parse(body.content)); return {ok: true, data: {messages: []}}; }, rateLimitedForMs: () => 0, gateClear: async () => {}};
+  const v = createVoice({zulip, cfg: {relayStreamId: 1, humanId: 2, ttsTimeoutMs: 100, ttsLateMs: 2000}, log: (...a) => logs.push(a.join(' '))});
+  const answer = (id, extra = {}) => v.onMessage({stream_id: 1, sender_id: 9, timestamp: Date.now() / 1000, content: JSON.stringify({voice: 1, op: 'result', id, audioURL: 'u-' + id, texts: ['a'], offsetsMs: [0], durationMs: 500, synthMs: 40, timings: {queueMs: 0, workMs: 50, eventLagMs: 10}, ...extra})});
+  const pending = v.ttsBatch(['a']);
+  await new Promise(r => setTimeout(r, 160));   // the first timed out; the retry is posted
+  assert.equal(posted.length, 2, 'a retry is posted after the timeout');
+  answer(posted[0].id);   // the first's answer arrives late
+  const r = await pending;
+  assert.ok(r.ok && r.clip.audioURL === 'u-' + posted[0].id, 'the late answer of the first request plays: ' + JSON.stringify(r));
+  assert.equal(r.clip.req.late, true); assert.equal(r.clip.req.attempts, 2); assert.equal(r.clip.req.synthMs, 40); assert.equal(r.clip.req.lagMs, 10);
+  assert.ok(logs.some(l => /LATE/.test(l)), 'the late answer is logged');
+  // a retry that answers first wins; with no answer at all the failure comes once both gave up
+  posted.length = 0;
+  const p2 = v.ttsBatch(['b']);
+  await new Promise(r => setTimeout(r, 160));
+  answer(posted[1].id);
+  const r2 = await p2;
+  assert.ok(r2.ok && r2.clip.audioURL === 'u-' + posted[1].id && r2.clip.req.late === false);
+  const v3 = createVoice({zulip, cfg: {relayStreamId: 1, humanId: 2, ttsTimeoutMs: 50, ttsLateMs: 300}, log: () => {}});
+  const r3 = await v3.ttsBatch(['c']);
+  assert.ok(!r3.ok && r3.req.attempts === 2, 'no answer: a failure with its timing');
+}
+
+{ // the wait for audio (`playwait.mjs`): held time is not counted; the report is rate limited, never on a metered network, and holds the log around the wait
+  const {createPlayWait, shouldReport, reportText, formatTts, SLOW_MS, REPORT_GAP_MS} = await import('../playwait.mjs');
+  let now = 0; const done = [];
+  const w = createPlayWait({now: () => now, onDone: d => done.push(d)});
+  w.mark('ignored');   // no wait open
+  w.status('loading'); now = 50; w.mark('tts-sent', '3 chunk(s)'); now = 18000; w.mark('tts-back', formatTts({totalMs: 17950, postMs: 217, lagMs: 300, queueMs: 0, workMs: 17337, synthMs: 16000, backMs: 96}));
+  w.status('paused'); now = 60000; w.status('loading'); now = 60100; w.status('playing', '651825923:0');
+  assert.equal(done.length, 1);
+  assert.deepEqual([done[0].totalMs, done[0].heldMs, done[0].activeMs, done[0].key], [60100, 42000, 18100, '651825923:0']);
+  assert.match(done[0].marks.join(' '), /^tts-sent \+50ms\(3 chunk\(s\)\) tts-back \+18000ms\(rt=17950 post=217 lag=300 queue=0 work=17337 synth=16000 back=96\)$/);
+  w.status('loading'); w.status('idle'); now += 1; w.status('playing'); assert.equal(done.length, 1, 'a stop ends the wait unreported');
+  w.status('loading'); w.status('error'); w.status('loading'); w.status('playing'); assert.equal(done[1].errors, 1);
+  assert.ok(shouldReport({activeMs: SLOW_MS + 1, sinceLastMs: REPORT_GAP_MS, net: 1}));
+  assert.ok(shouldReport({activeMs: SLOW_MS + 1, sinceLastMs: Infinity, net: 0}), 'unknown network (iOS) reports');
+  assert.ok(!shouldReport({activeMs: SLOW_MS, sinceLastMs: Infinity, net: 1}), 'fast enough');
+  assert.ok(!shouldReport({activeMs: 60000, sinceLastMs: REPORT_GAP_MS - 1, net: 1}), 'at most one per 10 min');
+  assert.ok(!shouldReport({activeMs: 60000, sinceLastMs: Infinity, net: 2}) && !shouldReport({activeMs: 60000, sinceLastMs: Infinity, net: 3}), 'never on cellular or data saver');
+  const end = Date.UTC(2026, 11, 18, 19, 33, 20, 846);
+  const text = reportText(done[0], [{t: end - 70000, cat: 'audio', msg: 'too old'}, {t: end - 60000, cat: 'audio', msg: 'idle -> loading item 0'}, {t: end, cat: 'audio', msg: 'start 1:0'}], {endMs: end});
+  assert.match(text, /^wait 651825923:0 total=60100ms active=18100ms held=42000ms/);
+  assert.ok(text.includes('19:32:20.846 audio  idle -> loading item 0') && !text.includes('too old'), text);
+}
+
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers
 
