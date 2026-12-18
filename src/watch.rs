@@ -865,7 +865,7 @@ fn store_guest_mail(
 /// Take in the guests' posts in their Zulip channels (`guest.zulip_streams`) as guest items, like their emails.
 // 🧑 "They will need their own. Account. On Zulip. ... And hook them up to this setup."
 fn take_in_guest_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
-    for view in guest::profiles(settings) {
+    for view in guest::profiles(settings).into_iter().filter(|view| !guest::paused(view)) {
         take_in_one_guest_zulip(&view, store)?;
     }
     Ok(())
@@ -934,7 +934,7 @@ fn take_in_guest_mail(
     mailbox: &mut Mailbox,
     routed: &BTreeSet<String>,
 ) -> Result<(), IntakeError> {
-    for view in guest::profiles(settings) {
+    for view in guest::profiles(settings).into_iter().filter(|view| !guest::paused(view)) {
         take_in_one_guest_mail(&view, store, mailbox, routed)?;
     }
     Ok(())
@@ -1345,6 +1345,7 @@ impl Watcher {
         let retry = Duration::from_secs(decide::RETRY_S);
         let mut queued = database.pending_messages("block")?;
         queued.extend(database.pending_messages("human")?);
+        let gated = guest::paused_tasks(settings, &tasks);
         for message in &queued {
             let (Some(id), Some(name), Some(mail)) = (
                 message["id"].as_i64(),
@@ -1358,6 +1359,10 @@ impl Watcher {
                 .get(name)
                 .is_some_and(|failed| failed.elapsed() < retry)
             {
+                continue;
+            }
+            // A paused guest's queued messages wait, undelivered, until the guest is resumed.
+            if gated.contains(name) {
                 continue;
             }
             let Some(task) = tasks.iter().find(|task| task.name == name) else {

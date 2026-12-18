@@ -53,6 +53,21 @@ pub fn profiles(settings: &Settings) -> Vec<Settings> {
         .collect()
 }
 
+// The main manager (#106): "ensure a scoped durable gate at intake and delivery, without changing unrelated watchers."
+/// Whether this guest is paused (`guest.KEY.paused = "true"`): their posts and emails stay unread where they are, and nothing is delivered to their agents.
+pub fn paused(view: &Settings) -> bool {
+    settings::get(view, "guest.paused") == "true"
+}
+
+/// The tasks of every paused guest: nothing is delivered to them while their guest is paused.
+pub fn paused_tasks(settings: &Settings, tasks: &[crate::tasks::Task]) -> std::collections::BTreeSet<String> {
+    let roots: Vec<String> = profiles(settings).iter().filter(|view| paused(view)).map(task_name).collect();
+    if roots.is_empty() {
+        return Default::default();
+    }
+    subtree(&roots, tasks)
+}
+
 /// The profile whose guest agent is `task`, if any.
 pub fn profile_of_agent(settings: &Settings, task: &str) -> Option<Settings> {
     profiles(settings).into_iter().find(|view| task_name(view) == task)
