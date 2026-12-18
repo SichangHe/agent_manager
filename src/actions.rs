@@ -2353,6 +2353,98 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 format!("{summary}; attestation posted as message(s) {}\n", posted.join(", "))
             }
         }
+        ("mail", "guest-history") => {
+            let caller = store.own(text("task_file"))?;
+            let topics: Vec<String> = need("topics").split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
+            // The caller's guest: the one whose guest agent it is, or whose topic (one of those named) it serves.
+            let view = guest::profiles(&settings)
+                .into_iter()
+                .find(|view| {
+                    guest::task_name(view) == caller.name
+                        || crate::zulip::guest_streams(view).iter().any(|stream| topics.iter().any(|topic| guest::topic_task(view, stream, topic).as_deref() == Some(caller.name.as_str())))
+                })
+                .ok_or_else(|| format!("amh: {} is no guest agent or guest topic agent", caller.name))?;
+            let streams = crate::zulip::guest_streams(&view);
+            let stream = match (text("stream"), streams.as_slice()) {
+                (Some(named), _) if streams.iter().any(|s| s == named) => named.to_owned(),
+                (Some(named), _) => return Err(format!("amh: {named} is not a channel of {}", guest::task_name(&view))),
+                (None, [only]) => only.clone(),
+                (None, _) => return Err("amh: this guest has several channels; name one with --stream".to_owned()),
+            };
+            crate::guest_history::may_export(&caller.name, &guest::task_name(&view), &topics, &|topic| guest::topic_task(&view, &stream, topic))
+                .map_err(|e| format!("amh: {e}"))?;
+            for topic in &topics {
+                guest::may_act(&view, &caller, &stream, topic)
+                    .or_else(|e| if caller.name == guest::task_name(&view) { Ok(()) } else { Err(e) })?;
+            }
+            if guest::paused(&view) {
+                return Err(format!("amh: {} is paused (guest.paused); nothing is done", guest::task_name(&view)));
+            }
+            let guests: Vec<u64> = settings::get(&view, "guest.zulip_senders").split(',').filter_map(|id| id.trim().parse().ok()).collect();
+            if guests.is_empty() {
+                return Err("amh: the guest's Zulip accounts are not configured (guest.KEY.zulip_senders); nothing is exported".to_owned());
+            }
+            let instant = |key: &str| {
+                chrono::DateTime::parse_from_rfc3339(need(key)).map(|t| t.timestamp()).map_err(|_| format!("amh: --{key} takes a time like 2026-12-17T16:00:00Z"))
+            };
+            let (from, until) = (instant("from")?, instant("until")?);
+            if until <= from || until - from > 31 * 86_400 {
+                return Err("amh: --until must be after --from, at most 31 days later".to_owned());
+            }
+            let zone: chrono_tz::Tz = text("tz").unwrap_or("Asia/Shanghai").parse().map_err(|_| "amh: --tz takes a zone like Asia/Shanghai".to_owned())?;
+            // Read with Oak's own bot, the guest agent's voice in the channel; no guest key is used.
+            let agent_bot = crate::zulip::api(&view, "GET", "users/me", &[]).map_err(|e| format!("amh: {e}"))?["user_id"]
+                .as_u64()
+                .ok_or("amh: Zulip gave no user ID for this machine's bot")?;
+            let mut messages = Vec::new();
+            let mut all_read = true;
+            for topic in &topics {
+                let narrow = serde_json::json!([{"operator": "channel", "operand": stream}, {"operator": "topic", "operand": topic}]).to_string();
+                let (posts, complete) = crate::guest_history::paginate(from, &mut |anchor, include| {
+                    let page = crate::zulip::api(
+                        &view,
+                        "GET",
+                        "messages",
+                        &[
+                            ("anchor", anchor.to_owned()),
+                            ("num_before", crate::guest_history::PAGE.to_string()),
+                            ("num_after", "0".to_owned()),
+                            ("include_anchor", include.to_string()),
+                            ("apply_markdown", "false".to_owned()),
+                            ("narrow", narrow.clone()),
+                        ],
+                    )?;
+                    Ok((page["messages"].as_array().cloned().unwrap_or_default(), page["found_oldest"].as_bool().unwrap_or(false)))
+                })
+                .map_err(|e| format!("amh: cannot read topic {topic:?}: {e}"))?;
+                all_read &= complete;
+                messages.extend(posts);
+            }
+            let (entries, left) = crate::guest_history::select(&messages, &stream, &topics, &guests, agent_bot, from, until);
+            let now = chrono::Utc::now().timestamp();
+            let days = crate::guest_history::days(zone, from, until, now, all_read);
+            let agent_name = match settings::get(&view, "guest.agent_name").trim() {
+                "" => "agent".to_owned(),
+                name => name.to_owned(),
+            };
+            let record = crate::guest_history::render(&entries, zone, &stream, &topics, from, until, &days, &agent_name);
+            let out = Path::new(need("out"));
+            let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let parent = out.parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty()).unwrap_or_else(|| ".".to_owned());
+            let dir = crate::guest_files::destination(settings::get(&view, "guest.workdir"), &parent).map_err(|e| format!("amh: {e}"))?;
+            let path = crate::guest_history::write_private(&dir, &name, &record).map_err(|e| format!("amh: {e}"))?;
+            let guest_posts = entries.iter().filter(|e| e.speaker == crate::guest_history::Speaker::Guest).count();
+            let incomplete: Vec<&str> = days.iter().filter(|(_, ok)| !ok).map(|(d, _)| d.as_str()).collect();
+            format!(
+                "wrote {} (mode 600): {} post(s), {guest_posts} by the guest, {} by the agent, from {} topic(s); left out {} by other speakers; incomplete day(s): {}\n",
+                path.display(),
+                entries.len(),
+                entries.len() - guest_posts,
+                topics.len(),
+                left.other_speakers,
+                if incomplete.is_empty() { "none".to_owned() } else { incomplete.join(", ") }
+            )
+        }
         ("mail", "recent") => {
             let hours: u64 = need("hours")
                 .parse()
