@@ -14,7 +14,6 @@ const sources = Object.fromEntries(await Promise.all(files.map(async name => [na
 const coreDir = new URL('../core/', import.meta.url);
 execFileSync('cargo', ['build', '--release', '--quiet', '--target', 'wasm32-unknown-unknown'], {cwd: coreDir, stdio: 'inherit'});
 const coreWasm = await readFile(new URL('target/wasm32-unknown-unknown/release/voice_core.wasm', coreDir));
-const version = createHash('sha1').update(files.map(n => sources[n]).join('\0')).update(coreWasm).digest('hex').slice(0, 10);
 // Keyword spotter assets (sherpa-onnx WebAssembly, pinned in package.json; `npm install` first; model from research-kws/) in a content-hashed directory.
 // The npm wasm build targets Node: the two patches below let it run in a browser with the in-memory file system.
 const kwsModel = new URL('../research-kws/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/', import.meta.url);
@@ -32,6 +31,8 @@ wasmJs = wasmJs.replace(syncInit, 'wasmExports=await createWasm();run();');   //
 const kwsBlobs = await Promise.all(kwsFiles.map(async ([, , url]) => readFile(url)));
 const kwsHash = createHash('sha1').update(wasmJs); for (const b of kwsBlobs) kwsHash.update(b);
 const kwsDir = 'kws-' + kwsHash.digest('hex').slice(0, 10);
+// the spotter's files count too: a spotter-only change (2026-12-17 ce7b03d) kept the old version, so open pages never learned of it
+const version = createHash('sha1').update(files.map(n => sources[n]).join('\0')).update(coreWasm).update(kwsDir).digest('hex').slice(0, 10);
 await mkdir(resolve(output, kwsDir), {recursive: true});
 await writeFile(resolve(output, kwsDir, 'sherpa-onnx-wasm-web.js'), wasmJs);
 for (const [i, [, to]] of kwsFiles.entries()) await writeFile(resolve(output, kwsDir, to), kwsBlobs[i]);
