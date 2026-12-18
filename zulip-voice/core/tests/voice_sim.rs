@@ -140,6 +140,8 @@ impl Env {
                 self.sound = Some((id, self.now + match sound { Sound::Earcon(_) => EARCON_MS, Sound::Waiting => u64::MAX / 4, _ => SAY_MS }));
             }
             Act::StopSound => { if let Some((id, _)) = self.sound { self.sound = Some((id, self.now)); } }
+            // the reply a false cancel word discarded comes back: the session reopens without a new start word (it had one)
+            Act::Log(ref m) if m.starts_with("false cancel word") => self.start_seen = true,
             Act::Log(ref m) if m == "empty session timed out" => {
                 if let Some(t) = self.spoke_ms { if self.now.saturating_sub(t) < voice_core::voice::EMPTY_HOLD_MS { self.err(format!("a session timed out as empty {} ms after a partial of plain words", self.now - t)); } }
             }
@@ -1090,4 +1092,92 @@ fn end_word_spotted_after_the_transcript_keeps_the_end_tone() {
     let done = e.acts.iter().filter(|(_, a)| matches!(a, Act::Sound { sound: Sound::Earcon(Earcon::Done), .. })).count();
     assert_eq!(done, 1, "the end tone must play once\n{}", e.acts());
     e.ok();
+}
+
+// ---- two-step keyword check (🧑 task list 2026-12-18 "act on the spotter hit at once, confirm with the transcriber, roll back if not confirmed") ----
+/// The spotter hears `k` while utterance `text` is being spoken: onset, the hit, then the utterance's final transcript.
+fn hit_in(e: &mut Env, k: Kw, text: &str) {
+    e.utt += 1; let u = e.utt;
+    e.ev(Ev::Onset { utt: u }); e.after(300); e.kw(k); e.after(400);
+    e.ev(Ev::Final { utt: u, text: text.into(), speech_ms: 900, no_speech: 0.0, logprob: -0.2 });
+}
+fn drafts(e: &Env) -> Vec<String> { e.acts.iter().filter_map(|(_, a)| match a { Act::Draft(t) => Some(t.clone()), _ => None }).collect() }
+#[test]
+fn kw_check_attention() {
+    // web 2026-12-17 / nvim 16:44:43: background speech fired the start word; its transcript has no start word: the session closes silently and reading goes on
+    for noise in ["It's a positive culture.", "他那个，他那个，他那个。"] {
+        let mut e = env(); e.start();
+        hit_in(&mut e, Kw::Attention, noise); e.after(3000);
+        assert!(!e.core.session_open() && e.playing && e.sent.is_empty(), "{}", e.acts());
+        assert!(!sounds(&e).iter().any(|s| s.contains("Cancel") || s.contains("Empty")), "{}", e.acts());
+        e.after(30_000); assert!(e.sent.is_empty()); e.ok();
+    }
+    // a true start word stays
+    let mut e = env(); e.start();
+    hit_in(&mut e, Kw::Attention, "Attention. Fix the build."); e.after(1000);
+    assert!(e.core.session_open(), "{}", e.acts());
+    e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!(e.sent, ["Fix the build."], "{}", e.acts()); e.ok();
+}
+#[test]
+fn kw_check_potato() {
+    // the command word fired on other speech: the command session closes silently, nothing runs, reading goes on
+    let mut e = env(); e.start();
+    hit_in(&mut e, Kw::Potato, "we were talking about lunch"); e.after(3000);
+    assert!(!e.core.session_open() && e.playing && e.sent.is_empty(), "{}", e.acts());
+    assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_) | Act::Notify(_))) && drafts(&e).iter().all(|d| d.is_empty()), "{}", e.acts()); e.ok();
+    // a true command word runs its command; a transcript that is all known commands counts as one (the transcriber dropped the word)
+    for said in ["Potato. Next.", "Next."] {
+        let mut e = env(); e.start();
+        hit_in(&mut e, Kw::Potato, said); e.after(3000);
+        assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_))), "{said}: {}", e.acts()); e.ok();
+    }
+}
+#[test]
+fn kw_check_tomato() {
+    // a false end word: the reply reopens with all its words, nothing is sent; the real end word later sends it once
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("Please check the logs");
+    hit_in(&mut e, Kw::Tomato, "and the tests too"); e.after(5000);
+    assert!(e.sent.is_empty() && e.core.session_open(), "{}", e.acts());
+    assert_eq!(e.draft, "Please check the logs and the tests too", "{}", e.acts());
+    e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!(e.sent, ["Please check the logs and the tests too"], "{}", e.acts()); e.ok();
+    // a true end word sends at once
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("Please check the logs");
+    hit_in(&mut e, Kw::Tomato, "and the tests too. Tomato."); e.after(3000);
+    assert_eq!(e.sent, ["Please check the logs and the tests too."], "{}", e.acts());
+    assert!(!e.core.session_open()); e.ok();
+}
+#[test]
+fn kw_check_tornado() {
+    // nvim 16:44:48: a false cancel word discarded a reply: the reply comes back with its text (and the words of the utterance), nothing is sent twice
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("Keep this reply");
+    hit_in(&mut e, Kw::Tornado, "and keep going"); e.after(1000);
+    assert!(e.core.session_open() && e.sent.is_empty(), "{}", e.acts());
+    assert_eq!(e.draft, "Keep this reply and keep going", "{}", e.acts());
+    e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!(e.sent, ["Keep this reply and keep going"], "{}", e.acts()); e.ok();
+    // a true cancel word discards the reply for good
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("Throw this away");
+    hit_in(&mut e, Kw::Tornado, "Tornado."); e.after(30_000);
+    assert!(e.sent.is_empty() && !e.core.session_open() && e.playing, "{}", e.acts()); e.ok();
+}
+/// A hit with no speech being transcribed (the utterance already ended) has nothing to confirm it: it stands (existing behavior).
+#[test]
+fn kw_check_needs_speech_to_check() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("A false alarm so far"); e.kw(Kw::Tornado); e.after(3000);
+    assert!(!e.core.session_open() && e.sent.is_empty(), "{}", e.acts()); e.ok();
+}
+/// The check survives a live swap (snapshot v6).
+#[test]
+fn kw_check_survives_a_swap() {
+    let mut e = env(); e.swap = true; e.start();
+    e.kw(Kw::Attention); e.speak("Keep this reply");
+    hit_in(&mut e, Kw::Tornado, "and keep going"); e.after(1000);
+    assert_eq!(e.draft, "Keep this reply and keep going", "{}", e.acts()); e.ok();
 }
