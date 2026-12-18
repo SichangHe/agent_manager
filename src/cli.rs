@@ -190,6 +190,7 @@ pub fn command() -> Command {
             )
             .subcommand(Command::new("priorities").about("List active tasks by priority, lower first, unset last.").long_about("List active tasks by priority, lower first, unset last.\n\nWith --json, one object for clients: task tags (the Zulip topics) in priority order, each mapped to its number or null: {\"amh_support_codex\":1000,\"vl_catchup\":2000,\"other\":null}.")
                 .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).help("print one JSON object, tag to priority"))
+                .arg(Arg::new("guests").long("guests").action(ArgAction::SetTrue).help("also list the guest agent's tasks, which the human's default list leaves out (for audit)"))
             )
             .subcommand(Command::new("place").about("Pin a task's row under a section of the task list, whatever its status.").long_about("Pin a task's row under a section of the task list, whatever its status.\n\nFor when the human says where a task goes, e.g. a finished task kept under `low priority`:\n  amh task place TASK --under 'low priority'\nThe row stays there until the task's status changes or you run it with --under auto, which puts the row back where the status says.")
                 .arg(Arg::new("task").required(true).value_name("TASK.md"))
