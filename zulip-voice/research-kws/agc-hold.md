@@ -31,3 +31,7 @@ Limits (honest)
 - echo is not separable in the data; the labels are a model's transcripts, not hand labels
 
 Not fixable by config (evidence above): potato misses about 40% of clear "Potato." clips at every threshold, boost and spelling; needs another word (keyword-alternatives.md) or a fine-tuned/larger model
+
+Public test set (reproducible on any machine, local only, not CI)
+- 646 of the kept clips whose transcript is only keywords/control phrases ("Potato.", "Switch next.") or a short non-speech/filler negative ("Oh.", "Okay.", "Hmm."); GitHub release `kws-testset-v1` (prerelease) asset `kws-testset-v1.tar.gz` (audio + labels.json with transcript, keywords, peak)
+- run: `research-kws/kws-testset-eval.py` (uv script; caches in ~/.cache/kws-testset, NO_CACHE=1 refetches); takes the keyword lines and threshold from v2/kws.mjs and replays through trig/keptclips_eval.py with the hold AGC
