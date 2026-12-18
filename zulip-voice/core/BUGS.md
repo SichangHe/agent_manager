@@ -20,9 +20,11 @@ Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 ## nvim: a chunk the core paused and resumed between two polls played on unknown to the core (found by the simulation, 2026-12-18)
 - symptom (not reported; the class of nvim_zulip 54390bc): reading that "pause" or a prompt cannot stop
 - cause: `handsfree.watch` remembered what the poll saw before the core's answer; when the core paused the reading (a sound took the line) and played it again before the next poll, the poll saw "playing" both times and reported nothing, so the core's `Play` was never answered: after `PLAY_ACK_MS` it believed nothing played while the reading went on
-- fix: nvim `act.pause` and a reported deletion make the reading unknown to the core (`was_playing = false`): the next poll that sees it play reports a start
-- kept fixed by: core `fuzz_polling_shell` (the fixed rule, 1500 seeds), `old_polls_miss_a_reading_and_are_caught` (the rule as it was fails); nvim tests
-- deployment: pending plugin update
+- also: a `Play` while the player already played (the human's second pause tap) was never answered for the same reason
+- fix: nvim `act.pause`, `act.play`, `act.read_from`, `act.navigate` and a reported deletion make the reading unknown to the core (`was_playing = false`): the next poll that sees it play reports a start
+- also in the core (seed 8754): a start the shell reports late, of a reading that began before a session opened, was put in the line and played inside the command session; now it is paused and goes on after the session
+- kept fixed by: core `fuzz_polling_shell` (the fixed rule, 30000 seeds), `old_polls_miss_a_reading_and_are_caught` (the rule as it was fails); nvim tests/all.sh, tests/e2e/all.sh
+- deployment: pending plugin update and voice-core release (no ABI change)
 
 ## nvim: opening a thread while a sound played could lose "Now on X" (found by an agent, 2026-12-15)
 - symptom: nvim e2e `urgent_thread_opens_the_agent_thread` (unmasked once the e2e lid was open): "Now on beta" never said, "There is nothing new to play here." instead; 3 of 4 runs on the M1

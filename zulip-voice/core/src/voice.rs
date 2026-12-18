@@ -365,12 +365,16 @@ impl Core {
             Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); } if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))); } }
             Ev::Failed { utt } => { if self.check.as_ref().is_some_and(|c| c.utt == utt) { self.check = None; } self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => {
+                let asked = self.playing;
                 self.playing = true; self.content = true; self.play_tries = 0; self.disarm(Timer::PlayAck);
                 // a reading that starts ends the wait for a replacement: nothing is silent any more
                 if self.replace.take().is_some() { self.disarm(Timer::Replace); }
                 self.resume_at = None;
                 // 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is pending or playing; the shell's chunk is paused and `Play` is queued behind the prompt
-                if self.sound_busy() { self.pause_msg(); if !self.user_held && !self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.chunk(); } }
+                // a shell that polls its player reports a start late, also one that began before a session opened (voice sim `fuzz_polling_shell`, seed 8754):
+                // inside a session the reading never plays, nor waits in the line to play there; it goes on when the session ends
+                if self.sound_busy() { self.pause_msg(); if !self.user_held && !self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { if self.s.is_some() { self.resume_pending = true; } else { self.chunk(); } } }
+                else if !asked && self.s.is_some() { self.pause_msg(); if !self.user_held { self.resume_pending = true; } self.log("a reading the shell started is inside a session: paused, it goes on after"); }
             }
             // the shell's poll also reports a reading dropped while nothing played (a switch): that says nothing about the thread's unread messages
             Ev::ChunkEnded { more } => { self.disarm(Timer::PlayAck); if self.playing || more || !self.arrived { self.content = more; } self.playing = false; }
