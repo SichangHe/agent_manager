@@ -51,7 +51,7 @@
   },
   {
    "in": "Ｒ２Ｄ２ ６．０％",
-   "out": "R2D2 six point zero percent"
+   "out": "R 2 D 2 six point zero percent"
   },
   {
    "in": "降到 6.0% 了",
@@ -63,7 +63,7 @@
   },
   {
    "in": "see src/main.rs.",
-   "out": "see src slash main dot R S."
+   "out": "see S, R, C slash main dot R S."
   },
   {
    "in": "edit ./a/../b.txt now",
@@ -71,7 +71,7 @@
   },
   {
    "in": "/usr/local/bin/tool",
-   "out": "slash usr slash local slash bin slash tool"
+   "out": "slash U, S, R slash local slash bin slash tool"
   },
   {
    "in": "~/.config/nvim/init.lua",
@@ -91,7 +91,7 @@
   },
   {
    "in": "km/h",
-   "out": "km slash h"
+   "out": "K, M slash h"
   },
   {
    "in": "1/2 and 3/4/2026",
@@ -119,7 +119,7 @@
   },
   {
    "in": "a b​c　d",
-   "out": "a bc d"
+   "out": "a B, C d"
   },
   {
    "in": "1,000.5 seconds",
@@ -255,7 +255,7 @@
   },
   {
    "in": "Edit Cargo.toml, src/main.rs, and run.sh; e.g. 1.5 stays.",
-   "out": "Edit Cargo dot toml, src slash main dot R S, and run dot S H; for example one point five stays."
+   "out": "Edit Cargo dot toml, S, R, C slash main dot R S, and run dot S H; for example one point five stays."
   },
   {
    "in": "63.7 vs 68.4 FPS",
@@ -291,7 +291,7 @@
   },
   {
    "in": "vsync, versus, fps_counter, ms_per_frame, 5 seconds, x3, 7 sixes",
-   "out": "vsync, versus, fps_counter, ms_per_frame, 5 seconds, x3, 7 sixes"
+   "out": "vsync, versus, F, P, S counter, M, S per frame, 5 seconds, x 3, 7 sixes"
   },
   {
    "in": "14x14px",
@@ -351,7 +351,7 @@
   },
   {
    "in": "lr 1x10^-5 or 1e-5",
-   "out": "lr 1 times 10 to the minus 5 or 1 times ten to the minus 5"
+   "out": "L, R 1 times 10 to the minus 5 or 1 times ten to the minus 5"
   },
   {
    "in": "2^10 = 1024",
@@ -395,7 +395,7 @@
   },
   {
    "in": "Use tools, e.g. grep, or i.e. rg.",
-   "out": "Use tools, for example grep, or that is rg."
+   "out": "Use tools, for example grep, or that is R, G."
   },
   {
    "in": "(e.g., this)",
@@ -468,6 +468,46 @@
   {
    "in": "the Neovim plugin and plugins",
    "out": "the Neovim plug in and plug ins"
+  },
+  {
+   "in": "the neovimplugin for nvim_zulip",
+   "out": "the neovim plug in for nvim zulip"
+  },
+  {
+   "in": "parseJSONResponse and getUserName",
+   "out": "parse json Response and get User Name"
+  },
+  {
+   "in": "the localhost readme on GitHub",
+   "out": "the local host read me on Git Hub"
+  },
+  {
+   "in": "built abi3 wheels for v2, mp3 and utf8; py3.12 stays",
+   "out": "built A, B, I 3 wheels for v 2, M, P 3 and U, T, F 8; py3.12 stays"
+  },
+  {
+   "in": "check the API with curl via ssh",
+   "out": "check the A, P, I with curl via S, S, H"
+  },
+  {
+   "in": "the JSON and YAML config",
+   "out": "the json and yaml config"
+  },
+  {
+   "in": "THIS IS IMPORTANT, NASA",
+   "out": "this IS important, NASA"
+  },
+  {
+   "in": "Zulip, Kokoro, init and nvim stay",
+   "out": "Zulip, Kokoro, init and nvim stay"
+  },
+  {
+   "in": "re-run the well-known pre-commit hook",
+   "out": "re run the well known pre commit hook"
+  },
+  {
+   "in": "MAX_RETRIES = 1_000_000",
+   "out": "max retries = 1_000_000"
   }
  ]
 }
