@@ -24,6 +24,7 @@
     - `launch.claude_only` lists comma-separated task filenames that never start on Codex: amh refuses a Codex start or replacement and skips them in the main manager's exhaustion switch
     - `launch.outage_codex` lists worker task filenames that move to Codex while Claude quota is exhausted and back to Claude when it returns (idle sessions only)
     - `[guest.KEY]` sections (`name`, `address`, `zulip_streams`, `workdir`, ...) give each guest their own agent `guest_NAME.md`, mail folder, topic agents and work directory, overriding `[guest]`; only that guest's agents answer that guest. Without them, `[guest]` is the one guest profile
+    - `amh tell guest --mail STORED --file ANSWER --attach FILE.docx`: uploads each .docx and posts its link under the answer in the guest's Zulip topic. Checked before any upload: Zulip origin (not email), guest not paused, caller is the guest agent or that topic's own agent with a live agent, and each file is a regular .docx (no symlink) inside that guest's workdir, 20 MB in all
     - `manager.outage_tools = "codex"` also permits Codex managers while a Claude quota snapshot under 30 minutes old says exhausted
         - 🧑 "amh should switch main managers automatically when out of quota"
         - each watcher checks every two minutes and switches its own `main_manager` to `launch.codex.manager_model` after any active turn ends

@@ -98,6 +98,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("topic").long("topic").value_name("CHANNEL:TOPIC").help("instead of answering an email, post in a guest's Zulip channel under TOPIC, e.g. guest-1935618556:书; a new topic starts its own agent on the guest's first post there"))
                 .arg(Arg::new("file").long("file").required(true).help("file holding the answer"))
                 .arg(Arg::new("image").long("image").action(ArgAction::Append).value_name("PATH").help("png, jpeg, gif, or webp image to attach; repeat as needed"))
+                .arg(Arg::new("attach").long("attach").action(ArgAction::Append).value_name("FILE.docx").requires("mail").help("a .docx from your guest's work directory, uploaded and linked under the reply in the guest's Zulip topic; Zulip replies only; repeat as needed"))
             )
         )
         .subcommand(Command::new("todo").about("Read and update your own list of open work.").subcommand_required(true).arg_required_else_help(true)
