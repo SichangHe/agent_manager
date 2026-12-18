@@ -479,14 +479,62 @@ fn mergeable_content(content: &str) -> bool {
 
 /// Whether bot message `id` is one `--replaces` must keep: the human replied after it, or it asks a question.
 fn protected(settings: &Settings, id: u64) -> Result<bool, String> {
+    let message = match api(settings, "GET", &format!("messages/{id}"), &[("apply_markdown", "false".to_owned())]) {
+        Err(error) if error.contains("Invalid message") => return Ok(false),
+        message => message?,
+    };
+    let message = &message["message"];
+    // 🧑 "Some messages are repeated after. My messages to this channel." (pb urgent): the daily roll-up replaces the day's reports,
+    // but headlines with a "?" counted as questions and every report before the human's last reply counted as answered, so none were deleted.
+    // In a report topic only the report the human replied to directly (the topic's next message is theirs) is kept.
+    if report_topic(settings, message["subject"].as_str().unwrap_or_default()) {
+        return replied_directly(settings, message, id);
+    }
     if answered(settings, id)? {
         return Ok(true);
     }
-    match api(settings, "GET", &format!("messages/{id}"), &[("apply_markdown", "false".to_owned())]) {
-        Err(error) if error.contains("Invalid message") => Ok(false),
-        Err(error) => Err(error),
-        Ok(message) => Ok(!mergeable_content(message["message"]["content"].as_str().unwrap_or_default())),
-    }
+    Ok(!mergeable_content(message["content"].as_str().unwrap_or_default()))
+}
+
+/// A PB report topic (`pb urgent`, `pb news`, `pb digest`, ...), whose messages are automated reports, not agents' questions.
+pub fn report_topic(settings: &Settings, topic: &str) -> bool {
+    let topic = topic.trim();
+    mail::REPORT_LABELS.contains(&topic) || !settings::get(settings, &format!("zulip.report_streams.{topic}")).is_empty()
+}
+
+/// Whether the message right after `id` in its topic is the human's, i.e. the human replied to this one.
+fn replied_directly(settings: &Settings, message: &Value, id: u64) -> Result<bool, String> {
+    let human: u64 = settings::get(settings, "zulip.human_id")
+        .parse()
+        .map_err(|_| "invalid zulip.human_id")?;
+    let Some(stream) = message["stream_id"].as_u64() else {
+        return Ok(false);
+    };
+    let narrow = json!([
+        {"operator":"stream","operand":stream},
+        {"operator":"topic","operand":message["subject"].as_str().unwrap_or_default()}
+    ]);
+    let after = api(
+        settings,
+        "GET",
+        "messages",
+        &[
+            ("anchor", id.to_string()),
+            ("num_before", "0".to_owned()),
+            ("num_after", "1".to_owned()),
+            ("include_anchor", "false".to_owned()),
+            ("narrow", narrow.to_string()),
+        ],
+    )?;
+    Ok(next_is_human(&after, human))
+}
+
+/// Pure: whether the first message of a `GET messages` answer is from `human`.
+fn next_is_human(after: &Value, human: u64) -> bool {
+    after["messages"]
+        .as_array()
+        .and_then(|list| list.first())
+        .is_some_and(|next| next["sender_id"].as_u64() == Some(human))
 }
 
 /// The task's updates newer than the human's last message in the topic and not yet read, newest first.
@@ -1455,6 +1503,16 @@ fn delivered(settings: &Settings, narrow: &Value, content: &str) -> Result<Optio
 
 #[cfg(test)]
 mod uncertain_tests {
+    #[test]
+    fn a_report_is_kept_only_when_the_human_replied_right_after_it() {
+        let mut settings = std::collections::BTreeMap::<String, String>::new();
+        settings.insert("zulip.report_streams.pb digest".into(), "pb-digest".into());
+        assert!(super::report_topic(&settings, "pb urgent") && super::report_topic(&settings, "pb digest") && !super::report_topic(&settings, "amh_maintenance"));
+        assert!(super::next_is_human(&serde_json::json!({"messages":[{"sender_id":7}]}), 7));
+        assert!(!super::next_is_human(&serde_json::json!({"messages":[{"sender_id":9}]}), 7));
+        assert!(!super::next_is_human(&serde_json::json!({"messages":[]}), 7));
+    }
+
     #[test]
     fn a_refusal_is_certain_and_a_lost_answer_is_not() {
         assert!(super::uncertain("Zulip request failed: \"Server temporarily unavailable\" (POST messages; this process made 8 Zulip calls in the last minute)"));
