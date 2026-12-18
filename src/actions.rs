@@ -2280,8 +2280,12 @@ pub fn run(values: &Value) -> Result<u8, String> {
             if flag("verify") {
                 let dir = crate::guest_files::destination(settings::get(&view, "guest.workdir"), need("dir")).map_err(|e| format!("amh: {e}"))?;
                 let audit = crate::guest_files::audit_saved(&dir, &id.to_string(), post["sender_id"].as_u64(), &senders, &linked, owned.as_deref());
+                let passing = linked
+                    .iter()
+                    .filter(|link| crate::guest_files::verified_links(post["sender_id"].as_u64(), &senders, std::slice::from_ref(link), owned.as_deref()).is_ok())
+                    .count();
                 break 'gf format!(
-                    "{} link(s) in the post; of the files already saved, {} verified, {} unverifiable, {} not reconciled with the post's links; nothing downloaded or opened\n",
+                    "{} link(s) in the post, {passing} verified as the guest's own; of the files already saved, {} verified, {} unverifiable, {} not reconciled with the post's links; nothing downloaded or opened\n",
                     linked.len(),
                     audit.verified,
                     audit.unverifiable,
