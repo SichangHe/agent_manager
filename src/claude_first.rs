@@ -139,6 +139,14 @@ pub fn keep_codex(settings: &Settings, name: &str) -> bool {
         .any(|entry| !entry.trim().is_empty() && entry.trim() == name)
 }
 
+// 🧑 "Make sure the verus learning agent is Claude and that stays top priority" (oak_main_manager.md: "Exempt oak_verus_learning.md alone from automatic Codex fallback")
+/// Tasks in `launch.claude_only` never start on Codex, even when Claude quota is exhausted or someone asks.
+pub fn claude_only(settings: &Settings, name: &str) -> bool {
+    settings::get(settings, "launch.claude_only")
+        .split(',')
+        .any(|entry| !entry.trim().is_empty() && entry.trim() == name)
+}
+
 pub fn allowed(
     settings: &Settings,
     state_dir: &Path,
@@ -163,7 +171,8 @@ fn target(settings: &Settings, task: &Task, state: Status) -> Option<&'static st
     let asked = task.field(crate::agents::CODEX_ASKED) == Some("true");
     match state {
         Status::Exhausted
-            if manager
+            if !claude_only(settings, &task.name)
+                && manager
                 && tool == "claude"
                 && task.address() == settings::get(settings, "main_manager")
                 && policy(settings, "codex", true, false) == Policy::Temporary =>
@@ -264,6 +273,24 @@ pub fn pass(settings: &Settings, store: &Store, now_s: i64) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_only_tasks_never_switch_to_codex() {
+        let mut settings = Settings::new();
+        settings.insert("manager.outage_tools".into(), "codex".into());
+        settings.insert("launch.claude_only".into(), "v.md, main.md".into());
+        let task = crate::work::tests::task(
+            "main.md",
+            &[("runat", "omnigent://main"), ("tool", "claude"), ("is_manager", "true")],
+            &[],
+            "",
+        );
+        settings.insert("main_manager".into(), task.address().into());
+        assert!(claude_only(&settings, "v.md") && !claude_only(&settings, "w.md"));
+        assert_eq!(target(&settings, &task, Status::Exhausted), None);
+        settings.remove("launch.claude_only");
+        assert_eq!(target(&settings, &task, Status::Exhausted), Some("codex"));
+    }
 
     #[test]
     fn only_the_local_main_manager_switches_on_exhaustion() {

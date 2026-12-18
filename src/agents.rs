@@ -241,6 +241,9 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
             || previous.as_ref().is_some_and(|task| task.field(key) == Some("true"))
     };
     let is_manager = flag("is_manager");
+    if start.tool == "codex" && crate::claude_first::claude_only(settings, start.name) {
+        return Err(format!("amh: {} cannot start on codex: listed in launch.claude_only", start.name));
+    }
     let keep_codex = is_manager
         && start.tool == "codex"
         && crate::claude_first::keep_codex(settings, start.name);
