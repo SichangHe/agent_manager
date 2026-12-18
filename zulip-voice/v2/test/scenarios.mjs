@@ -380,6 +380,25 @@ scenarios.dropWhileLoadingResumesOnReconnect = async ctx => {
   await app.waitFor('second message plays after the reconnect', id => new RegExp(`audio\\s+start ${id}:0`).test(window.__voice.log.text()), second, 20000);
 };
 
+// 🧑 2026-12-18 "Sometimes the web app takes forever to ... play a playback. I think we should just embed something in the client side that reports these things automatically":
+// a wait for audio over 8 s sends "auto: slow playback" with the breakdown (TTS round trip and its parts) and the log lines around it, by itself.
+scenarios.slowPlaybackReportsItself = async ctx => {
+  const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 500}});
+  await app.unlock();
+  fake.holdRelay(req => req.op === 'tts');   // a slow TTS
+  const m = fake.post({topic: 'alpha', content: report('Slow one')});
+  await app.waitFor('loading', () => window.__voice.player.snapshot().status === 'loading', undefined, 15000);
+  await new Promise(r => setTimeout(r, 8500));
+  fake.holdRelay(false);
+  await app.waitFor('it plays', id => new RegExp(`audio\\s+start ${id}:0`).test(window.__voice.log.text()), m, 20000);
+  const deadline = Date.now() + 10000;
+  let rep;
+  while (!(rep = fake.relayRequests.find(r => r.op === 'log' && /^auto: slow playback/.test(r.label))) && Date.now() < deadline) await new Promise(r => setTimeout(r, 200));
+  assert.ok(rep, 'no automatic slow-playback report');
+  assert.match(rep.text, /^wait \d+:0 total=\d+ms active=\d+ms held=\d+ms errors=0 .*tts-sent .*tts-back \+\d+ms\(rt=\d+ post=\d+ .*canplay .*play\(\)/, rep.text.slice(0, 400));
+  assert.match(rep.text, /--- log from \d+ s back ---[^]*idle -> loading/, 'the log lines around the wait');
+};
+
 // (g) 2026-12-01: the waiting sound starts right after 150 ms of loading (not after 5 s) and stops the moment the audio plays; loads under 150 ms stay silent (by the threshold).
 scenarios.loadingSoundStartsAtOnce = async ctx => {
   const {fake, app} = await world(ctx);

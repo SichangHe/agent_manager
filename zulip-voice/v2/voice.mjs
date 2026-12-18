@@ -73,8 +73,9 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     }
   }
 
-  /** Posts a request and waits for its result: `{ok: true, result}` or `{ok: false, error}`. `patient`: wait out a rate limit at the shared gate instead of failing. The timeout counts from the post. */
-  async function request(op, fields, timeoutMs, id = newId(op), patient = false) {
+  /** Posts a request and waits for its result: `{ok: true, result, totalMs, postMs}` or `{ok: false, error}`. `patient`: wait out a rate limit at the shared gate instead of failing. The timeout counts from the post.
+   * `lateMs`: after a timeout the result is still taken for this long; the failure then carries `late`, a promise of the late result (`null` if none came). */
+  async function request(op, fields, timeoutMs, id = newId(op), patient = false, lateMs = 0) {
     const sentMs = performance.now();
     let giveUp; const waiting = new Promise(resolve => { giveUp = resolve; pending.set(id, resolve); });
     const post = () => zulip.call('POST', 'messages', {type: 'stream', to: cfg.relayStreamId, topic: op, content: JSON.stringify({voice: 1, id, op, ...fields})});
@@ -83,11 +84,24 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     for (const at of [8000, timeoutMs - 3000]) if (at > 0 && at < timeoutMs) setTimeout(() => { if (pending.has(id)) catchUp(); }, at);   // a missed result is read back before giving up
     setTimeout(() => { if (pending.delete(id)) giveUp(null); }, timeoutMs);
     const postedMs = performance.now() - sentMs;
+    const done = (result, late) => {
+      const totalMs = Math.round(performance.now() - sentMs);
+      log('relay', `${op} ${id} ${result.error ? 'ERROR ' + result.error : 'ok'}${late ? ' LATE (after the timeout)' : ''} total=${totalMs}ms post=${Math.round(postedMs)}ms relay lag=${result.timings?.eventLagMs}ms queue=${result.timings?.queueMs}ms work=${result.timings?.workMs}ms`);
+      return result.error ? {ok: false, error: result.error} : {ok: true, result, totalMs, postMs: Math.round(postedMs)};
+    };
     const result = await waiting;
-    const totalMs = Math.round(performance.now() - sentMs);
-    if (!result) { log('relay', `${op} ${id} timeout after ${totalMs}ms`); return {ok: false, error: t('err.timeout', {op})}; }
-    log('relay', `${op} ${id} ${result.error ? 'ERROR ' + result.error : 'ok'} total=${totalMs}ms post=${Math.round(postedMs)}ms relay queue=${result.timings?.queueMs}ms work=${result.timings?.workMs}ms`);
-    return result.error ? {ok: false, error: result.error} : {ok: true, result, totalMs};
+    if (result) return done(result, false);
+    log('relay', `${op} ${id} timeout after ${Math.round(performance.now() - sentMs)}ms${lateMs ? `; a late result is still taken for ${Math.round(lateMs / 1000)} s` : ''}`);
+    const failed = {ok: false, error: t('err.timeout', {op}), timedOut: true};
+    if (!lateMs) return failed;
+    // 🧑 2026-12-18 "the web app takes forever to play" (log 03:08:18): the relay's answer to a TTS request (20 s of contended GPU) reached the phone 1 s after the 25 s timeout, was dropped,
+    // and the same 5 chunks were rendered again from scratch (another 23 s). A late result is now still used.
+    failed.late = new Promise(resolve => {
+      pending.set(id, body => resolve(done(body, true)));
+      setTimeout(() => { if (pending.has(id)) catchUp(); }, Math.min(5000, lateMs / 2));
+      setTimeout(() => { if (pending.delete(id)) resolve(null); }, lateMs);
+    });
+    return failed;
   }
 
   /** The bundle (one upload holding several chunks) containing chunk `idx` of message `msgId`, if the service rendered it. */
@@ -102,13 +116,26 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     return -1;
   }
 
-  /** On-demand speech for several chunks in ONE request: `{ok: true, clip}` with `clip.texts`/`offsetsMs`; used when the service has no bundle. */
+  /** On-demand speech for several chunks in ONE request: `{ok: true, clip}` with `clip.texts`/`offsetsMs`; used when the service has no bundle.
+   * `clip.req` (or `req` of a failure) says where the time went: `sentAt` (page clock), `attempts`, `late`, and the answering request's `roundTripMs`, `postMs` (posting the request),
+   * the relay's `lagMs` (Zulip to relay), `queueMs`, `workMs` (rendering + encoding + upload; `synthMs` is the GPU part when the relay says) and `backMs` (the result's way back to this page). */
   async function ttsBatch(texts) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await request('tts', {texts}, 25000, undefined, true);   // patient: a rate limit is waited out at the shared gate, never retried clip by clip
-      if (r.ok) return {ok: true, clip: {...r.result, arrivedMs: Date.now()}};
-      if (attempt) return r;
-    }
+    const sentAt = performance.now(), TIMEOUT = cfg.ttsTimeoutMs ?? 25000;
+    const req = (r, attempts, late) => {
+      const tm = r.result?.timings ?? {}, known = [r.postMs, tm.eventLagMs, tm.queueMs, tm.workMs].map(x => Number.isFinite(x) ? x : 0);
+      return {sentAt, attempts, late, totalMs: Math.round(performance.now() - sentAt), roundTripMs: r.totalMs, postMs: r.postMs, lagMs: tm.eventLagMs, queueMs: tm.queueMs, workMs: tm.workMs, synthMs: r.result?.synthMs,
+        backMs: Number.isFinite(r.totalMs) ? Math.max(0, r.totalMs - known.reduce((a, b) => a + b, 0)) : undefined};
+    };
+    const ok = (r, attempts, late) => ({ok: true, clip: {...r.result, arrivedMs: Date.now(), req: req(r, attempts, late)}});
+    const first = await request('tts', {texts}, TIMEOUT, undefined, true, cfg.ttsLateMs ?? 90000);   // patient: a rate limit is waited out at the shared gate, never retried clip by clip
+    if (first.ok) return ok(first, 1, false);
+    const retry = request('tts', {texts}, TIMEOUT, undefined, true);   // a second request, while the first's late answer is still taken: whichever comes first plays
+    const never = new Promise(() => {});
+    const lateOk = first.late ? first.late.then(r => r?.ok ? r : never) : never;
+    const r = await Promise.race([lateOk.then(x => ({x, late: true})), retry.then(x => ({x, late: false}))]);
+    if (r.x.ok) return ok(r.x, 2, r.late);
+    const l = first.late ? await first.late : null;   // the retry failed: the first may still answer
+    return l?.ok ? ok(l, 2, true) : {...r.x, req: {sentAt, attempts: 2, late: false, totalMs: Math.round(performance.now() - sentAt)}};
   }
 
   /**

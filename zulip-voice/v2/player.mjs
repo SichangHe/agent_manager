@@ -8,6 +8,7 @@
  */
 import {speechLang} from './i18n.mjs';
 import {pace as createPace} from './vcore.mjs';
+import {createPlayWait, formatWait, formatTts} from './playwait.mjs';
 const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 const URL_FRESH_MS = 25000;
 const N_SLOTS = 6;      // audio elements, each holding one downloaded bundle: the client's audio cache (bytes themselves cannot be read cross-origin)
@@ -17,7 +18,7 @@ const N_SLOTS = 6;      // audio elements, each holding one downloaded bundle: t
  * `mayPlay()`: false while the human is in an input session, dictating or speaking: playback never starts, resumes or retries then (it waits as `paused` and `resume()` continues).
  * `budgetTight()`: true when Zulip calls are scarce (rate limited, or many this minute): on-demand speech is requested in the largest batches.
  */
-export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, onIdle, onStatus, onInterrupt, mayPlay = () => true, budgetTight = () => false}) {
+export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, onIdle, onStatus, onInterrupt, onWait, mayPlay = () => true, budgetTight = () => false}) {
   const variantId = part => part.id;
   /** The `<audio>` elements live in `kept`: iOS unlocks an element by a tap, so an app swap must hand the same unlocked ones to the next player. */
   const audio = kept.audio ??= {slotEls: [], say: new Audio(), ear: new Audio(), ambient: new Audio(), unlocked: false};
@@ -27,6 +28,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   let items = [], index = -1, active = null, status = 'idle', unlocked = audio.unlocked, error = '';
   const pace = createPace(core), {ahead: AHEAD, warmChunks: WARM_CHUNKS, warmKeep: WARM_KEEP, warmAhead: WARM_AHEAD} = pace;   // the core's numbers (`../core/src/pace.rs`: batch sizes, what counts as heard, where a resume seeks, how far ahead to prepare)
   const h = core.play_new();   // this player's state in the core
+  const wait = createPlayWait({onDone: w => { log('lat', formatWait(w)); onWait?.(w); }});   // the wait for audio from a load to the start, split into its steps (`playwait.mjs`)
   // 🧑 2026-11-30 "The command response is overlapped with playback ... It should be an actor, and the actor should have an internal queue of things, but also drain its queue immediately when requests for cancellation arrive."
   // 🧑 2026-12-06 "the core owns every sound ... shells only play what the core tells them, and report when it finished": the core's one queue (`../core/src/voice.rs`, `Act::Sound`) decides
   // when a prompt, chime or waiting sound plays and pauses reading around it, so a job here starts at once. A cancel (`stopSay`) stops every job running.
@@ -78,13 +80,15 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     if (!first) return null;
     if (bundleOf(first) || list !== items) return null;
     const flying = batches.find(b => b.msgId === first.msgId && first.idx >= b.from && first.idx <= b.to);   // prefetching the next chunks must not post a request of its own: the batch in flight covers them
-    if (flying) return flying.done;
+    if (flying) { wait.mark('tts-joined', `${first.msgId}:${first.idx}`); return flying.done; }
     const run = [];   // the chunks of this message that follow and have no audio yet
     for (let j = i; j < list.length && list[j].msgId === first.msgId && list[j].idx === first.idx + run.length && !bundleOf(list[j]); j++) run.push(list[j]);
     const group = run.slice(0, pace.batch(run.map(g => g.text.length), budgetTight() ? 1 : 0));   // 🧑 "you should dynamically adjust. And. Produce larger pieces as suitable": the core sizes the batch; 🧑 log 2026-12-05 "it gets stuck when playing ... for a particular thread": a batch stops at about 10 s of rendering
     const batch = {msgId: first.msgId, from: first.idx, to: first.idx + group.length - 1};
     batch.done = (async () => {
+      wait.mark('tts-sent', `${group.length} chunk(s)`);
       const r = await voice.ttsBatch(group.map(g => g.text));
+      wait.mark(r.ok ? 'tts-back' : 'tts-failed', formatTts(r.ok ? r.clip.req : r.req) + (r.ok ? '' : ' ' + r.error));
       if (!r.ok) return r;
       localParts.set(`${first.msgId}:${first.idx}`, {...r.clip, id: r.clip.id, messageId: first.msgId, firstIdx: first.idx});
       return null;
@@ -169,12 +173,14 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const gen = () => core.pl_gen(h);
     const known = bundleOf(items[i]);
     const held = known && slots.find(s => s.bundleId === variantId(known.part) && s.ready);
-    if (held) { held.used = Date.now(); return {slot: held, seekMs: known.startMs, bundle: known}; }
+    if (held) { held.used = Date.now(); wait.mark('in-slot'); return {slot: held, seekMs: known.startMs, bundle: known}; }
     const r = await clipFor(i).url;
     if (myGen !== gen()) return {stale: true};
     if (!r.ok) { clips.delete(i); return {error: r.error}; }
+    wait.mark('audio-url', r.bundle.part.id.slice(-18));
     const slot = victim();
     const loaded = await load(slot, r.url);
+    wait.mark(loaded ? 'canplay' : 'load-failed');
     if (myGen !== gen()) return {stale: true};
     if (!loaded) { clips.delete(i); localParts.delete(`${r.bundle.part.messageId ?? items[i]?.msgId}:${r.bundle.part.firstIdx}`); voice.dropPart?.(r.bundle.part); return {error: 'audio failed to load'}; }
     slot.ready = true; slot.bundleId = variantId(r.bundle.part); slot.used = Date.now();
@@ -218,6 +224,8 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const req = core.play_step(h, tag, a, b, mayPlay() && !saying ? 1 : 0, Date.now());
     const before = status, beforeIndex = index, gen = core.pl_gen(h), ended = core.pl_ended(), started = core.pl_started();
     status = STATUSES[core.pl_status(h)]; index = items.length ? core.pl_index(h) : -1;
+    if (status === 'error' && before !== 'error' && tag === TICK) error = 'no audio after 45 s';   // the core's load stall (`LOAD_STALL_MS`); it printed the last error seen, e.g. an older 'tts timed out' (log 2026-12-18 03:08:37)
+    if (status !== before) wait.status(status, items[index]?.key);
     if (status !== before) log('audio', `${before} -> ${status}${index >= 0 ? ' item ' + index : ''}${status === 'error' ? ' ' + error : ''}`);
     if (status !== before || index !== beforeIndex || tag !== TICK) onStatus?.({status, index, error, stopped: tag === STOP});   // `stopped`: the app stopped it (a switch, a skip past the end), it did not run out
     if (core.pl_pause_audio()) pauseAll();
@@ -265,6 +273,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     if (seekMs !== undefined && Math.abs(slot.el.currentTime * 1000 - seekMs) > 120) slot.el.currentTime = seekMs / 1000;
     slot.el.playbackRate = rate;
     lastTimeMs = 0;
+    wait.mark('play()');
     slot.appPause = false;   // a mark left by a `pause` event that never came (a `load()` drops queued media events)
     slot.el.play().then(() => feed(STARTED, gen, 0), err => {
       if (core.pl_gen(h) !== gen) return;

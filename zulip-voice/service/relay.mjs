@@ -324,6 +324,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       wavs.push(parts.length === 1 ? parts[0] : bundleWavs(parts).bytes);
     }
     const gpuMs = now() - t;
+    result.synthMs = gpuMs;   // the rendering part of `timings.workMs` (the rest is encoding and upload): a client's slow-playback report tells GPU time from the rest
     const bundle = bundleWavs(wavs);
     Object.assign(result, {texts, offsetsMs: bundle.offsetsMs, durationMs: bundle.durationMs});
     const encoded = await encodeNormal(bundle.bytes);

@@ -16,7 +16,7 @@ transport
 - result: stream message from the bot to topic `tts`/`stt`/`ping`, content = JSON `{"voice":1,"id":<request id>,"op":"result","of":<op>,...}`
   - find it by event queue, or `GET messages` narrow channel+topic, match `id`
   - `error` (string) present when processing failed; retry with a new id
-  - `timings`: `{queueMs, workMs}` inside the service, for debugging latency
+  - `timings`: `{queueMs, workMs, eventLagMs}` inside the service, for debugging latency; a `tts` result also has `synthMs`, the rendering part of `workMs`
 - results and uploads are deleted after `ack`, or after 15 minutes
 
 ops
