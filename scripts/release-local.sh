@@ -52,6 +52,8 @@ wt=$(mktemp -d)/src
 git worktree add -q --detach "$wt" "$sha"
 trap 'git -C "$root" worktree remove --force "$wt"' EXIT
 export CARGO_TARGET_DIR="$root/zulip-voice/core/target"
+# Ignore rustflags from ~/.cargo/config.toml (e.g. `-C target-cpu=native`, which breaks the x86_64 build and makes the arm64 one non-portable), like CI.
+export CARGO_ENCODED_RUSTFLAGS=""
 core=$CARGO_TARGET_DIR
 (
     cd "$wt/zulip-voice/core"
