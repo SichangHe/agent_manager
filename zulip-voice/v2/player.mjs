@@ -47,7 +47,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     el.play().catch(fin); job.start(ms);
   });
   const sayEl = audio.say, earEl = audio.ear, ambientEl = Object.assign(audio.ambient, {loop: true, volume: 0});   // the waiting sound (generated locally on first use)
-  let ambientUrl = '', ambientOn = false, ambientPlaying = false, ambientJob = null;
+  let ambientUrl = '', ambientSpans = [], ambientOn = false, ambientPlaying = false, ambientJob = null;
   let rate = 1, lastTimeMs = 0;
   const clips = new Map();
   try { navigator.audioSession.type = 'playback'; } catch { /* unsupported */ }
@@ -320,13 +320,14 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     },
     isUnlocked: () => unlocked,
     /** An app swap: silences this player's elements (they stay in `kept`) without telling the core or the app. */
-    detach() { sayGen++; ambientJob?.stop?.(); ambientJob = null; for (const el of [...slots.map(s => s.el), sayEl, earEl, ambientEl]) el.pause(); ambientOn = false; },
+    detach() { sayGen++; ambientJob?.stop?.(); ambientJob = null; for (const el of [...slots.map(s => s.el), sayEl, earEl, ambientEl]) el.pause(); ambientOn = false; if (ambientSpans.length) ambientSpans.at(-1)[1] = Math.min(ambientSpans.at(-1)[1], Date.now()); },
     /** The waiting sound: a quiet phone ringback, made locally, played through the audio actor; `ambient(true)` starts it at once (after any sound playing), `ambient(false)` stops it at once. */
     ambient(on) {
       if (on === ambientOn) return;
       ambientOn = on;
+      if (on) { ambientSpans.push([Date.now(), Infinity]); if (ambientSpans.length > 20) ambientSpans.shift(); } else if (ambientSpans.length) ambientSpans.at(-1)[1] = Date.now();
       if (!on) { ambientJob?.stop?.(); ambientJob = null; return; }   // stopped at once; still queued: it never starts
-      if (!unlocked) { ambientOn = false; return; }
+      if (!unlocked) { ambientOn = false; ambientSpans.pop(); return; }
       if (!ambientUrl) {
         // 🧑 "I don't like the loading music. It is unclear it means loading ... like existing loading sounds": the familiar phone ringback (440 + 480 Hz, 2 s on, 4 s off), quiet
         const hz = 16000, secs = 6, n = hz * secs, pcm = new Int16Array(n), buf = new Float32Array(n);
@@ -347,6 +348,8 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       enqueue(job);
     },
     ambientOn: () => ambientOn,
+    /** The waiting sound was on at some time in [t0, t1] (Date.now() ms): a clip's speech stops it at its onset and it starts again after the clip, so "on now" says nothing about the clip. */
+    ambientWithin: (t0, t1) => ambientSpans.some(([a, b]) => a <= t1 && b >= t0),
     /** iOS can pause the pad on its own (audio session change, notification): restart it while it is meant to be on. Returns true if it had to. */
     ambientKeep() { if (!ambientPlaying || !ambientEl.paused) return false; ambientEl.volume = 1; ambientEl.play().catch(() => {}); return true; },
     /** Plays a short synthesized earcon on the speech element (no AudioContext): same output path and level as speech, about -13 LUFS like the clips. */

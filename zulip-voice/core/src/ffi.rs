@@ -676,11 +676,11 @@ pub unsafe extern "C" fn dir_step(h: u32, tag: u32, id: f64, p: *const u8, len: 
     DIR_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(text.as_bytes()); o.len() as u32 })
 }
 
-/// A start-word clip (`app.rs` `start_clip`). `bits`: 0 no on-device keyword, 1 the waiting sound plays, 2 empty grace. Returns 0 upload, 1 check on the server, 2 drop.
+/// A start-word clip (`app.rs` `start_clip`). `bits`: 0 no on-device keyword, 1 the waiting sound plays, 2 empty grace; `peak` the clip's normalized peak (0 when unknown). Returns 0 upload, 1 check on the server, 2 drop.
 #[no_mangle]
-pub extern "C" fn app_start_clip(bits: u32, speech_ms: f64, checks_last_min: u32) -> u32 {
+pub extern "C" fn app_start_clip(bits: u32, speech_ms: f64, checks_last_min: u32, peak: f64) -> u32 {
     use crate::app::*;
-    match start_clip(bits & 1 != 0, speech_ms.max(0.0) as u64, checks_last_min, bits & 2 != 0, bits & 4 != 0) { StartClip::Upload => 0, StartClip::Check => 1, StartClip::Drop => 2 }
+    match start_clip(bits & 1 != 0, speech_ms.max(0.0) as u64, checks_last_min, bits & 2 != 0, bits & 4 != 0, peak) { StartClip::Upload => 0, StartClip::Check => 1, StartClip::Drop => 2 }
 }
 
 thread_local! { static APP_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }

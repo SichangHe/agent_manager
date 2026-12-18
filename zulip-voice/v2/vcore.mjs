@@ -219,7 +219,7 @@ export const appPolicy = core => {
     /** A new agent message in the thread shown (`app_arrival`): 'nothing' | 'heard' | 'later' | 'banner' | 'append' | 'start'. */
     arrival: c => ARRIVAL[core.app_arrival(ARRIVAL_BITS.reduce((b, k, i) => b | (c[k] ? 1 << i : 0), 0))],
     /** A start-word clip with or without an on-device keyword: 'upload' | 'check' | 'drop' (`app_start_clip`). */
-    startClip: ({noHit, waiting, emptyGrace}, speechMs, checksLastMin) => ['upload', 'check', 'drop'][core.app_start_clip((noHit ? 1 : 0) | (waiting ? 2 : 0) | (emptyGrace ? 4 : 0), speechMs, checksLastMin)],
+    startClip: ({noHit, waiting, emptyGrace, peak = 0}, speechMs, checksLastMin) => ['upload', 'check', 'drop'][core.app_start_clip((noHit ? 1 : 0) | (waiting ? 2 : 0) | (emptyGrace ? 4 : 0), speechMs, checksLastMin, peak)],
     sendNow: (hasContent, wasPlaying) => THEN[core.dict_send_now(hasContent ? 1 : 0, wasPlaying ? 1 : 0)],
     /** ms to wait before the next transcription try after `failed` failures (1, 2, ...); null: give up. */
     clipRetryMs: failed => { const ms = core.dict_retry_ms(failed); return ms < 0 ? null : ms; },

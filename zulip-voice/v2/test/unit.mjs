@@ -172,6 +172,11 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   assert.equal(policy.mayPlay({speaking: true, midMessage: true}), true);
   assert.equal(policy.mayPlay({sessionOpen: true, tapForce: true}), false);
   assert.equal(policy.holdOver({paused: true, autoplay: true, micQuietMs: 900}), true);
+  // 🧑 2026-12-18 "I keep getting cut off" (web log 03:08Z): the human's clips over the waiting sound are checked, its quiet short echo is not
+  assert.equal(policy.startClip({noHit: true, waiting: true, peak: 1.0}, 2100, 0), 'check');
+  assert.equal(policy.startClip({noHit: true, waiting: true, peak: 0.51}, 948, 0), 'check');
+  assert.equal(policy.startClip({noHit: true, waiting: true, peak: 0.30}, 351, 0), 'drop');
+  assert.equal(policy.startClip({noHit: true, waiting: false, peak: 0.30}, 351, 0), 'check');
   // dictation
   assert.equal(policy.draft(' hi ', [{state: 'done', text: 'one'}, {state: 'pending'}]), 'hi one …');
   assert.equal(policy.finish([{state: 'done'}, {state: 'pending'}], {stopping: true, sendAfter: true, draftHasText: true}), null);

@@ -273,6 +273,7 @@ export function createVoiceControl(ctx) {
   let startPolicy = null;
   async function onCommandClip(blob, meta = {}) {
     if (ctx.dictating() || (suspended() && !sessionOpen())) return;
+    meta = {...meta, endAt: Date.now()};   // the clip's window, for whether the waiting sound played during it (it may start again while we wait below)
     const standby = !(bits() & (STATE.session | STATE.choice));
     if (standby && kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500) { await new Promise(r => setTimeout(r, LATE_HIT_WAIT_MS)); if (ctx.dictating()) return; }   // 🧑 2026-11-26 a start word's hit arrived 0.1 s after its clip was dropped as keyword-less
     const utt = uttOf(meta), final = !meta.piece || !!meta.final;
@@ -291,9 +292,12 @@ export function createVoiceControl(ctx) {
       const playing = ['playing', 'loading'].includes(player.position().status), noHit = kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500;
       while (serverChecks.length && serverChecks[0] < Date.now() - 60000) serverChecks.shift();
       // the core decides (`app.rs` `start_clip`): never a server check for a clip recorded over our own waiting sound (its echo spent the checks: 🧑 2026-12-10 "It randomly got rid of my input")
-      const waiting = player.ambientOn(), what = (startPolicy ??= appPolicy(ctx.core)).startClip({noHit, waiting, emptyGrace: emptyGrace()}, meta.speechMs ?? 0, serverChecks.length);
-      if (what === 'check') { serverChecks.push(Date.now()); log('vc', `start-word clip with no local keyword${playing ? ' during playback' : ''}: checking on the server`); }   // 🧑 2026-12-02 "command mode often doesn't trigger": a short clip is checked on the server also when nothing plays
-      else if (what === 'drop') { log('vc', `start-word clip with no local keyword${waiting ? ' over the waiting sound' : ''}: not uploaded`); vs(TAG.failed, '', utt); return; }
+      // 🧑 2026-12-18 "I keep getting cut off": read at decision time, the flag saw the waiting sound that started again after the clip, and every clip over it was dropped (log 03:08Z);
+      // now it is whether it played during the clip, and the core lets the human's (loud or long) clips through, dropping only the echo's quiet short ones
+      const end = meta.endAt ?? Date.now(), waiting = player.ambientWithin ? player.ambientWithin(end - (meta.ms ?? 0), end) : player.ambientOn();
+      const what = (startPolicy ??= appPolicy(ctx.core)).startClip({noHit, waiting, emptyGrace: emptyGrace(), peak: blob?.peak ?? 0}, meta.speechMs ?? 0, serverChecks.length);
+      if (what === 'check') { serverChecks.push(Date.now()); log('vc', `start-word clip with no local keyword${waiting ? ' over the waiting sound' : playing ? ' during playback' : ''}: checking on the server`); }   // 🧑 2026-12-02 "command mode often doesn't trigger": a short clip is checked on the server also when nothing plays
+      else if (what === 'drop') { log('vc', `start-word clip with no local keyword${waiting ? ' over the waiting sound (its echo: quiet and short)' : ''}: not uploaded`); vs(TAG.failed, '', utt); return; }
       startWordUploads = startWordUploads.filter(t => Date.now() - t < 60000);
       if (startWordUploads.length >= UPLOADS_PER_MIN || zulip.rateLimitedForMs() > 0) { log('vc', `dropped a clip without uploading (${startWordUploads.length} uploads this minute)`); vs(TAG.failed, '', utt); return; }
       startWordUploads.push(Date.now());

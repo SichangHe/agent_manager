@@ -112,13 +112,19 @@ pub fn arrival(c: &ArrivalCtx) -> Arrival {
 /// at most `START_CHECKS_PER_MIN` a minute: 🧑 "it's very difficult to trigger command mode", the spotter misses the word during playback).
 /// 🧑 2026-12-10 "It randomly got rid of my input": the web log (uploaded 00:23Z Dec 11) shows the echo of our own waiting sound (clips 34-38, all 351 ms of speech at
 /// peak 0.30, heard as "Ring.", "Okay.", "Oh.") spending the six checks of the minute; the human's own clips after it (40-44, peak 1.00) were dropped untranscribed.
-/// A clip recorded while the waiting sound plays is not checked (the spotter still hears a start word said over it).
+/// A clip recorded while the waiting sound plays is not checked when it looks like that echo: quiet (`peak`, the recorder's normalized peak, below `ECHO_PEAK`)
+/// and short (under `ECHO_SPEECH_MS`). 🧑 2026-12-18 "I keep getting cut off" (web log 03:08Z, build 5beb27f7e7): every clip said over the waiting sound was dropped,
+/// the human's own too (clip 22 peak 1.00 564 ms, clip 27 peak 1.00 2100 ms, clip 30 peak 0.51 948 ms): only the echo's level and length tell it apart.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum StartClip { Upload, Check, Drop }
 pub const START_CHECKS_PER_MIN: u32 = 6;
-pub fn start_clip(no_hit: bool, speech_ms: u64, checks_last_min: u32, waiting_sound: bool, empty_grace: bool) -> StartClip {
+/// The waiting sound's echo (12-10: clips 34-39, peak 0.30-0.31, 308-351 ms of speech).
+pub const ECHO_PEAK: f64 = 0.35;
+pub const ECHO_SPEECH_MS: u64 = 450;
+pub fn start_clip(no_hit: bool, speech_ms: u64, checks_last_min: u32, waiting_sound: bool, empty_grace: bool, peak: f64) -> StartClip {
     if !no_hit { return StartClip::Upload; }
-    if !waiting_sound && (300..=3000).contains(&speech_ms) && checks_last_min < START_CHECKS_PER_MIN { return StartClip::Check; }
+    let echo_like = waiting_sound && peak < ECHO_PEAK && speech_ms < ECHO_SPEECH_MS;
+    if !echo_like && (300..=3000).contains(&speech_ms) && checks_last_min < START_CHECKS_PER_MIN { return StartClip::Check; }
     if empty_grace { StartClip::Upload } else { StartClip::Drop }
 }
 
