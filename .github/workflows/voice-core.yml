@@ -73,6 +73,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 0}   # history, to compare with the commit of the current release
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -82,6 +83,9 @@ jobs:
         run: |
           abi=$(sed -n 's/^pub const ABI: u32 = \([0-9]*\);/\1/p' zulip-voice/core/src/ffi.rs)
           tag=voice-core-abi$abi
+          # scripts/release-local.sh may have uploaded this commit or a newer one already: never clobber it with an older build.
+          prev=$(gh release view $tag --json body --jq .body 2>/dev/null | sed -n 's/.*built from \([0-9a-f]\{40\}\).*/\1/p')
+          if [ -n "$prev" ] && git merge-base --is-ancestor "$GITHUB_SHA" "$prev" 2>/dev/null; then echo "$tag already has $prev, which contains $GITHUB_SHA: not uploading"; exit 0; fi
           gh release view $tag >/dev/null 2>&1 || gh release create $tag --title "voice core, ABI $abi" --notes "Native library of zulip-voice/core for nvim_zulip." --prerelease
           gh release upload $tag dist/* --clobber
           gh release edit $tag --notes "Native library of zulip-voice/core for nvim_zulip, built from ${GITHUB_SHA} by .github/workflows/voice-core.yml."
