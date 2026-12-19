@@ -288,6 +288,10 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   const {execFileSync} = await import('node:child_process');
   for (const svc of ['', '3000', '6000', '9000']) { const out = execFileSync('node', [new URL('./player-once.mjs', import.meta.url).pathname], {env: {...process.env, SVC: svc}, encoding: 'utf8'}); assert.match(out, /^ok:/m, out); }
 }
+{ // 🧑 2026-11-22 "Repeats the first half of agent messages": a slot never holds one bundle's audio under another's label when the service's bundles arrive after a local batch
+  const {execFileSync} = await import('node:child_process');
+  for (let i = 0; i < 3; i++) { const out = execFileSync('node', [new URL('./player-label.mjs', import.meta.url).pathname], {encoding: 'utf8'}); assert.match(out, /^ok:/m, out); }
+}
 { // 🧑 2026-12-19 "takes forever to. Play a play playback.": the first chunk plays after its own rendering, not the whole message's
   const {execFileSync} = await import('node:child_process');
   const out = execFileSync('node', [new URL('./first-audio.mjs', import.meta.url).pathname], {encoding: 'utf8'}); assert.match(out, /^ok:/m, out);
