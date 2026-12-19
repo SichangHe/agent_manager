@@ -1,7 +1,7 @@
 /**
  * 🧑 2026-12-06 05:29 web log: an on-demand bundle of 4 chunks (22.6 s) played 17.5 s, 11.7 s and 4.2 s for chunks 1-3: each ran to the END of the bundle.
  * The service's own bundle of the same chunks arrived while the on-demand one played. Fake audio elements; a chunk's audio ends at its own end: the element
- * reaches the end of a bundle once (the last chunk), and no chunk seeks into a second copy. `SVC=ms node test/player-once.mjs`: when the service bundle arrives.
+ * reaches the end of each bundle at most once (its last chunk; since 2026-12-19 the first chunk comes alone, so 2 bundles), and no chunk seeks into a second copy. `SVC=ms node test/player-once.mjs`: when the service bundle arrives.
  */
 import assert from 'node:assert/strict';
 
@@ -57,6 +57,6 @@ const items = texts.map((text, idx) => ({msgId: MSG, idx, text, key: `${MSG}:${i
 player.play(items, 0);
 await Promise.race([finished, new Promise(r => setTimeout(r, 30000))]);
 const ended = jumps.filter(j => j.startsWith('ENDED'));
-if (ended.length > 1) wrong.push(`a chunk played to the end of its bundle: ${jumps.join('; ')}`);
+if (new Set(ended.map(j => j.split(' ')[1])).size < ended.length || ended.length > batches) wrong.push(`a chunk played to the end of its bundle: ${jumps.join('; ')}`);
 if (wrong.length) { console.log(lines.join('\n')); console.log('FAIL\n' + wrong.join('\n')); process.exit(1); }
 console.log(`ok: every chunk of the bundle played once, ended at its own end (service bundle at ${process.env.SVC ?? 'never'} ms)`); process.exit(0);
