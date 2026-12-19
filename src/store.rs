@@ -203,8 +203,30 @@ pub struct LockTiming {
     pub export_ms: f64,
 }
 
+/// Set when this machine is not the main machine (`zulip.main_bot` names another bot): the shared work log's human.md is then the main
+/// machine's alone. This machine keeps its own human items in its database (`amh human`, waits and reply routing are unchanged) but
+/// neither writes that file nor takes lines from it, so a git sync of the main machine's copy is never read as typing here.
+// amh_maintenance.md #122 (approved by the main manager): "single-writer export of shared human.md on the configured main machine ... Preserve local databases, pending items and reply routing. Do not delete human.md"
+// nslm1's amh kept rewriting human.md from its own database (one item), so every work-log sync conflicted.
+pub static SECONDARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this machine knows it is not the main one: `zulip.main_bot` is set and this machine's own bot is another.
+/// A machine that cannot read its own bot counts as main, so a passing credential-read failure never stops the main machine's export.
+pub fn secondary(values: &BTreeMap<String, String>) -> bool {
+    match settings::get(values, "zulip.main_bot") {
+        "" => false,
+        main => crate::remote::me(values).is_ok_and(|me| !me.is_empty() && me != main),
+    }
+}
+
+/// Whether amh leaves the file of task `name` alone on this machine: TODO.md everywhere, human.md on a secondary machine.
+pub fn not_exported(name: &str) -> bool {
+    name == "TODO.md" || (name == crate::tasks::HUMAN_TASK && SECONDARY.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 impl Store {
     pub fn new(values: &BTreeMap<String, String>) -> Self {
+        SECONDARY.store(secondary(values), std::sync::atomic::Ordering::Relaxed);
         Self {
             root: settings::work_logs(values),
             state_dir: settings::state_dir(),
@@ -393,7 +415,7 @@ impl Store {
         let month = database
             .record(&format!("month:{name}"))?
             .unwrap_or_default();
-        if name == "TODO.md" || untouched_since(&self.root.join(month).join(name), since) {
+        if not_exported(name) || untouched_since(&self.root.join(month).join(name), since) {
             return Ok(None);
         }
         self.with_typed_lines(database, &Task::parse(name, text)?, false)
@@ -426,7 +448,7 @@ impl Store {
         {
             return Ok(None);
         }
-        if name == "TODO.md" {
+        if not_exported(name) {
             return Ok(None);
         }
         let Ok(file) = fs::read_to_string(self.root.join(&month).join(name)) else {
@@ -517,7 +539,7 @@ impl Store {
         let t = std::time::Instant::now();
         for (name, month, exported) in states {
             // 🧑 "stop generating TODO.md (amh ls replaces it)": the task list stays in the database only.
-            if importing.contains(&name) || name == "TODO.md" {
+            if importing.contains(&name) || not_exported(&name) {
                 continue;
             }
             // A task unchanged since the last export, whose file (and any stray root copy of a filed one) is untouched since, needs nothing; full passes (no `since`) still check all.
@@ -932,7 +954,7 @@ impl Store {
         for (name, month, _) in database.export_states(false, listing)? {
             let force = forced.contains(&name);
             let touched = force || !untouched_since(&self.root.join(&month).join(&name), since);
-            if name == "TODO.md" || !touched {
+            if not_exported(&name) || !touched {
                 continue;
             }
             let Some(text) = database.task(&name)? else {
@@ -1960,6 +1982,77 @@ mod tests {
         assert!(root.join(&month).join("t.md").is_file() && !root.join("t.md").exists());
         fs::remove_dir_all(&root)?;
         Ok(())
+    }
+
+    #[test]
+    fn a_secondary_machine_neither_writes_nor_takes_in_the_shared_human_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let root = std::env::temp_dir().join(format!(
+            "amh-secondary-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let store = Store { root: root.clone(), state_dir: root.join("state") };
+        let human = root.join(crate::tasks::HUMAN_TASK);
+        let local = "---\nstatus: long_running\nrunat: retired\n---\n\nlocal human item 7\n";
+        taskfile::write(&human, local)?;
+        taskfile::write(&root.join("TODO.md"), "current:\n\nprevious:\n")?;
+        drop(store.lock()?);
+        store.sync_files()?;
+        SECONDARY.store(true, Relaxed);
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            // A git sync brings the main machine's copy; it is neither taken in nor overwritten, however often amh exports.
+            let main_copy = "---\nstatus: long_running\nrunat: retired\n---\n\nmain item 4\nmain item 27\n";
+            fs::write(&human, main_copy)?;
+            for _ in 0..3 {
+                let lock = store.lock()?;
+                let mut task = store.load(crate::tasks::HUMAN_TASK)?;
+                task.body.push_str("local item 8\n");
+                store.save(&task)?;
+                drop(lock);
+                store.sync_files()?;
+                assert_eq!(fs::read_to_string(&human)?, main_copy, "the shared file is untouched, never deleted");
+            }
+            let kept = store.load(crate::tasks::HUMAN_TASK)?.body;
+            assert!(kept.contains("local human item 7") && kept.contains("local item 8"), "local items stay in the database");
+            assert!(!kept.contains("main item"), "the main machine's lines are not taken in as typing");
+            Ok(())
+        })();
+        SECONDARY.store(false, Relaxed);
+        result?;
+        // As the main machine, amh writes the file again from its database.
+        store.save(&store.load(crate::tasks::HUMAN_TASK)?)?;
+        store.sync_files()?;
+        let _ = fs::read_to_string(&human)?;
+        assert!(not_exported("TODO.md") && !not_exported(crate::tasks::HUMAN_TASK));
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_main_machine_is_the_configured_one_and_standalone_counts_as_main() {
+        let none = BTreeMap::new();
+        assert!(!secondary(&none), "missing configuration: standalone, main");
+        let mut empty = BTreeMap::new();
+        empty.insert("zulip.main_bot".to_owned(), String::new());
+        assert!(!secondary(&empty));
+        let dir = std::env::temp_dir().join(format!("amh-main-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let env = dir.join("zulip.env");
+        let _ = fs::write(&env, "ZULIP_SITE=https://example.invalid\nZULIP_BOT_EMAIL=m1-bot@example.invalid\nZULIP_BOT_API_KEY=x\n");
+        let with = |main: &str, file: &str| {
+            let mut v = BTreeMap::new();
+            v.insert("zulip.main_bot".to_owned(), main.to_owned());
+            v.insert("zulip.env_file".to_owned(), file.to_owned());
+            v
+        };
+        let env_s = env.display().to_string();
+        assert!(secondary(&with("main-bot@example.invalid", &env_s)), "another machine's bot is main");
+        assert!(!secondary(&with("m1-bot@example.invalid", &env_s)), "this machine's own bot is main");
+        assert!(!secondary(&with("main-bot@example.invalid", "/nonexistent/amh-test.env")), "an unreadable bot counts as main");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
