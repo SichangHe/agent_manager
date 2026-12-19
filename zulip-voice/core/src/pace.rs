@@ -32,6 +32,9 @@ pub const WARM_AHEAD: u64 = 3;
 /// Web had 15 s for the audio element alone, nvim 30 s for the whole load; a relay render took 24.7 s (2026-12-19), so the whole load gets 30 s.
 /// The core's `play::LOAD_STALL_MS` (45 s) stays the backstop for a shell that never answers.
 pub const LOAD_TIMEOUT_MS: u64 = 30_000;
+/// The audio download/element load after the speech is made gets at least this long, even when the render ate the budget: audio that only missed the
+/// deadline is not thrown away and asked for again (a render over ~28 s would loop).
+pub const MIN_AUDIO_LOAD_MS: u64 = 8_000;
 
 pub open spec fn sum_to(s: Seq<u32>, n: int) -> int decreases n {
     if n <= 0 { 0 } else { sum_to(s, n - 1) + s[n - 1] as int }
@@ -130,4 +133,14 @@ pub fn warm_targets(keys: &[u64]) -> Vec<usize> {
         out.push(i);
     }
     out
+}
+
+/// How long the audio load may take, `remaining_ms` of the load budget left once the speech is made.
+pub fn audio_load_budget(remaining_ms: u64) -> u64 { remaining_ms.max(MIN_AUDIO_LOAD_MS) }
+
+/// What to ask for ahead while the chunk at position 0 plays (`keys` as in `warm_targets`): the first `AHEAD` chunks outside the playing bundle, so a long
+/// bundle's successor is being made while it plays (nvim had "the first chunk after the playing bundle", the web the next two chunks).
+pub fn ahead_targets(keys: &[u64]) -> Vec<usize> {
+    let playing = keys.first().copied().unwrap_or(0);
+    (1..keys.len()).filter(|&i| playing == 0 || keys[i] != playing).take(AHEAD as usize).collect()
 }
