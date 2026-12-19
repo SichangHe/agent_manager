@@ -406,9 +406,10 @@ scenarios.loadingSoundStartsAtOnce = async ctx => {
   fake.post({topic: 'alpha', content: report('First')});
   await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing');
   const ons = () => app.page.evaluate(() => (window.__voice.log.text().match(/waiting sound on/g) || []).length), before = await ons();
+  const first = await app.page.evaluate(() => window.__voice.player.snapshot().queued);   // the first message's chunks: its own short load between two of them (50 ms, warmed) is not the one under test
   fake.holdRelay(true);
   const second = fake.post({topic: 'alpha', content: report('Second')});
-  await app.waitFor('loading the second message', () => window.__voice.player.snapshot().status === 'loading', undefined, 15000);
+  await app.waitFor('loading the second message', n => { const s = window.__voice.player.snapshot(); return s.status === 'loading' && s.index >= n; }, first, 15000);
   const t0 = Date.now();
   await app.waitFor('waiting sound on', n => (window.__voice.log.text().match(/waiting sound on/g) || []).length > n, before, 3000);
   assert.ok(Date.now() - t0 < 3000, 'the waiting sound came late');
@@ -1021,7 +1022,8 @@ const recordSounds = app => app.page.evaluate(() => {
 // 🧑 2026-12-12 "In the web app, it seems like switching threads would play some of the message even when autoplay is off, although I'm not sure, that's because of the voice control notification."
 // Cause: the page told the core autoplay=1 always, so after a switch the core's settle asked to play and the page resumed the reading cut off there.
 scenarios.switchAutoplayOffPlaysNothing = async ctx => {
-  const {fake, app} = await world(ctx, {topic: 'alpha', fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}, fakeOpts: {ttsMsPerChunk: 1500}, seed: fake => {
+  // fakeMic 'silent': Firefox plays the fake tone from the start, so before the gain dropped it was a 5 s utterance that opened a reply ("hello"), and the spoken "resume" rightly started the reading paused inside that open reply
+  const {fake, app} = await world(ctx, {topic: 'alpha', fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}, fakeOpts: {ttsMsPerChunk: 1500}, seed: fake => {
     fake.post({topic: 'alpha', content: report('Alpha long reading')});
     fake.post({topic: 'beta', content: report('Beta here'), unread: false});
   }});
@@ -1076,7 +1078,7 @@ scenarios.endOfQueueIsABeep = async ctx => {
   await app.unlock();
   await recordSounds(app);
   fake.post({topic: 'alpha', content: report('Short one', 'Only paragraph.')});
-  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
+  await app.waitFor('playing', () => /audio\s+start \d+:0/.test(window.__voice.log.text()), undefined, 15000);   // from the log: the short reading's 1.6 s of 'playing' was missed by the poll on a loaded run (chromium, 2026-12-18)
   await app.waitFor('the end beep', () => window.__beeps.includes('587/440'), undefined, 20000);
   await sleep(1000);
   const said = await app.page.evaluate(() => window.__said);
@@ -1231,7 +1233,8 @@ scenarios.voiceSwitchSaysNowOn = async ctx => {
 // A switch by hand (a tap on a thread, the next/previous buttons, a key) says "Now on X" too while voice control is on, as it did before the core (b4f81cd) and as nvim does:
 // the web sent the core only the thread change, never the announce (tag 22) the core plays for a switch by hand.
 scenarios.handSwitchSaysNowOn = async ctx => {
-  const {app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true, seed: f => {
+  // fakeMic 'silent': a tone heard before the gain drops is a long utterance (Firefox starts the fake stream at once; Chromium and WebKit did not), and a hand switch inside the human's speech rightly says nothing
+  const {app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: 'silent', seed: f => {
     f.post({topic: 'alpha', content: report('Here', 'Only paragraph.'), unread: false});
     f.post({topic: 'beta', content: report('Beta news', 'Beta paragraph.')});
     f.post({topic: 'gamma', content: report('Gamma news', 'Gamma paragraph.'), unread: false});
