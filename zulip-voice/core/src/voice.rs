@@ -399,7 +399,8 @@ impl Core {
             Ev::Cue(e) => { if self.dictating || self.s.is_some() || self.speaking() { self.log(&format!("cue {e:?} not played: the human is in an input session")); } else { self.earcon(e); } }
             Ev::Conn(c) => self.on_conn(c),
             Ev::QueueEnd => { if self.dictating || self.s.is_some() || self.speaking() { self.log("end of messages: no beep, the human is in an input session"); } else { self.sound(Sound::Earcon(Earcon::End)); } }
-            Ev::Announce(name) => { if !(self.dictating || self.s.is_some() || self.speaking()) { self.sound(Sound::Announce(name)); } }
+            // a shell may tell the announce of every switch, also one the core announces itself (a voice switch: web `announceSwitch`): an announce of the same thread already queued or playing is it
+            Ev::Announce(name) => { if !self.on { self.log(&format!("announce of {name} not said: voice control is off")); } else if self.announcing(&name) { self.log(&format!("announce of {name}: already said")); } else if !(self.dictating || self.s.is_some() || self.speaking()) { self.sound(Sound::Announce(name)); } }
             Ev::Waiting(on) => {
                 self.want_wait = on;
                 if !on { self.loading_since = None; self.disarm(Timer::Loading); self.stop_waiting(); if let Some(n) = self.announce_after.take() { self.sound(Sound::Announce(n)); } }
@@ -542,7 +543,7 @@ impl Core {
     fn interrupt(&mut self) {
         if self.cur_sound.is_some() { self.keep_notices(); } self.keep_queued_notices();
         // an urgent notice cut by the human is not lost: it comes again when they are quiet
-        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); self.cur_waiting = false; } }
+        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); self.cur_waiting = false; self.cur_announce = None; } }   // a stopped announce is no longer being said (`announcing`)
     fn show(&mut self) {
         let Some(s) = &self.s else { return };
         let text = Self::compose(s);
@@ -1164,11 +1165,13 @@ impl Core {
         for t in next.into_iter().chain((!prev.is_empty()).then(|| prev.to_string())).map(|t| self.redirect(&t).unwrap_or(t)) { if t != self.cur_thread && !names.contains(&t) { names.push(t); } }
         if !names.is_empty() { self.out.push(Act::Warm(names)); }
     }
+    /// "Now on `name`" is playing or queued.
+    fn announcing(&self, name: &str) -> bool { self.cur_announce.as_ref().is_some_and(|(n, _)| n == name) || self.jobs.iter().any(|j| matches!(j, Job::Sound(Sound::Announce(n)) if n == name)) }
     /// "Now on X" after a switch; reading follows by itself (autoplay).
     fn on_thread(&mut self, name: String, playable: bool) {
         // BUGS 2026-12-15 "opening a thread while a sound played could lose Now on X": a shell's "Now on X" for a switch by hand can reach the core before the change
         // to X itself (two messages from two places of the shell, in either order): the change to X does not cut the announce of X, it is said after it
-        let announced = self.cur_announce.as_ref().is_some_and(|(n, _)| *n == name) || self.jobs.iter().any(|j| matches!(j, Job::Sound(Sound::Announce(n)) if *n == name));
+        let announced = self.announcing(&name);
         let prev = std::mem::replace(&mut self.cur_thread, name.clone());
         if !self.all_threads.is_empty() { self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
         if self.on { self.warm(&prev); }

@@ -759,7 +759,7 @@ fn mode_matches_session() {
     e.after(2000); e.kw(Kw::Potato); assert_eq!(e.core.mode(), Mode::Command);
 }
 
-/// 🧑 (Dec 2) "after a voice switch, the core emits an action to announce the target ... both apps must behave identically": every voice switch announces its target, by any route; a switch by hand does not.
+/// 🧑 (Dec 2) "after a voice switch, the core emits an action to announce the target ... both apps must behave identically": every voice switch announces its target, by any route; a thread change alone (a switch by hand) does not: its shell tells it (`Ev::Announce`).
 #[test]
 fn voice_switch_announces_the_target() {
     let announced = |e: &Env| e.acts.iter().filter_map(|(_, a)| match a { Act::Sound { sound: Sound::Announce(n), .. } => Some(n.clone()), _ => None }).collect::<Vec<_>>();
@@ -1537,4 +1537,21 @@ fn end_sound_waits_for_a_slow_transcript_of_the_reply() {
     e.after(10_000);
     assert_eq!(e.sent, ["the weather is nice today"], "{}", e.acts());
     assert!(!e.core.session_open() && !e.acts().contains("false end word"), "{}", e.acts());
+}
+
+/// 🧑 2026-12-18 "Switching agent does not play any notification sound that says. Now, at something something agent anymore. This is a regression" (web: a switch by hand
+/// sent the core only the thread change since 32317e0): a switch by hand is announced by the shell's `Announce`; a shell that tells it for every switch gets one "Now on X" for a voice switch too.
+#[test]
+fn announce_told_for_every_switch_is_said_once() {
+    let announced = |e: &Env| e.acts.iter().filter_map(|(_, a)| match a { Act::Sound { sound: Sound::Announce(n), .. } => Some(n.clone()), _ => None }).collect::<Vec<_>>();
+    // by hand: the thread change, then the announce (web order)
+    let mut e = env(); e.start();
+    e.ev(Ev::ThreadChanged { name: "human_mgr".into(), playable: true }); e.ev(Ev::Announce("human_mgr".into())); e.after(5000);
+    assert_eq!(announced(&e), ["human_mgr"], "{}", e.acts()); e.ok();
+    // by voice: the core announces at the change; the shell's announce of the same thread is not said again
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.speak("switch to terminal viz");
+    while e.shown_thread != "terminal_viz" { e.after(10); }   // the shell tells the announce right after the change (web `announceSwitch`)
+    e.ev(Ev::Announce("terminal_viz".into())); e.after(5000);
+    assert_eq!(announced(&e), ["terminal_viz"], "{}", e.acts()); e.ok();
 }
