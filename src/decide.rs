@@ -108,26 +108,25 @@ pub fn status_order(body: &str) -> bool {
 
 /// What "replace this agent with TOOL [MODEL] [EFFORT]" asks for: the tool, model and effort (empty when not given), and a word that names no tool. Pure.
 // 🧑 "I want e.g. \"replace this agent with Claude\" to also work s.t. I can replace tool used via messaging"
+// 🧑 "if I say. Replace this agent. It now says, \"Me is not a tool or something like that.\"": only a "with" right after the keyword names a tool,
+// never one later in the sentence ("... the problem with me").
 pub fn replace_target(body: &str) -> (String, String, String, Option<String>) {
-    let first = body
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('>'))
-        .unwrap_or_default()
-        .trim_start_matches(['*', '_'])
-        .to_lowercase();
-    let Some((order, rest)) = REPLACE.iter().find_map(|order| first.strip_prefix(order).map(|rest| (*order, rest))) else {
+    let Some((order, rest)) = REPLACE.iter().find_map(|order| order_rest(body, order).map(|rest| (*order, rest))) else {
         return Default::default();
     };
-    // English names the tool after "with"; Chinese right after the keyword, e.g. 替换助手 用 claude, 换助手成codex.
+    // English names the tool after "with"; Chinese right after the keyword, e.g. 替换助手 用 claude, 换助手成claude.
+    let rest = rest.to_lowercase();
     let words = match order.is_ascii() {
-        true => match rest.split_once("with ") {
-            Some((_, words)) => words,
-            None => return Default::default(),
-        },
+        true => {
+            let mut words = rest.split_whitespace().skip_while(|word| ["now", "please", "right", "away"].contains(word));
+            match words.next() {
+                Some("with") => words.collect::<Vec<_>>().join(" "),
+                _ => return Default::default(),
+            }
+        }
         // A Chinese reason after the keyword (替换助手，卡住了) names no tool.
         false => match rest.trim_start_matches(|c: char| c.is_whitespace() || "，,：:。用换成为".contains(c)) {
-            words if words.starts_with(|c: char| c.is_ascii_alphabetic()) => words,
+            words if words.starts_with(|c: char| c.is_ascii_alphabetic()) => words.to_owned(),
             _ => return Default::default(),
         },
     };
@@ -174,14 +173,168 @@ pub fn terminate_order(body: &str) -> bool {
 
 /// Whether the human's first own (unquoted) line starts with `order`.
 fn starts_with_order(body: &str, order: &str) -> bool {
-    body.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('>'))
-        .is_some_and(|line| {
-            line.trim_start_matches(['*', '_'])
-                .to_lowercase()
-                .starts_with(order)
+    order_rest(body, order).is_some()
+}
+
+/// Whether the keyword the human's message starts with is a Chinese spelling, so amh answers in Chinese.
+// 🧑 "if the user is. In Chinese mode, then it should probably send Chinese. Also, the agent keywords."
+// amh does not learn the web app's language mode (the client sends it to the speech relay only), so the keyword's own language decides.
+pub fn order_in_chinese(body: &str) -> bool {
+    REPLACE.iter().chain(TERMINATE).chain(STATUS).any(|order| !order.is_ascii() && starts_with_order(body, order))
+}
+
+/// A message's words as keywords compare them: lowercase, edge punctuation and apostrophes dropped ("agent's" is "agents"),
+/// "agents" read as "agent", and "the", "a", "an" and "this" left out, so transcribed speech ("Report the agent's status.") matches.
+fn order_words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| {
+            word.to_lowercase()
+                .trim_matches(|c: char| c.is_ascii_punctuation() || "‘’“”…".contains(c))
+                .replace(['\'', '‘', '’'], "")
         })
+        .filter(|word| !word.is_empty() && !["the", "a", "an", "this"].contains(&word.as_str()))
+        .map(|word| if word == "agents" { "agent".to_owned() } else { word })
+        .collect()
+}
+
+/// What follows `order` on the human's first own (unquoted) line, if the line starts with it (any case, leading punctuation ignored).
+/// English keywords compare word by word (see `order_words`); the rest is then the remaining words, space-separated. Pure.
+pub fn order_rest(body: &str, order: &str) -> Option<String> {
+    let line = body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('>'))?
+        .trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation() || "“‘「【（".contains(c));
+    if !order.is_ascii() {
+        return line.strip_prefix(order).map(str::to_owned);
+    }
+    let want = order_words(order);
+    let words = order_words(line);
+    (words.len() >= want.len() && words[..want.len()] == want[..]).then(|| words[want.len()..].join(" "))
+}
+
+/// What amh tells the human about one task's agent when asked for its status.
+pub struct StatusFacts<'a> {
+    pub name: &'a str,
+    /// `omnigent::status`'s state and evidence.
+    pub state: &'a str,
+    pub evidence: &'a str,
+    pub task_status: &'a str,
+    pub open: usize,
+    /// The manager's task file name, or its address when no task has it.
+    pub manager: Option<String>,
+    pub agent_started_s: Option<i64>,
+    pub last_active_s: Option<i64>,
+    pub now_s: i64,
+}
+
+/// How long ago `then_s` was, in words: "40 s", "12 min", "2 h 5 min", "3 days" (or 秒, 分钟, 小时, 天). Pure.
+pub fn ago(then_s: i64, now_s: i64, zh: bool) -> String {
+    let s = (now_s - then_s).max(0);
+    let (m, h, d) = (s / 60, s / 3600, s / 86400);
+    match zh {
+        false if s < 60 => format!("{s} s"),
+        false if m < 60 => format!("{m} min"),
+        false if h < 24 => match m % 60 { 0 => format!("{h} h"), rest => format!("{h} h {rest} min") },
+        false => format!("{d} day{}", if d == 1 { "" } else { "s" }),
+        true if s < 60 => format!("{s} 秒"),
+        true if m < 60 => format!("{m} 分钟"),
+        true if h < 24 => match m % 60 { 0 => format!("{h} 小时"), rest => format!("{h} 小时 {rest} 分钟") },
+        true => format!("{d} 天"),
+    }
+}
+
+/// The human-readable answer to "report agent status" (or 汇报智能体状态): state and for how long, last activity, when the agent started,
+/// its manager and open items, in Chinese when `zh`. Pure.
+// 🧑 "As for the output of. Agent status. It should be human readable, and it. Should say some timing information and who the manager is,
+// and if the user is. In Chinese mode, then it should probably send Chinese."
+pub fn status_text(facts: &StatusFacts, zh: bool) -> String {
+    let f = facts;
+    let state = match (f.state, zh) {
+        ("running", false) => "working",
+        ("ready", false) => "idle, waiting for a message",
+        ("stuck", false) => "stuck on a prompt",
+        ("error", false) => "in error",
+        ("paused", false) => "paused",
+        ("missing", false) => "not found on Omnigent",
+        ("elsewhere", false) => "not on this machine",
+        ("running", true) => "正在工作",
+        ("ready", true) => "空闲，等待消息",
+        ("stuck", true) => "卡在一个提示上",
+        ("error", true) => "出错",
+        ("paused", true) => "已暂停",
+        ("missing", true) => "在 Omnigent 上找不到",
+        ("elsewhere", true) => "不在这台机器上",
+        (other, _) => other,
+    };
+    let task_status = match (f.task_status, zh) {
+        ("running", true) => "进行中",
+        ("long_running", true) => "长期进行中",
+        ("blocked", true) => "受阻",
+        ("done", true) => "已完成",
+        ("long_running", false) => "long running",
+        (other, _) => other,
+    };
+    let ago = |at: i64| ago(at, f.now_s, zh);
+    // Why it is not working normally, cut short; the raw evidence of a healthy agent says nothing to the human.
+    let why = (!["running", "ready"].contains(&f.state)).then(|| {
+        let text: String = f.evidence.chars().take(160).collect();
+        if text.len() < f.evidence.len() { format!("{text}…") } else { text }
+    });
+    let mut lines = Vec::new();
+    if zh {
+        lines.push(match f.last_active_s {
+            Some(at) => format!("{} 的智能体{state}，已有 {}。", f.name, ago(at)),
+            None => format!("{} 的智能体{state}。", f.name),
+        });
+        if let Some(why) = why {
+            lines.push(format!("原因：{why}"));
+        }
+        let mut times = Vec::new();
+        if let Some(at) = f.last_active_s {
+            times.push(format!("最近一次活动在 {}前", ago(at)));
+        }
+        if let Some(at) = f.agent_started_s {
+            times.push(format!("这个智能体启动于 {}前", ago(at)));
+        }
+        if !times.is_empty() {
+            lines.push(format!("{}。", times.join("，")));
+        }
+        lines.push(format!("经理：{}。", f.manager.as_deref().unwrap_or("无")));
+        lines.push(format!("任务{task_status}，{} 个待办。", f.open));
+        lines.push("（这是系统的回复，智能体没有看到你的消息。）".to_owned());
+    } else {
+        lines.push(match f.last_active_s {
+            Some(at) => format!("{}'s agent is {state}, for {}.", f.name, ago(at)),
+            None => format!("{}'s agent is {state}.", f.name),
+        });
+        if let Some(why) = why {
+            lines.push(format!("Why: {why}"));
+        }
+        let mut times = Vec::new();
+        if let Some(at) = f.last_active_s {
+            times.push(format!("Last activity {} ago", ago(at)));
+        }
+        if let Some(at) = f.agent_started_s {
+            times.push(format!("this agent started {} ago", ago(at)));
+        }
+        if !times.is_empty() {
+            lines.push(format!("{}.", times.join("; ")));
+        }
+        lines.push(format!("Manager: {}.", f.manager.as_deref().unwrap_or("none")));
+        let items = if f.open == 1 { "item" } else { "items" };
+        lines.push(format!("Task {task_status}, {} open {items}.", f.open));
+        lines.push("(amh answered this; the agent did not see your message.)".to_owned());
+    }
+    lines.join("\n")
+}
+
+/// What amh tells the human when "replace this agent with WORD" names no tool it knows.
+pub fn unknown_tool_text(word: &str, name: &str, zh: bool) -> String {
+    match zh {
+        true => format!("“{word}”不是已知的工具（claude、codex、cursor 或 antigravity）；{name} 的智能体已替换，仍用原来的工具。"),
+        false => format!("\"{word}\" names no tool (claude, codex, cursor or antigravity); {name} was replaced on its current tool."),
+    }
 }
 
 /// Whether an agent works on the task: it is active and not retired.
@@ -1263,6 +1416,49 @@ mod tests {
             ("claude".into(), String::new(), String::new(), None)
         );
         assert_eq!(t("replace this agent with gemini flash high").1, "");
+    }
+
+    #[test]
+    fn spoken_keywords_match_their_transcriptions() {
+        use super::{replace_order, replace_target, status_order, terminate_order};
+        for said in ["report agent's status", "Report agent’s status.", "report agents status", "Report agent status.", "report the agent status", "Report the agent's status, please", "“Report agent status”"] {
+            assert!(status_order(said), "{said}");
+        }
+        for said in ["please report agent status", "> report agent status", "reporting agent status", "report agent statuses"] {
+            assert!(!status_order(said), "{said}");
+        }
+        assert!(replace_order("Replace the agent.") && replace_order("replace agent, it is stuck") && replace_order("Replace this agent's session"));
+        assert!(terminate_order("Terminate the agent.") && terminate_order("terminate this agent, done"));
+        assert!(!replace_order("we should replace this agent later") && !terminate_order("do not terminate this agent"));
+        assert!(crate::omnigent::wants_interrupt("Answer, immediately. Where is it?"));
+        // A later "with" names no tool: "Replace this agent. ... the problem with me" is a plain replace.
+        assert_eq!(replace_target("Replace this agent. It is stuck, the problem with me is patience"), Default::default());
+        assert_eq!(replace_target("replace this agent because I am done with it"), Default::default());
+        assert_eq!(replace_target("Replace this agent, with Codex.").0, "codex");
+        assert_eq!(replace_target("Replace the agent with Claude opus high"), ("claude".into(), "opus".into(), "high".into(), None));
+        assert!(super::order_in_chinese("汇报智能体状态") && !super::order_in_chinese("report agent status"));
+    }
+
+    #[test]
+    fn the_status_answer_is_human_readable_in_english_and_chinese() {
+        let facts = super::StatusFacts {
+            name: "t_foo",
+            state: "ready",
+            evidence: "session_status=idle harness=claude runner_online=True",
+            task_status: "running",
+            open: 2,
+            manager: Some("m1_terminal_viz".into()),
+            agent_started_s: Some(1000 - 7500),
+            last_active_s: Some(1000 - 720),
+            now_s: 1000,
+        };
+        let en = super::status_text(&facts, false);
+        assert_eq!(en, "t_foo's agent is idle, waiting for a message, for 12 min.\nLast activity 12 min ago; this agent started 2 h 5 min ago.\nManager: m1_terminal_viz.\nTask running, 2 open items.\n(amh answered this; the agent did not see your message.)");
+        let zh = super::status_text(&facts, true);
+        assert_eq!(zh, "t_foo 的智能体空闲，等待消息，已有 12 分钟。\n最近一次活动在 12 分钟前，这个智能体启动于 2 小时 5 分钟前。\n经理：m1_terminal_viz。\n任务进行中，2 个待办。\n（这是系统的回复，智能体没有看到你的消息。）");
+        let stuck = super::StatusFacts { state: "stuck", evidence: "waiting_on=Allow edit?", last_active_s: None, agent_started_s: None, manager: None, open: 1, ..facts };
+        assert_eq!(super::status_text(&stuck, false), "t_foo's agent is stuck on a prompt.\nWhy: waiting_on=Allow edit?\nManager: none.\nTask running, 1 open item.\n(amh answered this; the agent did not see your message.)");
+        assert!(super::unknown_tool_text("gemini", "t_foo", true).contains("不是已知的工具"));
     }
 
     #[test]
