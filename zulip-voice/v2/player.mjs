@@ -84,6 +84,16 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const run = [];   // the chunks of this message that follow and have no audio yet
     for (let j = i; j < list.length && list[j].msgId === first.msgId && list[j].idx === first.idx + run.length && !bundleOf(list[j]); j++) run.push(list[j]);
     const group = run.slice(0, pace.batch(run.map(g => g.text.length), budgetTight() ? 1 : 0));   // 🧑 "you should dynamically adjust. And. Produce larger pieces as suitable": the core sizes the batch; 🧑 log 2026-12-05 "it gets stuck when playing ... for a particular thread": a batch stops at about 10 s of rendering
+    // 🧑 2026-12-19 "Sometimes the web app takes forever to. Play a play playback." (wait 651421901:0: tts-back +24699ms for 4 chunks in one request, work=24127): the relay renders a
+    // request's chunks one after another and answers once, so the first sound waited for the whole batch. The chunk the human waits for now goes alone, the rest right behind it in a
+    // second request (posted after it, so the relay starts on it first): first audio after one chunk's rendering, one extra request per cold start, nothing rendered twice.
+    const parts = status !== 'playing' && group.length > 1 ? [group.slice(0, 1), group.slice(1)] : [group];
+    const sent = parts.map(g => sendBatch(g));
+    return sent[0];
+  }
+  /** One on-demand request for the consecutive chunks `group` of one message; resolves null when its audio is in `localParts`, else the failure. */
+  function sendBatch(group) {
+    const first = group[0];
     const batch = {msgId: first.msgId, from: first.idx, to: first.idx + group.length - 1};
     batch.done = (async () => {
       wait.mark('tts-sent', `${group.length} chunk(s)`);

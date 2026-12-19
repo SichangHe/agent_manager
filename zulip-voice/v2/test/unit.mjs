@@ -286,6 +286,10 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   const {execFileSync} = await import('node:child_process');
   for (const svc of ['', '3000', '6000', '9000']) { const out = execFileSync('node', [new URL('./player-once.mjs', import.meta.url).pathname], {env: {...process.env, SVC: svc}, encoding: 'utf8'}); assert.match(out, /^ok:/m, out); }
 }
+{ // 🧑 2026-12-19 "takes forever to. Play a play playback.": the first chunk plays after its own rendering, not the whole message's
+  const {execFileSync} = await import('node:child_process');
+  const out = execFileSync('node', [new URL('./first-audio.mjs', import.meta.url).pathname], {encoding: 'utf8'}); assert.match(out, /^ok:/m, out);
+}
 
 { // one sound owner (2026-12-06): the player has no queue of its own, it plays at once what the core's queue says (the order, the pause of reading and the drain are tested in core/tests/voice_sim.rs); a cancel stops what plays
   const played = [];
