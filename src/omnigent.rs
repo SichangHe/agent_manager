@@ -584,7 +584,12 @@ fn quota_paused(
 
 /// When a session last changed: an RFC3339 string, or a number of seconds or milliseconds since the epoch.
 pub fn updated_at(session_value: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
-    let at = &session_value["updated_at"];
+    time_field(session_value, "updated_at")
+}
+
+/// A session's time field: an RFC3339 string, or a number of seconds or milliseconds since the epoch.
+pub fn time_field(session_value: &Value, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let at = &session_value[key];
     at.as_str()
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.with_timezone(&chrono::Utc))
@@ -950,8 +955,18 @@ pub fn interrupt(settings: &Settings, address: &str) -> Result<(), String> {
 /// Whether a message asks to interrupt the agent first: it starts with "answer immediately" (any case, leading punctuation and spaces ignored) or 立即回答/马上回答.
 // 🧑 "Maybe messages starting with \"answer immediately\""
 pub fn wants_interrupt(text: &str) -> bool {
-    let start = text.trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation()).to_lowercase();
-    crate::decide::keywords()[0]["spellings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).any(|order| start.starts_with(order))
+    crate::decide::keywords()[0]["spellings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).any(|order| crate::decide::order_rest(text, order).is_some())
+}
+
+/// When an agent's session started and when it last changed, as seconds since the epoch; `None` for what Omnigent does not say.
+pub fn session_times(settings: &Settings, address: &str) -> (Option<i64>, Option<i64>) {
+    let Ok(found) = session(address).and_then(|id| {
+        api(settings, "GET", &format!("/v1/sessions/{id}?include_items=false&include_usage=false"), None)
+    }) else {
+        return (None, None);
+    };
+    let at = |key| time_field(&found, key).map(|at| at.timestamp());
+    (at("created_at"), at("updated_at"))
 }
 
 /// Stop an agent by ending its session.

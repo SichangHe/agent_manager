@@ -383,6 +383,14 @@ impl Scanner {
 }
 
 // 🧑 "if I message an agent and somehow they are not whatever state they are, I should get some sort of response"
+/// Whether amh answers the human's keyword message in Chinese: its keyword is a Chinese spelling, or the task is a guest's whose language is zh.
+/// amh does not see the web app's language mode, which goes to the speech relay only.
+fn chinese(settings: &Settings, name: &str, own: &str) -> bool {
+    decide::order_in_chinese(own)
+        || crate::guest::profile_of_agent(settings, name)
+            .is_some_and(|view| settings::get(&view, "guest.language").trim() == "zh")
+}
+
 fn tell_human_once(settings: &Settings, store: &Store, task: &Task, key: &str, text: &str) {
     let key = decide::told_key(task, key);
     if record(store, TOLD_HUMAN).lines().any(|told| told == key) {
@@ -1439,11 +1447,30 @@ impl Watcher {
                     true => omnigent::status(settings, task.address()),
                     false => ("elsewhere", format!("its agent is not on this machine ({})", task.address())),
                 };
-                let open = task.items.len();
-                let text = format!(
-                    "{name}: agent {state} ({evidence}); task {}, {open} open item(s). amh answered this; the agent did not see your message.",
-                    task.status()
-                );
+                let (agent_started_s, last_active_s) = match task.address().starts_with(omnigent::PREFIX) {
+                    true => omnigent::session_times(settings, task.address()),
+                    false => (None, None),
+                };
+                let managerat = task.field("managerat").unwrap_or_default();
+                let manager = (!managerat.is_empty()).then(|| {
+                    store
+                        .all()
+                        .ok()
+                        .and_then(|all| all.into_iter().find(|other| other.address() == managerat && other.name != task.name))
+                        .map_or_else(|| managerat.to_owned(), |other| other.tag().to_owned())
+                });
+                let facts = decide::StatusFacts {
+                    name,
+                    state,
+                    evidence: &evidence,
+                    task_status: task.status(),
+                    open: task.items.len(),
+                    manager,
+                    agent_started_s,
+                    last_active_s,
+                    now_s: crate::replies::now_s(),
+                };
+                let text = decide::status_text(&facts, chinese(settings, name, &own));
                 tell_human_once(settings, store, task, &format!("status {mail}"), &text);
                 log(&format!("{name}: answered the human's status request {mail}: {state}"));
                 let _lock = store.lock()?;
@@ -1510,9 +1537,7 @@ impl Watcher {
                             "{name}: replaced its agent with {new} on the human's order {mail}"
                         ));
                         if let Some(word) = &unknown {
-                            let text = format!(
-                                "\"{word}\" names no tool (claude, codex, cursor or antigravity); {name} was replaced on its current tool."
-                            );
+                            let text = decide::unknown_tool_text(word, name, chinese(settings, name, &own));
                             tell_human_once(
                                 settings,
                                 store,
