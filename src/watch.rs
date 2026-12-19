@@ -910,6 +910,11 @@ fn take_in_one_guest_zulip(settings: &Settings, store: &Store) -> Result<(), Str
                 ..mail::Parsed::default()
             };
             let task = guest::topic_task(settings, &stream, &parsed.subject);
+            // A guest's 替换此智能体 replaces their own topic's agent first (off unless guest.KEY.replace); the post then goes to the new agent as usual.
+            if crate::guest_replace::is_command(content) {
+                let post = crate::guest_replace::Post { id, sender: post["sender_id"].as_u64(), stream: &stream, topic: &parsed.subject, content };
+                guest_replace(settings, store, &post);
+            }
             let topic = task.as_deref().map(|task| (task, stream.as_str(), parsed.subject.as_str()));
             let stored = guest::stored_name(settings, &format!("z{id}"));
             // A topic whose agent cannot be started falls back to the guest agent, so one bad topic never stalls the guests' intake.
@@ -925,6 +930,47 @@ fn take_in_one_guest_zulip(settings: &Settings, store: &Store) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// Replace the agent of a guest's own topic on the guest's command, if every check passes; logs names and reasons only.
+fn guest_replace(settings: &Settings, store: &Store, post: &crate::guest_replace::Post) {
+    let guest = guest::task_name(settings);
+    let name = match crate::guest_replace::target(settings, post) {
+        Ok(name) => name,
+        Err(why) => {
+            log(&format!("guest post {} looks like a replace command for {guest}: not done, {why}", post.id));
+            return;
+        }
+    };
+    let checked = store.all().and_then(|tasks| {
+        let task = tasks.iter().find(|task| task.name == name).cloned().ok_or_else(|| format!("{name} does not exist"))?;
+        crate::guest_replace::still_target(settings, post, &task, &tasks).map_err(str::to_owned)
+    });
+    if let Err(why) = checked {
+        log(&format!("guest post {}: {name} not replaced: {why}", post.id));
+        return;
+    }
+    let ledger = store.state_dir.join("amh-guest-replace.json");
+    if let Err(why) = crate::guest_replace::admit_in_file(&ledger, &guest, &name, post.id, chrono::Utc::now().timestamp()) {
+        log(&format!("guest post {}: {name} not replaced: {why}", post.id));
+        let note = crate::work::envelope("amh", &format!("{guest}'s guest asked to replace {name}'s agent, but it was not done: {why}"));
+        if let Ok(admin) = crate::agents::address_of(store, "guest_admin.md") {
+            let _ = omnigent::send(settings, &admin, &note);
+        }
+        return;
+    }
+    // The agent keeps its tool, model and effort (`None`): a guest never chooses them.
+    let message = "The guest asked for a fresh agent for this topic. Read the topic's CONTEXT.md, then answer the guest's post that follows.";
+    let said = match crate::agents::replace(settings, store, &name, message, None, "on the guest's request") {
+        Ok(new) => format!("{name}'s agent was replaced with {new} at the guest's request (post {})", post.id),
+        Err(error) => format!("{name}: the guest's replace request (post {}) failed: {error}", post.id),
+    };
+    log(&said);
+    for who in [guest.as_str(), "guest_admin.md"] {
+        if let Ok(address) = crate::agents::address_of(store, who) {
+            let _ = omnigent::send(settings, &address, &crate::work::envelope("amh", &said));
+        }
+    }
 }
 
 /// Take in each new guest email; one whose sender is not verified is dropped.
