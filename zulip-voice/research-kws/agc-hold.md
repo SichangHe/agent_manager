@@ -35,3 +35,21 @@ Not fixable by config (evidence above): potato misses about 40% of clear "Potato
 Public test set (reproducible on any machine, local only, not CI)
 - 646 of the kept clips whose transcript is only keywords/control phrases ("Potato.", "Switch next.") or a short non-speech/filler negative ("Oh.", "Okay.", "Hmm."); GitHub release `kws-testset-v1` (prerelease) asset `kws-testset-v1.tar.gz` (audio + labels.json with transcript, keywords, peak)
 - run: `research-kws/kws-testset-eval.py` (uv script; caches in ~/.cache/kws-testset, NO_CACHE=1 refetches); takes the keyword lines and threshold from v2/kws.mjs and replays through trig/keptclips_eval.py with the hold AGC
+
+🧑 (Dec 19) "on the phone, you need to yell to make it recognize the. Starting keywords. Why is that?"
+
+Cause (evidence)
+- the held peak rises at once on any louder frame and falls only while a frame is above a quarter of it: after dictation, a yell or a tap on the phone (peak ~0.5), a normal "Attention" (peak ~0.02) never counts as speech for the peak, so the gain stays ~1x for good (before ce7b03d it fell in silence too, but with a ~40 s half-life: a few seconds later it was also ~1x)
+- iPhone log 2026-12-19 04:16-04:21: dictation at level 0.107-0.158, then four quiet tries (level 0.004-0.020: near misses and a start-word clip with no local keyword); the next hit came with clip peak 1.00 (yelled)
+- getUserMedia asks for echoCancellation and autoGainControl (iOS voice processing); its speech arrives at level 0.004-0.02 (recorder.mjs note of Dec 3), which is why the gain matters; not changed here (not measurable off the phone)
+- the onset detector is not the cause: the spotters restart after 60 ms of speech over max(0.004, 2.5x floor), before the 180 ms barge-in
+
+Numbers (public test set, harness with the app's onset rule; clip peak set to LEVEL, 3 s after input that left the AGC peak at PRE; attention / potato / tomato hit %, false-alarm clips 0-1 everywhere)
+- peak 0.02, previous speech at the same level: hold 91/60/94, step (before ce7b03d) 91/60/94, no gain 76/37/78
+- peak 0.02 after a 0.5 peak: hold 76/37/78, step 76/37/78, no gain 76/37/78 -> the gain does nothing; fix 87/56/94
+- peak 0.05 after 0.5: hold 85/49/88; fix 90/59/84
+- peak 0.3 (loud): all 96/60-62/88
+- kept clips (2017, ~1.3 h labeled negatives), at clip level: attention 92 -> 95, potato 63 -> 67, tomato 90 -> 90; FA clips 1/0/1 -> 1/1/1
+- kept clips at peak 0.02 after 0.5: attention 63 -> 72, potato 36 -> 59, tomato 61 -> 70; FA clips 0/0/0 -> 0/2/1 (1.9 h; may be noise)
+
+Fix: the stream primed at the speech onset (kws-worker.js restart) takes its gain from the onset it replays (raw ring, our own sounds left out) and lowers it only as the word gets louder; the continuous stream keeps the held gain. Harness: `ONSET=app ALT_GAIN=onset LEVEL= PRE= GAP=` in trig/keptclips_eval.py

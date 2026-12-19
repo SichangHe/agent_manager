@@ -461,16 +461,38 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
 { // on-device spotter gain: a pause does not raise the gain, so the next word is not amplified 12x at its onset and cut back inside its first syllable (research-kws/agc-hold.md)
   const {readFileSync} = await import('node:fs');
   const src = readFileSync(new URL('../kws-worker.js', import.meta.url), 'utf8');
-  const agc = new Function(src.match(/const agcState = \{peak: 0\}/)[0] + ';\n' + src.match(/function agc\([^]*?\n\}/)[0] + '\nreturn agc;')();
+  const load = () => new Function('postMessage', 'importScripts', src + '\nreturn {agc, handlers};')(() => {}, () => {});   // the whole worker, fresh state
+  const agc = load().agc;
   const frame = a => Float32Array.from({length: 1365}, (_, i) => a * Math.sin(i / 3));
   const gainOf = (a, out) => Math.max(...out.map(Math.abs)) / Math.max(...frame(a).map(Math.abs));
   for (let i = 0; i < 10; i++) agc(frame(0.5), false);   // speech at a normal level
   for (let i = 0; i < 1500; i++) agc(frame(0.002), false);   // 2 min of a quiet room
   assert.ok(gainOf(0.05, agc(frame(0.05), false)) < 1.01, 'the soft onset of the next word keeps the speech gain (1x), not 6x');
-  const quiet = new Function(src.match(/const agcState = \{peak: 0\}/)[0] + ';\n' + src.match(/function agc\([^]*?\n\}/)[0] + '\nreturn agc;')();
+  const quiet = load().agc;
   for (let i = 0; i < 10; i++) quiet(frame(0.03), false);   // a phone at arm's length
   for (let i = 0; i < 1500; i++) quiet(frame(0.001), false);
   assert.ok(gainOf(0.03, quiet(frame(0.03), false)) > 9, 'a quiet speaker still gets ~10x');
+  // 🧑 Dec 19 "on the phone, you need to yell to make it recognize the starting keywords": loud input (dictation, a yell, a tap) held the gain at 1x, so a normal "Attention" seconds
+  // later reached the spotter unamplified. The stream primed at the speech onset takes its gain from that onset; the continuous stream keeps the held gain.
+  const streams = [];
+  globalThis.Kws = class { createStream() { const s = {peaks: [], acceptWaveform: (sr, x) => s.peaks.push(Math.max(...x.map(Math.abs))), free() {}}; streams.push(s); return s; } isReady() { return false; } free() {} };
+  try {
+    const w = load().handlers;
+    w.build({which: 'kw', lines: 'x', threshold: 0.25, key: 1}); const main = streams.at(-1);
+    for (let i = 0; i < 10; i++) w.feed({id: i, samples: frame(0.5), own: false});   // loud speech
+    for (let i = 0; i < 36; i++) w.feed({id: i, samples: frame(0.001), own: false});   // 3 s of quiet
+    for (let i = 0; i < 5; i++) w.feed({id: i, samples: frame(0.8), own: true});   // our own loud prompt: never sets a primed stream's gain
+    for (let i = 0; i < 2; i++) w.feed({id: i, samples: frame(0.02), own: false});   // a normal-volume word starts
+    w.restart({id: 99, which: 'kw', preroll: 1});
+    const alt = streams.at(-1);
+    assert.ok(alt.peaks[0] < 0.81, 'our own prompt in the replayed second keeps the held gain (not 12x): ' + alt.peaks[0]);
+    w.feed({id: 100, samples: frame(0.02), own: false});
+    assert.ok(main.peaks.at(-1) < 0.03, 'the continuous stream keeps the held gain: ' + main.peaks.at(-1));
+    assert.ok(Math.abs(alt.peaks.at(-1) - 0.24) < 0.01, 'the primed stream amplifies the word 12x: ' + alt.peaks.at(-1));
+    w.feed({id: 101, samples: frame(0.1), own: false});
+    assert.ok(alt.peaks.at(-1) <= 0.31, 'the word getting louder lowers the primed gain at once: ' + alt.peaks.at(-1));
+  } finally { delete globalThis.Kws; }
+  console.log('ok spotter gain: held across pauses; primed stream gains from its own onset');
 }
 
 { // 🧑 2026-12-18 "the web app takes forever to play": a TTS answer that comes after the timeout is still used (log 03:08:18: it came 1 s late, was dropped, and the 5 chunks were rendered again, 23 s more)
