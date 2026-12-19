@@ -1,19 +1,60 @@
-/** Pure text logic shared by the browser client and `relay-worker.mjs` (so both chunk a message identically). */
+/**
+ * Pure text logic shared by the browser client and the relay. Message chunking and speech text are the Rust core's (`core/src/chunk.rs`, one implementation for the web app,
+ * the relay's pre-render and nvim_zulip); this file calls it: `useCore(core)` (the page's `loadCore()`, or `loadNodeCore()` in Node) before any chunking.
+ */
 import {P as ZH_PINYIN, A as ZH_ALT} from './zhpinyin.mjs';
 
-const MAX_CHUNK_CHARS = 240;
-const MAX_TTS_CHARS = 1800;
 /** U+2029 PARAGRAPH SEPARATOR, appended to the speech of a paragraph's last chunk; speech_clean.split_paragraph_mark and wtts read it. */
 export const PARAGRAPH_END = '\u2029';
+/** The relay renders at most this many chunks of a message ahead. */
 const MAX_CHUNKS_PER_MESSAGE = 20;
 
-/** The sentences of `text`, each with its trailing spaces. "63.7", "v2.0" and "vs. " are not sentence ends. */
-export function splitSentences(text) {
-  const parts = typeof Intl.Segmenter === 'function'
-    ? [...new Intl.Segmenter(undefined, {granularity: 'sentence'}).segment(text)].map(part => part.segment)
-    : text.match(/[\s\S]*?[.!?]+(?:\s+|$)|[\s\S]+$/g) || [text];
-  return parts.reduce((out, part) => { /\bvs\.\s*$/.test(out.at(-1) ?? '') ? out[out.length - 1] += part : out.push(part); return out; }, []);
+let core = null;
+const enc = new TextEncoder(), dec = new TextDecoder();
+/** The Rust core (WASM exports) that chunks messages. */
+export function useCore(exports) { core = exports; }
+/** Node: loads the core's WASM build (`cargo build --release --target wasm32-unknown-unknown` in `core/`) and uses it. */
+export async function loadNodeCore(url = new URL('../core/target/wasm32-unknown-unknown/release/voice_core.wasm', import.meta.url)) {
+  const {readFile} = await import('node:fs/promises');
+  useCore((await WebAssembly.instantiate(await readFile(url))).instance.exports);
 }
+/** Node: the core's WASM build unless one is in use already. */
+export async function ensureNodeCore() { if (!core) await loadNodeCore(); }
+/** Runs a core function that reads `text` and leaves its answer in `msg_out`: `call(ptr, len)` -> answer length. */
+function ask(text, call) {
+  if (!core) throw new Error('text.mjs: no core; call useCore(await loadCore()) first');
+  const bytes = enc.encode(text), ptr = core.vs_alloc(bytes.length || 1);
+  try {
+    new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes);
+    const n = call(ptr, bytes.length);
+    return n ? dec.decode(new Uint8Array(core.memory.buffer, core.msg_out(), n)) : '';
+  } finally { core.vs_free(ptr, bytes.length || 1); }
+}
+const CONTENT = 1, FIRST_SHORT = 2, FOOTERS_ONLY = 4;
+/** `{blocks, chunks, footers}` of Markdown `text` from the core. `whole`: a message with its `[task] title` first line; `localSpeech`: the first spoken chunk is split short. */
+function chunked(text, flags) {
+  const out = {blocks: [], chunks: [], footers: []};
+  for (const rec of ask(text, (p, n) => core.msg_chunks(p, n, flags)).split('\x1e')) {
+    const f = rec.split('\x1f');
+    if (f[0] === 'B') {
+      const block = {kind: f[1], text: f[2]};
+      if (f[3]) block.quote = +f[3];
+      if (f[1] === 'att') block.n = +f[6];
+      if (f[1] === 'table') { block.head = f[7].split('\x1d'); block.rows = f[8] ? f[8].split('\x1c').map(r => r.split('\x1d')) : []; }
+      out.blocks.push(block);
+    } else if (f[0] === 'C') {
+      const chunk = {block: +f[1], text: f[6], speech: f[7], idx: +f[2]}, bits = +f[5];
+      if (f[3] !== '') { chunk.r = +f[3]; chunk.c = +f[4]; }
+      if (bits & 1) chunk.endsBlock = true;
+      if (bits & 2) chunk.quoteStart = true;
+      if (bits & 4) chunk.quoteEnd = true;
+      out.chunks.push(chunk);
+    } else if (f[0] === 'F') out.footers.push([+f[1], +f[2]]);
+  }
+  return out;
+}
+/** The 1-based line ranges `[first, last]` of the amh footer blocks of `content` ("pending item created:" and its bullets and the like); they are never spoken. */
+export const footerRanges = content => chunked(content, FOOTERS_ONLY).footers;
 
 /**
  * amh footer blocks ("pending item created:", "pending item deleted:", "pending item resolved", "removed open item", "open items:") with their bullet lines.
@@ -43,134 +84,36 @@ export function extractAttachments(content, inline = false) {
 /** Splits an agent message into `{title, body, switchTo}`: the `[task] title` first line and `[switch: TASK]` lines are not body text. */
 export function parseAgentMessage(content) {
   let switchTo = null;
-  const extracted = extractAttachments(content, true);
-  content = extracted.text;
-  const lines = content.split('\n').filter(line => {
+  const lines = content.split('\n');
+  const inFooter = new Set(), footers = [];
+  for (const [first, last] of footerRanges(content)) for (let n = first; n <= last; n++) inFooter.add(n);
+  const kept = [];
+  lines.forEach((line, i) => {
     const match = line.match(/^\[switch: (.+?)\]$/);
     if (match) switchTo = match[1].trim().replace(/\.md$/, '');
-    return !match;
+    else if (inFooter.has(i + 1)) footers.push(line);
+    else kept.push(line);
   });
-  const split = splitFooters(lines);
-  const text = split.body.join('\n');
+  const extracted = extractAttachments(kept.join('\n'), true);
+  const text = extracted.text;
   const first = text.match(/^\[[^\]\n]+\][^\n]*(?:\n|$)/);
-  return {title: first ? first[0].trim() : '', body: (first ? text.slice(first[0].length) : text).trim(), switchTo, attachments: extracted.attachments, footers: split.footers};
+  return {title: first ? first[0].trim() : '', body: (first ? text.slice(first[0].length) : text).trim(), switchTo, attachments: extracted.attachments, footers};
 }
 
-/** Markdown-ish blocks: `{kind: 'p'|'li'|'h'|'code'|'table', text} (a table also has `head` and `rows`)`. */
-export function parseBlocks(body) {
-  const blocks = [];
-  let paragraph = [], code = null, table = [];
-  let quoted = false, quoteId = 0;   // the current line is inside a block quote (its `>` markers are stripped before parsing); `quoteId` numbers the quotes
-  const push = block => blocks.push(quoted ? {...block, quote: quoteId} : block);
-  const flush = () => { if (paragraph.length) push({kind: 'p', text: paragraph.join(' ')}); paragraph = []; };
-  const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-  /** Pipe lines are a table only when the second one is a separator row (`|---|:--:|`); otherwise they are plain text. */
-  const flushTable = () => {
-    if (!table.length) return;
-    if (table.length >= 2 && /^[\s|:-]+$/.test(table[1]) && table[1].includes('-')) blocks.push({kind: 'table', head: cells(table[0]), rows: table.slice(2).map(cells), text: ''});
-    else paragraph.push(...table.map(l => l.trim()));
-    table = [];
-  };
-  for (let line of body.split('\n')) {
-    const wasQuoted = quoted;
-    quoted = /^\s*>/.test(line);
-    if (quoted && !wasQuoted) quoteId++;
-    if (quoted) line = line.replace(/^\s*(?:>\s?)+/, '');
-    if (quoted !== wasQuoted && !code) { const now = quoted; quoted = wasQuoted; flushTable(); flush(); quoted = now; }   // a quote starts or ends: close the open paragraph
-    if (!code && ATT_MARK.test(line.trim())) { flushTable(); flush(); blocks.push({kind: 'att', n: +line.trim().slice(1, -1), text: ''}); continue; }
-    if (!code && /^\s*\|.*\|\s*$/.test(line)) { flush(); table.push(line); continue; }
-    flushTable();
-    if (/^\s*```/.test(line)) {
-      if (code) { push({kind: 'code', text: code.join('\n')}); code = null; } else { flush(); code = []; }
-    } else if (code) code.push(line);
-    else if (!line.trim()) flush();
-    else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) { flush(); push({kind: 'li', text: line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')}); }
-    else if (/^#{1,6}\s/.test(line)) { flush(); push({kind: 'h', text: line.replace(/^#{1,6}\s+/, '')}); }
-    else paragraph.push(line.trim());
-  }
-  if (code) push({kind: 'code', text: code.join('\n')});
-  flushTable();
-  flush();
-  return blocks;
-}
+/** Markdown-ish blocks: `{kind: 'p'|'li'|'h'|'code'|'table'|'att', text} (a table also has `head` and `rows`)`. */
+export function parseBlocks(body) { return chunked(body, 0).blocks; }
 
 /** What a speech engine should say for markdown `text`. */
-const UNIT_WORDS = {hr: 'hour', h: 'hour', mo: 'month', yr: 'year', min: 'minute', sec: 'second', s: 'second'};
-
-/**
- * Spoken form of numbers next to symbols. The speech engine DROPS or garbles a number in these cases (measured with the production TTS
- * and STT workers, 2026-11-17): "~2%/hour" is spoken as "hour", "≈6.0%" as "percent", "~$5" as nothing, "6.0–8.0%" as "six zero eight zero percent",
- * "+6.0%" as "plus six zero percent", "3%→8%" as "three percent. Tried eight percent"; "<6%" and ">6%" lose the comparison.
- */
-export function speakNumbers(text) {
-  return text
-    .replace(/[~≈∼]\s?(?=[$+\-−]?\d)/g, 'about ')
-    .replace(/\s?(?:→|⇒|->)\s?/g, ' to ')
-    .replace(/(^|[\s(])<\s?(?=\$?\d)/g, '$1less than ')
-    .replace(/(^|[\s(])>\s?(?=\$?\d)/g, '$1more than ')
-    .replace(/(\d)\s?[–—]\s?(?=[-+]?\$?\d)/g, '$1 to ')                            // en/em dash between numbers is a range
-    .replace(/(\d+(?:\.\d+)?)\s?-\s?(?=\d+(?:\.\d+)?\s?%)/g, '$1 to ')            // "50-60%" (a hyphen between plain numbers may be a date or an id: left alone)
-    .replace(/(\d)\.0+(?=\s?%|\s+to\s+[-+]?\d)/g, '$1')                             // "6.0%" and "6.0 to 8.0%": the spoken ".0" garbles
-    .replace(/(\d(?:\.\d+)?)\s?[kK]\b(?![-\w])/g, '$1 thousand')                       // "10k", "$1.5k" (spoken as the letter K otherwise)
-    .replace(/(\d(?:\.\d+)?)M\b(?![-\w])/g, '$1 million')                                // "2.5M", "779M"; "M1" (a chip) has no digit before the M
-    .replace(/\b(\d{1,3}):(\d)\b(?![:\d])/g, '$1 to $2')                                   // ratio "3:1"; a time such as 12:30 has two digits after the colon
-    .replace(/%\s?\/\s?(hour|hr|h|day|week|month|mo|year|yr|minute|min|second|sec|s)\b/gi, (_, u) => ' percent per ' + (UNIT_WORDS[u.toLowerCase()] ?? u.toLowerCase()));
-}
-
-export function speechText(text) {
-  return speakNumbers(text
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/https?:\/\/\S+/g, 'link')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/(\*\*|__|\*|~~)/g, '')
-    .replace(/(\w)_(?=\w)/g, '$1 ')
-    .replace(/^>\s?([\s\S]*)$/, 'quote: $1 unquote'))
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+export function speechText(text) { return ask(text, (p, n) => core.msg_speech(p, n)); }
 
 /**
  * Chunks of one message in reading order: `{block, text, speech, idx}`.
- * `idx` numbers spoken chunks (stable request key); `speech` is empty for unspoken ones.
+ * `idx` numbers spoken chunks (stable request key); `speech` is empty for unspoken ones (`idx` -1).
+ * `body` is the message without its title line (`parseAgentMessage`); `localSpeech`: the first chunk is split short.
  */
-export function messageChunks(body) {
-  const chunks = [];
-  const blocks = parseBlocks(body);
-  blocks.forEach((block, b) => {
-    if (block.kind === 'code' || block.kind === 'att') return;   // not read aloud
-    if (block.kind === 'table') {   // "Table start.", then per row "Row N." and every cell as its own chunk (its own audio clip: long pauses between cells)
-      chunks.push({block: b, text: 'Table start.', r: -1, c: -1});
-      [block.head, ...block.rows].forEach((row, r) => {
-        if (r > 0) chunks.push({block: b, text: `Row ${r}.`, r, c: -1});   // the header is read right after "Table start." and is not a numbered row
-        block.head.forEach((_, c) => { const text = (row[c] ?? '').trim(); if (text) chunks.push({block: b, text: /[.!?]$/.test(text) ? text : text + '.', r, c}); });
-      });
-      return;
-    }
-    let group = '';
-    const emit = () => { if (group) chunks.push({block: b, text: group}); group = ''; };
-    for (const sentence of splitSentences(block.text)) {
-      if (group && group.length + sentence.length > MAX_CHUNK_CHARS) emit();
-      group += sentence;
-    }
-    emit();
-    if (chunks.length && chunks[chunks.length - 1].block === b) chunks[chunks.length - 1].endsBlock = true;
-  });
-  // a whole block quote (all its paragraphs, lists and headings) is spoken "quote: " once at its start and " unquote" once at its end
-  const quoteOf = chunk => blocks[chunk.block]?.quote;
-  chunks.forEach((chunk, i) => {
-    if (quoteOf(chunk) && quoteOf(chunks[i - 1] ?? {}) !== quoteOf(chunk)) chunk.quoteStart = true;
-    if (quoteOf(chunk) && quoteOf(chunks[i + 1] ?? {}) !== quoteOf(chunk)) chunk.quoteEnd = true;
-  });
-  let idx = 0;
-  const spoken = [];
-  for (const chunk of chunks) {
-    const said = (chunk.quoteStart ? 'quote: ' : '') + speechText(chunk.text) + (chunk.quoteEnd ? ' unquote' : '');
-    const parts = said.match(new RegExp(`[\\s\\S]{1,${MAX_TTS_CHARS}}`, 'g')) || [];
-    if (!parts.length) { spoken.push({...chunk, speech: '', idx: -1}); continue; }
-    // the last chunk of a paragraph, bullet or heading ends with PARAGRAPH_END: the speech engine adds a pause there ([pauses] paragraph_ms in the wtts config)
-    parts.forEach((speech, k) => spoken.push({...chunk, text: k ? '' : chunk.text, speech: chunk.endsBlock && k === parts.length - 1 ? speech + PARAGRAPH_END : speech, idx: idx++}));
-  }
-  return {blocks, chunks: spoken};
+export function messageChunks(body, localSpeech = false) {
+  const {blocks, chunks} = chunked(body, localSpeech ? FIRST_SHORT : 0);
+  return {blocks, chunks};
 }
 
 /** Speech strings the relay pre-renders for an agent message; index = chunk `idx`. */

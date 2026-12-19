@@ -4,6 +4,8 @@
 pub mod audio;
 #[cfg(not(verus_keep_ghost))]
 pub mod app;
+#[cfg(not(verus_keep_ghost))]
+pub mod chunk;
 pub mod conn;
 #[cfg(not(verus_keep_ghost))]
 pub mod directive;
