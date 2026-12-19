@@ -2,6 +2,7 @@
 //! Each state machine lives behind a handle (`*_new`); one caller thread. Numbers cross as `f64` (JS numbers); ids and ms fit in 2^53.
 //! `NaN` means "none". A step's extra results are read with the getters right after it.
 //! Bump `ABI` on any change to these signatures, or when a plugin stops working with a library that lacks a function: nvim_zulip downloads the release built for its `ABI`.
+//! ABI 7 (2026-12-19): `msg_chunks`, `msg_speech`, `msg_out` (`chunk.rs`) are required: message chunking and speech text are the core's; the web app and the plugin keep no copy.
 //! ABI 6 (2026-12-13): `app_arrival` is required (what a new message in the thread shown does is the core's; DESIGN step 5). `dir_*` added (web only).
 //! ABI 5 (2026-12-13): `app_after_switch` is required (one after-switch rule for both shells).
 //! ABI 2 (2026-12-12): `nav_*` (`nav.rs`) is required; the plugin has no fallback for a library without it.
@@ -17,7 +18,7 @@ use crate::hold::{self, Hold};
 use crate::voice::{self, Core, Earcon, Kw, Prompt, Tap, Timer};
 use std::cell::{Cell, RefCell};
 
-pub const ABI: u32 = 6;
+pub const ABI: u32 = 7;
 
 thread_local! {
     static CONNS: RefCell<Vec<Conn>> = const { RefCell::new(Vec::new()) };
@@ -842,4 +843,27 @@ pub extern "C" fn rc_clear(h: u32) { RECENTS.with_borrow_mut(|l| if let Some(r) 
 pub extern "C" fn rc_upload(enabled: u32, segments: u32, net: u32) -> u32 {
     use crate::recent::{upload, Net, Upload};
     match upload(enabled != 0, segments as usize, Net::from_u32(net)) { Upload::Yes => 0, Upload::Off => 1, Upload::Empty => 2, Upload::Metered => 3 }
+}
+
+// ---- message chunking and speech text (`chunk.rs`) ----
+
+thread_local! { static MSG_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
+#[no_mangle]
+pub extern "C" fn msg_out() -> *const u8 { MSG_OUT.with_borrow(|o| o.as_ptr()) }
+fn msg_put(s: String) -> u32 { MSG_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(s.as_bytes()); o.len() as u32 }) }
+/// The blocks, chunks and footers of a message (wire form: `chunk.rs`), read with `msg_out`. `flags`: 1 `p` is a whole message (its title line is not text), 2 split the first spoken chunk short (local speech), 4 only the footers.
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn msg_chunks(p: *const u8, len: u32, flags: u32) -> u32 {
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    msg_put(crate::chunk::message_chunks(&text, flags).wire())
+}
+/// What a speech engine should say for Markdown `p` (read with `msg_out`).
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn msg_speech(p: *const u8, len: u32) -> u32 {
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    msg_put(crate::chunk::speech_text(&text))
 }

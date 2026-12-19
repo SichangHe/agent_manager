@@ -2,6 +2,7 @@
 import {createLog} from './log.mjs';
 import {createLatency} from './latency.mjs';
 import {createZulip, createEvents, loadCore} from './zulip.mjs';
+import {useCore} from './text.mjs';
 import {createVoice} from './voice.mjs';
 import {createSender, createNav, navFromLegacy, appPolicy, READ, createTap, TAP, createDirectives} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
@@ -41,6 +42,7 @@ let cfg = store.get(ACCOUNT_KEY, null) ?? await login(store, log);
 if (new URL(cfg.site).protocol !== 'https:') throw Error('Zulip must use HTTPS');
 const zulip = createZulip(cfg, log);
 const core = await loadCore();
+useCore(core);   // message chunking and speech text are the core's
 const snd = createSender(core);   // the Rust core (WASM): connection, outbox and playback decisions
 $('app').hidden = false;
 cfg = await completeAccount(cfg, zulip, store);

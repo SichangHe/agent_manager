@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os';
 import {unlink, rm} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {createRateCap} from '../v2/ratecap.mjs';
-import {canonZh, speechPieces, assembleReply, removeControlWords, stripTrailingControl, leadingControlCount, DOMAIN_PROMPT, DOMAIN_PROMPT_ZH} from './text.mjs';
+import {ensureNodeCore, canonZh, speechPieces, assembleReply, removeControlWords, stripTrailingControl, leadingControlCount, DOMAIN_PROMPT, DOMAIN_PROMPT_ZH} from './text.mjs';
 
 const MAX_TEXT_CHARS = 10000;
 const MAX_BATCH = 20;
@@ -214,6 +214,7 @@ function createPool(limit) {
 }
 
 export async function createRelay({api, humanId, botId, agentBotId = botId, streamId, taskStreamId = 0, extraStreamIds = [], stateDir, workers = {stt: 'http://127.0.0.1:8771', tts: 'http://127.0.0.1:8770'}, fetchImpl = fetch, now = Date.now, ttlMs = 30 * 86400000, maxActive = 200, maxUploadBytes = 100 * 1024 * 1024, humanApi = null, orphanTtlMs = 120000, guests = []}) {
+  await ensureNodeCore();   // message chunking is the core's (WASM): `core/target/wasm32-unknown-unknown/release/voice_core.wasm`
   if (!Number.isSafeInteger(streamId) || streamId <= 0) throw Error('Relay channel required');
   await mkdir(stateDir, {recursive: true, mode: 0o700});
   const statePath = resolve(stateDir, 'requests.json');

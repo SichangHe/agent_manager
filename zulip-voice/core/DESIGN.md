@@ -363,6 +363,28 @@ One rule for both shells (🧑 2026-12-13, above): a reading of this thread cut 
 
 nvim asks `pace_batch` (already the web's) for every speech request: the service up to 12 chunks and 900 characters (was 6 chunks, no character cap), local speech 3, 1 for the chunk played at once. Removed: nvim `player.LOCAL_BATCH`, `voice.SPEECH_BATCH`. Test `tests/batch_size.lua` (written first: failed with 6). The 0.3 s cut of BUGS "Cut off randomly" is not replayed by it (see that entry); this only removes nvim's second set of numbers
 
+### Message chunking and speech text (`chunk.rs`, 2026-12-19, ABI 7)
+
+🧑 (the manager's request, the human's rule) "the web app and Neovim get the same features via the core; the shells only render core actions." The web's `text.mjs` and nvim's `voice.lua` each chunked a message; now `msg_chunks`/`msg_speech` (`chunk.rs`) is the only chunker, used by the web page (WASM), the relay's pre-render (`service/text.mjs`, WASM loaded in Node: `core/target/wasm32-unknown-unknown/release/voice_core.wasm` must be built on the relay machine) and the plugin (FFI).
+
+| difference | web (before) | nvim (before) | pick |
+|---|---|---|---|
+| sentence ends | `Intl.Segmenter` (ICU: no end before a lowercase word, CJK stops) | `[.!?]+%s+` pattern | ICU-like rules written in Rust (lowercase after `.`, `vs.`, `。！？`) |
+| chunk size 240 | raw Markdown length | speech length (bytes) | speech length in characters |
+| speech over 1800 | split into several chunks | cut off (text lost) | split |
+| tables | "Table start.", rows, cells | plain text | web |
+| attachments `[x](/user_uploads/..)` | never spoken | the link text was spoken | never spoken |
+| footers | `pending item(s)`, `removed open item(s)`, `open item(s)` with `:` or bullets after; bullets right after | `pending item(s) w..:` and bullets, also after blank lines | web |
+| headings | `#` to `######` | any number of `#` | web |
+| block with no letter or digit (`---`) | spoken | dropped (ASCII `%w`: Chinese-only blocks too) | not spoken, any script |
+| block quotes | `quote:`/`unquote` on the first/last chunk | on the block before chunking | web |
+| paragraph pause mark U+2029 | in the chunk's speech | added when playing (`with_paragraph_ends`) | in the speech |
+| first chunk short for local speech | none | `split_first` (80 characters) | core flag, both |
+| 20 chunks per message | relay only (`MAX_CHUNKS_PER_MESSAGE`) | none | stays in the relay's `speechPieces` |
+| line ranges of blocks, footers | none | yes (highlight, dimming) | in the core's answer |
+
+Removed: web `splitSentences`, `splitFooters`, `parseBlocks`, `speakNumbers`, the chunker in `messageChunks`; nvim `voice.lua` `sentences`, `groups`, `speak_numbers`, `_blocks`, `play_chunks`, `split_first`, `with_paragraph_ends`, `is_footer_heading`. Left in the shells: the message envelope the page shows (`parseAgentMessage`: title, `[switch:]`, attachments list; footers come from the core), `reader-ui.mjs`'s own splitter (the old reader page), nvim `player.lua` `sentences` (the sentence highlighted while a chunk plays) and the web's `inlineHtml` rendering.
+
 ### Reconnect resume in nvim (2026-12-13): `tap.rs` Reconnected
 
 Step 4 left nvim on its player's own backoff when the connection came back. Now `events.lua` (the main queue going live after it was retrying or offline) calls `player.reconnected()`, which tells the tap machine the human's pause (`hold.rs`, `Restore`) and asks `Reconnected(status)`: a reading whose audio failed is retried at once (`play_step` retry), one the human paused stays paused, one held otherwise resumes (`player.continue`), and with no reading a reading cut off in the thread shown goes on (`resume_reading`), as on the web. Test `tests/reconnect_resume.lua` (written first: failed, no `reconnected`). No ABI change (`tap_*` are in ABI 6).

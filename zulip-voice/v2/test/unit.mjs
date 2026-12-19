@@ -1,7 +1,8 @@
 /** Pure-logic checks (text chunking, message parsing, relay request validation, WAV duration). Prints only failures. */
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {parseAgentMessage, messageChunks, speechPieces, speechText, splitSentences} from '../text.mjs';
+import {parseAgentMessage, messageChunks, speechPieces, speechText, useCore} from '../text.mjs';
+import {loadCore as loadWasmCore} from '../zulip.mjs';
 import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
 import {packParts} from '../voice.mjs';
@@ -9,6 +10,7 @@ import {spelling, compose, ready, does, valid} from '../keywords.mjs';
 import {readFileSync} from 'node:fs';
 import {commandKey, createGapMonitor, feedMessage, restartPreroll} from '../kws.mjs';
 
+useCore(await loadWasmCore());   // message chunking and speech text are the core's (`core/src/chunk.rs`, tested in `core/tests/chunk.rs`)
 const real = '[terminal_viz] Zulip voice: Claude agent now steering\n\nGot these three.\n"Why does autoplay turn off by itself?" The code switches it off.\n\n- first point, e.g. this one\n- second `code` point with **bold**\n\n```js\nconst x = 1;\n```\nSee [docs](https://example.com/a/b) now.\n[switch: other_task.md]';
 const p = parseAgentMessage(real);
 assert.equal(p.title, '[terminal_viz] Zulip voice: Claude agent now steering');
@@ -42,8 +44,6 @@ assert.deepEqual(said('> - item one\n> # Head'), ['quote: item one', 'Head unquo
 assert.deepEqual(said('> Para one.\n> More.\n>\n> Para two.\n> \n> - bullet\nAfter.'), ['quote: Para one. More.', 'Para two.', 'bullet unquote', 'After.'], 'a multi-paragraph quote with blank quoted lines is one quote');
 assert.deepEqual(said('> One.\n\nMid.\n\n> Two.'), ['quote: One. unquote', 'Mid.', 'quote: Two. unquote'], 'separate quotes are separate');
 assert.ok(!said('> a\n>> b\n> > ```\n> > x\n> > ```').some(x => x.includes('>')), 'no > reaches speech');
-assert.equal(splitSentences('One. Two! Three?').length, 3);
-assert.deepEqual(splitSentences('Mac vs. Linux is 63.7 vs. 68.4 FPS on v2.0 at 0.12.1. Ok?'), ['Mac vs. Linux is 63.7 vs. 68.4 FPS on v2.0 at 0.12.1. ', 'Ok?'], '"vs. ", decimals and versions are not sentence ends');
 // the shared cleanup vectors (works-tts tests/clean-vectors.json, with "63.7 vs 68.4 FPS" and the units/versions cases) through the speech engine's speech_clean.py; throws with the failures
 execFileSync('python3', ['speech-clean-test.py'], {cwd: new URL('../../', import.meta.url).pathname, stdio: ['ignore', 'pipe', 'pipe']});
 
