@@ -28,6 +28,10 @@ pub const WARM_CHUNKS: u64 = 2;
 pub const WARM_KEEP: u64 = 6;
 pub const AHEAD: u64 = 2;
 pub const WARM_AHEAD: u64 = 3;
+/// A load (speech made, audio downloaded, playable) not done after this long fails and the core retries it; both shells time it from the load's start.
+/// Web had 15 s for the audio element alone, nvim 30 s for the whole load; a relay render took 24.7 s (2026-12-19), so the whole load gets 30 s.
+/// The core's `play::LOAD_STALL_MS` (45 s) stays the backstop for a shell that never answers.
+pub const LOAD_TIMEOUT_MS: u64 = 30_000;
 
 pub open spec fn sum_to(s: Seq<u32>, n: int) -> int decreases n {
     if n <= 0 { 0 } else { sum_to(s, n - 1) + s[n - 1] as int }
@@ -69,6 +73,14 @@ pub fn batch_params(mode: u32) -> (r: (u64, u64))
     }
 }
 
+/// Of a batch of `total` chunks, how many go in the first request. `cold`: nothing plays and the human waits for the first chunk: it goes alone and
+/// the rest right behind in a second request, so the first sound waits for one chunk's rendering, not the batch's (🧑 2026-12-19 "Sometimes the web app takes forever to. Play a play playback.").
+pub fn first_request(total: usize, cold: bool) -> (r: usize)
+    ensures r <= total, total > 0 ==> r >= 1, !cold ==> r == total,
+{
+    if cold && total > 1 { 1 } else { total }
+}
+
 /// A chunk spanning `start..end` ms was paused at `paused` ms: most of it was heard, so a resume moves on to the next chunk.
 pub fn heard_done(paused: u64, start: u64, end: u64) -> (r: bool)
     requires start <= end, end <= 1_000_000_000_000,
@@ -85,3 +97,37 @@ pub fn resume_seek(seek: u64, paused: u64, end: u64) -> (r: u64)
 }
 
 } // verus!
+
+/// What the shell sees about the audio for one chunk. `service`: the relay's pre-rendered bundle; `local`: one this client asked for (on demand or warmed ahead).
+/// `fits`: the bundle holds the chunk with the same text; `loaded`: its audio is already here (web: in an element; nvim: bytes downloaded or made).
+/// `local_engine`: speech is made on this machine (nvim local TTS). `in_flight`: a request in flight covers the chunk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Seen { pub service_fits: bool, pub service_loaded: bool, pub local_fits: bool, pub local_loaded: bool, pub local_engine: bool, pub in_flight: bool }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source { Service, Local, Join, Request }
+
+/// Where a chunk's audio comes from, one rule for both shells:
+/// - a loaded local bundle beats an unloaded service one (🧑 2026-12-06 05:29: the service's bundle arrived while the on-demand one played; the next chunk then belonged to a bundle no element held)
+/// - with a local engine the service's audio is used only when already here (downloading it is the latency local speech avoids)
+/// - else the service's, else a local one that fits (even when the service's text no longer matches), else join a request in flight, else request it.
+pub fn source(s: Seen) -> Source {
+    if s.local_fits && s.local_loaded && !(s.service_fits && s.service_loaded) { return Source::Local; }
+    if s.service_fits && (s.service_loaded || !s.local_engine) { return Source::Service; }
+    if s.local_fits { return Source::Local; }
+    if s.in_flight { Source::Join } else { Source::Request }
+}
+
+/// What to load ahead while the chunk at position 0 plays: `keys[i]` names the bundle holding chunk i (0: none yet). Returns the first position of each of the
+/// next `WARM_AHEAD` distinct bundles other than the playing one, so a hand-over needs no download (web: into an idle element; nvim: its bytes).
+pub fn warm_targets(keys: &[u64]) -> Vec<usize> {
+    let mut seen: Vec<u64> = keys.first().copied().filter(|&k| k != 0).into_iter().collect();
+    let mut out = Vec::new();
+    for (i, &k) in keys.iter().enumerate().skip(1) {
+        if out.len() as u64 >= WARM_AHEAD { break; }
+        if k == 0 || seen.contains(&k) { continue; }
+        seen.push(k);
+        out.push(i);
+    }
+    out
+}

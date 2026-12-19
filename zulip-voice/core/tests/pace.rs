@@ -26,3 +26,50 @@ fn heard_and_resume() {
     assert_eq!(resume_seek(500, 1500, 9000), 500);
     assert_eq!(resume_seek(500, 20000, 9000), 500, "paused beyond this chunk: no backup");
 }
+
+// ---- how a shell gets audio for a chunk (2026-12-19, "finish moving logic into the core"): web `player.mjs` bundleOf/ensureBundle/prefetch/warmNext/load,
+// nvim `player.lua` get_bundle/load/start_process, now one rule each ----
+
+/// Cold start: the chunk the human waits for goes alone, the rest right behind (web, 🧑 2026-12-19 "takes forever to ... play"); nvim had its own mode 3 (local only, nothing behind) and sent the whole service batch at once.
+#[test]
+fn cold_start_splits_the_first_chunk_off() {
+    assert_eq!(first_request(12, true), 1, "nothing playing: the waited-for chunk alone");
+    assert_eq!(first_request(12, false), 12, "playing: one request");
+    assert_eq!(first_request(1, true), 1);
+    assert_eq!(first_request(0, true), 0);
+    assert_eq!(batch(&[10; 30], 2), 3, "local speech: one rule for both shells, then split like the service");
+}
+
+fn seen(svc: bool, svc_loaded: bool, local: bool, local_loaded: bool, engine: bool, flying: bool) -> Seen {
+    Seen { service_fits: svc, service_loaded: svc_loaded, local_fits: local, local_loaded, local_engine: engine, in_flight: flying }
+}
+
+/// Which audio a chunk plays from: web bundleOf (a loaded on-demand bundle over an unloaded service one; text must match) and nvim get_bundle (service skipped with local speech).
+#[test]
+fn source_of_a_chunk() {
+    use Source::*;
+    assert_eq!(source(seen(true, false, false, false, false, false)), Service);
+    assert_eq!(source(seen(true, false, true, true, false, false)), Local, "🧑 2026-12-06 05:29: the loaded bundle keeps the chunk");
+    assert_eq!(source(seen(true, true, true, true, false, false)), Service, "both loaded: the service's");
+    assert_eq!(source(seen(false, false, true, false, false, false)), Local, "the service's text no longer matches: the on-demand one (web returned nothing)");
+    assert_eq!(source(seen(true, false, false, false, true, false)), Request, "local speech: downloading the service's audio is the latency it avoids");
+    assert_eq!(source(seen(true, true, false, false, true, false)), Service, "local speech, but the service's audio is already here");
+    assert_eq!(source(seen(false, false, false, false, false, true)), Join, "a batch in flight covers it: no request of its own");
+    assert_eq!(source(seen(false, false, false, false, false, false)), Request);
+}
+
+/// What is loaded ahead while a chunk plays: the next `WARM_AHEAD` distinct bundles that exist (web warmNext; nvim only the next one).
+#[test]
+fn warm_ahead() {
+    assert_eq!(warm_targets(&[5, 5, 6, 6, 0, 7, 8, 9, 10]), vec![2, 5, 6], "distinct, not the playing one, none without a bundle, at most WARM_AHEAD");
+    assert_eq!(warm_targets(&[5, 5]), Vec::<usize>::new());
+    assert_eq!(warm_targets(&[]), Vec::<usize>::new());
+    assert_eq!(warm_targets(&[0, 3, 3]), vec![1]);
+}
+
+/// One load timeout for both shells (web 15 s for the element only, nvim 30 s for the whole load); the core's stall stays the backstop above it.
+#[test]
+fn load_timeout() {
+    assert_eq!(LOAD_TIMEOUT_MS, 30_000);
+    assert!(LOAD_TIMEOUT_MS < voice_core::play::LOAD_STALL_MS, "a shell's timeout answers before the core's stall");
+}

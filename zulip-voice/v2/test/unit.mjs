@@ -196,6 +196,12 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   assert.equal(pc.batch(new Array(30).fill(100), 0), 9); assert.equal(pc.batch(new Array(30).fill(100), 1), 18); assert.equal(pc.batch([], 0), 0);
   assert.equal(pc.heardDone(1800, 1000, 2000), true); assert.equal(pc.heardDone(1975, 1000, 2000), false);
   assert.equal(pc.resumeSeek(500, 5000, 9000), 3000);
+  // how a chunk gets its audio is the core's (`pace.rs`), the same for nvim: the cold-start split, which bundle, what loads ahead, the load timeout
+  assert.equal(pc.first(12, true), 1); assert.equal(pc.first(12, false), 12);
+  assert.equal(pc.source({serviceFits: true, localFits: true, localLoaded: true}), 'local'); assert.equal(pc.source({serviceFits: true}), 'service');
+  assert.equal(pc.source({inFlight: true}), 'join'); assert.equal(pc.source({}), 'request'); assert.equal(pc.source({serviceFits: true, localEngine: true}), 'request');
+  assert.deepEqual(pc.warm([5, 5, 6, 0, 7, 8, 9]), [2, 4, 5]); assert.deepEqual(pc.warm([1]), []);
+  assert.equal(pc.loadTimeoutMs, 30000);
   // read flags: one request after the quiet gap, kept until answered
   const rs = createReadState(core);
   for (const id of [5, 6, 7]) rs.step(READ.known, {id, thread: 1, at: 1, text: 'message ' + id});
