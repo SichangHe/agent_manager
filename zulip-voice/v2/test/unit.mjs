@@ -565,6 +565,16 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   assert.deepEqual(valid([{id: 'x'}, null, 3]), []);
 }
 
+{
+  const {loadNodeCore} = await import('../text.mjs');
+  const {writeFile, mkdtemp} = await import('node:fs/promises');
+  const {tmpdir} = await import('node:os');
+  const dir = await mkdtemp(`${tmpdir()}/core-`);
+  await assert.rejects(loadNodeCore(new URL(`file://${dir}/none.wasm`)), /missing.*cargo build --release --target wasm32-unknown-unknown.*zulip-voice\/core/s, 'a missing wasm says how to build it');
+  await writeFile(`${dir}/stale.wasm`, new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));   // a valid empty module: no msg_chunks
+  await assert.rejects(loadNodeCore(new URL(`file://${dir}/stale.wasm`)), /stale.*cargo build --release --target wasm32-unknown-unknown.*zulip-voice\/core/s, 'a wasm without msg_chunks fails at once');
+}
+
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers
 

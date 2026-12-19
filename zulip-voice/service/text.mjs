@@ -16,7 +16,15 @@ export function useCore(exports) { core = exports; }
 /** Node: loads the core's WASM build (`cargo build --release --target wasm32-unknown-unknown` in `core/`) and uses it. */
 export async function loadNodeCore(url = new URL('../core/target/wasm32-unknown-unknown/release/voice_core.wasm', import.meta.url)) {
   const {readFile} = await import('node:fs/promises');
-  useCore((await WebAssembly.instantiate(await readFile(url))).instance.exports);
+  const hint = `run \`cargo build --release --target wasm32-unknown-unknown\` in zulip-voice/core`;
+  let bytes;
+  try { bytes = await readFile(url); } catch (e) {
+    if (e?.code === 'ENOENT') throw new Error(`text.mjs: the voice core WASM build is missing (${url.pathname ?? url}); ${hint}`);
+    throw e;
+  }
+  const exports = (await WebAssembly.instantiate(bytes)).instance.exports;
+  if (typeof exports.msg_chunks !== 'function') throw new Error(`text.mjs: the voice core WASM build is stale (no msg_chunks, it predates ABI 7); ${hint}`);
+  useCore(exports);
 }
 /** Node: the core's WASM build unless one is in use already. */
 export async function ensureNodeCore() { if (!core) await loadNodeCore(); }

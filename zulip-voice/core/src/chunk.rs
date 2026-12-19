@@ -616,6 +616,10 @@ pub fn message_chunks(content: &str, flags: u32) -> Message {
         }
     }
     let quote_of = |i: usize| blocks[raw[i].0].quote;
+    // The speech markers ("quote:", "unquote") go on the first / last spoken chunk of a quote, so an unspeakable edge chunk ("---") does not lose them.
+    let spoken: Vec<bool> = raw.iter().map(|(_, t, _, _)| speakable(&speech_text(t))).collect();
+    let say_start: Vec<bool> = (0..raw.len()).map(|i| spoken[i] && quote_of(i) != 0 && !(0..i).any(|j| spoken[j] && quote_of(j) == quote_of(i))).collect();
+    let say_end: Vec<bool> = (0..raw.len()).map(|i| spoken[i] && quote_of(i) != 0 && !(i + 1..raw.len()).any(|j| spoken[j] && quote_of(j) == quote_of(i))).collect();
     let mut chunks = Vec::new();
     let mut idx = 0i64;
     for (i, (b, text, r, c)) in raw.iter().enumerate() {
@@ -623,7 +627,7 @@ pub fn message_chunks(content: &str, flags: u32) -> Message {
         let quote_end = quote_of(i) != 0 && (i + 1 == raw.len() || quote_of(i + 1) != quote_of(i));
         let ends_block = blocks[*b].kind != Kind::Table && (i + 1 == raw.len() || raw[i + 1].0 != *b);
         let core = speech_text(text);
-        let said = if speakable(&core) { format!("{}{core}{}", if quote_start { "quote: " } else { "" }, if quote_end { " unquote" } else { "" }) } else { String::new() };
+        let said = if speakable(&core) { format!("{}{core}{}", if say_start[i] { "quote: " } else { "" }, if say_end[i] { " unquote" } else { "" }) } else { String::new() };
         if said.is_empty() {
             chunks.push(Chunk { block: *b, text: text.clone(), speech: String::new(), idx: -1, r: *r, c: *c, ends_block, quote_start, quote_end });
             continue;
