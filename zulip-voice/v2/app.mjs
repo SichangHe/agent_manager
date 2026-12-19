@@ -17,6 +17,7 @@ import {rankTopics} from './grammar.mjs';
 import {createRecent, netKind} from './recent.mjs';
 import {shouldReport, reportText} from './playwait.mjs';
 import {t, applyStatic, onLangChange, setLang, getLang} from './i18n.mjs';
+import {renderPanel as renderKwPanel, renderHelp as renderKwHelp, valid as validKeywords} from './keywords.mjs';
 
 const BUILD = 'v2.0';
 /**
@@ -1214,6 +1215,31 @@ async function syncWakeLock() {
   catch (error) { log('wake', `not granted: ${error.name}`); }
 }
 setInterval(syncWakeLock, 2000);
+// ---- agent keywords (keywords.mjs): the list comes from the relay (`amh keywords --json` on its host); a guest gets none, so no button and no help ----
+let kwState = {status: 'loading', list: []};
+async function loadKeywords() {
+  if (kwState.status === 'ok' || loadKeywords.busy || !cfg.relayStreamId) return;
+  loadKeywords.busy = true;
+  const r = await voice.keywords().catch(error => ({ok: false, error: error.message}));
+  loadKeywords.busy = false;
+  kwState = r.ok ? {status: 'ok', list: validKeywords(r.list)} : {status: 'unavailable', list: []};
+  log('kw', r.ok ? `${kwState.list.length} agent keywords` : `keyword list unavailable: ${r.error}`);
+  renderKeywords();
+}
+function renderKeywords() {
+  $('kw-open').hidden = !(kwState.status === 'ok' && kwState.list.length);
+  renderKwHelp($('kw-help'), {state: kwState, lang: getLang(), t});
+  renderKwPanel($('kw-body'), {state: kwState, lang: getLang(), t, onSend: text => {
+    if (!current) { toast(t('kw.noTask')); return false; }
+    log('kw', `send ${JSON.stringify(text.slice(0, 80))} to ${current}`);
+    sendLocal(text); $('kw-sheet').close(); toast(t('kw.sent', {text: text.split('\n')[0]}));
+    return true;
+  }});
+}
+$('kw-open').onclick = () => { renderKeywords(); $('kw-sheet').showModal(); };
+onLangChange(renderKeywords);
+setTimeout(loadKeywords, 2500);
+setInterval(() => { if (kwState.status !== 'ok' && document.visibilityState === 'visible') loadKeywords(); }, 300000);   // an older relay never answers: try again now and then, quietly
 setTimeout(checkVoice, 4000);   // first priorities, then every minute while the page is visible (one relay round trip): an urgent task drops back to its place once the human has read its message
 setInterval(() => { if (document.visibilityState === 'visible' && (voice.pendingCount?.() ?? 0) === 0) checkVoice(); }, 60000);
 document.addEventListener('visibilitychange', syncWakeLock);

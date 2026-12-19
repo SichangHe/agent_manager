@@ -233,3 +233,18 @@ html.side #picker #topics li[aria-current] { background: var(--bg); box-shadow: 
 
 /* 🧑 2026-12-14 live preview of what the microphone heard (core `heard` action) */
 #heard { position: absolute; left: 8px; right: 8px; bottom: calc(130px + var(--safe-b)); font-size: 12px; opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; pointer-events: none; z-index: 8; }
+
+/* agent keywords panel (keywords.mjs) */
+.kw-list { display: flex; flex-direction: column; gap: 8px; }
+.kw-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; font: inherit; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); color: inherit; }
+.kw-btn.on { border-color: var(--accent, currentColor); }
+.kw-btn .muted { font-size: 13px; }
+.kw-form { display: flex; flex-direction: column; gap: 8px; }
+.kw-form[hidden], .kw-pick[hidden], .kw-in[hidden] { display: none; }
+.kw-pick { display: flex; gap: 6px; flex-wrap: wrap; }
+.kw-pick .kw-in { flex: 1 1 30%; min-width: 0; }
+.kw-in { box-sizing: border-box; width: 100%; font: inherit; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: inherit; }
+.kw-preview { margin: 0; white-space: pre-wrap; font-size: 13px; opacity: .8; }
+#kw-help h3 { margin: 8px 0 4px; font-size: 16px; }
+#kw-send { background: var(--accent); color: var(--accent-fg); }
+#kw-send:disabled { opacity: .5; }

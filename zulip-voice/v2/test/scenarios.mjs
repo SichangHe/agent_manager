@@ -1268,6 +1268,47 @@ export async function runAll(dist, names, {parallel = 4} = {}) {
   return failures;
 }
 
+// 🧑 2026-12-18 "there should be a panel in the web app that allows people to just choose those as options. Like buttons to click. and optionally attach a message ...
+// they need to have Chinese versions, and in the Chinese versions, agent should be correctly translated into 智能体": the agent-keyword panel, its list from the relay.
+scenarios.keywordPanelSends = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: f => f.post({topic: 'alpha', content: report('Here', 'Hi.'), unread: false})});
+  await app.waitFor('keyword button shown', () => !document.getElementById('kw-open').hidden, undefined, 10000);
+  assert.ok(await app.page.evaluate(() => document.querySelectorAll('#kw-help dt').length === 5 && document.querySelector('#kw-help').textContent.includes('replace this agent')), 'help lists the keywords');
+  await app.page.click('#kw-open');
+  await app.page.click('[data-kw="replace"]');
+  await app.page.fill('#kw-tool', 'codex'); await app.page.fill('#kw-effort', 'high'); await app.page.fill('#kw-text', 'start over');
+  await app.page.click('#kw-send');
+  await app.waitFor('sent', () => !document.getElementById('kw-sheet').open, undefined, 5000);
+  const sent = async want => { const deadline = Date.now() + 8000; while (Date.now() < deadline) { if (fake.messages.some(m => m.subject === 'alpha' && m.content === want)) return; await sleep(100); } assert.fail('not sent: ' + JSON.stringify(want) + ' have ' + JSON.stringify(fake.messages.map(m => m.content))); };
+  await sent('replace this agent with codex high\nstart over');
+  await app.page.click('#kw-open');
+  await app.page.click('[data-kw="status"]');
+  assert.ok(await app.page.evaluate(() => document.getElementById('kw-text').hidden), 'status takes no message');
+  await app.page.click('#kw-send');
+  await sent('report agent status');
+  await app.page.click('#kw-open');
+  await app.page.click('[data-kw="for_manager"]');
+  assert.ok(await app.page.evaluate(() => document.getElementById('kw-send').disabled), 'for manager needs a message');
+  await app.page.keyboard.press('Escape');
+  // Chinese: does_zh and the first Chinese spelling; replace says 用
+  await app.page.evaluate(() => { const s = document.getElementById('set-lang'); s.value = 'zh'; s.dispatchEvent(new Event('change')); });
+  await app.page.click('#kw-open');
+  const labels = await app.page.evaluate(() => [...document.querySelectorAll('.kw-btn b')].map(b => b.textContent));
+  assert.deepEqual(labels, ['立即回答', '汇报智能体状态', '替换此智能体', '终止此智能体', '转给经理']);
+  assert.ok(await app.page.evaluate(() => document.querySelector('[data-kw="terminate"]').textContent.includes('关闭该任务并停止它的智能体')), 'does_zh shown');
+  await app.page.click('[data-kw="replace"]');
+  await app.page.fill('#kw-model', 'opus');
+  await app.page.click('#kw-send');
+  await sent('替换此智能体 用 opus');
+};
+
+// The keywords are for the human only: a guest's relay answers an empty list, and the page shows no button and no help.
+scenarios.keywordsHiddenForGuest = async ctx => {
+  const {app} = await world(ctx, {fakeOpts: {keywords: []}});
+  await app.waitLog(/kw +0 agent keywords/, 10000);
+  assert.ok(await app.page.evaluate(() => document.getElementById('kw-open').hidden && document.getElementById('kw-help').hidden && !document.querySelector('.kw-btn')), 'a guest sees no keywords');
+};
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const dist = process.env.DIST ?? (() => { const d = mkdtempSync(tmpdir() + '/zv-scn-'); execFileSync('node', [new URL('../build.mjs', import.meta.url).pathname, d], {stdio: 'ignore'}); return d; })();
   const failures = await runAll(dist, process.argv.slice(2));

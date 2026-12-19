@@ -172,6 +172,20 @@ const humanClip = await clip(ID.HUMAN, 'HUMAN SECRET CLIP'), aClip = await clip(
   assert.equal(r.result.workers.stt, 'ok');
 }
 
+// 5b. agent keywords: the human gets `amh keywords --json` (run on the relay host), a guest an empty list.
+{
+  const dir = mkdtempSync(resolve(tmpdir(), 'amh-'));
+  const bin = resolve(dir, 'amh');
+  writeFileSync(bin, `#!/bin/sh\n[ "$1 $2" = "keywords --json" ] || exit 2\ncat '${new URL('./keywords.json', import.meta.url).pathname}'\n`); chmodSync(bin, 0o755);
+  const before = process.env.AMH_BIN; process.env.AMH_BIN = bin;
+  const h = await ask(ID.HUMAN, ID.HR, 'keywords', {});
+  assert.deepEqual(h.result.keywords.map(r => r.id), ['interrupt', 'status', 'replace', 'terminate', 'for_manager']);
+  const g = await ask(ID.A, ID.AR, 'keywords', {});
+  assert.deepEqual(g.result.keywords, [], 'a guest gets no keywords');
+  assert.equal(g.result.error, undefined);
+  if (before === undefined) delete process.env.AMH_BIN; else process.env.AMH_BIN = before;
+}
+
 // 6. The same request id used by all three is three requests, each answered in its own channel with its own text.
 {
   const id = 'shared-id-0001';

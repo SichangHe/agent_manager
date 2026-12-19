@@ -5,6 +5,8 @@ import {parseAgentMessage, messageChunks, speechPieces, speechText, splitSentenc
 import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
 import {packParts} from '../voice.mjs';
+import {spelling, compose, ready, does, valid} from '../keywords.mjs';
+import {readFileSync} from 'node:fs';
 import {commandKey, createGapMonitor, feedMessage, restartPreroll} from '../kws.mjs';
 
 const real = '[terminal_viz] Zulip voice: Claude agent now steering\n\nGot these three.\n"Why does autoplay turn off by itself?" The code switches it off.\n\n- first point, e.g. this one\n- second `code` point with **bold**\n\n```js\nconst x = 1;\n```\nSee [docs](https://example.com/a/b) now.\n[switch: other_task.md]';
@@ -518,6 +520,23 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   const text = reportText(done[0], [{t: end - 70000, cat: 'audio', msg: 'too old'}, {t: end - 60000, cat: 'audio', msg: 'idle -> loading item 0'}, {t: end, cat: 'audio', msg: 'start 1:0'}], {endMs: end});
   assert.match(text, /^wait 651825923:0 total=60100ms active=18100ms held=42000ms/);
   assert.ok(text.includes('19:32:20.846 audio  idle -> loading item 0') && !text.includes('too old'), text);
+}
+
+
+{ // agent keywords (keywords.mjs): the rows are `amh keywords --json`
+  const rows = Object.fromEntries(valid(JSON.parse(readFileSync(new URL('./keywords.json', import.meta.url), 'utf8'))).map(r => [r.id, r]));
+  assert.deepEqual(Object.keys(rows), ['interrupt', 'status', 'replace', 'terminate', 'for_manager']);
+  assert.equal(spelling(rows.status), 'report agent status');
+  assert.equal(spelling(rows.status, 'zh'), '汇报智能体状态', 'the first spelling with Han characters');
+  assert.equal(compose(rows.replace, 'en', {tool: 'codex', model: 'gpt-5', effort: 'high', text: 'try again'}), 'replace this agent with codex gpt-5 high\ntry again');
+  assert.equal(compose(rows.replace, 'zh', {model: 'opus'}), '替换此智能体 用 opus');
+  assert.equal(compose(rows.replace, 'en', {tool: '  '}), 'replace this agent');
+  assert.equal(compose(rows.terminate, 'en', {tool: 'x', text: ' done '}), 'terminate this agent\ndone', 'with only for replace');
+  assert.equal(compose(rows.status, 'en', {text: 'ignored'}), 'report agent status', 'status takes no message');
+  assert.ok(!ready(rows.for_manager, ' ') && ready(rows.for_manager, 'hi') && ready(rows.interrupt, ''));
+  assert.match(does(rows.terminate, 'zh'), /智能体/);
+  assert.equal(spelling({spellings: ['only english']}, 'zh'), 'only english');
+  assert.deepEqual(valid([{id: 'x'}, null, 3]), []);
 }
 
 console.log('unit ok');

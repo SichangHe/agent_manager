@@ -227,5 +227,11 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     return r.ok ? {ok: true, ...r.result, totalMs: r.totalMs} : r;
   }
 
-  return {sttStats, sttMsPerAudioS, onMessage, backfill, catchUp, sendVoice, bundleFor, chunkIndex, ttsBatch, preparedEntries: () => [...bundles.values()].flat(), sendLog, sendRecent, stt, clipUrl, ping, gateClear: () => zulip.gateClear(), limitedMs: () => zulip.rateLimitedForMs(), callsLastMinute: () => zulip.callsLastMinute(), preparedCount: () => bundles.size, pendingCount: () => pending.size};
+  /** The agent-control keywords (`amh keywords --json` on the relay host); a guest's relay answers `[]`. */
+  async function keywords() {
+    const r = await request('keywords', {}, 15000);
+    return r.ok ? {ok: true, list: Array.isArray(r.result.keywords) ? r.result.keywords : []} : r;
+  }
+
+  return {sttStats, sttMsPerAudioS, onMessage, backfill, catchUp, sendVoice, bundleFor, chunkIndex, ttsBatch, preparedEntries: () => [...bundles.values()].flat(), sendLog, sendRecent, stt, clipUrl, ping, keywords, gateClear: () => zulip.gateClear(), limitedMs: () => zulip.rateLimitedForMs(), callsLastMinute: () => zulip.callsLastMinute(), preparedCount: () => bundles.size, pendingCount: () => pending.size};
 }

@@ -88,6 +88,10 @@ const en = {
   'say.micStopped': 'Microphone stopped. Tap the microphone button to restart.', 'say.logFailed': 'Sending the log failed',
   'say.sendingLog': 'sending the log', 'say.paused': 'paused', 'say.playing': 'playing',
   'nav.unread': 'first unread', 'nav.end': 'latest message', 'nav.restart': 'from the start', 'nav.again': 'again', 'nav.next': 'next', 'nav.back': 'back', 'nav.nextMsg': 'next message', 'nav.backMsg': 'back message',
+  'kw.open': 'Agent keywords', 'kw.title': 'Agent keywords', 'kw.send': 'Send to this task', 'kw.tool': 'tool (optional)', 'kw.model': 'model (optional)', 'kw.effort': 'effort (optional)',
+  'kw.msgOptional': 'Message (optional)', 'kw.msgRequired': 'Message (required)', 'kw.loading': 'Loading the keyword list…', 'kw.unavailable': 'The keyword list is not available (the voice relay did not answer). You can still type a keyword at the start of a message.',
+  'kw.intro': 'Pick one: it goes to the agent of the open task, at the start of your message.', 'kw.noTask': 'Choose an agent first', 'kw.sent': 'Sent: {text}',
+  'kw.helpIntro': 'Start a message in a task\'s thread with one of these (the panel button in the top bar does it for you); anything else goes on the next lines.', 'kw.also': p => `Also: ${p.list}.`,
 };
 
 const zh = {
@@ -165,6 +169,10 @@ const zh = {
   'say.micStopped': '麦克风已停止。点按麦克风按钮重新开始。', 'say.logFailed': '发送日志失败',
   'say.sendingLog': '发送日志', 'say.paused': '已暂停', 'say.playing': '播放',
   'nav.unread': '第一条未读', 'nav.end': '最新消息', 'nav.restart': '从头开始', 'nav.again': '重播', 'nav.next': '前进', 'nav.back': '后退', 'nav.nextMsg': '下一条消息', 'nav.backMsg': '上一条消息',
+  'kw.open': '智能体指令', 'kw.title': '智能体指令', 'kw.send': '发送到此任务', 'kw.tool': '工具（可选）', 'kw.model': '模型（可选）', 'kw.effort': '力度（可选）',
+  'kw.msgOptional': '消息（可选）', 'kw.msgRequired': '消息（必填）', 'kw.loading': '正在载入指令列表…', 'kw.unavailable': '指令列表不可用（语音中继没有回应）。你仍然可以在消息开头输入指令。',
+  'kw.intro': '选择一项：它会放在你的消息开头，发给当前任务的智能体。', 'kw.noTask': '请先选择智能体', 'kw.sent': '已发送：{text}',
+  'kw.helpIntro': '在任务的对话里以下列指令之一开头（顶栏的面板按钮可代劳）；其余内容写在下一行。', 'kw.also': p => `也可以说：${p.list}。`,
 };
 const tables = {en, zh};
 

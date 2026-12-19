@@ -44,6 +44,9 @@ ops
   - clients should delete their own request message after the result (the web client does)
 - `ping`: `{"op":"ping","id":..,"t":<client ms>}`
   - result: `t` echoed, `relayMs`, `uptimeS`, `workers` (`stt`,`tts` = `ok`/`down`), `queue`, `active`
+- `keywords`: `{"op":"keywords","id":..}`
+  - result `keywords`: the agent-control keywords, the output of `amh keywords --json` on the relay host (rows `id`, `does`, `does_zh`, `spellings`, `message` none/optional/required), cached 10 minutes; `error` when amh could not run
+  - the human only: a guest's result is always `keywords: []`
 
 pre-rendered speech for agent messages
 - when the bot posts in the task channel, the service renders each speakable chunk of it as a `tts` request with `"proactive":true`

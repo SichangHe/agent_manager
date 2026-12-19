@@ -1,0 +1,72 @@
+[
+ {
+  "does": "stops the agent's running turn so it reads your message now",
+  "does_zh": "\u6253\u65ad\u667a\u80fd\u4f53\u5f53\u524d\u7684\u5de5\u4f5c\uff0c\u8ba9\u5b83\u7acb\u5373\u8bfb\u4f60\u7684\u6d88\u606f",
+  "id": "interrupt",
+  "message": "optional",
+  "spellings": [
+   "answer immediately",
+   "\u7acb\u5373\u56de\u7b54",
+   "\u9a6c\u4e0a\u56de\u7b54"
+  ]
+ },
+ {
+  "does": "amh answers with the agent's state (running, idle, ...) and open items; the agent is not disturbed",
+  "does_zh": "\u7531\u7cfb\u7edf\u76f4\u63a5\u56de\u590d\u667a\u80fd\u4f53\u7684\u72b6\u6001\uff08\u8fd0\u884c\u4e2d\u3001\u7a7a\u95f2\u7b49\uff09\u548c\u5f85\u529e\u6570\uff0c\u4e0d\u6253\u6270\u667a\u80fd\u4f53",
+  "id": "status",
+  "message": "none",
+  "spellings": [
+   "report agent status",
+   "\u6c47\u62a5\u667a\u80fd\u4f53\u72b6\u6001",
+   "\u667a\u80fd\u4f53\u72b6\u6001",
+   "\u6c47\u62a5\u52a9\u624b\u72b6\u6001",
+   "\u52a9\u624b\u72b6\u6001",
+   "\u6c47\u62a5\u72b6\u6001",
+   "\u62a5\u544a\u72b6\u6001"
+  ]
+ },
+ {
+  "does": "starts a fresh agent for the task; optionally `with TOOL [MODEL] [EFFORT]`",
+  "does_zh": "\u4e3a\u8be5\u4efb\u52a1\u6362\u4e00\u4e2a\u65b0\u7684\u667a\u80fd\u4f53\uff1b\u53ef\u52a0 \u7528 TOOL [MODEL] [EFFORT]",
+  "id": "replace",
+  "message": "optional",
+  "spellings": [
+   "replace this agent",
+   "\u66ff\u6362\u6b64\u667a\u80fd\u4f53",
+   "\u66ff\u6362\u667a\u80fd\u4f53",
+   "\u6362\u4e2a\u667a\u80fd\u4f53",
+   "\u6362\u667a\u80fd\u4f53",
+   "\u66ff\u6362\u6b64\u52a9\u624b",
+   "\u66ff\u6362\u52a9\u624b",
+   "\u6362\u4e2a\u52a9\u624b",
+   "\u6362\u52a9\u624b"
+  ]
+ },
+ {
+  "does": "closes the task and stops its agent",
+  "does_zh": "\u5173\u95ed\u8be5\u4efb\u52a1\u5e76\u505c\u6b62\u5b83\u7684\u667a\u80fd\u4f53",
+  "id": "terminate",
+  "message": "optional",
+  "spellings": [
+   "terminate this agent",
+   "\u7ec8\u6b62\u6b64\u667a\u80fd\u4f53",
+   "\u7ec8\u6b62\u667a\u80fd\u4f53",
+   "\u7ed3\u675f\u667a\u80fd\u4f53",
+   "\u7ec8\u6b62\u6b64\u52a9\u624b",
+   "\u7ec8\u6b62\u52a9\u624b",
+   "\u7ed3\u675f\u52a9\u624b"
+  ]
+ },
+ {
+  "does": "sends the message to the task's manager instead of its agent (also at the end of the message)",
+  "does_zh": "\u628a\u6d88\u606f\u4ea4\u7ed9\u8be5\u4efb\u52a1\u7684\u7ecf\u7406\u800c\u4e0d\u662f\u5b83\u7684\u667a\u80fd\u4f53",
+  "id": "for_manager",
+  "message": "required",
+  "spellings": [
+   "for manager",
+   "for the manager",
+   "\u8f6c\u7ed9\u7ecf\u7406",
+   "\u4ea4\u7ed9\u7ecf\u7406"
+  ]
+ }
+]
