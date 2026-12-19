@@ -178,3 +178,10 @@ fn local_speech_splits_the_first_chunk_short() {
     let (h, r) = split_first(&one_long).expect("a head of at least one sentence");
     assert!(len(&h) > 80 && r == "Tail here.");
 }
+
+#[test]
+fn quote_markers_survive_unspeakable_edges() {
+    assert_eq!(said_plain("> ---\n>\n> hello there"), ["quote: hello there unquote"]);
+    assert_eq!(said_plain("> hello there\n>\n> ---"), ["quote: hello there unquote"]);
+    assert!(said_plain("> ---").is_empty(), "an all-unspeakable quote says nothing");
+}
