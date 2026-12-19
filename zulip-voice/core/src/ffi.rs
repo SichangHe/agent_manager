@@ -3,6 +3,7 @@
 //! `NaN` means "none". A step's extra results are read with the getters right after it.
 //! Bump `ABI` on any change to these signatures, or when a plugin stops working with a library that lacks a function: nvim_zulip downloads the release built for its `ABI`.
 //! ABI 7 (2026-12-19): `msg_chunks`, `msg_speech`, `msg_out` (`chunk.rs`) are required: message chunking and speech text are the core's; the web app and the plugin keep no copy.
+//!   Also required with ABI 7: `pace_first`, `pace_source`, `pace_warm`, `pace_out`, `pace_const(4)` (how a shell gets a chunk's audio: request split, bundle choice, load-ahead, load timeout).
 //! ABI 6 (2026-12-13): `app_arrival` is required (what a new message in the thread shown does is the core's; DESIGN step 5). `dir_*` added (web only).
 //! ABI 5 (2026-12-13): `app_after_switch` is required (one after-switch rule for both shells).
 //! ABI 2 (2026-12-12): `nav_*` (`nav.rs`) is required; the plugin has no fallback for a library without it.
@@ -540,7 +541,8 @@ pub extern "C" fn tap_step(h: u32, tag: u32, status: u32, bits: u32, now: f64) -
 
 // ---- playback numbers (`pace.rs`) and which message plays next (`plan.rs`) ----
 
-/// How many of the chunks go into one speech request: `p` holds their text lengths, separated by spaces; `mode`: 0 service, 1 service with a tight request budget, 2 local speech, 3 local speech for the chunk played at once.
+/// How many of the chunks go into one speech request: `p` holds their text lengths, separated by spaces; `mode`: 0 service, 1 service with a tight request budget, 2 local speech,
+/// 3 (old, kept for older plugins) local speech for the chunk played at once; the cold-start split is now `pace_first`.
 /// # Safety
 /// `p` points at `len` readable bytes (or `len` is 0).
 #[no_mangle]
@@ -559,11 +561,35 @@ pub extern "C" fn pace_heard_done(paused: f64, start: f64, end: f64) -> u32 {
 /// Where a resume seeks (ms): asked for `seek`, paused at `paused`, the chunk ends at `end`.
 #[no_mangle]
 pub extern "C" fn pace_resume_seek(seek: f64, paused: f64, end: f64) -> f64 { crate::pace::resume_seek(seek.max(0.0) as u64, paused.max(0.0) as u64, end.max(0.0) as u64) as f64 }
-/// A pacing constant: 0 `AHEAD`, 1 `WARM_CHUNKS`, 2 `WARM_KEEP`, 3 `WARM_AHEAD`.
+/// A pacing constant: 0 `AHEAD`, 1 `WARM_CHUNKS`, 2 `WARM_KEEP`, 3 `WARM_AHEAD`, 4 `LOAD_TIMEOUT_MS`.
 #[no_mangle]
 pub extern "C" fn pace_const(which: u32) -> f64 {
     use crate::pace::*;
-    (match which { 0 => AHEAD, 1 => WARM_CHUNKS, 2 => WARM_KEEP, _ => WARM_AHEAD }) as f64
+    (match which { 0 => AHEAD, 1 => WARM_CHUNKS, 2 => WARM_KEEP, 3 => WARM_AHEAD, _ => LOAD_TIMEOUT_MS }) as f64
+}
+/// How many of a batch of `total` chunks go in the first request (`pace::first_request`); `cold` 1: nothing plays and the human waits for the first.
+#[no_mangle]
+pub extern "C" fn pace_first(total: u32, cold: u32) -> u32 { crate::pace::first_request(total as usize, cold == 1) as u32 }
+/// Where a chunk's audio comes from (`pace::source`). `bits`: 1 service fits, 2 service loaded, 4 local fits, 8 local loaded, 16 local engine, 32 a request in flight covers it.
+/// Returns 0 service, 1 local, 2 join the request in flight, 3 request it.
+#[no_mangle]
+pub extern "C" fn pace_source(bits: u32) -> u32 {
+    use crate::pace::{source, Seen, Source};
+    let b = |i: u32| bits & (1 << i) != 0;
+    match source(Seen { service_fits: b(0), service_loaded: b(1), local_fits: b(2), local_loaded: b(3), local_engine: b(4), in_flight: b(5) }) { Source::Service => 0, Source::Local => 1, Source::Join => 2, Source::Request => 3 }
+}
+thread_local! { static PACE_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
+#[no_mangle]
+pub extern "C" fn pace_out() -> *const u8 { PACE_OUT.with_borrow(|o| o.as_ptr()) }
+/// What to load ahead (`pace::warm_targets`): `p` holds a bundle key per chunk from the playing one on, separated by spaces (0: none). Output at `pace_out`: the positions, separated by spaces; returns its length.
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn pace_warm(p: *const u8, len: u32) -> u32 {
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    let keys: Vec<u64> = text.split_whitespace().map(|x| x.parse().unwrap_or(0)).collect();
+    let out = crate::pace::warm_targets(&keys).iter().map(usize::to_string).collect::<Vec<_>>().join(" ");
+    PACE_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
 }
 
 thread_local! { static PLAN_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }

@@ -199,8 +199,15 @@ export const pace = core => ({
   batch: (lens, mode) => withText(core, lens.join(' '), (p, n) => core.pace_batch(p, n, mode)),
   heardDone: (pausedMs, startMs, endMs) => core.pace_heard_done(pausedMs, startMs, endMs) === 1,
   resumeSeek: (seekMs, pausedMs, endMs) => core.pace_resume_seek(seekMs, pausedMs, endMs),
-  ahead: core.pace_const(0), warmChunks: core.pace_const(1), warmKeep: core.pace_const(2), warmAhead: core.pace_const(3),
+  /** Of a batch of `total` chunks, how many go in the first request; `cold`: nothing plays and the human waits for the first (it goes alone, the rest right behind). */
+  first: (total, cold) => core.pace_first(total, cold ? 1 : 0),
+  /** Where a chunk's audio comes from: `seen` {serviceFits, serviceLoaded, localFits, localLoaded, localEngine, inFlight} -> 'service' | 'local' | 'join' | 'request'. */
+  source: seen => ['service', 'local', 'join', 'request'][core.pace_source(SOURCE_BITS.reduce((b, k, i) => b | (seen[k] ? 1 << i : 0), 0))],
+  /** What to load ahead: `keys[i]` names the bundle of the i-th chunk from the playing one on (0: none); the positions to load. */
+  warm: keys => { const n = withText(core, keys.join(' '), (p, len) => core.pace_warm(p, len)); const t = readOut(core, core.pace_out, n); return t ? t.split(' ').map(Number) : []; },
+  ahead: core.pace_const(0), warmChunks: core.pace_const(1), warmKeep: core.pace_const(2), warmAhead: core.pace_const(3), loadTimeoutMs: core.pace_const(4),
 });
+const SOURCE_BITS = ['serviceFits', 'serviceLoaded', 'localFits', 'localLoaded', 'localEngine', 'inFlight'];
 /** Playback and dictation policy (`../core/src/app.rs`). */
 const GATE_BITS = ['userHold', 'sessionOpen', 'speaking', 'dictating', 'saying', 'tapForce', 'midMessage', 'replacing', 'autoplay', 'hasThread', 'idle', 'paused', 'pausedAcrossSwap'];
 export const appPolicy = core => {

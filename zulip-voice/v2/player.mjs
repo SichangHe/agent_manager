@@ -26,7 +26,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   for (const el of [...audio.slotEls, audio.say, audio.ear, audio.ambient]) Object.assign(el, {preload: 'auto', playsInline: true});
   const slots = audio.slotEls.slice(0, N_SLOTS).map(el => ({used: 0, el, index: -1, ready: false, bundleId: null, chunk: null}));
   let items = [], index = -1, active = null, status = 'idle', unlocked = audio.unlocked, error = '';
-  const pace = createPace(core), {ahead: AHEAD, warmChunks: WARM_CHUNKS, warmKeep: WARM_KEEP, warmAhead: WARM_AHEAD} = pace;   // the core's numbers (`../core/src/pace.rs`: batch sizes, what counts as heard, where a resume seeks, how far ahead to prepare)
+  const pace = createPace(core), {ahead: AHEAD, warmChunks: WARM_CHUNKS, warmKeep: WARM_KEEP, loadTimeoutMs: LOAD_TIMEOUT_MS} = pace;   // the core's numbers and rules (`../core/src/pace.rs`: batch sizes and split, which bundle, what counts as heard, where a resume seeks, how far ahead to prepare, the load timeout)
   const h = core.play_new();   // this player's state in the core
   const wait = createPlayWait({onDone: w => { log('lat', formatWait(w)); onWait?.(w); }});   // the wait for audio from a load to the start, split into its steps (`playwait.mjs`)
   // 🧑 2026-11-30 "The command response is overlapped with playback ... It should be an actor, and the actor should have an internal queue of things, but also drain its queue immediately when requests for cancellation arrive."
@@ -64,16 +64,22 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   let sayGen = 0;
   const localParts = new Map();   // bundles this client asked for on demand: `${msgId}:${firstIdx}` -> part
 
-  /** `{part, startMs, endMs}`: the bundle holding item `it` (from the service's pre-render or an on-demand batch) and its time range. */
-  function bundleOf(it) {
+  /** Where item `it`'s audio comes from, the core's choice (`pace::source`): `{source: 'service'|'local'|'join'|'request', part}`. */
+  function sourceOf(it) {
     const fits = p => { const k = p ? voice.chunkIndex(p, it.msgId, it.idx) : -1; return k >= 0 && p.texts[k] === it.text; };
     const svc = voice.bundleFor(it.msgId, it.idx, it.text), local = [...localParts.values()].find(p => p.messageId === it.msgId && it.idx >= p.firstIdx && it.idx < p.firstIdx + p.texts.length);
-    const held = p => slots.some(s => s.ready && s.bundleId === variantId(p));
+    const held = p => !!p && slots.some(s => s.ready && s.bundleId === variantId(p));
     // 🧑 2026-12-06 05:29 log: the service's own bundle arrived while the on-demand one played; the next chunk then belonged to a bundle the slot did not hold, had no end, and played to the end of the audio (17.5 s, 11.7 s, 4.2 s of one 22.6 s bundle):
-    // a bundle that is loaded and holds the chunk keeps it.
-    const part = svc && fits(local) && local !== svc && !held(svc) && held(local) ? local : svc ?? local;
-    const k = part ? voice.chunkIndex(part, it.msgId, it.idx) : -1;
-    if (k < 0 || part.texts[k] !== it.text) return null;
+    // a bundle that is loaded and holds the chunk keeps it (the core's rule).
+    const inFlight = batches.some(b => b.msgId === it.msgId && it.idx >= b.from && it.idx <= b.to);
+    const source = pace.source({serviceFits: fits(svc), serviceLoaded: held(svc), localFits: fits(local) && local !== svc, localLoaded: held(local), localEngine: false, inFlight});
+    return {source, part: source === 'service' ? svc : source === 'local' ? local : null};
+  }
+  /** `{part, startMs, endMs}`: the bundle holding item `it` (from the service's pre-render or an on-demand batch) and its time range. */
+  function bundleOf(it) {
+    const {part} = sourceOf(it);
+    if (!part) return null;
+    const k = voice.chunkIndex(part, it.msgId, it.idx);
     return {part, startMs: part.offsetsMs[k], endMs: part.offsetsMs[k + 1] ?? part.durationMs};
   }
 
@@ -84,16 +90,20 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   async function ensureBundle(i) {
     const first = items[i], list = items;
     if (!first) return null;
-    if (bundleOf(first) || list !== items) return null;
-    const flying = batches.find(b => b.msgId === first.msgId && first.idx >= b.from && first.idx <= b.to);   // prefetching the next chunks must not post a request of its own: the batch in flight covers them
-    if (flying) { wait.mark('tts-joined', `${first.msgId}:${first.idx}`); return flying.done; }
+    const {source} = sourceOf(first);
+    if (source === 'service' || source === 'local' || list !== items) return null;
+    if (source === 'join') {   // prefetching the next chunks must not post a request of its own: the batch in flight covers them
+      wait.mark('tts-joined', `${first.msgId}:${first.idx}`);
+      return batches.find(b => b.msgId === first.msgId && first.idx >= b.from && first.idx <= b.to).done;
+    }
     const run = [];   // the chunks of this message that follow and have no audio yet
     for (let j = i; j < list.length && list[j].msgId === first.msgId && list[j].idx === first.idx + run.length && !bundleOf(list[j]); j++) run.push(list[j]);
     const group = run.slice(0, pace.batch(run.map(g => g.text.length), budgetTight() ? 1 : 0));   // 🧑 "you should dynamically adjust. And. Produce larger pieces as suitable": the core sizes the batch; 🧑 log 2026-12-05 "it gets stuck when playing ... for a particular thread": a batch stops at about 10 s of rendering
     // 🧑 2026-12-19 "Sometimes the web app takes forever to. Play a play playback." (wait 651421901:0: tts-back +24699ms for 4 chunks in one request, work=24127): the relay renders a
     // request's chunks one after another and answers once, so the first sound waited for the whole batch. The chunk the human waits for now goes alone, the rest right behind it in a
     // second request (posted after it, so the relay starts on it first): first audio after one chunk's rendering, one extra request per cold start, nothing rendered twice.
-    const parts = status !== 'playing' && group.length > 1 ? [group.slice(0, 1), group.slice(1)] : [group];
+    const k = pace.first(group.length, status !== 'playing');   // the core's split (`pace::first_request`)
+    const parts = k < group.length ? [group.slice(0, k), group.slice(k)] : [group];
     const sent = parts.map(g => sendBatch(g));
     return sent[0];
   }
@@ -170,7 +180,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   const victim = () => slots.filter(s => s !== active).sort((a, b) => (a.ready ? 1 : 0) - (b.ready ? 1 : 0) || a.used - b.used)[0];
 
   /** Loads `url` into `slot` and resolves true once it can play. */
-  async function load(slot, url) {
+  async function load(slot, url, timeoutMs = LOAD_TIMEOUT_MS) {
     slot.ready = false; slot.bundleId = null; slot.loadingUrl = url;
     slot.el.src = url;
     slot.el.playbackRate = rate;
@@ -178,7 +188,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     return new Promise(resolve => {
       const done = ok => { if (!ok && slot.loadingUrl === url) slot.loadingUrl = null; slot.el.removeEventListener('canplay', onOk); slot.el.removeEventListener('error', onErr); clearTimeout(timer); resolve(ok); };
       const onOk = () => done(true), onErr = () => { log('audio', `load error code=${slot.el.error?.code} msg=${slot.el.error?.message} src=${String(url).slice(-40)}`); done(false); };
-      const timer = setTimeout(() => done(false), 15000);
+      const timer = setTimeout(() => done(false), Math.max(0, timeoutMs));
       slot.el.addEventListener('canplay', onOk); slot.el.addEventListener('error', onErr);
       if (slot.el.readyState >= 3) done(true);
     });
@@ -190,12 +200,16 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const known = bundleOf(items[i]);
     const held = known && slots.find(s => s.bundleId === variantId(known.part) && s.ready);
     if (held) { held.used = Date.now(); wait.mark('in-slot'); return {slot: held, seekMs: known.startMs, bundle: known}; }
-    const r = await clipFor(i).url;
+    // one budget for the whole load (speech made, URL, element playable), the core's `LOAD_TIMEOUT_MS`; nvim times its load the same. A timed-out request keeps running
+    // (its clip stays cached), so the core's retry joins it instead of asking again.
+    const deadline = Date.now() + LOAD_TIMEOUT_MS;
+    let timer;
+    const r = await Promise.race([clipFor(i).url, new Promise(res => { timer = setTimeout(() => res({ok: false, timedOut: true, error: `no audio after ${LOAD_TIMEOUT_MS / 1000} s`}), LOAD_TIMEOUT_MS); })]).finally(() => clearTimeout(timer));
     if (myGen !== gen()) return {stale: true};
-    if (!r.ok) { clips.delete(i); return {error: r.error}; }
+    if (!r.ok) { if (!r.timedOut) clips.delete(i); return {error: r.error}; }
     wait.mark('audio-url', r.bundle.part.id.slice(-18));
     const slot = victim();
-    const loaded = await load(slot, r.url);
+    const loaded = await load(slot, r.url, deadline - Date.now());
     wait.mark(loaded ? 'canplay' : 'load-failed');
     if (myGen !== gen()) return {stale: true};
     if (!loaded) { clips.delete(i); localParts.delete(`${r.bundle.part.messageId ?? items[i]?.msgId}:${r.bundle.part.firstIdx}`); voice.dropPart?.(r.bundle.part); return {error: 'audio failed to load'}; }
@@ -209,13 +223,12 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     if (warming || !active || status !== 'playing') return;
     const el = active.el;
     if (!(el.duration > 0) || !el.buffered.length || el.buffered.end(el.buffered.length - 1) < el.duration - 0.2) return;
-    const seen = new Set([bundleOf(items[index])?.part.id]);
+    const ids = new Map(), from = index;   // which bundles to load ahead is the core's (`pace::warm_targets`): the next `WARM_AHEAD` distinct ones
+    const keys = items.slice(from).map(it => { const id = bundleOf(it)?.part.id; if (!id) return 0; if (!ids.has(id)) ids.set(id, ids.size + 1); return ids.get(id); });
     warming = true;
-    for (let i = index + 1; i < items.length && seen.size <= WARM_AHEAD; i++) {
-      const bundle = bundleOf(items[i]);
-      if (!bundle || seen.has(bundle.part.id)) continue;
-      seen.add(bundle.part.id);
-      if (slots.some(s => s.bundleId === variantId(bundle.part) && s.ready)) continue;
+    for (const at of pace.warm(keys)) {
+      const i = from + at, bundle = items[i] && bundleOf(items[i]);
+      if (!bundle || slots.some(s => s.bundleId === variantId(bundle.part) && s.ready)) continue;
       // 🧑 "The speech now. Repeats the first half of agent messages. And then ... it just cuts off": pre-loading picked its slot before an await, and playback could load another
       // bundle into the same slot meanwhile; pre-loading then labelled the slot with its own bundle, so playback later seeked inside the wrong audio. It now picks the slot after the
       // wait, skips slots mid-load, and labels the slot only if its own URL is still the one loaded there.
