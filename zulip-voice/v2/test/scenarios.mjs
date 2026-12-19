@@ -961,11 +961,20 @@ scenarios.switchReadsWithoutWaitingForPrerender = async ctx => {
   await app.waitFor('threads listed', () => window.__voice.model.topics().length >= 2);
   await app.page.setViewportSize({width: 1200, height: 800});
   await app.waitFor('sidebar listed', () => document.querySelectorAll('#picker #topics li').length >= 2);
-  const t0 = Date.now();
+  // Timed in the page, from the click to the request for beta's speech: under load the harness's click and polling (and the fake relay, and decoding) add seconds that
+  // are not the app's; the bug was the app holding the request back (2.5 s), which this measures alone.
+  await app.page.evaluate(() => {
+    window.__clickAt = null; window.__askedAt = null;
+    document.addEventListener('click', () => { window.__clickAt ??= performance.now(); }, true);
+    const real = window.fetch;
+    window.fetch = function (url, opts) { if (window.__clickAt !== null && window.__askedAt === null && /First paragraph/.test(decodeURIComponent(String(opts?.body ?? '').replace(/\+/g, ' ')))) window.__askedAt = performance.now(); return real.apply(this, arguments); };
+  });
   await app.page.click('#picker #topics li:not([aria-current])');
   await app.waitFor('beta reads', () => /audio\s+start \d+:\d+/.test(window.__voice.log.text()) && document.getElementById('agent-name').textContent === 'beta', undefined, 8000);
-  const ms = Date.now() - t0;
-  assert.ok(ms < 1500, `first audio ${ms} ms after the switch (no service pre-render exists)`);
+  const ms = await app.page.evaluate(() => window.__askedAt === null ? null : Math.round(window.__askedAt - window.__clickAt));
+  assert.ok(ms !== null, 'beta read without a speech request seen after the click');
+  assert.ok(ms < 1000, `beta's speech asked for ${ms} ms after the switch (no service pre-render exists)`);
+  if (process.env.SWITCH_REPORT) console.log(`switch -> speech request ${ms} ms`);
 };
 // 🧑 2026-12-08 "Why is it just stuck at pending": a long dictation made 54 parts; the relay (cap 40 parts) ignored the request, and the send stayed "Sending..." for ever, blocking every later send.
 // The parts are packed (finished transcripts join), so a long reply is one request the relay accepts.
