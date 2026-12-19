@@ -322,6 +322,11 @@ pub(super) fn finish(
             "UPDATE outbox SET state = 'delivered', last_error = '', first_sent_at = strftime('%Y-%m-%dT%H:%M:%fZ') WHERE id = ?1",
             vec![id.to_owned().into()],
         ),
+        // A message to a replaced agent is never sent: dead at once, the reason recorded without the message text.
+        Err(error) if error.starts_with(crate::omnigent::SUPERSEDED) => one(
+            "UPDATE outbox SET state = 'dead', last_error = ?2 WHERE id = ?1",
+            vec![id.to_owned().into(), error.clone().into()],
+        ),
         Err(error) if attempts >= ATTEMPTS_MAX && !transient(error) => one(
             "UPDATE outbox SET state = 'dead', last_error = ?2 WHERE id = ?1",
             vec![id.to_owned().into(), error.clone().into()],

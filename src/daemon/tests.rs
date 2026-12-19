@@ -426,3 +426,47 @@ fn outbox_failures_back_off_then_dead_letter() -> Result {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+/// #120: a task's agent replaced (its session changed) marks the old session superseded, durably; a queued message to it dies at
+/// once with its reason only, a transient failure to the current agent still retries, and a session that is current again is not superseded.
+#[test]
+fn a_replaced_session_gets_nothing_and_is_not_restarted() -> Result {
+    let (store, dir) = store_with_task("superseded")?;
+    let (old, new) = ("omnigent://old0000", "omnigent://new1111");
+    let set = |address: &str| -> Result {
+        let _lock = store.lock()?;
+        let mut task = store.load("t.md")?;
+        task.fields.retain(|(key, _)| key != "runat");
+        task.fields.push(("runat".to_owned(), address.to_owned()));
+        store.save(&task)?;
+        Ok(())
+    };
+    set(old)?;
+    assert_eq!(crate::omnigent::superseded_in(&store, old), None, "the current agent is never superseded");
+    // A message queued to the old agent before the replacement, still pending when it happens.
+    let queued = super::outbox::enqueue(&store.state_dir, old, "secret body", "t.md")?;
+    set(new)?;
+    // A fresh Store is what a restarted watcher or daemon sees: the record is in the database.
+    let restarted = Store { root: store.root.clone(), state_dir: store.state_dir.clone() };
+    assert_eq!(crate::omnigent::superseded_in(&restarted, old).as_deref(), Some(new));
+    assert_eq!(crate::omnigent::superseded_in(&restarted, new), None);
+    // The send refuses with the SUPERSEDED error; the outbox dead-letters it on the first attempt, recording no message text.
+    let error = format!("{} {old} was replaced by {new}; not sent, and its runner is not started", crate::omnigent::SUPERSEDED);
+    super::outbox::finish(&store.state_dir, &queued, old, 1, Err(error));
+    let connection = Connection::open(store.state_dir.join("amh.sqlite3"))?;
+    let (state, why): (String, String) =
+        connection.query_row("SELECT state, last_error FROM outbox WHERE id = ?1", [&queued], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    assert_eq!(state, "dead");
+    assert!(why.contains("replaced by") && !why.contains("secret body"));
+    // A valid delivery to the current agent that fails for a passing reason still retries.
+    let current = super::outbox::enqueue(&store.state_dir, new, "hi", "t.md")?;
+    super::outbox::finish(&store.state_dir, &current, new, 1, Err("no agent start slot free this minute".into()));
+    let state: String = connection.query_row("SELECT state FROM outbox WHERE id = ?1", [&current], |r| r.get(0))?;
+    assert_eq!(state, "pending");
+    // A race: the task goes back to the old session (e.g. a failed replacement rolled back); the old session is current again.
+    set(old)?;
+    assert_eq!(crate::omnigent::superseded_in(&restarted, old), None);
+    assert_eq!(crate::omnigent::superseded_in(&restarted, new).as_deref(), Some(old));
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

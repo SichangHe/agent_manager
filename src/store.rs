@@ -219,6 +219,11 @@ pub fn secondary(values: &BTreeMap<String, String>) -> bool {
     }
 }
 
+/// Whether an agent at `old` is superseded when its task's agent becomes `new`: both are Omnigent sessions and differ.
+pub fn superseded_by(old: &str, new: &str) -> bool {
+    old.starts_with(crate::omnigent::PREFIX) && new.starts_with(crate::omnigent::PREFIX) && old != new
+}
+
 /// Whether amh leaves the file of task `name` alone on this machine: TODO.md everywhere, human.md on a secondary machine.
 pub fn not_exported(name: &str) -> bool {
     name == "TODO.md" || (name == crate::tasks::HUMAN_TASK && SECONDARY.load(std::sync::atomic::Ordering::Relaxed))
@@ -226,7 +231,10 @@ pub fn not_exported(name: &str) -> bool {
 
 impl Store {
     pub fn new(values: &BTreeMap<String, String>) -> Self {
-        SECONDARY.store(secondary(values), std::sync::atomic::Ordering::Relaxed);
+        // Only ever set: a process runs on one machine, and a later Store made without settings (e.g. in a helper) never clears it.
+        if secondary(values) {
+            SECONDARY.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         Self {
             root: settings::work_logs(values),
             state_dir: settings::state_dir(),
@@ -1078,8 +1086,16 @@ impl Store {
         };
         let (task, events) = self.prepare(typed.as_ref().unwrap_or(task))?;
         if let Some(mut database) = self.database()? {
+            let before = database
+                .task(&task.name)?
+                .and_then(|text| Task::parse(&task.name, &text).ok())
+                .map(|old| old.address().to_owned());
             let _commit = Phase::new("save.commit");
             database.commit(&[(task.name.clone(), task.render())], &events)?;
+            // A task whose agent moved to a new session: the old session is superseded, so nothing queued for it starts it again (#120).
+            if let Some(old) = before.filter(|old| superseded_by(old, task.address())) {
+                database.set_record(&format!("superseded:{old}"), task.address())?;
+            }
             // Typed lines just taken in: export at once, or the next import would take them in again.
             if typed.is_some() {
                 self.export(&database, stamp(&database)?, false)?;

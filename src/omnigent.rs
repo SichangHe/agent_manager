@@ -440,6 +440,27 @@ pub fn set_hold(address: &str, reason: Option<&str>) -> Result<(), String> {
         .map_err(|e| format!("cannot write holds: {e}"))
 }
 
+/// The start of the error for a message to a replaced agent; the outbox dead-letters it at once.
+pub const SUPERSEDED: &str = "superseded:";
+
+/// The agent that replaced `address`, when a task's agent moved from it (`Store::save` records `superseded:ADDRESS`) and no
+/// active task runs at `address` again; then nothing is sent there and its runner is not started.
+// The main manager (#120): "Prevent queued messages to superseded sessions from restarting or delivering to the old runner after replacement,
+// including across watcher restarts. Preserve valid current deliveries and existing handoff behavior."
+pub fn superseded(settings: &Settings, address: &str) -> Option<String> {
+    if !address.starts_with(PREFIX) {
+        return None;
+    }
+    superseded_in(&crate::store::Store::new(settings), address)
+}
+
+/// `superseded` in `store`.
+pub fn superseded_in(store: &crate::store::Store, address: &str) -> Option<String> {
+    let new = store.record(&format!("superseded:{address}")).ok().filter(|new| !new.trim().is_empty())?;
+    let current = store.all().ok()?.iter().any(|task| task.is_active() && task.address() == address);
+    (!current).then(|| new.trim().to_owned())
+}
+
 pub fn send_now_traced(
     settings: &Settings,
     address: &str,
@@ -459,6 +480,10 @@ fn send_checked(
     // A message to a session that moved goes to where the agent lives now; the watcher updates the task file soon after.
     let moved = moved_to(settings, address);
     let address = moved.as_deref().unwrap_or(address);
+    // amh_maintenance.md #120: a queued message to a replaced agent restarted the old runner on retry.
+    if let Some(new) = superseded(settings, address) {
+        return Err(format!("{SUPERSEDED} {address} was replaced by {new}; not sent, and its runner is not started"));
+    }
     if let Some(why) = held(address) {
         return Err(format!("{address} is held ({why}); keep requests pending"));
     }
