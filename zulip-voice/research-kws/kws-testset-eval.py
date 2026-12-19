@@ -8,7 +8,7 @@
 Usage: research-kws/kws-testset-eval.py   (needs uv; or any python with sherpa-onnx, soundfile, numpy)
 - downloads kws-testset-v1.tar.gz from the GitHub release `kws-testset-v1` once (cache: ~/.cache/kws-testset; NO_CACHE=1 refetches)
 - fetches the spotter model (fetch-models.sh), reads the keyword lines and threshold from v2/kws.mjs
-- replays each clip as the web app does (trig/keptclips_eval.py: 85 ms frames, the worker's hold AGC 0.3/12x,
+- replays each clip as the web app does (trig/keptclips_eval.py: 85 ms frames, the worker's hold AGC 0.3/12x (the primed stream gains from its own onset),
   continuous + onset-primed stream) and prints per keyword: hit rate, false-alarm clips, cross-fires
 Test set: 646 kept clips whose transcript is only keywords/control phrases, or short non-speech/filler negatives
 (labels.json: transcript from Qwen3-ASR, keywords, peak, rms, dur)."""
@@ -32,7 +32,7 @@ thr = re.search(r"const THRESHOLD = ([\d.]+)", src).group(1)
 work = tempfile.mkdtemp(prefix="kwsts-"); kw = os.path.join(work, "kw.txt"); out = os.path.join(work, "res.json")
 open(kw, "w").write("".join(f"{bi[r]} @{role[r]}\n" for r in bi))
 print(f"keywords (threshold {thr}):", open(kw).read().strip().replace("\n", " | "))
-env = dict(os.environ, CLIPS=os.path.join(T, "clips"), AGC="hold")
+env = dict(os.environ, CLIPS=os.path.join(T, "clips"), AGC="hold", ONSET="app", ALT_GAIN="onset")
 subprocess.run([sys.executable, os.path.join(H, "trig/keptclips_eval.py"), out, thr, "0.3", "12", kw], env=env, check=True)
 R = {r["f"]: r for r in json.load(open(out))}
 L = json.load(open(os.path.join(T, "labels.json")))["clips"]
