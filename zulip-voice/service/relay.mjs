@@ -27,7 +27,7 @@ const EARLY_SWEEP_FRACTION = 0.8;    // ...unless the stored clips pass this sha
 const HUMAN_CLEANUP_PER_MIN = 5;   // the human key is shared with the phone (200 calls/min): cleanup may use only a trickle of it, per relay
 const HUMAN_RESERVE = 120;         // and none at all once fewer calls than this are left in the window
 const ID_PATTERN = /^[a-zA-Z0-9_-]{8,100}$/;
-const OPS = ['stt', 'tts', 'ack', 'ping', 'log', 'send'];
+const OPS = ['stt', 'tts', 'ack', 'ping', 'log', 'send', 'keywords'];
 const MAX_SEND_ITEMS = 1000;   // a long dictation is many clips: 54 at 40 was dropped silently and the client resent it forever
 const MAX_LOG_REQUEST_CHARS = 9500;
 const LOG_ROTATE_BYTES = 100 * 1024 * 1024;
@@ -519,6 +519,30 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   }
   const closedTasks = async () => (await readAmhState()).closed;
 
+  /** 🧑 2026-12-18 agent-control keywords (interrupt, status, replace, terminate, for_manager) for the web app's panel and help: the output of
+   * `amh keywords --json` on this host (AMH_BIN overrides the path), cached 10 minutes. For the human only: a guest gets `keywords: []`. */
+  let keywordCache = {at: 0, list: null};
+  async function amhKeywords() {
+    if (keywordCache.list && now() - keywordCache.at < 600000) return keywordCache.list;
+    const out = await new Promise((done, fail) => {
+      const p = spawn(globalThis.process.env.AMH_BIN || 'amh', ['keywords', '--json'], {stdio: ['ignore', 'pipe', 'pipe']});
+      let o = '', e = ''; p.stdout.on('data', d => { o += d; }); p.stderr.on('data', d => { e += d; });
+      const timer = setTimeout(() => p.kill(), 10000);
+      p.on('error', error => { clearTimeout(timer); fail(error); }); p.on('close', code => { clearTimeout(timer); code ? fail(Error(`amh keywords exit ${code}: ${e.slice(-200)}`)) : done(o); });
+    });
+    const list = JSON.parse(out);
+    if (!Array.isArray(list)) throw Error('amh keywords: not a list');
+    keywordCache = {at: now(), list};
+    return list;
+  }
+  async function keywords(request, tenant = human) {
+    const result = {voice: 1, id: request.id, op: 'result', of: 'keywords', keywords: []};
+    if (tenant.human) { try { result.keywords = await amhKeywords(); } catch (error) { result.error = 'keyword list unavailable: ' + error.message.slice(0, 200); } }
+    const sent = await api.call('POST', 'messages', {type: 'stream', to: tenant.relayId, topic: 'keywords', content: JSON.stringify(result)});
+    records[keyOf(tenant, request.id)] = {created: now(), status: 'sent', responseId: sent.id, tenant: tenant.name};
+    await save();
+  }
+
   async function ping(request, tenant = human) {
     const health = {};
     for (const [kind, base] of Object.entries(workers)) health[kind] = await fetchImpl(base + '/health', {signal: AbortSignal.timeout(2000)}).then(r => r.ok ? 'ok' : 'http ' + r.status, () => 'down');
@@ -610,6 +634,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       }
       if (request.op === 'log') { await writeLog(request, tenant).catch(error => console.log('log failed: ' + error.message)); return; }
       if (request.op === 'ping') { await ping(request, tenant).catch(error => console.log('ping failed: ' + error.message)); return; }
+      if (request.op === 'keywords') { await keywords(request, tenant).catch(error => console.log('keywords failed: ' + error.message)); return; }
       const inflight = Object.values(records).filter(r => (r.status === 'working' || r.status === 'sending') && (r.tenant ?? '') === tenant.name).length;
       if (inflight >= (tenant.human ? maxActive + (request.proactive ? 0 : 50) : tenant.maxInflight)) return;
       const record = records[rid] = {created: now(), status: 'working', tenant: tenant.name, proactive: !!request.proactive, messageId: request.messageId, ...(request.messageIds ? {messageIds: request.messageIds} : {})};

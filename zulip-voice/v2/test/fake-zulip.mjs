@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 /**
  * A fake Zulip + voice relay for the scenario tests: in-process, no network. It answers exactly the endpoints the page calls
  * (`handle(method, path, params)` returns `{status, body}`, `{abort: true}` or a promise for a long poll),
@@ -9,7 +10,10 @@ const {HUMAN, BOT, RELAY_BOT, AMH, RELAY} = IDS;
 const RAW = new Set(['content', 'topic', 'to', 'type', 'anchor', 'op', 'flag', 'queue_id']);   // everything else is JSON when it parses (`narrow`, `messages`, numbers)
 export const parseValue = (k, v) => { if (RAW.has(k)) return v; try { return JSON.parse(v); } catch { return v; } };
 
-export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = ms => `/_audio/${ms}.wav`} = {}) {
+const KEYWORDS = JSON.parse(readFileSync(new URL('./keywords.json', import.meta.url), 'utf8'));   // `amh keywords --json` (amh 77bf4c2)
+
+/** `keywords`: the relay's `keywords` answer (`[]` = a guest's relay; `null` = an older relay that never answers). */
+export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = ms => `/_audio/${ms}.wav`, keywords = KEYWORDS} = {}) {
   const messages = [], events = [], calls = [], polls = [];   // polls: every `events` request {at, queue}   // calls: every API call except events: {at, method, path}
   const pollers = new Set();
   const routing = {priorities: {}, closed: []};
@@ -57,6 +61,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
       reply({texts: req.texts, offsetsMs: req.texts.map((_, i) => i * ttsMsPerChunk), durationMs, audioURL: audioUrl(durationMs), uri: '/user_uploads/fake/tts.wav'});
     } else if (req.op === 'ping') reply({workers: {stt: 'up', tts: 'up'}, active: 0, uptimeS: 1, priorities: routing.priorities, closed: routing.closed});
     else if (req.op === 'send') reply({messageId: post({sender: HUMAN, topic: req.topic, content: req.items.map(i => i.text ?? '').join(' ').trim() || '(voice)', unread: false})});
+    else if (req.op === 'keywords') { if (keywords) reply({keywords}); }
     else if (req.op === 'stt') reply(req.noise ? {text: '', noise: true} : {text: sttText});
     else reply({});
   }

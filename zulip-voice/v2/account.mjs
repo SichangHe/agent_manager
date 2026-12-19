@@ -58,9 +58,9 @@ export async function ensureRelayMuted(zulip, relayStreamId, store, log) {
   if (!sub) { log('app', 'relay channel not subscribed'); return false; }
   // 🧑 "I'm still getting push&email notification for the ping channel and email for stt"
   // Posting auto-follows a topic, and followed topics notify even in a muted channel; muting each relay topic stops that.
-  if (!store.get('voice2-relay-topics-muted-2', false)) {
-    const muted = await Promise.all(['ping', 'stt', 'tts', 'log', 'ack', 'send', 'result'].map(topic => zulip.call('POST', 'user_topics', {stream_id: relayStreamId, topic, visibility_policy: 1})));
-    if (muted.every(r => r.ok)) store.set('voice2-relay-topics-muted-2', true);
+  if (!store.get('voice2-relay-topics-muted-3', false)) {
+    const muted = await Promise.all(['ping', 'stt', 'tts', 'log', 'ack', 'send', 'result', 'keywords'].map(topic => zulip.call('POST', 'user_topics', {stream_id: relayStreamId, topic, visibility_policy: 1})));
+    if (muted.every(r => r.ok)) store.set('voice2-relay-topics-muted-3', true);
   }
   const props = ['push_notifications', 'desktop_notifications', 'audible_notifications', 'email_notifications', 'wildcard_mentions_notify'];
   if (sub.is_muted && props.every(p => sub[p] === false)) return true;

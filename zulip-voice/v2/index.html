@@ -24,6 +24,7 @@
     <header id="bar">
       <button id="agent" class="chip" data-i18n-aria="agent.chooseAria" aria-label="Choose agent"><span id="agent-name">…</span><svg viewBox="0 0 24 24" class="i"><path d="M6 9l6 6 6-6"/></svg><b id="agent-unread" hidden></b></button>
       <span class="grow"></span>
+      <button id="kw-open" class="chip quiet" hidden data-i18n="kw.open" data-i18n-aria="kw.open" aria-label="Agent keywords">Agent keywords</button>
       <button id="conn" class="chip quiet" data-i18n-aria="conn.aria" aria-label="Connection and debug"><i id="conn-dot"></i><span id="conn-text"></span></button>
       <button id="settings" class="icon" data-i18n-aria="settings" aria-label="Settings"><svg viewBox="0 0 24 24" class="i"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
     </header>
@@ -81,6 +82,11 @@
   </dl></section>
 </div></dialog>
 
+<dialog id="kw-sheet" data-i18n-aria="kw.title" aria-label="Agent keywords"><div class="sheet">
+  <div class="sheet-head"><h2 data-i18n="kw.title">Agent keywords</h2><button class="close icon" data-close data-i18n-aria="close" aria-label="Close"><svg viewBox="0 0 24 24" class="i"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <section id="kw-body"></section>
+</div></dialog>
+
 <dialog id="settings-sheet" data-i18n-aria="settings" aria-label="Settings"><div class="sheet">
   <div class="sheet-head"><h2 data-i18n="set.title">Settings</h2><button class="close icon" data-close data-i18n-aria="close" aria-label="Close"><svg viewBox="0 0 24 24" class="i"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
   <section>
@@ -89,6 +95,7 @@
     <label class="row"><span data-i18n="set.voice">Voice control</span><input id="set-voice" type="checkbox"></label>
     <label class="row"><span data-i18n="set.phrase">End phrase (default: tomato)</span><input id="set-phrase" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" style="flex:1;max-width:55%;font:inherit;padding:6px 10px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:inherit"></label>
     <p class="muted" style="font-size:13px" data-i18n-html="set.help"></p>
+    <div id="kw-help" hidden></div>
     <label class="row"><span data-i18n="set.cancel">Cancel word (default: tornado; discards what you are saying, anywhere)</span><input id="set-cancel" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" style="flex:1;max-width:55%;font:inherit;padding:6px 10px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:inherit"></label>
     <p class="muted" style="font-size:13px" data-i18n="set.cancel.note">Only the default cancel word is also recognised on the phone itself (instant). A different word is recognised by the server after you stop talking: slower.</p>
     <label class="row"><span data-i18n="set.cmd">Command word (default: potato)</span><input id="set-cmd" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" style="flex:1;max-width:55%;font:inherit;padding:6px 10px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:inherit"></label>
