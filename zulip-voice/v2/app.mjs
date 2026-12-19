@@ -668,6 +668,7 @@ function switchTopic(topic, confirmed = false) {
   player.stop();
   clearTimeout(skipTimer); skipTarget = null; clearTimeout(maybeAutoplay.t); clearTimeout(resumeAfterPause.t); navEv('H');   // nothing scheduled for the thread left starts later; the core keeps where it stopped
   nowMsgId = null; directives.switched(); hideBanner();
+  vctl.leavingThread?.();   // an open voice reply's text is not left in this thread's saved draft (the core draws it where the reply goes)
   saveDraft();
   if (current && current !== topic) { previousTopic = current; store.set('voice2-prev', current); }   // Alt-Tab style: the topic we just left
   current = topic;
@@ -826,23 +827,25 @@ $('composer').onsubmit = event => {
 };
 
 /** A new outgoing message for the open topic; `items` (text and audio parts) makes it a voice reply that the service assembles. */
-function newLocal(text, items) {
-  const local = {localId: `l${Date.now()}_${localCounter++}`, topic: current, text, state: 'sending', sentAtMs: Date.now()};
+function newLocal(text, items, topic) {
+  const local = {localId: `l${Date.now()}_${localCounter++}`, topic: topic || current, text, state: 'sending', sentAtMs: Date.now()};
   if (items) Object.assign(local, {items, sendId: 'send_' + Array.from(crypto.getRandomValues(new Uint8Array(9)), b => b.toString(16).padStart(2, '0')).join('')});
   return local;
 }
 /** Shows `local` at the end of the feed, saves it to the outbox and delivers it. */
 function enqueue(local) {
   lat.begin('send:' + local.localId, local.items ? 'send-voice' : 'send-text');
-  locals.set(current, [...(locals.get(current) ?? []), local]);
+  locals.set(local.topic, [...(locals.get(local.topic) ?? []), local]);
   saveOutbox();
-  feed.querySelector('#empty')?.remove();
-  feed.append(localEl(local));
-  feed.scrollTop = feed.scrollHeight;
+  if (local.topic === current) {   // a voice reply bound to the thread it was dictated in may go to a thread no longer shown
+    feed.querySelector('#empty')?.remove();
+    feed.append(localEl(local));
+    feed.scrollTop = feed.scrollHeight;
+  }
   sendStep(0, [local.localId, local.topic, local.text], local.items ? 1 : 0, Number(zulip.isOnline()));
   return local;
 }
-function sendLocal(text, items) { return enqueue(newLocal(text, items)); }
+function sendLocal(text, items, topic) { return enqueue(newLocal(text, items, topic)); }
 function send() {
   const text = draftEl.value.trim();
   if (!text || !current) return;

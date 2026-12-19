@@ -34,6 +34,8 @@ struct Env {
     want_on: bool, deaf: u32, stuck_since: Option<u64>,
     /// Guarantee: a deleted message never leaves reading silent while unread messages remain. Since when the message being read is gone and nothing reads (calm time only).
     gap_since: Option<u64>,
+    /// The thread shown when the end word was heard in the open reply, and where each reply went.
+    end_thread: Option<String>, sent_to: Vec<String>,
     last_urgent_snd: Option<u64>, shown_thread: String, text_thread: Option<String>, switched: bool, dup: bool, sent_hi: u64,
     /// Guarantee: after an end, no new session opens without a start keyword. Whether a start or command word (spotted or in a transcript) came since the last session ended.
     start_seen: bool,
@@ -61,7 +63,7 @@ const POLL_MS: u64 = 250;
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new(), poll: None, run: 0, was_playing: false, was_run: 0, had_content: false, prng: 0x9E37_79B9_7F4A_7C15, unknown_since: None, overlap_since: None };
+        let mut e = Env { swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, end_thread: None, sent_to: vec![], last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new(), poll: None, run: 0, was_playing: false, was_run: 0, had_content: false, prng: 0x9E37_79B9_7F4A_7C15, unknown_since: None, overlap_since: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -76,7 +78,8 @@ impl Env {
         if let Ev::ClipEnd { utt } = &ev { self.clipped.insert(*utt); }
         if let Ev::Final { utt, .. } | Ev::Failed { utt } = &ev { self.clipped.remove(utt); }
         if matches!(ev, Ev::Keyword { .. } | Ev::Onset { .. } | Ev::Partial { .. } | Ev::Final { .. }) { self.switched = false; }
-        if let Ev::Keyword { word: Kw::Tomato, .. } = &ev { self.end_kw = self.core.session_open().then_some(self.now); }
+        if let Ev::Keyword { word: Kw::Tomato, .. } = &ev { self.end_kw = self.core.session_open().then_some(self.now); if self.core.session_open() && !self.core.in_command() && !self.core.verifying() { self.end_thread = Some(self.shown_thread.clone()); } }
+        if let Ev::Tap(Tap::SendDraft) = &ev { self.end_thread = None; }
         if let Ev::Partial { utt, text } = &ev {
             let plain = |w: &str| !(sounds_like("tomato", &[w]) || sounds_like("attention", &[w]) || is_command_word(w, "potato") || has_cancel_word(w, "tornado"));
             let words: Vec<&str> = text.split_whitespace().collect();
@@ -85,7 +88,8 @@ impl Env {
         if let Ev::VoiceOn(on) = &ev { self.want_on = *on; }
         if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); self.onset_at.clear(); self.end_kw = None; self.texts.clear(); self.used.clear(); self.opened_by.clear(); }
         match &ev { Ev::Onset { utt } => { if !self.typing && !(self.core.suspended() && !self.core.session_open()) { self.heard.insert(*utt, self.now); } } Ev::Final { utt, .. } | Ev::Failed { utt } => { self.heard.remove(utt); } Ev::Dictating(d) => self.typing = *d, _ => {} }
-        if let Ev::ThreadChanged { name, .. } = &ev { self.shown_thread = name.clone(); }
+        // the web shell keeps a box per thread: in another thread the reply's text is not in the box until the core draws it there (`Act::Draft`)
+        if let Ev::ThreadChanged { name, .. } = &ev { if *name != self.shown_thread && self.core.session_open() { self.dict.clear(); } self.shown_thread = name.clone(); }
         let mut q = vec![ev];
         self.evn += 1;
         while let Some(ev) = q.pop() {
@@ -124,6 +128,7 @@ impl Env {
                     if !tail_starts { self.err(format!("a session opened from utterance {u}, whose text a send already used: {t:?}")); }
                 } } }
             if !open && self.was_open { self.ends += 1; self.used_utt = self.utt; }
+            if !self.core.verifying() { self.end_thread = None; }
             self.was_open = open;
             let m = self.core.mode();
             let reopened = self.core.sessions_opened() != self.opened;
@@ -139,7 +144,7 @@ impl Env {
     fn apply(&mut self, a: Act, q: &mut Vec<Ev>) {
         self.acts.push((self.now, a.clone()));
         // Guarantee: a final delivered twice changes nothing (idempotent commands: one send per session, a command runs once per line)
-        if self.dup && matches!(a, Act::Send(_) | Act::SwitchThread(_) | Act::SwitchBack | Act::SwitchNext(_) | Act::Navigate(_) | Act::UploadLog) { self.err(format!("a repeated final repeated an effect ({a:?})")); }
+        if self.dup && matches!(a, Act::Send(..) | Act::SwitchThread(_) | Act::SwitchBack | Act::SwitchNext(_) | Act::Navigate(_) | Act::UploadLog) { self.err(format!("a repeated final repeated an effect ({a:?})")); }
         if matches!(a, Act::SwitchThread(_) | Act::SwitchBack | Act::SwitchNext(_)) { self.switched = true; }
         if matches!(a, Act::CaptureFrom(_)) { self.switched = false; }   // the command word opens a new session after the switch it set free (seed 10307): its earcon is that session's own
         // Guarantee: a switch never plays the command earcon (the announce is the cue)
@@ -176,6 +181,8 @@ impl Env {
             Act::StopSound => { if let Some((id, _)) = self.sound { self.sound = Some((id, self.now)); } }
             // the reply a false cancel word discarded comes back: the session reopens without a new start word (it had one)
             Act::Log(ref m) if m.starts_with("false cancel word") => self.start_seen = true,
+            // speech that began in a reply sent by hand comes as a new reply (its start word was the one before the send)
+            Act::Log(ref m) if m.starts_with("words said before the draft was sent by hand") => self.start_seen = true,
             Act::Log(ref m) if m == "empty session timed out" => {
                 if let Some(t) = self.spoke_ms { if self.now.saturating_sub(t) < voice_core::voice::EMPTY_HOLD_MS { self.err(format!("a session timed out as empty {} ms after a partial of plain words", self.now - t)); } }
             }
@@ -185,8 +192,13 @@ impl Env {
                 self.dict = t.clone();
                 self.draft = t;
             }
-            Act::Send(t) => {
-                if let Some(dt) = self.text_thread.take() { if dt != self.shown_thread { self.err(format!("reply drafted in {dt:?} but sent while {:?} is shown", self.shown_thread)); } }
+            Act::Send(t, to) => {
+                // the reply goes to the thread its draft was last put in: the thread shown, or (🧑 2026-12-19 "sent to the wrong thread") the one shown when the end word was heard
+                let to = if to.is_empty() { self.shown_thread.clone() } else { to };
+                let (dt, k) = (self.text_thread.take(), self.end_thread.take());
+                if let Some(k) = k { if k != to { self.err(format!("the end word was heard in {k:?} but the reply went to {to:?}")); } }
+                else if let Some(dt) = dt { if dt != to { self.err(format!("reply drafted in {dt:?} but sent to {to:?}")); } }
+                self.sent_to.push(to);
                 if after_start(&t, "attention").is_some() { self.err(format!("start word in the sent text: {t:?}")); }
                 if t.chars().any(|c| ('\u{0e00}'..='\u{0e7f}').contains(&c)) { self.err(format!("Thai script in the sent text (the end word misheard): {t:?}")); }
                 if t.split_whitespace().any(|w| sounds_like("tomato", &[w]) || sounds_like("attention", &[w]) || is_command_word(w, "potato")) || has_cancel_word(&t, "tornado") { self.err(format!("control word in the sent text: {t:?}")); }
@@ -226,7 +238,7 @@ impl Env {
                 if t.saturating_sub(since) > 1000 { self.err(format!("a reading plays that the core does not know of since {since} (a pause or a sound cannot stop it)")); self.unknown_since = Some(t); }
             } else { self.unknown_since = None; }
             // Guarantee (2026-12-06, #579): in an open session with nothing playing, the keep-alive beat comes at least every `BEAT_GAP_MS`
-            if self.core.session_open() && !self.core.suspended() && self.sound.is_none() && !self.playing {
+            if self.core.session_open() && !self.core.suspended() && !self.core.verifying() && self.sound.is_none() && !self.playing {   // (after the end sound the reply only waits for its transcripts: no beat)
                 let since = *self.beat_since.get_or_insert(self.now);
                 if t.saturating_sub(since) > BEAT_GAP_MS { self.err(format!("no keep-alive beat for {} ms in an open session (since {since})", t - since)); self.beat_since = Some(t); }
             } else { self.beat_since = None; }
@@ -271,6 +283,13 @@ impl Env {
         if playing && !was { self.ev(Ev::ChunkStarted); }
         else if (!playing && was) || (!playing && content != had) { self.ev(Ev::ChunkEnded { more: content }); }
         if rule != Poll::Run { self.was_playing = playing; }
+    }
+    /// The human sends the compose box by hand (web `send()`): what it holds goes out, the box empties, the core hears the tap.
+    fn hand_send(&mut self) {
+        let b = self.compose_box();
+        if !b.is_empty() { self.kept.push(b); }
+        self.base.clear(); self.dict.clear(); self.draft.clear(); self.text_thread = None;
+        self.ev(Ev::Tap(Tap::SendDraft));
     }
     fn kw(&mut self, k: Kw) { self.ev(Ev::Keyword { word: k, end_ms: self.now }); }
     /// One utterance: onset, `partials` as it grows, the final transcript; speech takes `ms` in all.
@@ -652,7 +671,7 @@ fn fuzz_run_with(seed: u64, swap: bool, poll: Option<Poll>) -> (Vec<String>, Str
     let held = e.core.held();
     if poll.is_some() { return (std::mem::take(&mut e.errs), e.acts()); }
     assert!(e.errs.is_empty(), "seed {seed}: {:#?}\n{}", e.errs, e.acts());
-    assert!(!e.core.session_open(), "seed {seed}: a session stayed open\n{}", e.acts().lines().filter(|l| !l.contains("Pulse")).collect::<Vec<_>>().into_iter().rev().take(14).collect::<Vec<_>>().join("\n"));
+    assert!(!e.core.session_open(), "seed {seed}: a session stayed open\n{}", e.acts().lines().filter(|l| !l.contains("Pulse") && !l.contains("Timer")).collect::<Vec<_>>().into_iter().rev().take(14).collect::<Vec<_>>().join("\n"));
     if !e.core.suspended() && !held && !e.core.choice_open() && e.content && e.core.idle() { assert!(e.playing || !e.content, "seed {seed}: reading stuck with no session open\n{}", e.acts()); }
     (vec![], e.acts())
 }
@@ -1384,7 +1403,7 @@ impl Dict {
         let open = self.e.core.session_open() && !self.e.core.in_command();
         let reload = (self.r.below(5) == 0).then(|| 1 + self.r.below(3) as usize);
         let k = 1 + self.r.below(4);
-        match self.r.below(if open { 12 } else { 3 }) {
+        match self.r.below(if open { 15 } else { 3 }) {
             // the start word: spotted alone, or spotted while it is said and confirmed by its transcript, which carries the first words
             0 | 1 if !open => { self.e.kw(Kw::Attention); self.e.after(200 + self.r.below(800)); }
             2 if !open => {
@@ -1422,6 +1441,30 @@ impl Dict {
             10 => { let ws = self.toks(k); let at = ws.len(); self.utter(ws, Some((Kw::Tornado, at)), "Tornado.", None); if !self.e.core.session_open() { self.cancelled(); } }
             // a false cancel: spotted while the human speaks, not in the transcript: the reply comes back
             11 => { let ws = self.toks(k); let at = 1 + self.r.below(ws.len() as u64) as usize; self.utter(ws, Some((Kw::Tornado, at)), "", None); }
+            // 🧑 2026-12-19 "It's eating my input": the draft sent by hand while an utterance of the reply is still being said or transcribed
+            12 => {
+                let ws = self.toks(k); let mine = self.into_reply(); if mine { self.protect(&ws); }
+                self.e.utt += 1; let u = self.e.utt; self.e.ev(Ev::Onset { utt: u });
+                let shown = self.r.below(ws.len() as u64 + 1) as usize;   // words already in the draft as partials when the human sends
+                for j in 1..=shown { self.e.after(100 + self.r.below(400)); self.e.ev(Ev::Partial { utt: u, text: ws[..j].join(" ") }); }
+                self.e.after(self.r.below(300)); self.e.hand_send();
+                for j in shown + 1..=ws.len() { self.e.after(100 + self.r.below(400)); self.e.ev(Ev::Partial { utt: u, text: ws[..j].join(" ") }); }
+                if self.r.below(2) == 0 { self.e.ev(Ev::ClipEnd { utt: u }); }
+                self.e.after(200 + self.r.below(1500)); self.fin(u, ws.join(" "));
+            }
+            // the draft sent by hand between utterances
+            13 => { self.e.hand_send(); }
+            // 🧑 2026-12-19 "sent to the wrong thread": the end word, then a click on another thread before the reply's last transcript is back
+            14 => {
+                let ws = self.toks(k); if self.into_reply() { self.protect(&ws); }
+                self.e.utt += 1; let u = self.e.utt; self.e.ev(Ev::Onset { utt: u });
+                self.e.after(300 + self.r.below(500)); self.e.ev(Ev::ClipEnd { utt: u });
+                self.e.kw(Kw::Tomato);
+                self.e.after(self.r.below(1500));
+                let to = ["human_mgr", "terminal_viz", "paper_writeup"][self.r.below(3) as usize];
+                self.e.ev(Ev::ThreadChanged { name: to.into(), playable: true });
+                self.e.after(self.r.below(1500)); self.fin(u, ws.join(" "));
+            }
             _ => {}
         }
         // a pause: sometimes long enough for the silence timer (20 s) to send the reply
@@ -1455,7 +1498,7 @@ fn dictation_run(seed: u64, handover: Handover) -> Vec<String> { dictation_run_a
 /// The errors of one run, and its actions as text.
 fn dictation_run_acts(seed: u64, handover: Handover) -> (Vec<String>, String) {
     let mut r = Rng(seed.wrapping_mul(0x2545F4914F6CDD1D) | 1);
-    let mut e = env(); e.swap = r.below(2) == 0; e.start();
+    let mut e = env(); e.swap = r.below(2) == 0; e.start(); e.ev(Ev::ThreadChanged { name: "human_mgr".into(), playable: false });
     let mut d = Dict { e, r, n: 0, protected: vec![], dropped: vec![], cur: vec![], handover };
     for _ in 0..40 { d.step(); }
     d.e.run_to(d.e.now + 60_000);
@@ -1474,7 +1517,7 @@ fn fuzz_dictated_words_end_up_once() {
     for seed in &seeds { let (errs, acts) = dictation_run_acts(*seed, Handover::EndUtterance); assert!(errs.is_empty(), "seed {seed}: {}", errs.join("\n")); all.push_str(&acts); }
     // the runs reach every way a reply ends or comes back
     if seeds.len() > 100 {
-        for what in ["end word: sending now", "end word (heard on device): sending now", "end timer: sending now", "false cancel word", "draft kept", "cancel: reply discarded", "Send("] {
+        for what in ["end word: sending now", "end word (heard on device): sending now", "end timer: sending now", "false cancel word", "draft kept", "cancel: reply discarded", "Send(", "words said before the draft was sent by hand: a new reply", "where it was dictated (the thread shown changed after the end word)"] {
             assert!(all.contains(what), "no run reached {what:?}");
         }
     }
@@ -1554,4 +1597,89 @@ fn announce_told_for_every_switch_is_said_once() {
     while e.shown_thread != "terminal_viz" { e.after(10); }   // the shell tells the announce right after the change (web `announceSwitch`)
     e.ev(Ev::Announce("terminal_viz".into())); e.after(5000);
     assert_eq!(announced(&e), ["terminal_viz"], "{}", e.acts()); e.ok();
+}
+
+/// 🧑 2026-12-19 "It's eating my input. I sent you a message. Earlier and it never went through." (web log 04:21:28-04:21:35): an utterance began in the open reply,
+/// the human sent the draft by hand while saying it, and its transcript came after the send: it was taken as standby speech with no start word and dropped.
+/// Now it opens a new reply (the words are kept, reply.rs R3), less the words that already went in the draft (R1).
+#[test]
+fn hand_send_mid_utterance_keeps_its_words() {
+    let mut e = env(); e.start();
+    e.ev(Ev::ThreadChanged { name: "terminal_viz".into(), playable: false });
+    e.kw(Kw::Attention); e.after(500);
+    e.say(&[], "It's eating my input. I sent you a message.", 2000);
+    e.after(500);
+    e.ev(Ev::Onset { utt: 2 }); e.after(1500);
+    e.ev(Ev::Partial { utt: 2, text: "Earlier and it never".into() }); e.after(1000);
+    e.hand_send();
+    assert!(!e.core.session_open());
+    e.after(100); e.ev(Ev::ClipEnd { utt: 2 }); e.after(2500);
+    e.ev(Ev::Final { utt: 2, text: "Earlier and it never went through. Of problems that I don't remember.".into(), speech_ms: 2489, no_speech: 0.0, logprob: -0.1 });
+    assert!(e.core.session_open(), "{}", e.acts());
+    assert_eq!(e.draft, "went through. Of problems that I don't remember.", "{}", e.acts());
+    e.after(30_000);
+    assert_eq!(e.kept, ["It's eating my input. I sent you a message. Earlier and it never"], "{}", e.acts());
+    assert_eq!(e.sent, ["went through. Of problems that I don't remember."], "{}", e.acts());
+    e.ok();
+}
+/// A hand send with nothing of the reply still being said leaves nothing owed: later speech without the start word is standby speech, as before.
+#[test]
+fn hand_send_between_utterances_owes_nothing() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.after(300); e.speak("typed instead"); e.hand_send(); e.after(1000);
+    e.speak("just talking to someone else"); e.after(30_000);
+    assert!(e.sent.is_empty() && !e.core.session_open(), "{}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-19 "things get sent to the wrong thread" ... "I did not click before saying the end keyword. It's the other way around" (web log 04:10:12-04:10:16):
+/// the end word was heard in one thread, the human clicked another thread while the reply's last transcript was on its way, and the reply was posted there.
+/// Once the end word is heard the reply belongs to the thread it was dictated in; a click neither moves nor cuts it.
+#[test]
+fn click_after_the_end_word_keeps_the_reply_in_its_thread() {
+    let mut e = env(); e.start();
+    e.ev(Ev::ThreadChanged { name: "terminal_viz".into(), playable: false });
+    e.kw(Kw::Attention); e.after(500);
+    e.say(&[], "Are my responses for the digest thread?", 3000);
+    e.ev(Ev::Onset { utt: 2 }); e.after(3000); e.ev(Ev::ClipEnd { utt: 2 });
+    e.kw(Kw::Tomato); e.after(2600);
+    e.ev(Ev::ThreadChanged { name: "paper_writeup".into(), playable: true }); e.after(600);
+    e.ev(Ev::Final { utt: 2, text: "Of the things I said a few days back, walk me through.".into(), speech_ms: 3000, no_speech: 0.0, logprob: -0.1 });
+    e.after(5000);
+    assert_eq!(e.sent, ["Are my responses for the digest thread? Of the things I said a few days back, walk me through."], "{}", e.acts());
+    assert_eq!(e.sent_to, ["terminal_viz"], "{}", e.acts());
+    e.ok();
+}
+/// A thread switch before the end word still moves the open reply (🧑 "the agent shown always equals the agent a reply is sent to").
+#[test]
+fn click_before_the_end_word_moves_the_reply() {
+    let mut e = env(); e.start();
+    e.ev(Ev::ThreadChanged { name: "terminal_viz".into(), playable: false });
+    e.kw(Kw::Attention); e.after(500); e.speak("hello there");
+    e.ev(Ev::ThreadChanged { name: "paper_writeup".into(), playable: true }); e.after(500);
+    e.speak("and more Tomato."); e.after(5000);
+    assert_eq!(e.sent_to, ["paper_writeup"], "{}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-19 (web log 04:24:22-04:24:38): two clips of the reply were still uploading (a network error, retried) when the end word's 8 s check ran out,
+/// and the reply went without their ~6 s of words. A reply waits for the transcripts of its own ended clips (or their failure: the shell then sends their audio).
+#[test]
+fn end_word_waits_for_clips_still_uploading() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.after(500);
+    e.ev(Ev::Onset { utt: 1 }); e.after(4000); e.ev(Ev::ClipEnd { utt: 1 });
+    e.ev(Ev::Onset { utt: 2 }); e.after(2000); e.ev(Ev::ClipEnd { utt: 2 });
+    e.kw(Kw::Tomato);
+    e.after(14_000);
+    assert!(e.sent.is_empty(), "sent before the transcripts came: {}", e.acts());
+    e.ev(Ev::Final { utt: 1, text: "the first part of what I said".into(), speech_ms: 3977, no_speech: 0.0, logprob: -0.1 });
+    e.after(500);
+    e.ev(Ev::Final { utt: 2, text: "and the second".into(), speech_ms: 1849, no_speech: 0.0, logprob: -0.1 });
+    e.after(5000);
+    assert_eq!(e.sent, ["the first part of what I said and the second"], "{}", e.acts()); e.ok();
+}
+/// Speech that is still going on (no clip end) does not hold the reply past `VERIFY_MS` (a noisy room).
+#[test]
+fn end_word_does_not_wait_for_endless_speech() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.after(300); e.speak("short reply");
+    e.ev(Ev::Onset { utt: 9 }); e.kw(Kw::Tomato); e.after(10_000);
+    assert_eq!(e.sent, ["short reply"], "{}", e.acts());
 }
