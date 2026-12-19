@@ -68,12 +68,42 @@ pub fn for_manager(body: &str) -> bool {
             || last
                 .strip_suffix(phrase)
                 .is_some_and(|rest| word_edge(rest.chars().next_back()))
-    }) || first.starts_with("replace this agent")
+    }) || REPLACE.iter().chain(FOR_MANAGER_ZH).any(|order| first.starts_with(order))
+}
+
+/// The message-start keywords, English first, then Chinese forms; matched at the start of the first own (unquoted) line, any case.
+// 🧑 (via oak_mig_misc.md) "these keyword based ... things should have their Chinese. And gradually taught to the guests, the most important and useful one is replacement"
+pub const REPLACE: &[&str] = &["replace this agent", "替换此智能体", "替换智能体", "换个智能体", "换智能体", "替换此助手", "替换助手", "换个助手", "换助手"];
+pub const TERMINATE: &[&str] = &["terminate this agent", "终止此智能体", "终止智能体", "结束智能体", "终止此助手", "终止助手", "结束助手"];
+// 🧑 (via oak_mig_misc.md) "Maybe. We say, \"Report agent status\" or something, and that would trigger the system. To show running or idle or whatever, instead of. Getting routed to the agent"
+pub const STATUS: &[&str] = &["report agent status", "汇报智能体状态", "智能体状态", "汇报助手状态", "助手状态", "汇报状态", "报告状态"];
+pub const FOR_MANAGER_ZH: &[&str] = &["转给经理", "交给经理"];
+
+/// Every message-start keyword, for help pages and the clients' buttons (`amh keywords --json`): an ID, what it does in English and
+/// Chinese, and its spellings (the first English and the first Chinese are the ones to show; 智能体 is "agent").
+// 🧑 "all the triggers should be. In the. um help pages of either the web app or the. Um. plugin, and also there should be a panel in the web app.
+// That allows people to just choose those as options ... And they need to have Chinese versions, and in the Chinese versions, agent should be correctly translated into,智能体."
+pub fn keywords() -> serde_json::Value {
+    let row = |id: &str, en: &str, zh: &str, spellings: &[&str], takes: &str| {
+        serde_json::json!({"id": id, "does": en, "does_zh": zh, "spellings": spellings, "message": takes})
+    };
+    serde_json::json!([
+        row("interrupt", "stops the agent's running turn so it reads your message now", "打断智能体当前的工作，让它立即读你的消息", &["answer immediately", "立即回答", "马上回答"], "optional"),
+        row("status", "amh answers with the agent's state (running, idle, ...) and open items; the agent is not disturbed", "由系统直接回复智能体的状态（运行中、空闲等）和待办数，不打扰智能体", STATUS, "none"),
+        row("replace", "starts a fresh agent for the task; optionally `with TOOL [MODEL] [EFFORT]`", "为该任务换一个新的智能体；可加 用 TOOL [MODEL] [EFFORT]", REPLACE, "optional"),
+        row("terminate", "closes the task and stops its agent", "关闭该任务并停止它的智能体", TERMINATE, "optional"),
+        row("for_manager", "sends the message to the task's manager instead of its agent (also at the end of the message)", "把消息交给该任务的经理而不是它的智能体", &["for manager", "for the manager", "转给经理", "交给经理"], "required"),
+    ])
 }
 
 /// Whether the human's own text starts by asking to replace the agent.
 pub fn replace_order(body: &str) -> bool {
-    starts_with_order(body, "replace this agent")
+    REPLACE.iter().any(|order| starts_with_order(body, order))
+}
+
+/// Whether the human's own text starts by asking for the agent's status, which amh answers itself.
+pub fn status_order(body: &str) -> bool {
+    STATUS.iter().any(|order| starts_with_order(body, order))
 }
 
 /// What "replace this agent with TOOL [MODEL] [EFFORT]" asks for: the tool, model and effort (empty when not given), and a word that names no tool. Pure.
@@ -86,9 +116,20 @@ pub fn replace_target(body: &str) -> (String, String, String, Option<String>) {
         .unwrap_or_default()
         .trim_start_matches(['*', '_'])
         .to_lowercase();
-    let rest = first.strip_prefix("replace this agent").unwrap_or_default();
-    let Some((_, words)) = rest.split_once("with ") else {
+    let Some((order, rest)) = REPLACE.iter().find_map(|order| first.strip_prefix(order).map(|rest| (*order, rest))) else {
         return Default::default();
+    };
+    // English names the tool after "with"; Chinese right after the keyword, e.g. 替换助手 用 claude, 换助手成codex.
+    let words = match order.is_ascii() {
+        true => match rest.split_once("with ") {
+            Some((_, words)) => words,
+            None => return Default::default(),
+        },
+        // A Chinese reason after the keyword (替换助手，卡住了) names no tool.
+        false => match rest.trim_start_matches(|c: char| c.is_whitespace() || "，,：:。用换成为".contains(c)) {
+            words if words.starts_with(|c: char| c.is_ascii_alphabetic()) => words,
+            _ => return Default::default(),
+        },
     };
     let mut words = words
         .split(|c: char| c.is_whitespace() || c == ',')
@@ -128,7 +169,7 @@ pub fn replace_target(body: &str) -> (String, String, String, Option<String>) {
 /// Whether the human's own text starts by asking to terminate the agent.
 // 🧑 "Things like \"replace this agent\" and \"terminate this agent\" should immediately cause the system to do them, no?"
 pub fn terminate_order(body: &str) -> bool {
-    starts_with_order(body, "terminate this agent")
+    TERMINATE.iter().any(|order| starts_with_order(body, order))
 }
 
 /// Whether the human's first own (unquoted) line starts with `order`.
@@ -1592,6 +1633,16 @@ mod tests {
         assert!(!for_manager("for managers in general") && !for_manager("a platform manager"));
         assert!(replace_order("> quoted\n\n**Replace this agent** please"));
         assert!(!replace_order("please\nreplace this agent"));
+        assert!(replace_order("替换助手，卡住了") && replace_order("换个助手") && terminate_order("终止助手"));
+        assert!(replace_order("替换此智能体") && terminate_order("终止此智能体") && status_order("汇报智能体状态"));
+        assert_eq!(replace_target("替换此智能体 用 claude").0, "claude");
+        assert!(for_manager("替换助手") && for_manager("转给经理：看看这个"));
+        assert!(status_order("Report agent status") && status_order("**助手状态**") && status_order("汇报状态？"));
+        assert!(!status_order("> report agent status\nhi") && !status_order("please report agent status"));
+        assert_eq!(replace_target("替换助手 用 codex gpt-6.1-terra high").0, "codex");
+        assert_eq!(replace_target("换助手成claude").0, "claude");
+        assert_eq!(replace_target("替换助手").0, "");
+        assert_eq!(replace_target("替换助手，卡住了"), Default::default());
     }
 
     #[test]

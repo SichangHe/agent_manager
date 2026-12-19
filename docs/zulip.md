@@ -102,3 +102,4 @@ manager reports
 - when it does refuse a plain update, the error repeats the refused text, so it cannot vanish
 - `--replaces` keeps any earlier message that asks something, and the merge reminder never lists one (`zulip::protected`, `zulip::mergeable`)
 - origin: human_mgr.md, 2026-12-10 16:27 PST: a question was refused by the gate ("nothing sent") and never re-sent
+    - Message-start keywords (`amh keywords`, `--json` for clients' buttons and help): answer immediately / 立即回答 (interrupt), report agent status / 汇报智能体状态 (amh answers in the thread with the agent's state and open items; the agent is not disturbed), replace this agent [with TOOL MODEL EFFORT] / 替换此智能体 [用 TOOL ...], terminate this agent / 终止此智能体, for manager / 转给经理. Chinese uses 智能体 for "agent"; 助手 forms are accepted too

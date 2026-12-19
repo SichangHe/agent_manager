@@ -1174,6 +1174,18 @@ pub fn run(values: &Value) -> Result<u8, String> {
     if action == ("short", "daemon") {
         return Ok(crate::daemon::run());
     }
+    if action == ("short", "keywords") {
+        let table = crate::decide::keywords();
+        if flag("json") {
+            println!("{table}");
+        } else {
+            for row in table.as_array().into_iter().flatten() {
+                let spellings: Vec<&str> = row["spellings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                println!("{}: {}\n  {}\n  {}", row["id"].as_str().unwrap_or_default(), spellings.join(" | "), row["does"].as_str().unwrap_or_default(), row["does_zh"].as_str().unwrap_or_default());
+            }
+        }
+        return Ok(0);
+    }
     if action.0 == "short" {
         return short(values);
     }
