@@ -58,6 +58,7 @@ Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 - symptom: `tests/all.sh` on the M1: "FAILED: tests/pause_after_start.lua (exit 141)" with no output, 11 of 12 runs; every check had passed
 - cause: `os.exit` right after `player.stop()` killed the fake player; exiting before its exit was handled died of SIGPIPE. Test bug
 - fix: the test waits a moment after the stop before exiting
+- kept fixed by: nvim `tests/exit_after_stop.lua` (in `tests/all.sh`): 10 child nvims read, stop and exit at once, each must exit 0 (death by signal counted). It found that the same exit with the plugin's real exit hook is safe: the hook is now `require("zulip").leave`, which ends the speech engine first; without it, 10 of 10 died of SIGPIPE (2026-12-18)
 
 ## nvim e2e urgent scenarios depended on the host's laptop lid (found by an agent, 2026-12-15)
 - symptom: nvim e2e `urgent_while_reading`, `urgent_while_dictating` failed on every run on the M1 (no notice beep, the thread never named); Linux CI green
@@ -261,3 +262,4 @@ Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 - cause: at 16:27:41 PST human_mgr.md's `amh tell human` (asking whether to push the Nov 3 meeting follow-ups) exited 1, "nothing sent, no item changed: the human has not read your earlier update(s)", because of the unread-merge gate (`src/actions.rs`, in `amh-actions.log`). Nothing was posted or deleted; the agent did not re-send that text, and later guessed the question had gone out.
 - fix: questions bypass the gate; a refusal echoes the refused text; `--replaces` and the merge reminder never touch a message that asks something
 - test: `zulip::tests::questions_are_detected_outside_quotes` (full suite passes)
+- kept fixed by: amh `actions::question_tests::a_question_skips_the_unread_gate` (the gate at `tell human` is `gate_applies`), `actions::question_tests::a_refusal_echoes_the_refused_text`, `zulip::tests::replaces_and_the_merge_reminder_never_take_a_question`
