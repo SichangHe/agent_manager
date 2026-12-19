@@ -170,11 +170,20 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
         return r.ok ? {...r, bundle} : r;
       })().catch(e => ({ok: false, error: String(e?.message ?? e)}))};
       clips.set(i, entry);
-      entry.url.then(r => log('audio', `clip ${i} ${r.ok ? 'bundle ' + r.bundle.part.id.slice(-18) : 'failed ' + r.error}`));
+      entry.url.then(r => {
+        log('audio', `clip ${i} ${r.ok ? 'bundle ' + r.bundle.part.id.slice(-18) : 'failed ' + r.error}`);
+        if (!r.ok && clips.get(i) === entry) clips.delete(i);   // a failure kept after a load timed out must not answer the retry
+      });
     }
     return entry;
   }
-  const prefetch = from => { for (let i = from; i < Math.min(items.length, from + AHEAD); i++) clipFor(i); };
+  /** Bundle keys of the items from `from` on (0: none yet), as the core's `warm`/`askAhead` take them; a bounded look. */
+  function keysFrom(from) {
+    const ids = new Map();
+    return items.slice(from, from + 64).map(it => { const id = bundleOf(it)?.part.id; if (!id) return 0; if (!ids.has(id)) ids.set(id, ids.size + 1); return ids.get(id); });
+  }
+  /** Asks for what follows item `at` (the one playing or loading): the core's pick (`pace::ahead_targets`), the first `AHEAD` chunks outside its bundle. */
+  const prefetch = at => { if (!items[at]) return; for (const k of pace.askAhead(keysFrom(at))) clipFor(at + k); };
 
   /** Least recently used slot that is not playing. */
   const victim = () => slots.filter(s => s !== active).sort((a, b) => (a.ready ? 1 : 0) - (b.ready ? 1 : 0) || a.used - b.used)[0];
@@ -186,9 +195,10 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     slot.el.playbackRate = rate;
     slot.el.load();
     return new Promise(resolve => {
-      const done = ok => { if (!ok && slot.loadingUrl === url) slot.loadingUrl = null; slot.el.removeEventListener('canplay', onOk); slot.el.removeEventListener('error', onErr); clearTimeout(timer); resolve(ok); };
+      // `ok`: true, false (failed) or 'timeout' (only too slow: the audio is kept)
+      const done = ok => { if (ok !== true && slot.loadingUrl === url) slot.loadingUrl = null; slot.el.removeEventListener('canplay', onOk); slot.el.removeEventListener('error', onErr); clearTimeout(timer); resolve(ok); };
       const onOk = () => done(true), onErr = () => { log('audio', `load error code=${slot.el.error?.code} msg=${slot.el.error?.message} src=${String(url).slice(-40)}`); done(false); };
-      const timer = setTimeout(() => done(false), Math.max(0, timeoutMs));
+      const timer = setTimeout(() => done('timeout'), Math.max(0, timeoutMs));
       slot.el.addEventListener('canplay', onOk); slot.el.addEventListener('error', onErr);
       if (slot.el.readyState >= 3) done(true);
     });
@@ -209,9 +219,10 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     if (!r.ok) { if (!r.timedOut) clips.delete(i); return {error: r.error}; }
     wait.mark('audio-url', r.bundle.part.id.slice(-18));
     const slot = victim();
-    const loaded = await load(slot, r.url, deadline - Date.now());
-    wait.mark(loaded ? 'canplay' : 'load-failed');
+    const loaded = await load(slot, r.url, pace.audioLoadMs(deadline - Date.now()));   // a floor after a late render (`MIN_AUDIO_LOAD_MS`)
+    wait.mark(loaded === true ? 'canplay' : loaded === 'timeout' ? 'load-timeout' : 'load-failed');
     if (myGen !== gen()) return {stale: true};
+    if (loaded === 'timeout') { clips.delete(i); return {error: 'audio load timed out'}; }   // the clip itself is fine: the retry loads it again, no new speech
     if (!loaded) { clips.delete(i); localParts.delete(`${r.bundle.part.messageId ?? items[i]?.msgId}:${r.bundle.part.firstIdx}`); voice.dropPart?.(r.bundle.part); return {error: 'audio failed to load'}; }
     slot.ready = true; slot.bundleId = variantId(r.bundle.part); slot.used = Date.now();
     return {slot, seekMs: r.bundle.startMs, bundle: r.bundle};
@@ -223,10 +234,9 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     if (warming || !active || status !== 'playing') return;
     const el = active.el;
     if (!(el.duration > 0) || !el.buffered.length || el.buffered.end(el.buffered.length - 1) < el.duration - 0.2) return;
-    const ids = new Map(), from = index;   // which bundles to load ahead is the core's (`pace::warm_targets`): the next `WARM_AHEAD` distinct ones
-    const keys = items.slice(from).map(it => { const id = bundleOf(it)?.part.id; if (!id) return 0; if (!ids.has(id)) ids.set(id, ids.size + 1); return ids.get(id); });
+    const from = index;   // which bundles to load ahead is the core's (`pace::warm_targets`): the next `WARM_AHEAD` distinct ones
     warming = true;
-    for (const at of pace.warm(keys)) {
+    for (const at of pace.warm(keysFrom(from))) {
       const i = from + at, bundle = items[i] && bundleOf(items[i]);
       if (!bundle || slots.some(s => s.bundleId === variantId(bundle.part) && s.ready)) continue;
       // 🧑 "The speech now. Repeats the first half of agent messages. And then ... it just cuts off": pre-loading picked its slot before an await, and playback could load another
@@ -237,7 +247,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       // 🧑 log 2026-11-22 21:14 (same complaint): clipFor(i) is cached, so r.url can be an older bundle (a local batch) while bundleOf(items[i]) is now the service's newer one; the slot was
       // labelled with the newer bundle but held the older audio, so playback seeked with the wrong timeline. The label now always comes from the bundle whose URL was loaded.
       if (!r.ok || slots.some(s => s.bundleId === variantId(r.bundle.part) && s.ready)) continue;
-      if (idle && await load(idle, r.url) && idle.loadingUrl === r.url && idle !== active) { idle.ready = true; idle.bundleId = variantId(r.bundle.part); idle.used = Date.now(); log('audio', `warmed ${r.bundle.part.id.slice(-18)}`); }
+      if (idle && await load(idle, r.url) === true && idle.loadingUrl === r.url && idle !== active) { idle.ready = true; idle.bundleId = variantId(r.bundle.part); idle.used = Date.now(); log('audio', `warmed ${r.bundle.part.id.slice(-18)}`); }
     }
     warming = false;
   }
@@ -273,7 +283,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       const bundle = bundleOf(items[started]);
       if (active) active.chunk = bundle && active.bundleId === variantId(bundle.part) ? {endMs: bundle.endMs} : null;
       onItemStart?.(items[started], started);
-      prefetch(started + 1);
+      prefetch(started);
     }
     if (status === 'idle' && before !== 'idle' && tag !== STOP) { active = null; onIdle?.(); }
     if (req === 1) doLoad(gen, index);
@@ -281,7 +291,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   }
   async function doLoad(gen, i) {
     if (!items[i]) { feed(LOADED, gen, 0); return; }
-    prefetch(i);
+    clipFor(i); prefetch(i);
     const r = await attach(i, gen);
     if (r.stale) return;
     if (r.error) { error = r.error; clips.delete(i); feed(LOADED, gen, 0); return; }
@@ -461,7 +471,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     /** Message ids still ahead in the queue (including the one playing). */
     queuedMsgIds: () => items.slice(Math.max(0, index)).map(it => it.msgId),
     removeFuture(msgId) { items = items.filter((it, i) => i <= index || it.msgId !== msgId); for (const k of [...clips.keys()]) if (k > index) clips.delete(k); feed(TRUNCATE, items.length); },
-    append(more) { items = items.concat(more); feed(APPEND, more.length); if (status === 'playing') prefetch(index + 1); },
+    append(more) { items = items.concat(more); feed(APPEND, more.length); if (status === 'playing') prefetch(index); },
     /** Remembers where in the chunk it stopped; a chunk that was mostly heard counts as heard on resume. */
     pause() {
       if (status !== 'playing' && status !== 'loading' && status !== 'blocked' && status !== 'error') return;

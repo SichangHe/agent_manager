@@ -202,6 +202,7 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   assert.equal(pc.source({inFlight: true}), 'join'); assert.equal(pc.source({}), 'request'); assert.equal(pc.source({serviceFits: true, localEngine: true}), 'request');
   assert.deepEqual(pc.warm([5, 5, 6, 0, 7, 8, 9]), [2, 4, 5]); assert.deepEqual(pc.warm([1]), []);
   assert.equal(pc.loadTimeoutMs, 30000);
+  assert.deepEqual(pc.askAhead([1, 1, 1, 1, 0, 0, 0]), [4, 5], 'the chunks after the playing bundle'); assert.equal(pc.audioLoadMs(500), 8000); assert.equal(pc.audioLoadMs(20000), 20000);
   // read flags: one request after the quiet gap, kept until answered
   const rs = createReadState(core);
   for (const id of [5, 6, 7]) rs.step(READ.known, {id, thread: 1, at: 1, text: 'message ' + id});

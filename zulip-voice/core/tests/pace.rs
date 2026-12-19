@@ -73,3 +73,24 @@ fn load_timeout() {
     assert_eq!(LOAD_TIMEOUT_MS, 30_000);
     assert!(LOAD_TIMEOUT_MS < voice_core::play::LOAD_STALL_MS, "a shell's timeout answers before the core's stall");
 }
+
+/// What is asked for ahead while a chunk plays: the first `AHEAD` chunks outside the playing bundle, so the chunk after a 12-chunk bundle is asked for when the
+/// bundle starts, not 2 chunks before its end (review of ea7a9ad: nvim asked only chunks inside the playing bundle, once per bundle, and lost its old "first chunk after the bundle").
+#[test]
+fn ask_ahead() {
+    let mut keys = vec![1u64; 12];
+    keys.extend([0; 8]);
+    assert_eq!(ahead_targets(&keys), vec![12, 13], "a 12-chunk bundle: the two chunks after it");
+    assert_eq!(ahead_targets(&[0, 0, 0, 0]), vec![1, 2], "no bundle: the next two");
+    assert_eq!(ahead_targets(&[1, 1, 2, 2, 0]), vec![2, 3]);
+    assert_eq!(ahead_targets(&[1, 1]), Vec::<usize>::new());
+}
+
+/// An element load after a late render still gets a floor (review: a 29.5 s render left it 500 ms, it failed, and the good clip was dropped and asked again).
+#[test]
+fn audio_load_floor() {
+    assert_eq!(audio_load_budget(500), MIN_AUDIO_LOAD_MS);
+    assert_eq!(audio_load_budget(0), MIN_AUDIO_LOAD_MS);
+    assert_eq!(audio_load_budget(20_000), 20_000);
+    assert!(MIN_AUDIO_LOAD_MS >= 5_000);
+}

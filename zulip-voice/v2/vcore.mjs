@@ -204,9 +204,14 @@ export const pace = core => ({
   /** Where a chunk's audio comes from: `seen` {serviceFits, serviceLoaded, localFits, localLoaded, localEngine, inFlight} -> 'service' | 'local' | 'join' | 'request'. */
   source: seen => ['service', 'local', 'join', 'request'][core.pace_source(SOURCE_BITS.reduce((b, k, i) => b | (seen[k] ? 1 << i : 0), 0))],
   /** What to load ahead: `keys[i]` names the bundle of the i-th chunk from the playing one on (0: none); the positions to load. */
-  warm: keys => { const n = withText(core, keys.join(' '), (p, len) => core.pace_warm(p, len)); const t = readOut(core, core.pace_out, n); return t ? t.split(' ').map(Number) : []; },
+  warm: keys => positions(core, core.pace_warm, keys),
+  /** What to ask for ahead (same `keys`): the first `ahead` chunks outside the playing bundle. */
+  askAhead: keys => positions(core, core.pace_ahead, keys),
+  /** How long the audio element may load with `remainingMs` of the load budget left (a floor: audio that only missed the deadline is not thrown away). */
+  audioLoadMs: remainingMs => Math.max(remainingMs, core.pace_const(5)),
   ahead: core.pace_const(0), warmChunks: core.pace_const(1), warmKeep: core.pace_const(2), warmAhead: core.pace_const(3), loadTimeoutMs: core.pace_const(4),
 });
+const positions = (core, fn, keys) => { const n = withText(core, keys.join(' '), (p, len) => fn(p, len)); const t = readOut(core, core.pace_out, n); return t ? t.split(' ').map(Number) : []; };
 const SOURCE_BITS = ['serviceFits', 'serviceLoaded', 'localFits', 'localLoaded', 'localEngine', 'inFlight'];
 /** Playback and dictation policy (`../core/src/app.rs`). */
 const GATE_BITS = ['userHold', 'sessionOpen', 'speaking', 'dictating', 'saying', 'tapForce', 'midMessage', 'replacing', 'autoplay', 'hasThread', 'idle', 'paused', 'pausedAcrossSwap'];
