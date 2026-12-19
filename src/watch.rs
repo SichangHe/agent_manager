@@ -1386,6 +1386,27 @@ impl Watcher {
             } else {
                 own.to_owned()
             };
+            // 🧑 (via oak_mig_misc.md) "Report agent status ... would trigger the system. To show running or idle or whatever, instead of. Getting routed to the agent"
+            // amh answers in the task's thread and the agent is not disturbed.
+            if message["channel"] == "human" && decide::status_order(&own) {
+                let (state, evidence) = match task.address().starts_with(omnigent::PREFIX) {
+                    true => omnigent::status(settings, task.address()),
+                    false => ("elsewhere", format!("its agent is not on this machine ({})", task.address())),
+                };
+                let open = task.items.len();
+                let text = format!(
+                    "{name}: agent {state} ({evidence}); task {}, {open} open item(s). amh answered this; the agent did not see your message.",
+                    task.status()
+                );
+                tell_human_once(settings, store, task, &format!("status {mail}"), &text);
+                log(&format!("{name}: answered the human's status request {mail}: {state}"));
+                let _lock = store.lock()?;
+                let _site = crate::store::Phase::new("watch.status_order");
+                if let Err(error) = database.finish_message(id, true, "") {
+                    log(&error);
+                }
+                continue;
+            }
             if message["channel"] == "human"
                 && decide::terminate_order(&own)
                 && plan.target == task.address()

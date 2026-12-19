@@ -926,7 +926,7 @@ pub fn interrupt(settings: &Settings, address: &str) -> Result<(), String> {
 // 🧑 "Maybe messages starting with \"answer immediately\""
 pub fn wants_interrupt(text: &str) -> bool {
     let start = text.trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation()).to_lowercase();
-    start.starts_with("answer immediately") || start.starts_with("立即回答") || start.starts_with("马上回答")
+    crate::decide::keywords()[0]["spellings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).any(|order| start.starts_with(order))
 }
 
 /// Stop an agent by ending its session.
