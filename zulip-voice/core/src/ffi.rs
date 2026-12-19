@@ -311,7 +311,7 @@ fn act_fields(a: &voice::Act) -> Vec<String> {
         Sound { id, sound: voice::Sound::Urgent(n, speak) } => vec![s("sound"), id.to_string(), s("urgent"), n.clone(), if *speak { s("1") } else { s("0") }],
         Sound { id, sound: voice::Sound::Waiting } => vec![s("sound"), id.to_string(), s("waiting")],
         Sound { id, sound: voice::Sound::Announce(n) } => vec![s("sound"), id.to_string(), s("announce"), spoken_name(n)],
-        Draft(t) => vec![s("draft"), t.clone()], Send(t) => vec![s("send"), t.clone()], SwitchThread(n) => vec![s("switch"), n.clone()], SwitchNext(n) => vec![s("switch_next"), n.clone()],
+        Draft(t) => vec![s("draft"), t.clone()], Send(t, to) => vec![s("send"), t.clone(), to.clone()], SwitchThread(n) => vec![s("switch"), n.clone()], SwitchNext(n) => vec![s("switch_next"), n.clone()],
         Navigate(n) => vec![s("navigate"), n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string(), (n.end as u8).to_string()],
         Notify(p) => vec![s("notify"), prompt_fields(p)], Heard(t) => vec![s("heard"), t.clone()],
         Warm(ns) => std::iter::once(s("warm")).chain(ns.iter().cloned()).collect(),
@@ -357,7 +357,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
         11 => voice::Ev::MessageArrived { here: a >= 1.0, own: a == 2.0, id: b as u64, sender: c as u64 }, 26 => voice::Ev::MessageDeleted { id: a as u64, sender: b as u64, chunk: (c >= 0.0).then_some(c as u32) }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
         13 => voice::Ev::Tap(if a == 0.0 { Tap::SendDraft } else { Tap::TogglePause }),
         18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" }).collect()),
-        14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 | 27 => voice::Ev::Waiting(a == 1.0), 28 => voice::Ev::Conn(match a as u32 { 2 => voice::ConnState::Offline, 1 => voice::ConnState::Retrying, _ => voice::ConnState::Live }), 29 => voice::Ev::QueueEnd, 22 => voice::Ev::Announce(text), 23 => voice::Ev::ClipEnd { utt }, 24 => voice::Ev::MicLost { reason: text }, 25 => voice::Ev::MicBack, _ => voice::Ev::SoundDone(utt),
+        14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 | 27 => voice::Ev::Waiting(a == 1.0), 28 => voice::Ev::Conn(match a as u32 { 2 => voice::ConnState::Offline, 1 => voice::ConnState::Retrying, _ => voice::ConnState::Live }), 29 => voice::Ev::QueueEnd, 22 => voice::Ev::Announce(text), 30 => voice::Ev::Here(text), 23 => voice::Ev::ClipEnd { utt }, 24 => voice::Ev::MicLost { reason: text }, 25 => voice::Ev::MicBack, _ => voice::Ev::SoundDone(utt),
     };
     let acts = VOICES.with_borrow_mut(|l| l.get_mut(h as usize).map(|c| c.step(ev, now as u64))).unwrap_or_default();
     let out = acts.iter().map(|x| act_fields(x).join("\u{1f}")).collect::<Vec<_>>().join("\u{1e}");

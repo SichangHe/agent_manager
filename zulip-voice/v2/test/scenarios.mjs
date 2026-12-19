@@ -582,8 +582,8 @@ scenarios.pauseSuspendsEverythingUntilCommandResume = async ctx => {
 // 2026-11-30 🧑 "Why does the app wait? For silence ... so that cut immediately when the end word is detected. On the client side. ... it should be instant." and
 // "I do like the instant. Notification ... if the server thinks that's not the end word, we would send that message information back to the client, which would play a notification sound."
 // The microphone here carries continuous noise, so there is never a quiet moment.
-const endWordWorld = async (ctx, stt) => {
-  const w = await world(ctx, {fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+const endWordWorld = async (ctx, stt, seed) => {
+  const w = await world(ctx, {fakeMic: true, seed, prefs: {'voice2-vc': true, 'voice2-kws': true}});
   w.fake.setStt(stt);
   await w.app.unlock();
   await w.app.waitLog(/command spotter: \d+ phrases/, 40000);   // Firefox blocks the page for 5 s building it, longer than the empty-session timer
@@ -613,6 +613,41 @@ scenarios.endSoundEndsTheSessionForGood = async ctx => {
   assert.ok(!/end word not confirmed|false end word/.test(await app.page.evaluate(() => window.__voice.log.text())), 'input mode was reopened');
   assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), false, 'the session stayed open');
   assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /weather is nice/.test(m.content)), 'the reply was not posted');
+};
+
+// 🧑 2026-12-19 "things get sent to the wrong thread" ... "I did not click before saying the end keyword. It's the other way around": the end word was heard in alpha,
+// the human clicked beta while the reply's last transcript was on its way, and the reply was posted in beta. It goes to the thread it was dictated in.
+scenarios.clickAfterEndWordKeepsTheReplyInItsThread = async ctx => {
+  const {fake, app} = await endWordWorld(ctx, 'the weather is nice today', fake => { fake.post({topic: 'alpha', content: report('Alpha work'), unread: false}); fake.post({topic: 'beta', content: report('Beta work'), unread: false}); });
+  await app.page.setViewportSize({width: 1200, height: 800});
+  await app.waitFor('sidebar listed', () => document.querySelectorAll('#picker #topics li').length >= 2);
+  fake.holdRelay(req => req.op === 'stt');   // the reply's transcripts are slow
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
+  await app.waitFor('verifying', () => window.__voice.vctl.verifying?.() ?? /earcon done/.test(window.__voice.log.text()));
+  await app.page.click('#picker #topics li:not([aria-current])');
+  await app.waitFor('switched', () => document.getElementById('agent-name').textContent === 'beta');
+  fake.holdRelay(false);
+  await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 30000);
+  await sleep(500);
+  const mine = fake.messages.filter(m => m.sender_id === HUMAN && /weather is nice/.test(m.content) && ['alpha', 'beta'].includes(m.subject));   // (not the relay's request)
+  assert.ok(mine.length && mine.every(m => m.subject === 'alpha'), 'the reply did not go to alpha: ' + JSON.stringify(mine.map(m => [m.subject, m.content])));
+  assert.ok(!/weather is nice/.test(await app.page.evaluate(() => document.getElementById('draft').value)), 'the reply was left in the box of beta');
+};
+// 🧑 2026-12-19 "It's eating my input. I sent you a message. Earlier and it never went through.": speech began in the reply, the human sent the draft by hand
+// while saying it, and its transcript (after the send) went down the start-word path and was dropped. Its words come as a new reply.
+scenarios.handSendMidUtteranceKeepsTheWords = async ctx => {
+  const {fake, app} = await endWordWorld(ctx, 'and it never went through');
+  fake.holdRelay(req => req.op === 'stt');   // the utterance is still being transcribed when the human sends
+  await app.page.evaluate(() => { const d = document.getElementById('draft'); d.value = 'typed first'; d.dispatchEvent(new Event('input')); });
+  await app.page.locator('#send').click({force: true});
+  await app.waitLog(/draft sent by hand/);
+  await sleep(300);
+  fake.holdRelay(false);
+  await app.waitFor('kept as a new reply', () => /words said before the draft was sent by hand/.test(window.__voice.log.text()), undefined, 20000)
+    .catch(async e => { throw new Error(e.message + '\n' + (await app.page.evaluate(() => window.__voice.log.text())).split('\n').slice(-20).join('\n')); });
+  assert.ok(/words said before the draft was sent by hand: a new reply/.test(await app.page.evaluate(() => window.__voice.log.text())), 'the words said before the hand send were not kept as a new reply');
+  await app.waitFor('drafted', () => /never went through/.test(document.getElementById('draft').value), undefined, 5000);
+  assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /typed first/.test(m.content)), 'the hand send did not go');
 };
 
 // 🧑 2026-12-02 STANDING RULE "input mode and command mode must never switch into each other mid-session": "POTATO said during dictation must not enter command mode, and must not appear in the sent text either".

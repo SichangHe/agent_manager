@@ -2,4 +2,4 @@
 0 onset 1
 1000 final 1 attention attention Potato, to yes 草莓头。
 expect send to yes
-expect actbefore 1100 Send("to yes")
+expect actbefore 1100 Send("to yes", "")
