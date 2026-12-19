@@ -40,7 +40,13 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     try { await job.play(); } catch { job.start(0); }
     if (job.speech) saying--;
     jobs.delete(job.id);
+    releaseGateHold();
   }
+  // A start that found the line taken (a prompt still on its element, a session) waits as `paused`; nothing else resumes it, since the "sound ended" the core
+  // answers with Play is timed from the prompt's start and can come before the element's own end (Firefox, switchAutoplayOffPlaysNothing 1 in 3: "resume"
+  // started the reading paused and it stayed paused). It goes on as soon as the line is free; a pause the human or the core asked for (`PAUSE`) is never undone here.
+  let gateHeld = false;
+  function releaseGateHold() { if (gateHeld && status === 'paused' && mayPlay() && !saying) { log('audio', 'hold over: resuming'); feed(RESUME); } }
   /** Plays `url` on `el`; resolves when it ends, is paused (cancel), fails, or overruns `ms` by 1.5 s. */
   const playToEnd = (el, url, ms, job) => new Promise(done => {
     const fin = () => { el.onended = el.onerror = el.onpause = null; clearTimeout(t); done(); };
@@ -231,9 +237,11 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   const pauseAll = () => { for (const s of slots) pauseEl(s); };
   /** Feeds one event to the core and performs what it returns, in its order: pause, ended, started, request. */
   function feed(tag, a = 0, b = 0) {
-    const req = core.play_step(h, tag, a, b, mayPlay() && !saying ? 1 : 0, Date.now());
+    const may = mayPlay() && !saying ? 1 : 0;
+    const req = core.play_step(h, tag, a, b, may, Date.now());
     const before = status, beforeIndex = index, gen = core.pl_gen(h), ended = core.pl_ended(), started = core.pl_started();
     status = STATUSES[core.pl_status(h)]; index = items.length ? core.pl_index(h) : -1;
+    if (status !== 'paused' || tag === PAUSE || tag === STOP) gateHeld = false; else if (before !== 'paused' && !may) { gateHeld = true; log('audio', `held: ${saying ? 'a prompt is still playing' : 'the human is in a session or speaking'}`); }
     if (status === 'error' && before !== 'error' && tag === TICK) error = 'no audio after 45 s';   // the core's load stall (`LOAD_STALL_MS`); it printed the last error seen, e.g. an older 'tts timed out' (log 2026-12-18 03:08:37)
     if (status !== before) wait.status(status, items[index]?.key);
     if (status !== before) log('audio', `${before} -> ${status}${index >= 0 ? ' item ' + index : ''}${status === 'error' ? ' ' + error : ''}`);
@@ -321,6 +329,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   // stalls (the audio clock stopped, or a start never began), error retries, and holding while an input session is open
   setInterval(() => {
     if (status === 'idle') return;   // nothing to watch (and the app's `mayPlay` may not be ready yet)
+    if (gateHeld) { releaseGateHold(); if (status !== 'paused') return; }
     const t = active?.el.currentTime ?? 0, progressed = status === 'playing' && t !== lastTimeMs;
     lastTimeMs = t;
     feed(TICK, progressed ? 1 : 0);
