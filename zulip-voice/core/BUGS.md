@@ -3,6 +3,13 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## web: a switch by hand said no "Now on X" (🧑 2026-12-18)
+- symptom: 🧑 "Currently, on the web app. Switching agent does not play any notification sound that says. Now, at something something agent anymore. This is a regression" (log 2026-12-19 00:41:44: the switch to m1_terminal_viz, no `sound N: announce`)
+- cause: 32317e0 (2026-12-01) moved "Now on X" into the core: `on_thread` announces only a voice switch, and a switch by hand only when the shell sends `Announce` (tag 22, added for nvim in e10c92a). The web's `announceSwitch` sent only the thread change, so every tap, key, search, next/previous button or urgent pop-up switch was silent (before 32317e0 the web said "Now on X" for any switch with voice control on). Voice switches still announced (not changed today; web scenario `voiceSwitchSaysNowOn`)
+- fix: web `announceSwitch` sends `Announce` after the change for every switch; the core says an announce once (`Ev::Announce` of a thread whose announce is playing or queued is the same one, so a voice switch is not said twice) and not with voice control off; a stopped announce no longer counts as playing
+- kept fixed by: web scenario `handSwitchSaysNowOn` (fails before the fix), core `announce_told_for_every_switch_is_said_once`
+- deployment: pending web deploy (core and shell in one build; no ABI change)
+
 ## The same words said again in a new reply were dropped (found by the reply specs, 2026-12-18)
 - symptom (not reported): a reply dictated within 120 s of an earlier one with the same words ("Yes." to two questions, also in two threads) was not sent: the empty tone, the draft cleared
 - cause: `send_reply` dropped any reply equal to the last one within `DUP_MS`, a guard meant for a repeated delivery of the utterance already sent (🧑 "reply sent 3-4 times per utterance")

@@ -1209,6 +1209,48 @@ scenarios.soundsAreLogged = async ctx => {
   await app.waitLog(/sound \d+ ended/, 5000);
 };
 
+// 🧑 2026-12-18 "Switching agent does not play any notification sound that says. Now, at something something agent anymore. This is a regression": a voice switch to a thread
+// with something to read says "Now on X" before the reading.
+scenarios.voiceSwitchSaysNowOn = async ctx => {
+  const {app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true, seed: f => {
+    f.post({topic: 'alpha', content: report('Here', 'Only paragraph.'), unread: false});
+    f.post({topic: 'beta', content: report('Beta news', 'Beta paragraph.')});
+  }});
+  await app.unlock();
+  await app.waitFor('spotter ready', () => window.__voice.log.text().includes('kws    ready in'), undefined, 30000);
+  await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__micGain.gain.value = 0; });
+  await recordSounds(app);
+  await sleep(1500);
+  await inCommand(app, 'Switch next.');
+  await app.waitFor('on beta', () => window.__voice.current() === 'beta', undefined, 10000);
+  await app.waitFor('"Now on beta" said', () => window.__said.some(t => /Now on beta/.test(t)), undefined, 10000);
+  await sleep(1500);
+  assert.equal(await app.page.evaluate(() => window.__said.filter(t => /Now on beta/.test(t)).length), 1, 'a voice switch says "Now on beta" once');
+};
+
+// A switch by hand (a tap on a thread, the next/previous buttons, a key) says "Now on X" too while voice control is on, as it did before the core (b4f81cd) and as nvim does:
+// the web sent the core only the thread change, never the announce (tag 22) the core plays for a switch by hand.
+scenarios.handSwitchSaysNowOn = async ctx => {
+  const {app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true, seed: f => {
+    f.post({topic: 'alpha', content: report('Here', 'Only paragraph.'), unread: false});
+    f.post({topic: 'beta', content: report('Beta news', 'Beta paragraph.')});
+    f.post({topic: 'gamma', content: report('Gamma news', 'Gamma paragraph.'), unread: false});
+  }});
+  await app.unlock();
+  await app.waitFor('spotter ready', () => window.__voice.log.text().includes('kws    ready in'), undefined, 30000);
+  await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__micGain.gain.value = 0; });
+  await recordSounds(app);
+  await sleep(1500);
+  await app.page.evaluate(() => { const s = document.getElementById('search'); s.value = 'beta'; s.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'})); });   // typed in the search, Enter
+  await app.waitFor('on beta', () => window.__voice.current() === 'beta', undefined, 10000);
+  await app.waitFor('"Now on beta" said', () => window.__said.some(t => /Now on beta/.test(t)), undefined, 10000);
+  await sleep(1500);
+  await app.page.evaluate(() => document.getElementById('prev-agent').click());   // switch back by hand, to a thread with nothing new
+  await app.waitFor('on alpha', () => window.__voice.current() === 'alpha', undefined, 10000);
+  await app.waitFor('"Now on alpha" said', () => window.__said.some(t => /Now on alpha/.test(t)), undefined, 10000);
+  assert.equal(await app.page.evaluate(() => window.__said.filter(t => /Now on beta/.test(t)).length), 1, '"Now on beta" said once');
+};
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];
