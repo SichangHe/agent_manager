@@ -21,6 +21,7 @@ mod fallback;
 mod guest;
 mod guest_files;
 mod guest_history;
+mod guest_replace;
 mod history;
 mod jobs;
 mod log;
