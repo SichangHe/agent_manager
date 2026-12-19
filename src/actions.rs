@@ -176,12 +176,11 @@ fn post_human_item(settings: &Settings, task: &Task, item: &str, what: &str, urg
     if !crate::zulip::enabled(settings) {
         return;
     }
-    let body = format!(
-        "{} needs you: {}\n({item}; your reply here goes to {})",
-        task.name,
-        what.trim(),
-        task.name
-    );
+    // 🧑 "Since the urgent messages get duplicated in the actual channels themselves, anyways. Let's stop saying at the end of those messages. Uh, human.
+    // Hashtag number something. Your reply here goes to the something agent, and just put it as a normal message."
+    // The topic already names the task, and the human's reply there reaches its agent; the item ID stays internal.
+    let _ = item;
+    let body = format!("{}\n", what.trim());
     if !urgent_now || crate::zulip::urgent_stream(settings).is_none() {
         if let Err(error) = mail::send(settings, &settings::state_dir(), task.tag(), "", &body, task.address(), &[]) {
             eprintln!("amh: the human's item was not posted in the task's thread: {error}");
