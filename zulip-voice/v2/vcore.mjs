@@ -173,6 +173,12 @@ export function createReadState(core) {
       return {read: nums(r), send: nums(send), wakeMs: wake === '-' ? null : Number(wake), persist: nums(persist), anchor: anchor === '-' ? null : Number(anchor)};
     },
     ours: id => core.rs_ours(h, id, Date.now()) === 1,
+    /** What a reload of a thread means (`reads::reload`): `prev` the ids had (null: first view), `got` the fetched ids, `from` the oldest id covered (null: only newer ones fetched). */
+    reload(prev, got, from) {
+      const n = withText(core, `${prev ? prev.join(' ') : '-'}\n${got.join(' ')}\n${from ?? '-'}`, (p, len) => core.rs_reload(p, len));
+      const [vanished = '', arrived = ''] = readOut(core, core.rs_out, n).split('\n');
+      return {vanished: nums(vanished), arrived: nums(arrived)};
+    },
   };
 }
 
@@ -209,6 +215,14 @@ export const pace = core => ({
   askAhead: keys => positions(core, core.pace_ahead, keys),
   /** How long the audio element may load with `remainingMs` of the load budget left (a floor: audio that only missed the deadline is not thrown away). */
   audioLoadMs: remainingMs => Math.max(remainingMs, core.pace_const(5)),
+  /** A chunk boundary: the clock at `posMs` in a chunk ending at `endMs`; `nextStartMs`: where the next chunk starts in the same audio (NaN: elsewhere). 0 not yet, 1 plays on into it, 2 crossed with the next elsewhere. */
+  boundary: (posMs, endMs, nextStartMs) => core.pace_boundary(posMs, endMs, nextStartMs),
+  /** A start of the chunk `seekMs..endMs` on audio playing at `curMs`: true when it plays on from there (already inside the chunk). */
+  keep: (curMs, seekMs, endMs) => core.pace_keep(curMs, seekMs, endMs) === 1,
+  /** Whether audio at `curMs` must be moved to `targetMs`. */
+  mustSeek: (curMs, targetMs) => core.pace_must_seek(curMs, targetMs) === 1,
+  /** Ms before chunks may be warmed ahead (0: now): `{onDemand, makingPrompt, promptPlaying, offline}`. */
+  warmWait: b => core.pace_warm_wait(['onDemand', 'makingPrompt', 'promptPlaying', 'offline'].reduce((x, k, i) => x | (b[k] ? 1 << i : 0), 0)),
   ahead: core.pace_const(0), warmChunks: core.pace_const(1), warmKeep: core.pace_const(2), warmAhead: core.pace_const(3), loadTimeoutMs: core.pace_const(4),
 });
 const positions = (core, fn, keys) => { const n = withText(core, keys.join(' '), (p, len) => fn(p, len)); const t = readOut(core, core.pace_out, n); return t ? t.split(' ').map(Number) : []; };

@@ -238,18 +238,20 @@ function renderUnread() {
 // ---- data loading ----
 const topicQuery = key => [{operator: 'stream', operand: streamOf(key)}, {operator: 'topic', operand: topicOf(key)}];
 
-/** Loads recent messages of `topic`; returns the newly seen ones. */
+/** Loads recent messages of `topic`; returns `{fresh, arrived}`: the messages newly seen, and the ones the core counts as arrived (`reads::reload`). */
 async function loadTopic(topic) {
   const r = await zulip.call('GET', 'messages', {narrow: topicQuery(topic), anchor: 'newest', num_before: 40, num_after: 0, apply_markdown: false});
-  if (!r.ok) return [];
+  if (!r.ok) return {fresh: [], arrived: []};
+  const had = model.messages(topic).filter(m => !m.local).map(m => m.id), got = r.data.messages.map(m => m.id);
   const fresh = r.data.messages.map(ing).filter(addFetched);
-  // 🧑 2026-12-19 "replay the previous message ... when the connection is unstable": a message deleted while the event queue was lost stays cached; gone from the history it was deleted
-  const got = new Set(r.data.messages.map(m => m.id)), from = r.data.found_oldest ? 0 : Math.min(...got);
-  for (const m of model.messages(topic)) if (!m.local && m.id >= from && !got.has(m.id)) onMessageDeleted(m.id, true);
+  // 🧑 2026-12-19 "replay the previous message ... when the connection is unstable": a message deleted while the event queue was lost stays cached; gone from the history it was deleted.
+  // Which are gone and which arrived is the core's (`reads::reload`, nvim's too).
+  const {vanished, arrived} = reads.reload(had, got, r.data.found_oldest ? 0 : got.length ? Math.min(...got) : null);
+  for (const id of vanished) onMessageDeleted(id, true);
   model.markRead(reads.pending());   // our reads the server has not confirmed yet stay read
   model.markLoaded(topic);
   if (topic === current) { if (fresh.length === r.data.messages.length) hasEarlier = !r.data.found_oldest; for (const m of fresh) appendMessage(m); }
-  return fresh;
+  return {fresh, arrived: arrived.map(id => model.find(id)).filter(Boolean)};
 }
 
 async function loadEarlier() {
@@ -314,8 +316,8 @@ async function onInit(state, isResync) {
   const topicsLoaded = loadTopics(unread);
   if (!current) { await topicsLoaded; current = model.topics()[0]?.name ?? null; }
   if (current) {
-    const [fresh] = await Promise.all([loadTopic(current), topicsLoaded]);
-    for (const m of fresh) if (isResync && model.isAgent(m) && !m.flags?.includes('read')) onNewAgentMessage(m);   // read already: read elsewhere, or the replacement of a read message whose deletion was missed
+    const [{arrived}] = await Promise.all([loadTopic(current), topicsLoaded]);
+    for (const m of arrived) if (isResync && model.isAgent(m) && !m.flags?.includes('read')) onNewAgentMessage(m);   // read already: read elsewhere, or the replacement of a read message whose deletion was missed
     if (!isResync) renderFeedKeepingScroll();
   }
   await loadRecent();

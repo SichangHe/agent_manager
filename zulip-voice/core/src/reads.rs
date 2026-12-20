@@ -145,3 +145,14 @@ impl Reads {
         ids
     }
 }
+
+/// What a reload of a thread's history means for the read state, the same for both shells:
+/// `prev`: the ids the client had for the thread (`None`: its first view: nothing in it is new); `got`: the ids fetched; `from`: the oldest id the fetch covers
+/// (`None`: a fetch of only newer messages, which says nothing about the cached ones). Returns (vanished, arrived): cached ids in the covered range the server no
+/// longer has (a deletion the client did not hear: `Ev::Vanished`), and fetched ids the client did not have (`Ev::Arrived`, so a repost of a read message is matched).
+pub fn reload(prev: Option<&[u64]>, got: &[u64], from: Option<u64>) -> (Vec<u64>, Vec<u64>) {
+    let Some(prev) = prev else { return (vec![], vec![]) };
+    let vanished = match from { Some(f) => prev.iter().copied().filter(|&id| id >= f && !got.contains(&id)).collect(), None => vec![] };
+    let arrived = got.iter().copied().filter(|id| !prev.contains(id)).collect();
+    (vanished, arrived)
+}

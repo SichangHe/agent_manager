@@ -131,7 +131,8 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     warmBusy = true;
     try {
       while (warmQueue.length) {
-        if (batches.length || making || saying || navigator.onLine === false) { await new Promise(r => setTimeout(r, 400)); continue; }   // proactive work yields to what the human waits for
+        const ms = pace.warmWait({onDemand: batches.length > 0, makingPrompt: making > 0, promptPlaying: saying > 0, offline: navigator.onLine === false});   // proactive work yields to what the human waits for (the core's `pace::warm_wait`)
+        if (ms) { await new Promise(r => setTimeout(r, ms)); continue; }
         const list = warmQueue.shift(), first = list[0], key = `${first.msgId}:${first.idx}`;
         if (bundleOf(first)) continue;
         const r = await oneAtATime(() => voice.ttsBatch(list.map(x => x.text)));
@@ -305,13 +306,13 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const bundle = bundleOf(item);
     let seekMs = seekNext; seekNext = undefined;
     if (bundle && slot.bundleId === variantId(bundle.part)) {
-      if (seekMs !== undefined && !slot.el.paused) { const cur = slot.el.currentTime * 1000; if (cur >= seekMs - 120 && cur < bundle.endMs - 25) seekMs = cur; }   // already inside this chunk: keep playing, do not jump back
+      if (seekMs !== undefined && !slot.el.paused) { const cur = slot.el.currentTime * 1000; if (pace.keep(cur, seekMs, bundle.endMs)) seekMs = cur; }   // already inside this chunk: keep playing, do not jump back (`pace::keep_position`)
       if (pausedMs !== null && seekMs !== undefined) seekMs = pace.resumeSeek(seekMs, pausedMs, bundle.endMs);
       slot.chunk = {endMs: bundle.endMs};
     }
     pausedMs = null;
     for (const s of slots) if (s !== slot) pauseEl(s);
-    if (seekMs !== undefined && Math.abs(slot.el.currentTime * 1000 - seekMs) > 120) slot.el.currentTime = seekMs / 1000;
+    if (seekMs !== undefined && pace.mustSeek(slot.el.currentTime * 1000, seekMs)) slot.el.currentTime = seekMs / 1000;
     slot.el.playbackRate = rate;
     lastTimeMs = 0;
     wait.mark('play()');
@@ -342,11 +343,9 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
 
   setInterval(() => {   // chunk boundaries inside a bundle
     if (status !== 'playing' || !active?.chunk || active.el.paused) return;
-    if (active.el.currentTime * 1000 >= active.chunk.endMs - 25) {
-      const next = items[index + 1], nb = next && bundleOf(next);
-      const contiguous = !!nb && active.bundleId === variantId(nb.part) && Math.abs(nb.startMs - active.chunk.endMs) <= 60;   // otherwise the core pauses: the old bundle never plays on under the next highlight
-      active.chunk = null; feed(BOUNDARY, contiguous ? 1 : 0);
-    } else warmNext();
+    const next = items[index + 1], nb = next && bundleOf(next);
+    const crossed = pace.boundary(active.el.currentTime * 1000, active.chunk.endMs, nb && active.bundleId === variantId(nb.part) ? nb.startMs : NaN);   // the core's (`pace::boundary`): 2 pauses, the old bundle never plays on under the next highlight
+    if (crossed) { active.chunk = null; feed(BOUNDARY, crossed === 1 ? 1 : 0); } else warmNext();
   }, 40);
 
   // stalls (the audio clock stopped, or a start never began), error retries, and holding while an input session is open

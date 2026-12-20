@@ -3,6 +3,7 @@
 //! `NaN` means "none". A step's extra results are read with the getters right after it.
 //! Bump `ABI` on any change to these signatures, or when a plugin stops working with a library that lacks a function: nvim_zulip downloads the release built for its `ABI`.
 //! ABI 7 (2026-12-19): `msg_chunks`, `msg_speech`, `msg_out` (`chunk.rs`) are required: message chunking and speech text are the core's; the web app and the plugin keep no copy.
+//!   Added within ABI 7 (2026-12-19, additive; a plugin's stale ABI-7 library is refreshed by `core.lua`): `pace_boundary`, `pace_keep`, `pace_must_seek`, `pace_warm_wait`, `rs_reload`.
 //!   Also required with ABI 7: `pace_first`, `pace_source`, `pace_warm`, `pace_out`, `pace_ahead`, `pace_const(4)`, `pace_const(5)` (how a shell gets a chunk's audio: request split, bundle choice, load-ahead, load timeout).
 //! ABI 6 (2026-12-13): `app_arrival` is required (what a new message in the thread shown does is the core's; DESIGN step 5). `dir_*` added (web only).
 //! ABI 5 (2026-12-13): `app_after_switch` is required (one after-switch rule for both shells).
@@ -509,6 +510,23 @@ pub unsafe extern "C" fn rs_step(h: u32, tag: u32, p: *const u8, len: u32, id: f
     RS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(text.as_bytes()); o.len() as u32 })
 }
 
+/// What a reload of a thread's history means (`reads::reload`). `p`: line 1 the ids the client had (`-`: its first view), line 2 the fetched ids, line 3 the oldest id the fetch
+/// covers (`-`: only newer messages were fetched); ids separated by spaces. Output at `rs_out`: line 1 the vanished ids (tell each as tag 17), line 2 the arrived ids (tag 1). Returns its length.
+/// # Safety
+/// `p` points at `len` readable bytes (or `len` is 0).
+#[no_mangle]
+pub unsafe extern "C" fn rs_reload(p: *const u8, len: u32) -> u32 {
+    let text = if len == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned() };
+    let mut lines = text.split('\n');
+    let ids = |l: &str| l.split_whitespace().filter_map(|x| x.parse().ok()).collect::<Vec<u64>>();
+    let (prev, got, from) = (lines.next().unwrap_or("-").trim(), lines.next().unwrap_or(""), lines.next().unwrap_or("-").trim());
+    let prev = (prev != "-").then(|| ids(prev));
+    let (vanished, arrived) = crate::reads::reload(prev.as_deref(), &ids(got), from.parse().ok());
+    let join = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+    let out = format!("{}\n{}", join(&vanished), join(&arrived));
+    RS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}
+
 // ---- the play/pause tap machine (`tap.rs`) ----
 
 thread_local! {
@@ -579,6 +597,26 @@ pub extern "C" fn pace_source(bits: u32) -> u32 {
     use crate::pace::{source, Seen, Source};
     let b = |i: u32| bits & (1 << i) != 0;
     match source(Seen { service_fits: b(0), service_loaded: b(1), local_fits: b(2), local_loaded: b(3), local_engine: b(4), in_flight: b(5) }) { Source::Service => 0, Source::Local => 1, Source::Join => 2, Source::Request => 3 }
+}
+/// A chunk boundary (`pace::boundary`): the clock at `pos` ms in a chunk ending at `end` ms; `next_start`: where the next chunk starts in the same audio (NaN: not in it).
+/// Returns 0 not yet, 1 crossed and the audio plays on into the next chunk, 2 crossed and the next chunk is elsewhere.
+#[no_mangle]
+pub extern "C" fn pace_boundary(pos: f64, end: f64, next_start: f64) -> u32 {
+    use crate::pace::{boundary, Boundary};
+    let next = if next_start.is_nan() { None } else { Some(next_start.max(0.0) as u64) };
+    match boundary(pos.max(0.0) as u64, end.max(0.0) as u64, next) { Boundary::NotYet => 0, Boundary::Contiguous => 1, Boundary::Gap => 2 }
+}
+/// 1 when a start of the chunk `seek..end` ms on audio playing at `cur` ms keeps its position (`pace::keep_position`).
+#[no_mangle]
+pub extern "C" fn pace_keep(cur: f64, seek: f64, end: f64) -> u32 { crate::pace::keep_position(cur.max(0.0) as u64, seek.max(0.0) as u64, end.max(0.0) as u64) as u32 }
+/// 1 when audio at `cur` ms must be moved to `target` ms (`pace::must_seek`).
+#[no_mangle]
+pub extern "C" fn pace_must_seek(cur: f64, target: f64) -> u32 { crate::pace::must_seek(cur.max(0.0) as u64, target.max(0.0) as u64) as u32 }
+/// Ms before chunks may be warmed ahead (0: now; `pace::warm_wait`). `bits`: 1 on-demand speech in flight, 2 a prompt being made, 4 a prompt playing, 8 offline.
+#[no_mangle]
+pub extern "C" fn pace_warm_wait(bits: u32) -> f64 {
+    let b = |i: u32| bits & (1 << i) != 0;
+    crate::pace::warm_wait(crate::pace::Busy { on_demand: b(0), making_prompt: b(1), prompt_playing: b(2), offline: b(3) }) as f64
 }
 thread_local! { static PACE_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
 #[no_mangle]

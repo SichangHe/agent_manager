@@ -144,3 +144,35 @@ pub fn ahead_targets(keys: &[u64]) -> Vec<usize> {
     let playing = keys.first().copied().unwrap_or(0);
     (1..keys.len()).filter(|&i| playing == 0 || keys[i] != playing).take(AHEAD as usize).collect()
 }
+
+/// A chunk boundary inside a bundle is reported `END_SLACK_MS` before the chunk's end offset (the shell's timer looks every ~40 ms and must not run into the next word);
+/// the next chunk plays on from the same audio only when its start is within `CONTIGUOUS_MS` of that end (web and nvim had these numbers each).
+pub const CONTIGUOUS_MS: u64 = 60;
+/// An element already playing within this of where a start asks it to be is not moved (a seek is audible); also how far before the asked position it may already be.
+pub const SEEK_SLACK_MS: u64 = 120;
+/// Proactive speech (chunks warmed ahead) waits this long and looks again while something the human waits for is busy.
+pub const WARM_YIELD_MS: u64 = 400;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Boundary { NotYet, Contiguous, Gap }
+
+/// The audio clock is at `pos` ms in a chunk ending at `end` ms; `next_start`: where the next chunk starts in the same audio (`None`: it is not in this audio).
+/// `Contiguous`: the boundary is crossed and the audio plays on into the next chunk; `Gap`: crossed, and the next chunk must be started anew (the core pauses:
+/// the old audio never plays on under the next highlight).
+pub fn boundary(pos: u64, end: u64, next_start: Option<u64>) -> Boundary {
+    if pos + END_SLACK_MS < end { return Boundary::NotYet; }
+    match next_start { Some(s) if s.abs_diff(end) <= CONTIGUOUS_MS => Boundary::Contiguous, _ => Boundary::Gap }
+}
+
+/// A start of the chunk `seek..end` ms on audio already playing at `cur` ms: true when it plays on from where it is (already inside the chunk: never jump back).
+pub fn keep_position(cur: u64, seek: u64, end: u64) -> bool { cur + SEEK_SLACK_MS >= seek && cur + END_SLACK_MS < end }
+
+/// Whether audio at `cur` ms must be moved to `target` ms (a small difference is not worth an audible seek).
+pub fn must_seek(cur: u64, target: u64) -> bool { cur.abs_diff(target) > SEEK_SLACK_MS }
+
+/// What the human may be waiting for while chunks are warmed ahead.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Busy { pub on_demand: bool, pub making_prompt: bool, pub prompt_playing: bool, pub offline: bool }
+
+/// Ms before proactive speech may be requested (0: now): it yields to on-demand speech, a prompt being made or spoken, and never goes out offline.
+pub fn warm_wait(b: Busy) -> u64 { if b.on_demand || b.making_prompt || b.prompt_playing || b.offline { WARM_YIELD_MS } else { 0 } }

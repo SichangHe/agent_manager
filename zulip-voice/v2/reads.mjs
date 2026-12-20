@@ -38,6 +38,8 @@ export function createReads({zulip, model, store, onChange, core}) {
   function deleted(m) { sync(m.subject); known.delete(m.id); return run(rs.step(READ.deleted, {id: m.id, at: Date.now()})).read; }
   /** An agent message gone from the server's history whose deletion this page never heard (call before it leaves the model): its replacement, already here or not, may count read. */
   function vanished(m) { sync(m.subject); known.delete(m.id); return run(rs.step(READ.vanished, {id: m.id})).read; }
+  /** What a reload of a thread's history means, the core's (`reads::reload`): `{vanished, arrived}` ids. */
+  const reload = (prev, got, from) => rs.reload(prev, got, from);
   const flush = () => run(rs.step(READ.flush));
   /** No longer ours to send (read elsewhere, or deleted). */
   function forget(ids) { run(rs.step(READ.forget, {ids})); }
@@ -53,5 +55,5 @@ export function createReads({zulip, model, store, onChange, core}) {
   const restored = store.get(KEY, []);
   if (restored.length) run(rs.step(READ.restore, {ids: restored}));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flush(); });
-  return {mark, started, arrived, deleted, vanished, own, catchUp, flush, mine: rs.ours, forget, has: id => pending.includes(id), pending: () => pending, size: () => pending.length};
+  return {mark, started, arrived, deleted, vanished, reload, own, catchUp, flush, mine: rs.ours, forget, has: id => pending.includes(id), pending: () => pending, size: () => pending.length};
 }

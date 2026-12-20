@@ -586,3 +586,15 @@ console.log('unit ok');
 process.exit(0);   // the player under test keeps timers
 
 
+
+{   // playback thresholds and the reload diff are the core's (`core/src/pace.rs`, `core/src/reads.rs`): the page only asks
+  const {pace, createReadState} = await import('../vcore.mjs');
+  const c = await loadWasmCore(), pc = pace(c);
+  assert.equal(pc.boundary(974, 1000, 1000), 0); assert.equal(pc.boundary(975, 1000, 1000), 1); assert.equal(pc.boundary(990, 1000, 1100), 2); assert.equal(pc.boundary(990, 1000, NaN), 2);
+  assert.ok(pc.keep(900, 1000, 2000) && !pc.keep(1976, 1000, 2000) && pc.mustSeek(0, 121) && !pc.mustSeek(0, 120));
+  assert.equal(pc.warmWait({}), 0); assert.ok(pc.warmWait({onDemand: true}) > 0);
+  const rs = createReadState(c);
+  assert.deepEqual(rs.reload([1, 5, 7], [5, 8], 5), {vanished: [7], arrived: [8]});
+  assert.deepEqual(rs.reload(null, [5, 8], 5), {vanished: [], arrived: []});
+  assert.deepEqual(rs.reload([5], [8], null), {vanished: [], arrived: [8]});
+}

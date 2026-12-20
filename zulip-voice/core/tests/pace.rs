@@ -94,3 +94,28 @@ fn audio_load_floor() {
     assert_eq!(audio_load_budget(20_000), 20_000);
     assert!(MIN_AUDIO_LOAD_MS >= 5_000);
 }
+
+#[test]
+fn boundary_reported_early_and_contiguity() {
+    assert_eq!(boundary(974, 1000, Some(1000)), Boundary::NotYet);
+    assert_eq!(boundary(975, 1000, Some(1000)), Boundary::Contiguous);
+    assert_eq!(boundary(990, 1000, Some(1060)), Boundary::Contiguous);
+    assert_eq!(boundary(990, 1000, Some(1061)), Boundary::Gap, "a gap in the audio: the core pauses");
+    assert_eq!(boundary(990, 1000, None), Boundary::Gap, "the next chunk is in other audio");
+}
+
+#[test]
+fn start_keeps_or_seeks() {
+    assert!(keep_position(900, 1000, 2000), "just before the asked start: plays on");
+    assert!(!keep_position(879, 1000, 2000));
+    assert!(!keep_position(1976, 1000, 2000), "at the chunk's end: start it anew");
+    assert!(!must_seek(1000, 1120) && must_seek(1000, 1121));
+}
+
+#[test]
+fn warming_yields() {
+    assert_eq!(warm_wait(Busy::default()), 0);
+    for b in [Busy { on_demand: true, ..Default::default() }, Busy { making_prompt: true, ..Default::default() }, Busy { prompt_playing: true, ..Default::default() }, Busy { offline: true, ..Default::default() }] {
+        assert_eq!(warm_wait(b), WARM_YIELD_MS);
+    }
+}

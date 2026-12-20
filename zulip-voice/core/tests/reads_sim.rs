@@ -205,3 +205,11 @@ fn a_vanished_read_message_reads_its_replacement_whenever_it_came() {
     r.step(Ev::Known { id: 8, thread: 4, read: false, at: 0, text: "something else entirely about the deploy window tonight" });
     assert!(r.step(Ev::Vanished(7)).is_empty());
 }
+
+#[test]
+fn reload_finds_vanished_and_arrived() {
+    use voice_core::reads::reload;
+    assert_eq!(reload(None, &[1, 2, 3], Some(1)), (vec![], vec![]), "a first view: nothing is new");
+    assert_eq!(reload(Some(&[1, 5, 7]), &[5, 8], Some(5)), (vec![7], vec![8]), "1 is older than the fetch covers");
+    assert_eq!(reload(Some(&[5, 7]), &[8], None), (vec![], vec![8]), "a fetch of newer messages says nothing of the cached");
+}
