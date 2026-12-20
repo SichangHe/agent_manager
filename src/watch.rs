@@ -1447,10 +1447,11 @@ impl Watcher {
                     true => omnigent::status(settings, task.address()),
                     false => ("elsewhere", format!("its agent is not on this machine ({})", task.address())),
                 };
-                let (agent_started_s, last_active_s) = match task.address().starts_with(omnigent::PREFIX) {
+                let session = match task.address().starts_with(omnigent::PREFIX) {
                     true => omnigent::session_times(settings, task.address()),
-                    false => (None, None),
+                    false => omnigent::SessionFacts::default(),
                 };
+                let (agent_started_s, last_active_s) = (session.started_s, session.active_s);
                 let managerat = task.field("managerat").unwrap_or_default();
                 let manager = (!managerat.is_empty()).then(|| {
                     store
@@ -1468,6 +1469,8 @@ impl Watcher {
                     manager,
                     agent_started_s,
                     last_active_s,
+                    tool: session.tool.as_deref(),
+                    model: session.model.as_deref(),
                     now_s: crate::replies::now_s(),
                 };
                 let text = decide::status_text(&facts, chinese(settings, name, &own));

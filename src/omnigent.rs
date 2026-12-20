@@ -959,14 +959,29 @@ pub fn wants_interrupt(text: &str) -> bool {
 }
 
 /// When an agent's session started and when it last changed, as seconds since the epoch; `None` for what Omnigent does not say.
-pub fn session_times(settings: &Settings, address: &str) -> (Option<i64>, Option<i64>) {
+pub fn session_times(settings: &Settings, address: &str) -> SessionFacts {
     let Ok(found) = session(address).and_then(|id| {
         api(settings, "GET", &format!("/v1/sessions/{id}?include_items=false&include_usage=false"), None)
     }) else {
-        return (None, None);
+        return SessionFacts::default();
     };
     let at = |key| time_field(&found, key).map(|at| at.timestamp());
-    (at("created_at"), at("updated_at"))
+    let text = |v: &Value| v.as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+    SessionFacts {
+        started_s: at("created_at"),
+        active_s: at("updated_at"),
+        tool: text(&found["harness"]),
+        model: session_model(&found).map(str::to_owned),
+    }
+}
+
+/// What the status answer tells about a session: when it started and was last active, its tool (Omnigent's harness) and model.
+#[derive(Default)]
+pub struct SessionFacts {
+    pub started_s: Option<i64>,
+    pub active_s: Option<i64>,
+    pub tool: Option<String>,
+    pub model: Option<String>,
 }
 
 /// Stop an agent by ending its session.
