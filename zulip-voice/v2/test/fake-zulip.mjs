@@ -84,8 +84,14 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
     });
   }
 
-  /** One API call from the page. `p` holds the decoded fields. */
+  const holds = [];   // {pred, after, gate}: `hold()`
+  /** One API call from the page. `p` holds the decoded fields. A held call waits for its release: before it is handled (`after: false`), or handled now and answered on release (`after: true`: a stale answer). */
   function handle(method, path, p) {
+    const h = holds.find(x => x.pred(method, path, p));
+    if (h) return h.after ? (r => h.gate.then(() => r))(answer(method, path, p)) : h.gate.then(() => answer(method, path, p));
+    return answer(method, path, p);
+  }
+  function answer(method, path, p) {
     if (path !== 'events') calls.push({at: Date.now(), method, path}); else polls.push({at: Date.now(), queue: p.queue_id});
     if (fault?.kind === 'down') return {abort: true};
     if (fault?.kind === 'limit') return err(429, 'RATE_LIMIT_HIT', 'API usage exceeded rate limit', {'retry-after': Math.max(1, Math.ceil((fault.until - Date.now()) / 1000))});
@@ -139,6 +145,8 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
 
   return {
     relayRequests,
+    /** Holds the calls `pred(method, path, params)` picks until the returned `release()`; see `handle`. */
+    hold(pred, {after = false} = {}) { let release; const h = {pred, after, gate: new Promise(r => { release = r; })}; holds.push(h); return () => { holds.splice(holds.indexOf(h), 1); release(); }; },
     handle, post, setRead, edit, remove, setFault, clearFault, replay, messages, calls, polls,
     /** While held, the relay answers no request (a slow or dead relay); `holdRelay(req => bool)` holds only the requests it picks; `holdRelay(false)` delivers the kept answers. */
     setStt: text => { sttText = text; },

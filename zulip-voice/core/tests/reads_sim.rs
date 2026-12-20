@@ -183,3 +183,25 @@ fn sim_send_then_repost_never_rereads() {
         }
     }
 }
+
+/// 🧑 2026-12-19 "when the connection is unstable. Sometimes the web app would replay the previous message from the agent after I finish my input":
+/// the deletion happened while the event queue was lost; the reload finds the read message gone and its replacement (posted long before the reload) already here.
+#[test]
+fn a_vanished_read_message_reads_its_replacement_whenever_it_came() {
+    let mut r = Reads::new();
+    let (t, t2) = ("the build finished with two warnings today and the tests pass pending one item", "the build finished with two warnings today and the tests pass pending two items");
+    r.step(Ev::Known { id: 1, thread: 1, read: true, at: 0, text: t });
+    r.step(Ev::Known { id: 2, thread: 1, read: false, at: 1_000, text: t2 });
+    assert_eq!(r.step(Ev::Vanished(1)), vec![2], "the replacement already here is read");
+    // one fetched after the vanished one was seen
+    r.step(Ev::Known { id: 3, thread: 2, read: true, at: 0, text: t });
+    r.step(Ev::Vanished(3));
+    assert_eq!(r.step(Ev::Arrived { id: 4, thread: 2, read: false, at: 600_000, text: t2 }), vec![4]);
+    // a vanished unread message, or an unrelated text, reads nothing
+    r.step(Ev::Known { id: 5, thread: 3, read: false, at: 0, text: t });
+    r.step(Ev::Known { id: 6, thread: 3, read: false, at: 0, text: t2 });
+    assert!(r.step(Ev::Vanished(5)).is_empty());
+    r.step(Ev::Known { id: 7, thread: 4, read: true, at: 0, text: t });
+    r.step(Ev::Known { id: 8, thread: 4, read: false, at: 0, text: "something else entirely about the deploy window tonight" });
+    assert!(r.step(Ev::Vanished(7)).is_empty());
+}

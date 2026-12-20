@@ -243,6 +243,9 @@ async function loadTopic(topic) {
   const r = await zulip.call('GET', 'messages', {narrow: topicQuery(topic), anchor: 'newest', num_before: 40, num_after: 0, apply_markdown: false});
   if (!r.ok) return [];
   const fresh = r.data.messages.map(ing).filter(addFetched);
+  // 🧑 2026-12-19 "replay the previous message ... when the connection is unstable": a message deleted while the event queue was lost stays cached; gone from the history it was deleted
+  const got = new Set(r.data.messages.map(m => m.id)), from = r.data.found_oldest ? 0 : Math.min(...got);
+  for (const m of model.messages(topic)) if (!m.local && m.id >= from && !got.has(m.id)) onMessageDeleted(m.id, true);
   model.markRead(reads.pending());   // our reads the server has not confirmed yet stay read
   model.markLoaded(topic);
   if (topic === current) { if (fresh.length === r.data.messages.length) hasEarlier = !r.data.found_oldest; for (const m of fresh) appendMessage(m); }
@@ -312,7 +315,7 @@ async function onInit(state, isResync) {
   if (!current) { await topicsLoaded; current = model.topics()[0]?.name ?? null; }
   if (current) {
     const [fresh] = await Promise.all([loadTopic(current), topicsLoaded]);
-    for (const m of fresh) if (isResync && model.isAgent(m)) onNewAgentMessage(m);
+    for (const m of fresh) if (isResync && model.isAgent(m) && !m.flags?.includes('read')) onNewAgentMessage(m);   // read already: read elsewhere, or the replacement of a read message whose deletion was missed
     if (!isResync) renderFeedKeepingScroll();
   }
   await loadRecent();
@@ -433,13 +436,14 @@ function onMessageEdited(id, content) {
   else if (!m.flags?.includes('read') && player.position().status !== 'idle') { player.removeFuture(id); player.append(itemsOf(m)); nav.msgs(current, planMsgs()); }
   renderUnread(); persist();
 }
-function onMessageDeleted(id) {
+/** `vanished`: found gone on a reload, the deletion event missed (when it happened is not known). */
+function onMessageDeleted(id, vanished = false) {
   const m = model.find(id); if (!m) return;
   const wasReading = reading(id), topic = m.subject, chunk = Math.max(0, nowIdx);
-  if (model.isAgent(m)) reads.deleted(m);   // the core counts a replacement of a read message read, also one already here
+  if (model.isAgent(m)) (vanished ? reads.vanished : reads.deleted)(m);   // the core counts a replacement of a read message read, also one already here
   model.remove(topic, id);
   els.get(id)?.remove(); els.delete(id); forgetReadState(id, topic);
-  log('app', `message ${id} deleted${wasReading ? ' while being read' : ''}`);
+  log('app', `message ${id} ${vanished ? 'gone from the server (deletion missed)' : 'deleted'}${wasReading ? ' while being read' : ''}`);
   player.removeFuture(id);
   if (wasReading && model.isAgent(m)) { vctl.messageDeleted(id, m.sender_id, chunk); player.stop(); vctl.cue('updated'); }   // the core decides: wait for a replacement and read it from this chunk, or read on
   renderUnread(); persist();

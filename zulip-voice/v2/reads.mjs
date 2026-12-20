@@ -36,6 +36,8 @@ export function createReads({zulip, model, store, onChange, core}) {
   function arrived(m) { sync(m.subject); const read = !!m.flags?.includes('read'); known.set(m.id, read); return run(rs.step(READ.arrived, {id: m.id, thread: thread(m.subject), read, at: Date.now(), text: m.content})).read.includes(m.id); }
   /** An agent message was deleted (call before it leaves the model): a replacement already here may count read; the id is no longer ours to send. */
   function deleted(m) { sync(m.subject); known.delete(m.id); return run(rs.step(READ.deleted, {id: m.id, at: Date.now()})).read; }
+  /** An agent message gone from the server's history whose deletion this page never heard (call before it leaves the model): its replacement, already here or not, may count read. */
+  function vanished(m) { sync(m.subject); known.delete(m.id); return run(rs.step(READ.vanished, {id: m.id})).read; }
   const flush = () => run(rs.step(READ.flush));
   /** No longer ours to send (read elsewhere, or deleted). */
   function forget(ids) { run(rs.step(READ.forget, {ids})); }
@@ -51,5 +53,5 @@ export function createReads({zulip, model, store, onChange, core}) {
   const restored = store.get(KEY, []);
   if (restored.length) run(rs.step(READ.restore, {ids: restored}));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flush(); });
-  return {mark, started, arrived, deleted, own, catchUp, flush, mine: rs.ours, forget, has: id => pending.includes(id), pending: () => pending, size: () => pending.length};
+  return {mark, started, arrived, deleted, vanished, own, catchUp, flush, mine: rs.ours, forget, has: id => pending.includes(id), pending: () => pending, size: () => pending.length};
 }

@@ -3,6 +3,8 @@
 //! Guarantee: sending never marks unread messages read. Only reading or hearing (`Heard`), the cursor passing (`CursorPast`), a hand mark (`Hand`) and a replacement of a read message (`Replacement`) do; `marks::allowed` (Verus) is the only gate.
 //! - reading, passing or marking message N also reads every earlier unread message of its thread: read state only moves forward
 //! - 🧑 amh replaces a message by deleting it and posting a new one: a new message with near-identical text (word-set Jaccard >= 0.8 over words longer than 2 letters) arriving within `REPLACEMENT_WINDOW_MS` of a deleted read one counts as read; also when it arrived before the deletion
+//! - 🧑 2026-12-19 "when the connection is unstable ... replay the previous message": a deletion the client did not hear (its event queue was lost) is found on the reload as a
+//!   message gone from the server's history (`Vanished`); when it happened is unknown, so its replacement (a later unread similar message of its thread) counts read whatever the time between
 //! - only agent messages are registered (`Known`, `Arrived`); a message the core does not know is marked alone
 use crate::grammar::normalize;
 use crate::marks::{allowed, Why};
@@ -17,6 +19,8 @@ pub enum Ev<'a> {
     /// A new message; `at` is now (ms). May be the replacement of a deleted read message.
     Arrived { id: u64, thread: u64, read: bool, at: u64, text: &'a str },
     Deleted { id: u64, at: u64 },
+    /// Message `id` is gone from the server's history, deleted at a time the client does not know (the event was missed while offline).
+    Vanished(u64),
     /// Reading reached the end of message `id`, or it was played.
     Heard(u64),
     /// The cursor moved below message `id`.
@@ -36,7 +40,7 @@ pub enum Ev<'a> {
 }
 
 struct Msg { thread: u64, read: bool, at: u64, text: String }
-struct Gone { thread: u64, at: u64, text: String }
+struct Gone { thread: u64, at: u64, text: String, anytime: bool }
 
 #[derive(Default)]
 pub struct Reads { msgs: BTreeMap<u64, Msg>, gone: Vec<Gone>, anchor: Option<u64>, restored: HashSet<u64> }
@@ -72,17 +76,11 @@ impl Reads {
             Ev::Known { id, thread, read, at, text } => { self.put(id, thread, read, at, text); vec![] }
             Ev::Arrived { id, thread, read, at, text } => {
                 self.put(id, thread, read, at, text);
-                let pred = if read { None } else { self.gone.iter().position(|g| g.thread == thread && at.abs_diff(g.at) <= REPLACEMENT_WINDOW_MS && similar(&g.text, text)) };
+                let pred = if read { None } else { self.gone.iter().position(|g| g.thread == thread && (g.anytime || at.abs_diff(g.at) <= REPLACEMENT_WINDOW_MS) && similar(&g.text, text)) };
                 match pred { Some(i) => { self.gone.remove(i); self.mark(Why::Replacement, vec![id]) } None => self.mark(Why::Arrived, vec![]) }
             }
-            Ev::Deleted { id, at } => {
-                let Some(m) = self.msgs.remove(&id) else { return vec![] };
-                if !m.read { return vec![]; }
-                self.gone.push(Gone { thread: m.thread, at, text: m.text });
-                if self.gone.len() > KEPT_GONE { self.gone.remove(0); }
-                let again = self.msgs.iter().find(|(&x, y)| x > id && !y.read && y.thread == m.thread && at.abs_diff(y.at) <= REPLACEMENT_WINDOW_MS && similar(&self.gone[self.gone.len() - 1].text, &y.text)).map(|(&x, _)| x);   // the replacement was already here
-                match again { Some(x) => { self.gone.pop(); self.mark(Why::Replacement, vec![x]) } None => vec![] }
-            }
+            Ev::Deleted { id, at } => self.gone(id, at, false),
+            Ev::Vanished(id) => self.gone(id, 0, true),
             Ev::Heard(id) => self.fill(Why::Heard, id),
             Ev::CursorPast(id) => self.fill(Why::CursorPast, id),
             Ev::Hand(id) => self.fill(Why::Hand, id),
@@ -102,6 +100,17 @@ impl Reads {
             Ev::ReadRemotely(id) => { if let Some(m) = self.msgs.get_mut(&id) { m.read = true; } vec![] }
             Ev::Unmarked(id) => { if let Some(m) = self.msgs.get_mut(&id) { m.read = false; } self.mark(Why::Failed, vec![]) }
         }
+    }
+
+    /// A read message deleted (`anytime`: at an unknown time): its replacement counts read, also one already here.
+    fn gone(&mut self, id: u64, at: u64, anytime: bool) -> Vec<u64> {
+        let Some(m) = self.msgs.remove(&id) else { return vec![] };
+        if !m.read { return vec![]; }
+        self.gone.push(Gone { thread: m.thread, at, text: m.text, anytime });
+        if self.gone.len() > KEPT_GONE { self.gone.remove(0); }
+        let g = &self.gone[self.gone.len() - 1];
+        let again = self.msgs.iter().find(|(&x, y)| x > id && !y.read && y.thread == g.thread && (anytime || at.abs_diff(y.at) <= REPLACEMENT_WINDOW_MS) && similar(&g.text, &y.text)).map(|(&x, _)| x);   // the replacement was already here
+        match again { Some(x) => { self.gone.pop(); self.mark(Why::Replacement, vec![x]) } None => vec![] }
     }
 
     fn put(&mut self, id: u64, thread: u64, read: bool, at: u64, text: &str) {

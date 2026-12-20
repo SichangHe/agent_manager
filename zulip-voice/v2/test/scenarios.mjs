@@ -360,6 +360,33 @@ scenarios.heardMessageRepostedAfterSendIsNotReplayed = async ctx => {
   }
 };
 
+// 🧑 2026-12-19 "It seems like that when the connection is unstable. Sometimes the web app would replay the previous message from the agent after I finish my input.":
+// amh replaces a message (new footer) by deleting it and posting the new text; when that happened while the event queue was lost, the page never saw the deletion,
+// so on re-registering the reposted text was a new unread message and was read aloud again. The reload now notices the vanished message and the core matches its replacement.
+scenarios.replacedDuringDropIsNotReplayed = async ctx => {
+  const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 300}});
+  await app.unlock();
+  const text = 'The build finished with two warnings today and the tests pass.\n\nPending: one item';
+  const x = fake.post({topic: 'alpha', content: text});
+  await app.waitFor('heard', id => new RegExp(`audio\\s+start ${id}:0`).test(window.__voice.log.text()), x);
+  await app.waitFor('idle', () => window.__voice.player.snapshot().status === 'idle', undefined, 15000);
+  await app.waitFor('read sent', id => !window.__voice.model.unreadAgentMessages('alpha').length, x);
+  for (let i = 0; i < 100 && !fake.isRead(x); i++) await sleep(50);
+  let held = false;
+  const release = fake.hold((m, path) => path === 'events' && (held = true));
+  fake.post({topic: 'beta', content: 'wake the poll', unread: false});
+  for (let i = 0; i < 100 && !held; i++) await sleep(50);
+  assert.ok(held, 'no poll held');
+  fake.remove(x);   // the agent replaces its message while the page hears nothing
+  const x2 = fake.post({topic: 'alpha', content: text.replace('one item', 'two items')});
+  fake.expireQueue();
+  release();
+  await app.waitFor('shown', id => window.__voice.model.find(id), x2, 15000);
+  await sleep(2500);
+  if (process.env.DBG) console.log((await app.page.evaluate(() => window.__voice.log.text())).slice(-2500));
+  assert.ok(!(await app.page.evaluate(id => new RegExp(`audio\\s+start ${id}:0`).test(window.__voice.log.text()), x2)), 'the replacement of a heard message was played after the reconnect');
+};
+
 // (d) 2026-11-29 a229bdf: after a connection drop while waiting for audio, playback resumes by itself on reconnect (it used to stop and need a tap). Since 2026-12-12 offline is said ("connection lost"), not the waiting sound.
 scenarios.dropWhileLoadingResumesOnReconnect = async ctx => {
   const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 500}});

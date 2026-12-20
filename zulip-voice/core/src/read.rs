@@ -54,7 +54,7 @@ impl ReadState {
         let mut anchor = None;
         let (read, q) = match ev {
             Ev::Policy(p) => {
-                let remote = match p { reads::Ev::ReadRemotely(id) if !self.queue.ours(id, now) => Some(id), reads::Ev::Deleted { id, .. } => Some(id), _ => None };
+                let remote = match p { reads::Ev::ReadRemotely(id) if !self.queue.ours(id, now) => Some(id), reads::Ev::Deleted { id, .. } | reads::Ev::Vanished(id) => Some(id), _ => None };
                 let ids = self.policy.step(p);
                 anchor = self.policy.anchor();
                 if let Some(id) = remote { self.queue.step(flags::Ev::Forget(vec![id]), now); }

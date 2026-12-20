@@ -478,7 +478,8 @@ pub extern "C" fn rs_ours(h: u32, id: f64, now: f64) -> u32 { READ_STATES.with_b
 /// One event for the read state `h` (rules: `read.rs`, `reads.rs`, `flags.rs`). Tags:
 /// 0 known (`id`, `thread`, `flag` read, `at` timestamp ms, text), 1 arrived (same, `at` now), 2 deleted (`id`, `at` now), 3 heard `id`, 4 cursor past `id`, 5 hand mark `id`, 6 sent,
 /// 7 read remotely `id`, 8 unread again `id` (the server says so), 9 own message (`id`, `thread`, `flag` read, `at`), 10 catch-up of `thread` (`id`: the server's unread count),
-/// 11 a chunk of `id` started playing, 12 tick (the timer fired), 13 flush now, 14 the request answered (`flag` 1 ok), 15 forget the ids in the text, 16 restore the ids in the text (an earlier run's `persist`).
+/// 11 a chunk of `id` started playing, 12 tick (the timer fired), 13 flush now, 14 the request answered (`flag` 1 ok), 15 forget the ids in the text, 16 restore the ids in the text (an earlier run's `persist`),
+/// 17 `id` vanished: gone from the server's history, deleted at a time not known (a missed event).
 /// Returns the output length (`rs_out`): five lines, ids separated by spaces: read now (show them read), send now (one `POST /messages/flags`), the ms after which to send a tick (`-`: none),
 /// every id not yet confirmed (persist it), the anchor of a server-side catch-up (`-`: none).
 /// # Safety
@@ -499,6 +500,7 @@ pub unsafe extern "C" fn rs_step(h: u32, tag: u32, p: *const u8, len: u32, id: f
         9 => Ev::Policy(P::Own { id, thread, read, at }),
         10 => Ev::Policy(P::CatchUp { thread, server_unread: id }),
         11 => Ev::Started(id), 12 => Ev::Tick, 13 => Ev::Flush, 14 => Ev::Answered { ok: read }, 15 => Ev::Forget(ids()),
+        17 => Ev::Policy(P::Vanished(id)),
         _ => Ev::Restore(ids()),
     };
     let join = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
