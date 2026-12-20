@@ -212,4 +212,6 @@ fn reload_finds_vanished_and_arrived() {
     assert_eq!(reload(None, &[1, 2, 3], Some(1)), (vec![], vec![]), "a first view: nothing is new");
     assert_eq!(reload(Some(&[1, 5, 7]), &[5, 8], Some(5)), (vec![7], vec![8]), "1 is older than the fetch covers");
     assert_eq!(reload(Some(&[5, 7]), &[8], None), (vec![], vec![8]), "a fetch of newer messages says nothing of the cached");
+    assert_eq!(reload(Some(&[5, 7, 9]), &[5, 8], Some(5)), (vec![7], vec![8]), "9 arrived while the fetch was in flight: newer than it covers, not gone");
+    assert_eq!(reload(Some(&[5]), &[], Some(5)), (vec![], vec![]), "an empty fetch covers nothing");
 }
