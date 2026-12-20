@@ -11,6 +11,7 @@ macro_rules! eprintln {
 mod actions;
 mod agent_files;
 mod agents;
+mod handoff;
 mod archive;
 mod claude_first;
 mod cli;

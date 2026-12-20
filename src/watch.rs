@@ -93,6 +93,11 @@ struct Scanner {
 /// Serializes changes to the awaited-answers record, which delivery appends to while the scan rewrites it.
 static AWAITING_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// `log` for other modules.
+pub fn log_line(text: &str) {
+    log(text);
+}
+
 fn log(text: &str) {
     println!(
         "{} {text}",
@@ -573,12 +578,14 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
             && crate::remote::reads_own_threads(settings, task.field("machine").unwrap_or_default())
         {
             log(&format!("Zulip {id} -> {tag}: left to its machine, which reads its own threads"));
+            crate::handoff::left(store, id, &tag, crate::replies::now_s())?;
             cursor = id;
             store.set_record(cursor_file, &cursor.to_string())?;
             continue;
         }
         if main && thread_task.is_none() && !report && !tag.is_empty() && crate::remote::thread_of_own_reader(settings, tag)? {
             log(&format!("Zulip {id} -> {tag}: no task here; left to the machine whose bot posts there, which reads its own threads"));
+            crate::handoff::left(store, id, &tag, crate::replies::now_s())?;
             cursor = id;
             store.set_record(cursor_file, &cursor.to_string())?;
             continue;
@@ -634,6 +641,10 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
                 store.queue_mail(Some(&key), &task, &name)?;
                 log(&format!("Zulip {id} -> {}", task.name));
                 received(store, &task.name, &name);
+                // Taken in from this machine's own thread: show the main machine, which left it here, that it arrived.
+                if !main {
+                    crate::handoff::mark_picked(settings, id);
+                }
                 let _ = crate::log::event(
                     &store.state_dir,
                     "zulip pickup",
@@ -2337,6 +2348,12 @@ fn zulip_once(settings: &Settings, store: &Store) -> Duration {
         && let Err(error) = take_in_zulip(settings, store)
     {
         log(&format!("Zulip intake failed: {error}"));
+    }
+    if crate::zulip::enabled(settings)
+        && crate::remote::is_main(settings)
+        && let Err(error) = crate::handoff::check(settings, store, crate::replies::now_s())
+    {
+        log(&format!("Zulip hand-off check failed: {error}"));
     }
     parts_ms.push(lap.elapsed().as_millis());
     lap = Instant::now();
