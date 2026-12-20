@@ -971,7 +971,7 @@ pub fn session_times(settings: &Settings, address: &str) -> SessionFacts {
         started_s: at("created_at"),
         active_s: at("updated_at"),
         tool: text(&found["harness"]),
-        model: session_model(&found).map(str::to_owned),
+        model: session_model(&found).map(str::to_owned).or_else(|| text(&found["model"])),
     }
 }
 
