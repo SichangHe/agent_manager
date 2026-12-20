@@ -1247,7 +1247,7 @@ function renderKeywords() {
     return true;
   }});
 }
-$('kw-open').onclick = () => { renderKeywords(); $('kw-sheet').showModal(); };
+$('kw-open').onclick = () => { closePicker(); renderKeywords(); $('kw-sheet').showModal(); };
 onLangChange(renderKeywords);
 setTimeout(loadKeywords, 2500);
 setInterval(() => { if (kwState.status !== 'ok' && document.visibilityState === 'visible') loadKeywords(); }, 300000);   // an older relay never answers: try again now and then, quietly

@@ -1347,26 +1347,29 @@ export async function runAll(dist, names, {parallel = 4} = {}) {
 scenarios.keywordPanelSends = async ctx => {
   const {fake, app} = await world(ctx, {topic: 'alpha', seed: f => f.post({topic: 'alpha', content: report('Here', 'Hi.'), unread: false})});
   await app.waitFor('keyword button shown', () => !document.getElementById('kw-open').hidden, undefined, 10000);
+  // the keyword panel opens from the agent chooser, not the bar (🧑 "behind some other interface instead of having a big button")
+  const openKw = async () => { if (!await app.page.isVisible('#kw-open')) { await sleep(450); await app.page.click('#agent'); } await app.page.click('#kw-open'); };   // 450 ms: the chip ignores a tap within 400 ms of the chooser closing
+  assert.ok(!await app.page.evaluate(() => document.getElementById('bar').contains(document.getElementById('kw-open'))), 'not on the bar');
   assert.ok(await app.page.evaluate(() => document.querySelectorAll('#kw-help dt').length === 5 && document.querySelector('#kw-help').textContent.includes('replace this agent')), 'help lists the keywords');
-  await app.page.click('#kw-open');
+  await openKw();
   await app.page.click('[data-kw="replace"]');
   await app.page.fill('#kw-tool', 'codex'); await app.page.fill('#kw-effort', 'high'); await app.page.fill('#kw-text', 'start over');
   await app.page.click('#kw-send');
   await app.waitFor('sent', () => !document.getElementById('kw-sheet').open, undefined, 5000);
   const sent = async want => { const deadline = Date.now() + 8000; while (Date.now() < deadline) { if (fake.messages.some(m => m.subject === 'alpha' && m.content === want)) return; await sleep(100); } assert.fail('not sent: ' + JSON.stringify(want) + ' have ' + JSON.stringify(fake.messages.map(m => m.content))); };
   await sent('replace this agent with codex high\nstart over');
-  await app.page.click('#kw-open');
+  await openKw();
   await app.page.click('[data-kw="status"]');
   assert.ok(await app.page.evaluate(() => document.getElementById('kw-text').hidden), 'status takes no message');
   await app.page.click('#kw-send');
   await sent('report agent status');
-  await app.page.click('#kw-open');
+  await openKw();
   await app.page.click('[data-kw="for_manager"]');
   assert.ok(await app.page.evaluate(() => document.getElementById('kw-send').disabled), 'for manager needs a message');
   await app.page.keyboard.press('Escape');
   // Chinese: does_zh and the first Chinese spelling; replace says 用
   await app.page.evaluate(() => { const s = document.getElementById('set-lang'); s.value = 'zh'; s.dispatchEvent(new Event('change')); });
-  await app.page.click('#kw-open');
+  await openKw();
   const labels = await app.page.evaluate(() => [...document.querySelectorAll('.kw-btn b')].map(b => b.textContent));
   assert.deepEqual(labels, ['立即回答', '汇报智能体状态', '替换此智能体', '终止此智能体', '转给经理']);
   assert.ok(await app.page.evaluate(() => document.querySelector('[data-kw="terminate"]').textContent.includes('关闭该任务并停止它的智能体')), 'does_zh shown');
