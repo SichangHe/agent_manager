@@ -305,7 +305,7 @@ fn draw<'a>(
 // 🧑 "I see a m h l s giving an enormous output. It needs to be pruned."
 pub fn listing(
     mut tasks: Vec<Task>,
-    main_manager: &str,
+    roots: &[&str],
     retired: impl Fn(&Task) -> bool,
 ) -> String {
     let total = tasks.len();
@@ -317,7 +317,7 @@ pub fn listing(
         }
         true
     });
-    let mut output = tree(&tasks, main_manager);
+    let mut output = tree(&tasks, roots);
     let hidden = total - tasks.len();
     if hidden > 0 {
         if !output.is_empty() {
@@ -330,10 +330,10 @@ pub fn listing(
     output
 }
 
-/// Draw who reports to whom among active tasks, starting from the main manager.
-pub fn tree(tasks: &[Task], main_manager: &str) -> String {
+/// Draw who reports to whom among active tasks, starting from the main managers at `roots` (one per machine).
+pub fn tree(tasks: &[Task], roots: &[&str]) -> String {
     let (mut drawn, mut lines) = (Vec::new(), Vec::new());
-    for task in tasks.iter().filter(|task| task.address() == main_manager) {
+    for task in tasks.iter().filter(|task| roots.contains(&task.address())) {
         draw(task, 0, tasks, &mut drawn, &mut lines);
     }
     let orphans: Vec<&Task> = tasks
@@ -839,15 +839,27 @@ pub mod tests {
     }
 
     #[test]
+    fn each_machine_main_manager_heads_its_own_tree() {
+        let tasks = vec![
+            made("oak_main_manager.md", "long_running", MAIN, "omnigent://gone", &[]),
+            made("mac_main_manager.md", "long_running", "zulip:mac", "main_manager.md", &[]),
+            made("mac_work.md", "running", "zulip:mac_w", "zulip:mac", &[]),
+        ];
+        let drawn = tree(&tasks, &[MAIN, "zulip:mac"]);
+        assert!(!drawn.contains("not under the main manager"), "{drawn}");
+        assert!(drawn.contains("mac_work"), "{drawn}");
+    }
+
+    #[test]
     fn retired_manager_is_summarized_but_live_report_remains() {
         let tasks = vec![
             made("old.md", "running", MAIN, "", &["pending"]),
             made("live.md", "blocked", "omnigent://s", MAIN, &["waiting"]),
         ];
-        let full = tree(&tasks, MAIN);
+        let full = tree(&tasks, &[MAIN]);
         assert!(full.contains("pending"));
-        assert_eq!(listing(tasks.clone(), MAIN, |_| false), full);
-        let brief = listing(tasks, MAIN, |task| task.address() == MAIN);
+        assert_eq!(listing(tasks.clone(), &[MAIN], |_| false), full);
+        let brief = listing(tasks, &[MAIN], |task| task.address() == MAIN);
         assert!(!brief.contains("old.md"));
         assert!(brief.contains("waiting"));
         assert!(brief.contains("Tasks on retired machines: 1. Open items: 1."));
@@ -894,10 +906,10 @@ pub mod tests {
             ),
         ];
         assert_eq!(
-            tree(&tasks, MAIN),
+            tree(&tasks, &[MAIN]),
             "t_main.md [manager, long_running] omnigent://main\n  t_tmux.md [worker, blocked] pb:3\n  t_work.md [worker, running] omnigent://s1\n    - 🧑 do y\n    - z\n    t_sub.md [manager, long_running] omnigent://s2\n      - do x\nnot under the main manager:\n  t_loop.md [worker, running] omnigent://l\n    - spin\n  t_orphan.md [worker, blocked] retired\n    t_under.md [worker, running] omnigent://u"
         );
-        assert_eq!(tree(&[], MAIN), "");
+        assert_eq!(tree(&[], &[MAIN]), "");
         assert_eq!(
             listed(&tasks[6], "ready", "idle evidence"),
             "ready: t_work.md [running] omnigent://s1 idle evidence"

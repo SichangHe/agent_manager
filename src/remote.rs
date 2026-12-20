@@ -65,6 +65,28 @@ pub fn here(settings: &Settings, store: &crate::store::Store, name: &str) -> Res
     Ok(store.contains(name)? && !task_elsewhere(settings, &store.load(name)?))
 }
 
+/// Whether `task` is a machine's main manager: this machine's own, or one listed in `main_managers`. A main manager reports to the human; its `managerat` is history.
+pub fn is_main_manager(settings: &Settings, task: &crate::tasks::Task) -> bool {
+    task.address() == crate::settings::get(settings, "main_manager")
+        || crate::settings::main_managers(settings).iter().any(|name| *name == task.name)
+}
+
+/// Where a message to this machine's main manager at `recipient` goes when it cannot be delivered here: another machine's main manager, picked by `pick`.
+/// None when `recipient` is not this machine's main manager, or no other main manager is listed.
+// 🧑 "if one of them fails, it would just randomly forward that message to another main manager"
+pub fn failover_manager(settings: &Settings, recipient: &str, pick: usize) -> Option<String> {
+    let own = crate::settings::get(settings, "main_manager");
+    if own.is_empty() || recipient != own {
+        return None;
+    }
+    let own_task = crate::settings::get(settings, "main_manager_task");
+    let others: Vec<String> = crate::settings::main_managers(settings)
+        .into_iter()
+        .filter(|name| name != own_task && name != own)
+        .collect();
+    (!others.is_empty()).then(|| others[pick % others.len()].clone())
+}
+
 /// Whether this machine is the main one: it takes the human's messages and email, and posts no task here claims.
 /// With no `zulip.main_bot`, every machine is (one machine alone).
 pub fn is_main(settings: &Settings) -> bool {
@@ -168,6 +190,34 @@ mod tests {
     fn only_a_refused_connection_means_no_omnigent_here() {
         assert!(super::no_omnigent_here("Omnigent is unreachable at http://127.0.0.1:6767/v1/x: io: Connection refused (os error 111)"));
         assert!(!super::no_omnigent_here("Omnigent is unreachable at http://127.0.0.1:6767/v1/x: timeout: global"));
+    }
+
+    fn settings(pairs: &[(&str, &str)]) -> super::Settings {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn every_machine_main_manager_is_top_level_and_takes_the_others_failover() {
+        let here = settings(&[
+            ("main_manager", "omnigent://oak"),
+            ("main_manager_task", "oak_main_manager.md"),
+            ("main_managers", "mac_main_manager.md, oak_main_manager.md,exxact_main_manager.md"),
+        ]);
+        assert_eq!(
+            crate::settings::main_managers(&here),
+            ["oak_main_manager.md", "mac_main_manager.md", "exxact_main_manager.md"]
+        );
+        let task = |name: &str, at: &str| crate::work::tests::task(name, &[("runat", at), ("managerat", "omnigent://retired")], &[], "");
+        assert!(super::is_main_manager(&here, &task("oak_main_manager.md", "omnigent://oak")));
+        assert!(super::is_main_manager(&here, &task("mac_main_manager.md", "zulip:mac")));
+        assert!(!super::is_main_manager(&here, &task("worker.md", "omnigent://w")));
+        // Only this machine's main manager fails over, and never to itself.
+        assert_eq!(super::failover_manager(&here, "omnigent://w", 0), None);
+        assert_eq!(super::failover_manager(&here, "omnigent://oak", 0).as_deref(), Some("mac_main_manager.md"));
+        assert_eq!(super::failover_manager(&here, "omnigent://oak", 1).as_deref(), Some("exxact_main_manager.md"));
+        // One machine alone has nobody to fail over to.
+        let alone = settings(&[("main_manager", "omnigent://oak"), ("main_manager_task", "oak_main_manager.md")]);
+        assert_eq!(super::failover_manager(&alone, "omnigent://oak", 0), None);
     }
 }
 

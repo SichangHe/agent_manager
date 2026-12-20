@@ -276,6 +276,20 @@ fn dispatch(
                     Ok(Ok(result)) => result,
                     Err(_) => Err("send panicked".to_owned()),
                 };
+                if let Err(error) = &result
+                    && let Some(note) = fail_over(&settings, &sent_to, attempts + 1, error, &body)
+                {
+                    eprintln!("amhd: outbox {sent_id} to {sent_to}: {note}");
+                    store_result(
+                        &dir,
+                        &sent_id,
+                        one(
+                            "UPDATE outbox SET state = 'delivered', last_error = ?2, first_sent_at = strftime('%Y-%m-%dT%H:%M:%fZ') WHERE id = ?1",
+                            vec![sent_id.clone().into(), note.into()],
+                        ),
+                    );
+                    return;
+                }
                 finish(&dir, &sent_id, &sent_to, attempts + 1, result);
             });
         if let Err(error) = spawned {
@@ -295,6 +309,39 @@ fn dispatch(
         }
     }
     Ok(())
+}
+
+/// Failed sends to this machine's main manager before the message goes to another machine's main manager instead.
+pub(super) const FAILOVER_AFTER: i64 = 3;
+
+/// Forward a message this machine's main manager at `recipient` could not take (`attempts` failures, the last `error`) to another machine's main manager, through the agents' channel.
+/// Returns what happened, for the row's `last_error`, or None when the message stays here (not the main manager, too few attempts, a replaced session, no other main manager, or the post failed).
+// 🧑 "if one of them fails, it would just randomly forward that message to another main manager"
+pub(super) fn fail_over(
+    settings: &Settings,
+    recipient: &str,
+    attempts: i64,
+    error: &str,
+    body: &str,
+) -> Option<String> {
+    if attempts < FAILOVER_AFTER || error.starts_with(crate::omnigent::SUPERSEDED) {
+        return None;
+    }
+    let settings = crate::settings::load().unwrap_or_else(|_| settings.clone());
+    let pick = chrono::Utc::now().timestamp_subsec_nanos() as usize;
+    let other = crate::remote::failover_manager(&settings, recipient, pick)?;
+    let error: String = error.chars().take(200).collect();
+    let text = format!(
+        "amh failover: {} could not take this message after {attempts} tries ({error}); you are another machine's main manager, so it comes to you:\n\n{body}",
+        crate::settings::get(&settings, "main_manager_task"),
+    );
+    match crate::remote::post(&settings, other.trim_end_matches(".md"), &text) {
+        Ok(id) => Some(format!("failed over to {other} (agents' channel {id}) after: {error}")),
+        Err(post_error) => {
+            eprintln!("amhd: failover to {other} failed: {post_error}");
+            None
+        }
+    }
 }
 
 /// Removes a recipient from the in-flight set when its send thread ends, even by panic.

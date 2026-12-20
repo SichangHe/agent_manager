@@ -1452,7 +1452,11 @@ impl Watcher {
                     false => omnigent::SessionFacts::default(),
                 };
                 let (agent_started_s, last_active_s) = (session.started_s, session.active_s);
-                let managerat = task.field("managerat").unwrap_or_default();
+                // A machine's main manager reports to the human: its `managerat` is history (often a retired main manager).
+                let managerat = match crate::remote::is_main_manager(settings, task) {
+                    true => "",
+                    false => task.field("managerat").unwrap_or_default(),
+                };
                 let manager = (!managerat.is_empty()).then(|| {
                     store
                         .all()

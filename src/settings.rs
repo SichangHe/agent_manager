@@ -96,6 +96,23 @@ fn resolve_main_manager(values: &mut BTreeMap<String, String>) {
     }
 }
 
+/// Every machine's main manager, by task file: `main_managers` (comma-separated, in the shared config.toml) and this machine's own `main_manager`.
+// 🧑 "AMH should allow each machine to have its own main manager ... Simply just allow multiple main managers ... the local machine data would show which manager is the main manager"
+pub fn main_managers(values: &BTreeMap<String, String>) -> Vec<String> {
+    let own = match get(values, "main_manager_task") {
+        "" => get(values, "main_manager"),
+        named => named,
+    };
+    let mut names: Vec<String> = Vec::new();
+    for name in std::iter::once(own).chain(get(values, "main_managers").split(',')) {
+        let name = name.trim();
+        if name.ends_with(".md") && !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
 /// One setting by its dotted key, e.g. `mail.agent_address`; empty when it is not set.
 pub fn get<'a>(values: &'a BTreeMap<String, String>, key: &str) -> &'a str {
     values.get(key).map(String::as_str).unwrap_or_default()

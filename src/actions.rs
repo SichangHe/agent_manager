@@ -2085,16 +2085,22 @@ pub fn run(values: &Value) -> Result<u8, String> {
             }
             String::new()
         }
-        ("agent", "org") => crate::org::chart(
-            &store.active()?,
-            settings::get(&settings, "main_manager"),
-            |task| omnigent::held(task.address()),
-            &decide::parse_stalls(&store.record("amh-stalls.txt").unwrap_or_default()),
-        ),
+        ("agent", "org") => {
+            let active = store.active()?;
+            let roots = main_manager_roots(&settings, &active);
+            crate::org::chart(
+                &active,
+                &roots.iter().map(String::as_str).collect::<Vec<_>>(),
+                |task| omnigent::held(task.address()),
+                &decide::parse_stalls(&store.record("amh-stalls.txt").unwrap_or_default()),
+            )
+        }
         ("agent", "tree") => {
+            let active = store.active()?;
+            let roots = main_manager_roots(&settings, &active);
             work::listing(
-                store.active()?,
-                settings::get(&settings, "main_manager"),
+                active,
+                &roots.iter().map(String::as_str).collect::<Vec<_>>(),
                 |task| flag("summarize_retired") && crate::remote::task_retired(&settings, task),
             ) + "\n"
         }
@@ -2946,4 +2952,15 @@ mod question_tests {
         let refusal = super::unread_refusal(&["1:\n> old".to_owned()], text);
         assert!(refusal.contains("nothing sent") && refusal.ends_with(text));
     }
+}
+
+/// The addresses of every machine's main manager among `tasks`, this machine's own first.
+fn main_manager_roots(settings: &std::collections::BTreeMap<String, String>, tasks: &[crate::tasks::Task]) -> Vec<String> {
+    let mut roots = vec![settings::get(settings, "main_manager").to_owned()];
+    for task in tasks.iter().filter(|task| crate::remote::is_main_manager(settings, task)) {
+        if !roots.iter().any(|root| root == task.address()) {
+            roots.push(task.address().to_owned());
+        }
+    }
+    roots
 }

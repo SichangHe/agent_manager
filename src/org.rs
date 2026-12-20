@@ -38,13 +38,13 @@ fn line(task: &Task, held: Option<&str>, stall: Option<&Stall>) -> String {
     format!("{} [{role}] {} open; {state}", task.name, task.items.len())
 }
 
-/// Draw the organization from the main manager down, then list structural problems.
+/// Draw the organization from the main managers (one per machine) down, then list structural problems.
 ///
 /// `held` gives why a task's agent is held, if it is; `stalls` holds the watcher's stall records.
 // 🧑 "Organize everything and improve amh to give a company-like structure where human is CEO."
 pub fn chart(
     tasks: &[Task],
-    main_manager: &str,
+    roots: &[&str],
     held: impl Fn(&Task) -> Option<String>,
     stalls: &BTreeMap<String, Stall>,
 ) -> String {
@@ -54,7 +54,7 @@ pub fn chart(
     let mut drawn: Vec<&str> = Vec::new();
     let mut stack: Vec<(&Task, usize)> = tasks
         .iter()
-        .filter(|task| task.address() == main_manager)
+        .filter(|task| roots.contains(&task.address()))
         .map(|task| (task, 1))
         .collect();
     while let Some((task, depth)) = stack.pop() {
@@ -87,7 +87,7 @@ pub fn chart(
                 other.field("managerat") == Some(task.address()) && other.name != task.name
             })
             .count();
-        if task.address() != main_manager && !by_address.contains_key(manager) {
+        if !roots.contains(&task.address()) && !by_address.contains_key(manager) {
             problems.push(format!(
                 "{}: its manager {manager} is not an active task",
                 task.name
@@ -173,17 +173,17 @@ mod tests {
                 },
             )])
         };
-        let flagged = chart(&tasks, "omnigent://m", held, &stalls(&mark));
+        let flagged = chart(&tasks, &["omnigent://m"], held, &stalls(&mark));
         assert!(
             flagged.contains("dept.md [manager] 1 open; running, suspected stall (advisory)"),
             "{flagged}"
         );
-        let moved = chart(&tasks, "omnigent://m", held, &stalls("stale"));
+        let moved = chart(&tasks, &["omnigent://m"], held, &stalls("stale"));
         assert!(
             !moved.contains("suspected stall"),
             "progress since the notice clears it: {moved}"
         );
-        let out = chart(&tasks, "omnigent://m", held, &BTreeMap::new());
+        let out = chart(&tasks, &["omnigent://m"], held, &BTreeMap::new());
         assert!(
             out.starts_with("human (CEO)\n  main.md [manager] 1 open; running\n"),
             "{out}"
