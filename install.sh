@@ -18,8 +18,21 @@ bin_dir=${AMH_BIN_DIR:-$HOME/.local/bin}
 mkdir -p "$bin_dir"
 curl -fsSL "https://github.com/$repo/releases/download/latest/amh-$target" -o "$bin_dir/amh.new"
 chmod 755 "$bin_dir/amh.new"
-mv "$bin_dir/amh.new" "$bin_dir/amh"
-echo "installed $bin_dir/amh ($target)"
+# 🤖 alienware_amh.md (#124): on Ubuntu 20.04 the build fails to load (libssl.so.3, glibc), and installing over a working wrapper broke amh.
+# A build that does not start here never replaces what is installed; an existing script (a wrapper) is kept unless AMH_REPLACE_WRAPPER=1.
+if ! "$bin_dir/amh.new" --help >/dev/null 2>"$bin_dir/amh.new.err"; then
+    echo "amh install: the $target build does not run here, so $bin_dir/amh was left as it was:" >&2
+    head -3 "$bin_dir/amh.new.err" >&2
+    rm -f "$bin_dir/amh.new" "$bin_dir/amh.new.err"
+    echo "build from source instead (cargo build --release) or use a wrapper; settings below are still written" >&2
+elif [ -f "$bin_dir/amh" ] && head -c 2 "$bin_dir/amh" | grep -q '^#!' && [ "${AMH_REPLACE_WRAPPER:-}" != 1 ]; then
+    rm -f "$bin_dir/amh.new" "$bin_dir/amh.new.err"
+    echo "kept the existing wrapper $bin_dir/amh (AMH_REPLACE_WRAPPER=1 replaces it)"
+else
+    rm -f "$bin_dir/amh.new.err"
+    mv "$bin_dir/amh.new" "$bin_dir/amh"
+    echo "installed $bin_dir/amh ($target)"
+fi
 
 state=${AMH_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/amh}
 mkdir -p "$state"
