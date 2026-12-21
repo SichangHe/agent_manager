@@ -1044,6 +1044,19 @@ $('set-auto').onchange = e => setAutoplay(e.target.checked);
 // ---- language: the interface, spoken prompts and speech hints follow it; the voice keywords stay English ----
 $('set-lang').value = getLang();
 $('set-lang').onchange = e => setLang(e.target.value);
+// 🧑 2026-12-20 "some way for the user to. Switch back to an earlier version ... very easy too. Like perhaps, like a picker.": deploy.sh keeps the last
+// builds under /v/<version>/ (versions.json lists them); picking one opens it there, where it never swaps itself to the newest; "newest" goes back to /.
+async function renderVersions() {
+  const sel = $('set-version'), mine = BUILD.replace(/^v2\.0-?/, ''), pinned = /\/v\/[0-9a-f]{10}\/$/.test(location.pathname);
+  let list = [];
+  try { const r = await fetch(new URL('/versions.json', location.origin) + '?t=' + Date.now(), {cache: 'no-store'}); if (r.ok) list = await r.json(); } catch { /* offline: only the current one */ }
+  const opt = (value, label) => { const o = document.createElement('option'); o.value = value; o.textContent = label; return o; };
+  sel.replaceChildren(opt('', t('set.version.newest') + (pinned ? '' : ` · ${mine}`)), ...list.map(x => opt(x.v, `${x.v}${x.replaced ? ' · until ' + x.replaced.slice(0, 16).replace('T', ' ') : ''}`)));
+  if (pinned && !list.some(x => x.v === mine)) sel.append(opt(mine, mine));
+  sel.value = pinned ? mine : '';
+}
+$('set-version').onchange = e => { const v = e.target.value; log('app', `version picked: ${v || 'newest'}`); location.href = new URL(v ? `/v/${v}/` : '/', location.origin).href; };
+$('settings').addEventListener('click', () => { renderVersions(); });
 onLangChange(() => {
   $('set-lang').value = getLang();
   renderFeed(); renderTransport(lastTransport); renderPrevButton(); renderConn(events.info()); renderUnread();

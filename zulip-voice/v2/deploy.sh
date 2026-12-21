@@ -53,7 +53,24 @@ kill $SRV; SRV=
 if [ -n "${DEPLOY_DRY:-}" ]; then echo "deploy: dry run, bundle v2.0-$V checked, not published"; exit 0; fi
 git clone -q git@github.com:sichangheagentvoicechat/sichangheagentvoicechat.github.io.git "$W/p"
 cd "$W/p"; PREV=$(git rev-parse HEAD)
-git rm -rq . ; cp -r "$W/build/." . ; git add -A
+# 🧑 2026-12-20 "some way for the user to. Switch back to an earlier version ... very easy too. Like perhaps, like a picker.": the build being replaced
+# moves to v/<version>/ (its keyword-model folder stays at the root, shared), the newest KEEP_OLD are kept, and versions.json lists them for the picker.
+# An old build polls its own v/<version>/version.txt, so it never swaps itself to the newest.
+KEEP_OLD=10
+OLDV=$(cat version.txt 2>/dev/null || true)
+rm -rf "$W/keep"; mkdir -p "$W/keep/v"; [ -d v ] && cp -r v/. "$W/keep/v/"; for k in kws-*; do [ -d "$k" ] && cp -r "$k" "$W/keep/"; done
+if [ -n "$OLDV" ] && [ ! -d "$W/keep/v/$OLDV" ]; then
+  mkdir -p "$W/keep/v/$OLDV"
+  for f in *; do case $f in v|kws-*|versions.json) ;; *) cp -r "$f" "$W/keep/v/$OLDV/" ;; esac; done
+  sed -i.bak 's#\./kws-\([0-9a-f]*\)/#../../kws-\1/#g; s#\([^./]\)kws-\([0-9a-f]\{10\}\)/#\1../../kws-\2/#g' "$W/keep/v/$OLDV/index.html" "$W/keep/v/$OLDV/kws.mjs" && rm -f "$W/keep/v/$OLDV/"*.bak
+  date -u +%FT%TZ > "$W/keep/v/$OLDV/replaced_at.txt"
+fi
+git rm -rq . ; cp -r "$W/build/." . ; mkdir -p v && cp -r "$W/keep/v/." v/
+# the newest KEEP_OLD old builds stay; a keyword-model folder stays while any kept build uses it
+if [ -d v ]; then for d in $(for x in v/*; do echo "$(cat "$x/replaced_at.txt" 2>/dev/null) $(basename "$x")"; done | sort -r | tail -n +$((KEEP_OLD + 1)) | cut -d" " -f2); do rm -rf "v/$d"; done; fi
+for k in "$W/keep"/kws-*; do [ -d "$k" ] || continue; n=$(basename "$k"); [ -d "$n" ] || ! grep -rqs "$n" v || cp -r "$k" "$n"; done
+node -e 'const fs=require("fs");const d=fs.existsSync("v")?fs.readdirSync("v"):[];const l=d.map(v=>({v,replaced:(fs.existsSync(`v/${v}/replaced_at.txt`)?fs.readFileSync(`v/${v}/replaced_at.txt`,"utf8").trim():"")})).sort((a,b)=>b.replaced.localeCompare(a.replaced));fs.writeFileSync("versions.json",JSON.stringify(l)+"\n")'
+git add -A
 git commit -qm "v2.0-$V: ${1:-deploy} (source $(git -C "$R" rev-parse --short HEAD))"
 git push -q
 for _ in $(seq 60); do [ "$(curl -s "https://sichangheagentvoicechat.github.io/version.txt?r=$RANDOM")" = "$V" ] && break; sleep 10; done
