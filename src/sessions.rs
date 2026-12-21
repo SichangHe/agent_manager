@@ -220,13 +220,20 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
     if prompt.is_empty() {
         return Ok(());
     }
+    // 🧑 "It seems to have started the chat, but did not actually reply to me": an answer takes minutes; say it is coming.
+    send(settings, store, topic, "Asking ChatGPT in Oak's browser; the answer can take a few minutes.")?;
     let history = format!("history-{topic}");
-    let answer = ask(store, id, &store.record(&history)?, prompt)?;
+    let (answer, by_codex) = ask(store, id, &store.record(&history)?, prompt)?;
     store.append_record(
         &history,
         &format!("{}\n", json!({"user":prompt,"assistant":answer})),
     )?;
     let answer = answer.replace("[switch:", "[switch :");
+    // 🧑 "After I send things through, I also don't see it in the browser window": ChatGPT failed in the browser and Codex answered.
+    let answer = match by_codex {
+        true => format!("(ChatGPT did not open in Oak's browser, so Codex answered instead.)\n\n{answer}"),
+        false => answer,
+    };
     let mut rest = answer.as_str();
     while !rest.is_empty() {
         let limit = rest.floor_char_boundary(9500.min(rest.len()));
@@ -244,7 +251,8 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
     Ok(())
 }
 
-fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<String, String> {
+/// Ask ChatGPT through the personal browser; returns the answer and whether Codex gave it because the browser failed.
+fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<(String, bool), String> {
     let dir = store.state_dir.join(format!("pb-turn-{id}"));
     fs::DirBuilder::new()
         .mode(0o700)
@@ -261,6 +269,7 @@ fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<String, St
     };
     fs::write(&input, text).map_err(|e| e.to_string())?;
     let mut resume = None;
+    let mut by_codex = false;
     loop {
         let mut command = Command::new("pb-ai-search");
         command
@@ -272,6 +281,7 @@ fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<String, St
             command.args(["--effort", "Instant"]).arg(&input);
         }
         let result = command.output().map_err(|e| e.to_string())?;
+        by_codex |= String::from_utf8_lossy(&result.stderr).contains("answered_by_codex");
         if result.status.success() {
             break;
         }
@@ -294,7 +304,7 @@ fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<String, St
     if answer.trim().is_empty() {
         return Err("empty answer".into());
     }
-    Ok(answer)
+    Ok((answer, by_codex))
 }
 
 #[cfg(test)]
@@ -377,11 +387,11 @@ mod tests {
     fn live_chat_context() -> Result<(), String> {
         let store = isolated()?;
         let prompt = "My test marker is cobalt-78193. Answer only OK.";
-        let answer = ask(&store, 1, "", prompt)?;
+        let answer = ask(&store, 1, "", prompt)?.0;
         let history = json!({"user":prompt,"assistant":answer}).to_string();
         let follow = "What is my test marker? If not given, answer only unknown.";
-        assert!(ask(&store, 2, &history, follow)?.contains("cobalt-78193"));
-        assert!(!ask(&store, 3, "", follow)?.contains("cobalt-78193"));
+        assert!(ask(&store, 2, &history, follow)?.0.contains("cobalt-78193"));
+        assert!(!ask(&store, 3, "", follow)?.0.contains("cobalt-78193"));
         fs::remove_dir_all(store.root).map_err(|e| e.to_string())
     }
 }
