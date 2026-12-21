@@ -199,6 +199,14 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
             );
             continue;
         }
+        // Replaced before it answered (e.g. its turn failed and its manager restarted the task): the new agent owes it.
+        if let Some(new) = omnigent::superseded_in(store, &address) {
+            match transfer(&store.state_dir, &address, &new) {
+                Ok(()) => log.push(format!("turn reply of {address}: moved to its replacement {new}")),
+                Err(error) => log.push(format!("turn reply of {address}: moving to {new} failed: {error}")),
+            }
+            continue;
+        }
         let (state, evidence) = omnigent::status(settings, &address);
         // 🧑 "the new agent started and said something, but it was not dispatched": a turn that fails has no end text; say so instead of nothing.
         if state == "error" {
