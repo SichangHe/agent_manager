@@ -238,6 +238,8 @@ pub struct Core {
     max_utt: u64, floor_utt: u64, done_cmd: Vec<u64>, cur_thread: String,
     /// The utterance whose first `.1` words were already used (a reply sent, a command run): a streaming recognizer keeps one utterance running, the words after those are new.
     closed: Option<(u64, usize)>, cur_utt: u64, cur_ntok: usize,
+    /// The last command-mode partial that changed (utt, text, when): a streaming recognizer only ends an utterance after a silence, so a command still being transcribed holds the 8 s window.
+    cmd_heard: (u64, String, u64),
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
@@ -371,7 +373,8 @@ impl Core {
             Ev::MicLost { reason } => { if !std::mem::replace(&mut self.mic_lost, true) { self.log(&format!("microphone lost: {reason}")); self.say(Prompt::MicLost(reason)); } }
             Ev::MicBack => { if std::mem::replace(&mut self.mic_lost, false) { self.earcon(Earcon::Ready); } }
             Ev::ClipEnd { utt } => { if self.pending.contains_key(&utt) { self.clipped.insert(utt); } }
-            Ev::Partial { utt, text } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); } self.on_text(utt, text, false, None) }
+            Ev::Partial { utt, text } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); }
+                if self.mode == Mode::Command && self.s.is_some() && !normalize(&text).is_empty() && (self.cmd_heard.0 != utt || self.cmd_heard.1 != *text) { self.cmd_heard = (utt, text.clone(), self.now); } self.on_text(utt, text, false, None) }
             // idempotent: the same final delivered again straight away (a shell retry) changes nothing
             Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); } if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))); } }
             Ev::Failed { utt } => { self.hand_late.retain(|h| h.0 != utt); if self.check.as_ref().is_some_and(|c| c.utt == utt) { self.check = None; } self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
@@ -650,6 +653,8 @@ impl Core {
         if !fin { return false; }
         // a transcript without words says nothing about the hit (a streaming recognizer often ends an utterance empty): the hit stands
         if normalize(text).is_empty() { self.check = None; return false; }
+        // 🧑 2026-12-20 "I get cut off while I speak": a start word transcribed as a lone filler ("嗯。") says nothing about the hit either: it stands
+        if normalize(&drop_han(text)).is_empty() && text.chars().filter(|c| c.is_alphanumeric()).count() <= 2 { self.check = None; return false; }
         let same = self.n_opened == c.n;
         match c.kw {
             Kw::Attention => {
@@ -822,7 +827,7 @@ impl Core {
             Timer::End => { if self.s.is_none() { return; } if self.has_pending() { self.arm(Timer::End, 1500); }
                 else { self.send(Why::Timer); } }
             // 🧑 2026-12-03 "command mode is practically unusable": the window never closes on someone still speaking (the clip of a slow command arrives after the 8 s)
-            Timer::Command => { if self.s.is_some() && !self.pending.is_empty() { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
+            Timer::Command => { if self.s.is_some() && (!self.pending.is_empty() || (self.now.saturating_sub(self.cmd_heard.2) < EMPTY_HOLD_MS && self.s.as_ref().is_some_and(|s| self.now.saturating_sub(s.opened) < 30_000))) { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
             Timer::Choice => self.cancel_choice(),
             Timer::Verify => self.end_check_done(),
             // guarantee: reading never stays stuck: a `Play` nothing answered is not reading; with something to read and nobody holding it, it is asked again (up to `PLAY_TRIES`; a `Resume` always asks)
@@ -1402,6 +1407,7 @@ impl Core {
         for x in [l.n, l.open as u64, l.lineage, l.verifying as u64, l.restored as u64, l.sent_hi, l.cancelled as u64, l.cancelled_lineage, l.cancelled_at, self.last_reply_utt] { w.u(x); }
         // added within version 7, at the end: an older v7 snapshot has none of them
         w.s(self.s.as_ref().map_or("", |s| s.to.as_str())); w.list(&self.hand_late, |w, (u, n)| { w.u(*u); w.u(*n as u64); });
+        w.u(self.cmd_heard.0); w.s(&self.cmd_heard.1); w.u(self.cmd_heard.2);
         w.0.join("\x1f")
     }
 
@@ -1460,6 +1466,7 @@ impl Core {
         if ver >= SNAPSHOT_VERSION {
             if let Some(to) = r.s() { if let Some(s) = &mut c.s { s.to = to; } }
             c.hand_late = r.list(|r| Some((r.u()?, r.u()? as usize))).unwrap_or_default();
+            if let (Some(u), Some(t), Some(at)) = (r.u(), r.s(), r.u()) { c.cmd_heard = (u, t, at); }
         }
         // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
         let l = &c.ledger;
@@ -1470,7 +1477,7 @@ impl Core {
         let mv = |t: u64| (t as i64 + shift).max(0) as u64;
         c.now = now;
         for t in c.pending.values_mut() { *t = mv(*t); }
-        c.loading_since = c.loading_since.map(mv); c.last_interrupt = c.last_interrupt.map(mv); c.cur_announce = c.cur_announce.map(|(n, t)| (n, mv(t))); c.last_speech_ms = mv(c.last_speech_ms); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_arrival = c.last_arrival.map(|(a, b, t)| (a, b, mv(t))); c.last_reply.1 = mv(c.last_reply.1);
+        c.loading_since = c.loading_since.map(mv); c.last_interrupt = c.last_interrupt.map(mv); c.cur_announce = c.cur_announce.map(|(n, t)| (n, mv(t))); c.last_speech_ms = mv(c.last_speech_ms); c.cmd_heard.2 = mv(c.cmd_heard.2); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_arrival = c.last_arrival.map(|(a, b, t)| (a, b, mv(t))); c.last_reply.1 = mv(c.last_reply.1);
         for k in c.kw_ms.iter_mut() { *k = k.map(mv); }
         if let Some(s) = &mut c.s { s.verify_at = mv(s.verify_at); s.opened = mv(s.opened); }
         if let Some((s, _, _)) = c.check.as_mut().and_then(|k| k.undo.as_mut()) { s.verify_at = mv(s.verify_at); s.opened = mv(s.opened); }
