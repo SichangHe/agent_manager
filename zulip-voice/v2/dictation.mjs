@@ -54,7 +54,7 @@ export function createDictation(ctx) {
     (async () => {
       let r;
       for (let failed = 1; ; failed++) {
-        r = await voice.stt(part.blob, getLang() === 'zh' ? DOMAIN_PROMPT_ZH : (part.speechMs ?? 9e9) >= 1500 ? DOMAIN_PROMPT : undefined);   // domain words bias reply dictation only
+        r = await voice.stt(part.blob, getLang() === 'zh' ? DOMAIN_PROMPT_ZH : (part.speechMs ?? 9e9) >= 1500 ? DOMAIN_PROMPT : undefined, false, {lang: getLang() === 'zh' ? undefined : 'en'});   // domain words bias reply dictation only
         if (r.ok) break;
         log('stt', `clip attempt ${failed} failed: ${r.error}`);
         const wait = ctx.policy.clipRetryMs(failed);
