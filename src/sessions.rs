@@ -70,6 +70,11 @@ pub fn accept(
         .is_some_and(|s| s.parse::<u64>().is_ok())
         && store.record(&format!("open-{source}"))? == "yes"
     {
+        // 🧑 "Provide some sort of status regarding whether it's working or not ... report that it is running if the user requests the agent's status"
+        if crate::decide::status_order(&text) {
+            send(settings, store, source, &chat_status(store, source, replies::now_s())?)?;
+            return Ok(true);
+        }
         (source.to_owned(), text.trim(), false)
     } else {
         return Ok(false);
@@ -138,6 +143,38 @@ pub fn dispatch(settings: &Settings, store: &Store) -> Result<(), String> {
         break;
     }
     Ok(())
+}
+
+fn set_state(store: &Store, topic: &str, state: &str) -> Result<(), String> {
+    store.set_record(&format!("state-{topic}"), state)
+}
+
+/// The first terminal condition code pb-ai-search printed before falling back to Codex.
+fn failed_code(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|event| {
+            (event["condition"]["category"] == "terminal").then(|| event["condition"]["code"].as_str().map(str::to_owned)).flatten()
+        })
+        .unwrap_or_else(|| "unknown failure".to_owned())
+}
+
+/// What the chat in `topic` is doing, for the status keyword. Pure apart from reading its record.
+fn chat_status(store: &Store, topic: &str, now: i64) -> Result<String, String> {
+    Ok(status_line(&store.record(&format!("state-{topic}"))?, now))
+}
+
+fn status_line(state: &str, now: i64) -> String {
+    let mut parts = state.splitn(3, ' ');
+    let (kind, at, rest) = (parts.next().unwrap_or(""), parts.next().and_then(|at| at.parse::<i64>().ok()), parts.next().unwrap_or(""));
+    let ago = at.map(|at| crate::decide::ago(at, now, false)).unwrap_or_default();
+    match kind {
+        "running" => format!("Running: asking ChatGPT in Oak's browser, started {ago} ago."),
+        "answered" => format!("Idle: the last answer was posted {ago} ago."),
+        "failed" => format!("Failed {ago} ago: {rest}"),
+        _ => "Idle: no question asked yet.".to_owned(),
+    }
 }
 
 fn send(settings: &Settings, store: &Store, topic: &str, text: &str) -> Result<(), String> {
@@ -220,19 +257,25 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
     if prompt.is_empty() {
         return Ok(());
     }
-    // 🧑 "It seems to have started the chat, but did not actually reply to me": an answer takes minutes; say it is coming.
-    send(settings, store, topic, "Asking ChatGPT in Oak's browser; the answer can take a few minutes.")?;
     let history = format!("history-{topic}");
-    let (answer, by_codex) = ask(store, id, &store.record(&history)?, prompt)?;
+    set_state(store, topic, &format!("running {}", replies::now_s()))?;
+    let (answer, failure) = match ask(store, id, &store.record(&history)?, prompt) {
+        Ok(found) => found,
+        Err(error) => {
+            set_state(store, topic, &format!("failed {} {error}", replies::now_s()))?;
+            return Err(error);
+        }
+    };
+    set_state(store, topic, &format!("answered {}", replies::now_s()))?;
     store.append_record(
         &history,
         &format!("{}\n", json!({"user":prompt,"assistant":answer})),
     )?;
     let answer = answer.replace("[switch:", "[switch :");
-    // 🧑 "After I send things through, I also don't see it in the browser window": ChatGPT failed in the browser and Codex answered.
-    let answer = match by_codex {
-        true => format!("(ChatGPT did not open in Oak's browser, so Codex answered instead.)\n\n{answer}"),
-        false => answer,
+    // 🧑 "After I send things through, I also don't see it in the browser window": ChatGPT failed in the browser and Codex answered; say so first.
+    let answer = match failure {
+        Some(code) => format!("ChatGPT failed in Oak's browser ({code}); this answer is from Codex instead.\n\n{answer}"),
+        None => answer,
     };
     let mut rest = answer.as_str();
     while !rest.is_empty() {
@@ -251,8 +294,8 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
     Ok(())
 }
 
-/// Ask ChatGPT through the personal browser; returns the answer and whether Codex gave it because the browser failed.
-fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<(String, bool), String> {
+/// Ask ChatGPT through the personal browser; returns the answer and, when Codex gave it because ChatGPT failed in the browser, ChatGPT's failure code.
+fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<(String, Option<String>), String> {
     let dir = store.state_dir.join(format!("pb-turn-{id}"));
     fs::DirBuilder::new()
         .mode(0o700)
@@ -269,7 +312,7 @@ fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<(String, b
     };
     fs::write(&input, text).map_err(|e| e.to_string())?;
     let mut resume = None;
-    let mut by_codex = false;
+    let mut failure = None;
     loop {
         let mut command = Command::new("pb-ai-search");
         command
@@ -281,7 +324,10 @@ fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<(String, b
             command.args(["--effort", "Instant"]).arg(&input);
         }
         let result = command.output().map_err(|e| e.to_string())?;
-        by_codex |= String::from_utf8_lossy(&result.stderr).contains("answered_by_codex");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        if stderr.contains("answered_by_codex") {
+            failure = Some(failed_code(&stderr));
+        }
         if result.status.success() {
             break;
         }
@@ -304,7 +350,7 @@ fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<(String, b
     if answer.trim().is_empty() {
         return Err("empty answer".into());
     }
-    Ok((answer, by_codex))
+    Ok((answer, failure))
 }
 
 #[cfg(test)]
@@ -325,6 +371,16 @@ mod tests {
             root: root.clone(),
             state_dir: root,
         })
+    }
+
+    #[test]
+    fn chat_status_says_running_answered_or_failed() {
+        assert_eq!(status_line("", 100), "Idle: no question asked yet.");
+        assert!(status_line("running 40", 100).starts_with("Running: asking ChatGPT"));
+        assert!(status_line("answered 40", 100).starts_with("Idle: the last answer"));
+        assert!(status_line("failed 40 pb-ai-search exit status: 1 for turn 7", 100).ends_with("pb-ai-search exit status: 1 for turn 7"));
+        let stderr = "{\"condition\":{\"category\":\"terminal\",\"code\":\"terminal_internal_failure\"},\"ok\":false}\n{\"condition\":{\"category\":\"fallback\",\"code\":\"answered_by_codex\"},\"ok\":true}";
+        assert_eq!(failed_code(stderr), "terminal_internal_failure");
     }
 
     #[test]
