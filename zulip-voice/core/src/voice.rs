@@ -240,6 +240,8 @@ pub struct Core {
     closed: Option<(u64, usize)>, cur_utt: u64, cur_ntok: usize,
     /// The last command-mode partial that changed (utt, text, when): a streaming recognizer only ends an utterance after a silence, so a command still being transcribed holds the 8 s window.
     cmd_heard: (u64, String, u64),
+    /// The utterance the spotted start word was heard in: its words before the start word stay out of the reply.
+    start_utt: Option<u64>,
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
@@ -626,6 +628,7 @@ impl Core {
             (Kw::Tomato, Some((Mode::Input, false))) if self.word_is(&self.cfg.end, "tomato") => { if let Some(s) = &mut self.s { s.cut = Some(end_ms.saturating_sub(END_WORD_MS)); } self.start_end_check(); true }
             _ => false,
         };
+        if acted && k == Kw::Attention { self.start_utt = bind; }
         if acted { if let Some(utt) = bind { self.check = Some(KwCheck { kw: k, utt, n: self.n_opened, denied: false, undo: None, held: vec![] }); } }
         // 🧑 2026-12-20 "The response that has the garbage in them should be some sort of data race. Where we are taking in text ... not after the input mode start keyword":
         // the stream keeps one utterance running, so the words already transcribed when the start or command word is spotted were said before it (the
@@ -919,6 +922,16 @@ impl Core {
             heard = ws[skip..].join(" ");
         }
         (self.cur_utt, self.cur_ntok) = (utt, heard.split_whitespace().count());
+        // 🧑 2026-12-20 "It added junk to my input again" (nvim 19:57:53): the transcript lags, so words the recognizer invented just before the spotted start word
+        // arrive after it, in the same utterance as the start word ("Hi, my name is Emma. ... Attention! I tried"): what comes before the start word is not the reply
+        if self.start_utt == Some(utt) && self.mode == Mode::Input && self.s.is_some() {
+            let ws: Vec<&str> = heard.split_whitespace().collect();
+            // kept from the start word on: `add_text` drops the word itself, and a wording that starts with it replaces the earlier wording (no stash)
+            if let Some(i) = (1..ws.len()).find(|&i| after_start(&ws[i..].join(" "), &self.cfg.start).is_some()) {
+                if fin { self.log(&format!("{i} words before the start word are not part of the reply")); }
+                heard = ws[i..].join(" ");
+            }
+        }
         // A transcript that starts with the command word or the start word is not noise whatever its confidence ("Potato." alone scores low): the keyword spotter may have missed it, and this is the fallback.
         let control_first = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command)) || after_start(&heard, &self.cfg.start).is_some();
         if let Some((sp, ns, lp)) = q { if self.s.is_none() && !control_first && !normalize(&heard).is_empty() && (sp < MIN_SPEECH_MS || ns > MAX_NO_SPEECH || lp < MIN_LOGPROB) { return; } }
@@ -1415,6 +1428,7 @@ impl Core {
         // added within version 7, at the end: an older v7 snapshot has none of them
         w.s(self.s.as_ref().map_or("", |s| s.to.as_str())); w.list(&self.hand_late, |w, (u, n)| { w.u(*u); w.u(*n as u64); });
         w.u(self.cmd_heard.0); w.s(&self.cmd_heard.1); w.u(self.cmd_heard.2);
+        w.o(self.start_utt);
         w.0.join("\x1f")
     }
 
@@ -1474,6 +1488,7 @@ impl Core {
             if let Some(to) = r.s() { if let Some(s) = &mut c.s { s.to = to; } }
             c.hand_late = r.list(|r| Some((r.u()?, r.u()? as usize))).unwrap_or_default();
             if let (Some(u), Some(t), Some(at)) = (r.u(), r.s(), r.u()) { c.cmd_heard = (u, t, at); }
+            if let Some(u) = r.o() { c.start_utt = u; }
         }
         // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
         let l = &c.ledger;

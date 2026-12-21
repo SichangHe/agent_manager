@@ -1721,3 +1721,17 @@ fn words_before_the_spotted_start_word_stay_out_of_the_reply() {
     e.after(500); e.kw(Kw::Tomato); e.after(3000);
     assert_eq!(e.sent, ["Fix the build."], "{}", e.acts()); e.ok();
 }
+/// 🧑 2026-12-20 nvim 19:57:53 "It added junk to my input again": the transcript lags, so the words invented just before the spotted start word come after the hit,
+/// in the start word's own utterance; only what follows the start word is the reply.
+#[test]
+fn late_words_before_the_start_word_stay_out_of_the_reply() {
+    let mut e = env(); e.start();
+    e.utt += 1; let u = e.utt;
+    e.ev(Ev::Onset { utt: u }); e.after(300);
+    e.kw(Kw::Attention); e.after(800);
+    e.ev(Ev::Partial { utt: u, text: "Hi, my name is Emma.".into() }); e.after(1500);
+    e.ev(Ev::Partial { utt: u, text: "Hi, my name is Emma. Attention! I tried the feature".into() }); e.after(1500);
+    e.ev(Ev::Final { utt: u, text: "Hi, my name is Emma. Attention! I tried the feature.".into(), speech_ms: 4000, no_speech: 0.0, logprob: -0.2 });
+    e.after(500); e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!(e.sent, ["I tried the feature."], "{}", e.acts()); e.ok();
+}
