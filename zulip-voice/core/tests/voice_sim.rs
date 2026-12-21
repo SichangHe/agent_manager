@@ -1707,3 +1707,17 @@ fn kw_check_filler_transcript_keeps_the_reply() {
     e.speak("Fix the build"); e.kw(Kw::Tomato); e.after(3000);
     assert_eq!(e.sent, ["Fix the build"], "{}", e.acts()); e.ok();
 }
+/// 🧑 2026-12-20 "The response that has the garbage in them ... we are taking in text not after the input mode start keyword": the recognizer invented
+/// words while the laptop spoke; the start word was spotted inside that running utterance (its transcript missed the word); only what follows is the reply.
+#[test]
+fn words_before_the_spotted_start_word_stay_out_of_the_reply() {
+    let mut e = env(); e.start();
+    e.utt += 1; let u = e.utt;
+    e.ev(Ev::Onset { utt: u });
+    e.ev(Ev::Partial { utt: u, text: "He was born in London, England.".into() }); e.after(1500);
+    e.kw(Kw::Attention); e.after(1500);
+    e.ev(Ev::Partial { utt: u, text: "He was born in London, England. Fix the build.".into() }); e.after(1500);
+    e.ev(Ev::Final { utt: u, text: "He was born in London, England. Fix the build.".into(), speech_ms: 4000, no_speech: 0.0, logprob: -0.2 });
+    e.after(500); e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!(e.sent, ["Fix the build."], "{}", e.acts()); e.ok();
+}

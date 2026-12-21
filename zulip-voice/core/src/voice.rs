@@ -627,6 +627,13 @@ impl Core {
             _ => false,
         };
         if acted { if let Some(utt) = bind { self.check = Some(KwCheck { kw: k, utt, n: self.n_opened, denied: false, undo: None, held: vec![] }); } }
+        // 🧑 2026-12-20 "The response that has the garbage in them should be some sort of data race. Where we are taking in text ... not after the input mode start keyword":
+        // the stream keeps one utterance running, so the words already transcribed when the start or command word is spotted were said before it (the
+        // transcript lags the speech); while the laptop speaks they are the recognizer's inventions. They are used up: only later words reach the session.
+        if acted && matches!(k, Kw::Attention | Kw::Potato) && bind == Some(self.cur_utt) && self.cur_ntok > 0 {
+            self.log(&format!("{} words heard before the {} word are not part of the session", self.cur_ntok, if k == Kw::Attention { "start" } else { "command" }));
+            self.close_utt(self.cur_ntok);
+        }
     }
     /// The transcript `text` holds control word `kw` (as the transcript side matches it everywhere: sound-alikes, Chinese hearings).
     fn kw_heard(&self, kw: Kw, text: &str) -> bool {
