@@ -77,7 +77,24 @@ fn told_human(item: &Value) -> bool {
             other => other.to_string(),
         })
         .collect::<String>();
-    call.contains("amh") && call.contains("tell human")
+    call.contains("amh") && (call.contains("tell human") || call.contains("tell nobody"))
+}
+
+/// Move what the agent at `old` owes the human to its replacement at `new`, so a reply owed when a task's agent is replaced comes from the new one.
+// 🧑 "This agent apparently got replaced by me. And the new agent started and said something, but it was not dispatched through amh to me."
+pub fn transfer(state_dir: &Path, old: &str, new: &str) -> Result<(), String> {
+    let id = |address: &str| address.strip_prefix(omnigent::PREFIX).map(str::to_owned);
+    let (Some(old), Some(new)) = (id(old), id(new)) else {
+        return Ok(());
+    };
+    let from = folder(state_dir).join(&old);
+    let Ok(row) = fs::read_to_string(&from) else {
+        return Ok(());
+    };
+    for at in parse(&row) {
+        expect(state_dir, &format!("{}{new}", omnigent::PREFIX), at)?;
+    }
+    fs::remove_file(&from).map_err(|error| format!("amh: cannot move the owed reply: {error}"))
 }
 
 fn text_of(item: &Value) -> Option<String> {
@@ -182,7 +199,16 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
             );
             continue;
         }
-        let state = omnigent::status(settings, &address).0;
+        let (state, evidence) = omnigent::status(settings, &address);
+        // 🧑 "the new agent started and said something, but it was not dispatched": a turn that fails has no end text; say so instead of nothing.
+        if state == "error" {
+            let line = match failed_notice(settings, store, &address, &evidence) {
+                Ok(to) => format!("turn reply of {address}: the turn failed; told {to}"),
+                Err(error) => format!("turn reply of {address}: the turn failed; telling the human failed: {error}"),
+            };
+            done(&mut log, line);
+            continue;
+        }
         if state != "ready" && state != "running" {
             continue;
         }
@@ -282,12 +308,30 @@ fn merge_nudge(settings: &Settings, store: &Store, address: &str) -> Result<(), 
     omnigent::send(settings, address, &reminder)
 }
 
+/// Tell the human that the turn of the agent at `address` they started failed (`evidence`, from Omnigent); returns who was told.
+fn failed_notice(settings: &Settings, store: &Store, address: &str, evidence: &str) -> Result<String, String> {
+    let why: String = evidence
+        .split_once("last_task_error=")
+        .map_or(evidence, |(_, error)| error)
+        .chars()
+        .take(300)
+        .collect();
+    send(
+        settings,
+        store,
+        address,
+        &format!("(amh) The agent's turn on your message failed, so it has no reply: {why}"),
+    )
+}
+
 /// Send `text`, the end-of-turn reply of the agent at `address`, to the human, or to its manager when it may not write to the human; returns who got it.
 fn send(settings: &Settings, store: &Store, address: &str, text: &str) -> Result<String, String> {
+    // A replaced agent's notice goes out under its task, now run by the new agent.
+    let current = omnigent::superseded_in(store, address).unwrap_or_else(|| address.to_owned());
     let task = store
         .active()?
         .into_iter()
-        .find(|task| task.address() == address)
+        .find(|task| task.address() == current)
         .ok_or("no active task has this agent")?;
     if actions::writes_to_human(settings, &task)? {
         let (receipt, reminder) = actions::tell_human(settings, &task, "", text, &[], &[], None, false)?;
@@ -316,6 +360,21 @@ fn send(settings: &Settings, store: &Store, address: &str, text: &str) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_owed_reply_moves_to_the_replacement_and_tell_nobody_silences_it() {
+        let dir = std::env::temp_dir().join(format!("amh-replies-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        super::expect(&dir, "omnigent://old", 100).unwrap();
+        super::transfer(&dir, "omnigent://old", "omnigent://new").unwrap();
+        assert!(!super::folder(&dir).join("old").exists());
+        let row = std::fs::read_to_string(super::folder(&dir).join("new")).unwrap();
+        assert_eq!(super::parse(&row), vec![100]);
+        let call = serde_json::json!({"type": "function_call", "arguments": "{\"command\": \"amh tell nobody\"}"});
+        assert!(super::told_human(&call));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::reply;
     use serde_json::{Value, json};
 

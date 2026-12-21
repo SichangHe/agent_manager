@@ -1201,6 +1201,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
     let store = Store::new(&settings);
     let failed = |error: String| format!("amh: {error}");
     let output = match action {
+        ("tell", "nobody") => "amh: the text you end this turn with goes to nobody\n".to_owned(),
         ("tell", "manager") => {
             let task = store.own(text("task_file"))?;
             let state = match (flag("blocked"), flag("done")) {

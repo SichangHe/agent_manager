@@ -1095,6 +1095,10 @@ impl Store {
             // A task whose agent moved to a new session: the old session is superseded, so nothing queued for it starts it again (#120).
             if let Some(old) = before.filter(|old| superseded_by(old, task.address())) {
                 database.set_record(&format!("superseded:{old}"), task.address())?;
+                // What the old agent still owed the human comes from the new one.
+                if let Err(error) = crate::replies::transfer(&self.state_dir, &old, task.address()) {
+                    eprintln!("{error}");
+                }
             }
             // Typed lines just taken in: export at once, or the next import would take them in again.
             if typed.is_some() {

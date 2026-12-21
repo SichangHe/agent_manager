@@ -21,7 +21,7 @@ const OVERVIEW: &str = "What managers need to know:
 - The watcher archives events and resolved requests older than 30 days, and commits and pushes work-log Markdown hourly; you need not commit task files.
 
 What every agent needs to know:
-- When the human messages you, or started you with this prompt, the text you end that turn with is sent to them, unless you ran `amh tell human` in that turn: then amh does not forward your final text, but it still shows in your session view, which the human may watch, so end that turn with at most one short line such as `Sent.`, never a restatement or translation of what you sent; anything more for the human needs another `amh tell human`. Answer other agents only with `amh tell`; your final text never goes to them.
+- When the human messages you, or started you with this prompt, the text you end that turn with is sent to them, unless you ran `amh tell human` (or `amh tell nobody`, to send nothing) in that turn: then amh does not forward your final text, but it still shows in your session view, which the human may watch, so end that turn with at most one short line such as `Sent.`, never a restatement or translation of what you sent; anything more for the human needs another `amh tell human`. Answer other agents only with `amh tell`; your final text never goes to them.
 - Any task from the human that you do not finish in your reply is an open item: add it at once with `amh tell human --add 'ITEM'`.
 - the urgent Zulip channel pushes to the human's phone; use it only for what the human must do within hours. Whatever only the human can unblock (a decision, an action, an access) goes through `amh todo ask-human`, which posts in your task's thread; add `--urgent` only when it cannot wait hours. `amh tell human --urgent` is for a real emergency (something breaks or is lost unless the human acts now), never for news, results or questions that can wait.
 - Work logs change only through amh; never edit them directly.";
@@ -70,6 +70,10 @@ pub fn command() -> Command {
         .arg(Arg::new("lines").short('n').long("lines").value_name("N").help("how many of the newest lines; default 60"))
     )
     .subcommand(Command::new("tell").about("Send a message to your manager, the human, any other agent, or the guest.").subcommand_required(true).arg_required_else_help(true)
+            // 🧑 "we should just provide a way to opt out of this end of turn messaging. Maybe it would be a command to not message."
+            .subcommand(Command::new("nobody").about("Send the text you end this turn with to nobody.").long_about("Send the text you end this turn with to nobody.\n\nWhen the human's message starts your turn, amh sends the text you end that turn with to the human (or your manager). Run this during the turn when that text says nothing new; amh then drops it.")
+                .arg(Arg::new("task_file").long("task-file").value_name("NAME.md").help("your task file, when `amh` cannot tell who you are"))
+            )
             .subcommand(Command::new("manager").about("Message your manager, like a chat message.").long_about("Message your manager, like a chat message.\n\nUse it only to ask for help or coordination, or to say you are done or blocked.\nAt most 600 characters. For details, write a file and name its path in the message.")
                 .arg(Arg::new("text").value_name("TEXT").conflicts_with("file").help("message; omit to read standard input"))
                 .arg(Arg::new("file").long("file").help("file holding the message"))
