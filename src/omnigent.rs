@@ -671,6 +671,14 @@ pub fn classify(session: &Value) -> (&'static str, String) {
         "idle" => "ready",
         _ => "missing",
     };
+    // 🧑 "oak_browser has this ['Opus 5.5's safeguards flagged this session'] and amh did not detect it": Omnigent still says running.
+    if class == "running"
+        && let Some(why) = session["external_session_id"]
+            .as_str()
+            .and_then(|id| crate::flagged::stalled(id, chrono::Utc::now().timestamp()))
+    {
+        return ("error", format!("{evidence} {why}"));
+    }
     (class, evidence)
 }
 
