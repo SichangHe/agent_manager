@@ -1683,3 +1683,27 @@ fn end_word_does_not_wait_for_endless_speech() {
     e.ev(Ev::Onset { utt: 9 }); e.kw(Kw::Tomato); e.after(10_000);
     assert_eq!(e.sent, ["short reply"], "{}", e.acts());
 }
+
+/// 🧑 2026-12-20 nvim 16:42:23 "it ignores my command": a streaming recognizer ends the command's utterance only after a silence, 8 s after the command word;
+/// its partials kept changing meanwhile, so the window waits for the final instead of closing with nothing run.
+#[test]
+fn command_window_waits_for_a_streamed_command() {
+    let mut e = env(); e.start();
+    e.utt += 1; let u = e.utt;
+    e.kw(Kw::Potato);
+    for p in ["Potato.", "Potato. Switch.", "Potato. Switch to terminal", "Potato. Switch to terminal viz"] { e.after(2000); e.ev(Ev::Partial { utt: u, text: p.into() }); }
+    e.after(2500);
+    e.ev(Ev::Final { utt: u, text: "Potato. Switch to terminal viz.".into(), speech_ms: 4000, no_speech: 0.0, logprob: -0.2 });
+    e.after(500);
+    let sw = e.acts.iter().position(|(_, a)| matches!(a, Act::SwitchThread(n) if n == "terminal_viz")).unwrap_or_else(|| panic!("no switch: {}", e.acts()));
+    assert!(!e.acts[..sw].iter().any(|(_, a)| matches!(a, Act::Sound { sound: Sound::Earcon(Earcon::Done), .. })), "the window closed before the command arrived: {}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-20 nvim 16:29:03 "I get cut off while I speak": the start word transcribed as a lone filler ("嗯。") keeps the reply open.
+#[test]
+fn kw_check_filler_transcript_keeps_the_reply() {
+    let mut e = env(); e.start();
+    hit_in(&mut e, Kw::Attention, "嗯。"); e.after(500);
+    assert!(e.core.session_open(), "{}", e.acts());
+    e.speak("Fix the build"); e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!(e.sent, ["Fix the build"], "{}", e.acts()); e.ok();
+}
