@@ -219,7 +219,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     const form = new FormData(); form.append('file', blob, `recent-voice-${Date.now()}.tar`);
     const up = await zulip.call('POST', 'user_uploads', form, {timeoutMs: 60000});
     if (!up.ok) return {ok: false, error: up.error ?? t('err.upload')};
-    return request('log', {label, text, audio: up.data.uri}, 60000);
+    return request('log', {label, text, audio: up.data.uri, attachment: `[voice](${up.data.uri})`}, 60000)   // Zulip lets the service fetch only an upload a message links (HTTP 403 without it);
   }
 
   async function ping() {
