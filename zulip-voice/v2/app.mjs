@@ -933,6 +933,12 @@ async function postLocal(l) {
   if (l.items) {
     const v = await voice.sendVoice({sendId: l.sendId, topic: topicOf(l.topic), streamId: streamOf(l.topic), items: l.items, cancelWord: vctl.cancelWord(), commandWord: vctl.commandWord(), zhWords: vctl.zhWords(), lang: getLang()});
     if (v.ok && v.empty) { cue('empty'); toast(v.discarded ? t('toast.cancelled') : t('toast.nothingRecognised')); }
+    // 🧑 2026-12-22 "fix this bug forever. Make sure it never comes back": words the relay discarded come back into that thread's compose box, never lost
+    if (v.ok && v.discarded && v.kept) {
+      const key = 'voice2-draft:' + l.topic, add = (d) => [String(d ?? '').trimEnd(), v.kept].filter(Boolean).join('\n');
+      if (l.topic === current) { draftEl.value = add(draftEl.value); autosize(); saveDraft(); } else store.set(key, add(store.get(key, '')));
+      log('app', `relay discarded the reply (${v.discarded}); its words are back in the compose box of ${l.topic}`);
+    }
     l.error = v.error;
     return sendStep(2, [l.localId], v.ok ? 0 : 1);
   }

@@ -220,12 +220,17 @@ const COMMAND_VOCAB = new Set('attention potato tornado katana tomato macaroni b
  */
 /** Chinese hearings of the start word "attention" by the server's recognizer (2026-11-30 logs: 二天神). */
 export const START_ZH = /^(二天神|二天身|爱天神|阿天神|额天神|艾天神|阿腾神|二腾神)[。.,，!！、]*/;
+const syllables = w => (soundKey(w).match(/a/g) ?? []).length;
+/** `w` (lowercase letters) is the cancel word: itself, or a sound-alike with the same number of syllables (the core's `is_cancel_word`). */
+export function isCancelWord(w, cancel) { return !!w && (w === cancel || (soundsLikeWord(cancel, [w]) && syllables(w) === syllables(cancel))); }
 export function assembleReply(texts, {cancelWord = 'tornado', commandWord = 'potato'} = {}) {
   const tokens = t => t.split(/\s+/).filter(Boolean), flat = w => w.toLowerCase().replace(/[^a-z]/g, '');
   const parts = [];
   for (const raw of texts) {
     const words = tokens(raw ?? '');
-    if (words.some(w => flat(w) === cancelWord || soundsLikeWord(cancelWord, [flat(w)]))) return {text: '', discard: true, why: 'cancel word'};
+    // 🧑 2026-12-22 "it says reply was cancelled ... fix this bug forever": "we turned a bit off" was taken for the cancel word and the whole reply thrown away. The same rule as the
+    // core's `is_cancel_word` (grammar.rs): the word itself, or a sound-alike with as many syllables ("turned" has one, "tornado" three)
+    if (words.some(w => isCancelWord(flat(w), cancelWord))) return {text: '', discard: true, why: 'cancel word'};
     if (words.some(w => soundsLikeWord('kangaroo', [flat(w)]))) return {text: '', discard: true, why: 'retired end word (command speech)'};   // "kangaroo" no longer ends a reply: hearing it (Cangaroo, Canguro) means control speech, so nothing is sent
     // 🧑 2026-11-30 "the start word being included in the message and being included as Chinese, 二天神": a leading start word (or its Chinese hearing) is never reply text
     if (!parts.length) { while (words.length && START_ZH.test(words[0])) { const rest = words[0].replace(START_ZH, ''); if (rest) { words[0] = rest; break; } words.shift(); } const c = leadingControlCount('attention', words); if (c) words.splice(0, c); }

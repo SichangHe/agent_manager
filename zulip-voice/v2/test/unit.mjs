@@ -1,7 +1,7 @@
 /** Pure-logic checks (text chunking, message parsing, relay request validation, WAV duration). Prints only failures. */
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {parseAgentMessage, messageChunks, speechPieces, speechText, useCore} from '../text.mjs';
+import {parseAgentMessage, messageChunks, speechPieces, speechText, useCore, assembleReply, isCancelWord} from '../text.mjs';
 import {loadCore as loadWasmCore} from '../zulip.mjs';
 import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
@@ -582,6 +582,16 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   await assert.rejects(loadNodeCore(new URL(`file://${dir}/stale.wasm`)), /stale.*cargo build --release --target wasm32-unknown-unknown.*zulip-voice\/core/s, 'a wasm without msg_chunks fails at once');
 }
 
+// 🧑 2026-12-22 "it says reply was cancelled ... fix this bug forever": the relay threw away a whole reply for "we turned a bit off" (web log 17:02:10)
+{
+  const said = ["Attention. I'm very confused.", 'Subsequently, refutes it from entering the wake up queue, and we turned a bit.', 'Off again when it enters the main queue.', 'Before the main run queue executed, is that correct, Tomato?'];
+  const r = assembleReply(said);
+  assert.equal(r.discard, false, 'a reply with "turned" in it is not cancelled');
+  assert.ok(r.text.startsWith("I'm very confused.") && r.text.includes('we turned a bit'), r.text);
+  for (const w of ['turned', 'turn', 'turning']) assert.equal(isCancelWord(w, 'tornado'), false, w);
+  for (const w of ['tornado', 'tornadoes', 'turnado']) assert.equal(isCancelWord(w, 'tornado'), true, w);
+  assert.equal(assembleReply(['Some reply. Tornado.']).discard, true, 'the real cancel word still cancels');
+}
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers
 

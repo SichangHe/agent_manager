@@ -371,11 +371,12 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     let discarded = null;
     const compose = () => { const r = assembleReply(texts.map(t => stripStartWord(canonZh(t ?? '', request.zhWords))), {cancelWord: request.cancelWord, commandWord: request.commandWord}); if (r.discard) discarded = r.why; return r.text; };
     const text = compose();
-    if (discarded) { result.empty = true; result.discarded = discarded; return `discarded (${discarded}), nothing posted`; }
+    // 🧑 2026-12-22 "fix this bug forever": a discarded reply's words go back to the client (`kept`), which puts them in the compose box: never lost
+    if (discarded) { result.empty = true; result.discarded = discarded; result.kept = texts.map(t => t ?? '').join(' ').trim(); return `discarded (${discarded}), nothing posted, words returned`; }
     if (!text && !timedOut) { result.empty = true; return 'empty message, nothing posted'; }
     if (!text) await settled;   // nothing to post yet: wait for the first text
     const first = compose();
-    if (discarded) { result.empty = true; result.discarded = discarded; return `discarded (${discarded}), nothing posted`; }
+    if (discarded) { result.empty = true; result.discarded = discarded; result.kept = texts.map(t => t ?? '').join(' ').trim(); return `discarded (${discarded}), nothing posted, words returned`; }
     if (!first) { result.empty = true; return 'empty message, nothing posted'; }
     const sent = await poster.call('POST', 'messages', {type: 'stream', to: !tenant.human ? tenant.channelId : [taskStreamId, ...extraStreamIds].includes(request.streamId) ? request.streamId : taskStreamId, topic: request.topic, content: first, read_by_sender: true});
     result.messageId = sent.id; result.text = first;

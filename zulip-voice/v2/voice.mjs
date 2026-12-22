@@ -151,7 +151,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     if (items.some(i => i.blob && !i.uri)) return {ok: false, error: t('err.upload')};
     const wire = packParts(items).map(i => i.blob ? {uri: i.uri} : {text: i.text});
     const r = await request('send', {topic, ...(streamId ? {streamId} : {}), ...(cancelWord ? {cancelWord} : {}), ...(commandWord ? {commandWord} : {}), ...(zhWords && Object.keys(zhWords).length ? {zhWords} : {}), ...(lang === 'zh' ? {lang} : {}), items: wire, attachment: wire.filter(i => i.uri).map(i => `[audio](${i.uri})`).join(' ')}, 90000, sendId, true);
-    return r.ok ? {ok: true, messageId: r.result.messageId, empty: !!r.result.empty, discarded: r.result.discarded} : r;
+    return r.ok ? {ok: true, messageId: r.result.messageId, empty: !!r.result.empty, discarded: r.result.discarded, kept: r.result.kept} : r;
   }
 
   const sttTimes = [];   // recent clips: `{at, roundTrip, work}` (work = the relay's transcription time, i.e. GPU contention)
