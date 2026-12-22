@@ -2,10 +2,11 @@
 """Speech worker for Apple Silicon Macs with the HTTP API of audio-service.py, backed by wtts (TTS) and wstt (STT).
 (authored by agents)
 
-Usage: mac-speech.py tts|stt  (port: $VOICE_AUDIO_PORT, default 8770 for tts, 8771 for stt). Stdlib only.
+Usage: mac-speech.py tts|stt  (port: $VOICE_AUDIO_PORT, default 8770 for tts, 8771 for stt). `stt` needs numpy and faster-whisper (its Silero VAD), and sherpa-onnx for keywords:
+run it with the TTS environment's Python.
 """
 from __future__ import annotations
-import json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
+import json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -60,6 +61,7 @@ class Stt:
         self.lock = threading.Lock()
         self.kws = None
         self.load_kws()
+        self.speech_only(None)  # load the speech check now: a missing package must fail at startup, not on the first clip
         self.transcribe_file(None)  # warm the models
         threading.Thread(target=self.keep_warm, daemon=True).start()
 
@@ -116,6 +118,25 @@ class Stt:
             raise RuntimeError(out.stderr[-500:])
         return re.sub(r"^\s*language\s+[A-Za-z]+\s*<asr_text>", "", out.stdout).strip()  # as audio-service.py 516ee04: drop a leaked language prefix
 
+    def speech_only(self, wav) -> bool:
+        """Cuts a 16 kHz mono 16-bit WAV down to its speech, in place; False when it holds none. The same check as audio-service.py
+        (Whisper's Silero VAD, default options): Qwen3-ASR has no silence rejection and writes words such as "Oh, oh, oh" for noise."""
+        import numpy as np
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        if wav is None:
+            get_speech_timestamps(np.zeros(16000, dtype=np.float32), VadOptions())
+            return False
+        with wave.open(str(wav), "rb") as f:
+            samples = np.frombuffer(f.readframes(f.getnframes()), dtype=np.int16)
+        stamps = get_speech_timestamps(samples.astype(np.float32) / 32768, VadOptions())
+        if not stamps:
+            return False
+        speech = np.concatenate([samples[s["start"]:s["end"]] for s in stamps])
+        with wave.open(str(wav), "wb") as f:
+            f.setnchannels(1); f.setsampwidth(2); f.setframerate(16000)
+            f.writeframes(speech.tobytes())
+        return True
+
     def transcribe(self, data: bytes, prompt: str = "", kws: bool = False, language: str | None = None):
         with tempfile.TemporaryDirectory(prefix="mac-speech-stt-") as d:
             src, wav = Path(d, "in"), Path(d, "in.wav")
@@ -129,8 +150,8 @@ class Stt:
             seconds = (wav.stat().st_size - 44) / 32000
             if seconds <= 0 or seconds > MAX_AUDIO_S:
                 return "Record between a fraction of a second and two minutes."
-            text = self.transcribe_file(str(wav), language)
-            heard = self.spot(wav) if kws and self.kws else None
+            heard = self.spot(wav) if kws and self.kws else None   # before speech_only, which rewrites the file
+            text = self.transcribe_file(str(wav), language) if self.speech_only(wav) else ""
         return {"text": text, "no_speech_prob": 0.0 if text else 1.0, "avg_logprob": -0.1 if text else -9.0, "kws": heard}  # wstt gives no scores: neutral values
 
 
