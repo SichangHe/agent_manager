@@ -1808,3 +1808,33 @@ fn nothing_to_read_answer_stops_the_asking_and_the_waiting_sound() {
     let later: Vec<String> = e.acts[n..].iter().filter(|(_, a)| matches!(a, Act::Play | Act::Sound { sound: Sound::Waiting, .. })).map(|(t, a)| format!("{t} {a:?}")).collect();
     assert!(later.is_empty(), "{later:?}\n{}", e.acts()); e.ok();
 }
+/// 🧑 2026-12-22 "It seems like the system ignores some ... Sound after it plays the starting notification sound, so I cannot directly say what I want to do. Right after the
+/// starting keyword, that is unacceptable. You should not cut it off.": the spotter reported the start word after the recognizer had already transcribed the first words said
+/// after it ("I want"); they were closed off as said before the word. Words transcribed less than `SPOT_LAG_MS` before the hit stay; older ones (the recognizer's inventions
+/// while the laptop spoke, `words_before_the_spotted_start_word_stay_out_of_the_reply`) still go.
+#[test]
+fn words_transcribed_just_before_the_spotted_start_word_are_the_reply() {
+    for (partials, fin) in [(&["I want"][..], "I want to switch the plan to the other one."), (&["Attention.", "Attention. I want"][..], "Attention. I want to switch the plan to the other one.")] {
+        let mut e = env(); e.start();
+        e.utt += 1; let u = e.utt;
+        e.ev(Ev::Onset { utt: u });
+        for p in partials { e.after(300); e.ev(Ev::Partial { utt: u, text: p.to_string() }); }
+        e.kw(Kw::Attention);
+        e.after(1500); e.ev(Ev::Partial { utt: u, text: fin.into() });
+        e.after(1500); e.ev(Ev::Final { utt: u, text: fin.into(), speech_ms: 5000, no_speech: 0.0, logprob: -0.2 });
+        e.after(500); e.kw(Kw::Tomato); e.after(3000);
+        assert_eq!(e.sent, ["I want to switch the plan to the other one."], "{partials:?}\n{}", e.acts()); e.ok();
+    }
+}
+/// The same for the command word: "switch next", transcribed before the hit, is the command.
+#[test]
+fn command_transcribed_just_before_the_spotted_command_word_runs() {
+    let mut e = env(); e.start();
+    e.utt += 1; let u = e.utt;
+    e.ev(Ev::Onset { utt: u });
+    e.after(300); e.ev(Ev::Partial { utt: u, text: "switch next".into() });
+    e.kw(Kw::Potato);
+    e.after(800); e.ev(Ev::Final { utt: u, text: "switch next".into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.2 });
+    e.after(3000);
+    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::SwitchNext(_))), "{}", e.acts()); e.ok();
+}

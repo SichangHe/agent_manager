@@ -179,6 +179,8 @@ pub const NOISY_SPEAKING_MS: u64 = 2000;
 /// Longest a queued announce or resume waits for the human to stop speaking: a room that never goes quiet must not freeze the queue.
 const GATE_MAX_MS: u64 = 3000;
 const SAME_KW_MS: u64 = 1500;
+/// How long the keyword spotter may take to report a word after it was said: transcribed words that arrived later than this before the hit may follow the word.
+pub const SPOT_LAG_MS: u64 = 1000;
 const SWITCH_WINDOW_MS: u64 = 3000;
 /// Reading of the old thread stays quiet this long after a voice switch, waiting for the new thread (then it resumes: the switch went nowhere).
 const SWITCH_WAIT_MS: u64 = 1500;
@@ -242,6 +244,9 @@ pub struct Core {
     cmd_heard: (u64, String, u64),
     /// The utterance and word count closed off at a spotted start word: a recognizer that rewrites those words ("Oh, yeah." -> "Attention. What ...") is cut after the start word instead.
     pre_kw: Option<(u64, usize)>,
+    /// When the running utterance's transcript reached each word count (time, count after the words already used): a spotted start or command word closes off only
+    /// the words transcribed at least `SPOT_LAG_MS` before the hit; newer ones may have been said after the word (🧑 2026-12-22 "You should not cut it off").
+    ntok_at: Vec<(u64, usize)>,
     /// The utterance the spotted start word was heard in: its words before the start word stay out of the reply.
     start_utt: Option<u64>,
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
@@ -369,7 +374,7 @@ impl Core {
             Ev::Topics(t) => { self.topics = t; self.all_threads.clear(); }
             Ev::Threads(t) => { self.all_threads = t; self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
-            Ev::VoiceOn(on) => { self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
+            Ev::VoiceOn(on) => { self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.ntok_at.clear(); self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
             Ev::Dictating(d) => self.dictating = d,
             Ev::Keyword { word, end_ms } => { self.out.push(Act::Heard(format!("[{word:?}]").to_uppercase())); self.last_final = None; self.on_keyword(word, end_ms) }
             Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }
@@ -639,10 +644,17 @@ impl Core {
         // 🧑 2026-12-20 "The response that has the garbage in them should be some sort of data race. Where we are taking in text ... not after the input mode start keyword":
         // the stream keeps one utterance running, so the words already transcribed when the start or command word is spotted were said before it (the
         // transcript lags the speech); while the laptop speaks they are the recognizer's inventions. They are used up: only later words reach the session.
+        // 🧑 2026-12-22 "It seems like the system ignores some ... Sound after it plays the starting notification sound ... You should not cut it off.": the spotter can be
+        // slower than the recognizer, so words said right after the word may be transcribed before the hit. Only words transcribed `SPOT_LAG_MS` before the hit are closed off.
+        let before = self.ntok_at.iter().rev().find(|(t, _)| self.now.saturating_sub(*t) >= SPOT_LAG_MS).map_or(0, |x| x.1).min(self.cur_ntok);
         if acted && matches!(k, Kw::Attention | Kw::Potato) && bind == Some(self.cur_utt) && self.cur_ntok > 0 {
-            self.log(&format!("{} words heard before the {} word are not part of the session", self.cur_ntok, if k == Kw::Attention { "start" } else { "command" }));
-            self.close_utt(self.cur_ntok);
-            self.pre_kw = Some((self.cur_utt, self.cur_ntok));
+            let word = if k == Kw::Attention { "start" } else { "command" };
+            if before < self.cur_ntok { self.log(&format!("{} words transcribed less than {SPOT_LAG_MS} ms before the {word} word may follow it: kept", self.cur_ntok - before)); }
+            if before > 0 {
+                self.log(&format!("{before} words heard before the {word} word are not part of the session"));
+                self.close_utt(before);
+                self.pre_kw = Some((self.cur_utt, before));
+            }
         }
     }
     /// The transcript `text` holds control word `kw` (as the transcript side matches it everywhere: sound-alikes, Chinese hearings).
@@ -939,7 +951,11 @@ impl Core {
             heard = ws[skip..].join(" ");
             }
         }
+        if utt != self.cur_utt { self.ntok_at.clear(); }
         (self.cur_utt, self.cur_ntok) = (utt, heard.split_whitespace().count());
+        if self.ntok_at.last().is_none_or(|x| x.1 != self.cur_ntok) { self.ntok_at.push((self.now, self.cur_ntok)); }
+        // only the newest count older than `SPOT_LAG_MS` is ever looked at
+        while self.ntok_at.len() > 1 && self.now.saturating_sub(self.ntok_at[1].0) >= SPOT_LAG_MS { self.ntok_at.remove(0); }
         // 🧑 2026-12-20 "It added junk to my input again" (nvim 19:57:53): the transcript lags, so words the recognizer invented just before the spotted start word
         // arrive after it, in the same utterance as the start word ("Hi, my name is Emma. ... Attention! I tried"): what comes before the start word is not the reply
         if self.start_utt == Some(utt) && self.mode == Mode::Input && self.s.is_some() {
@@ -1049,7 +1065,7 @@ impl Core {
         t.to_string()
     }
     /// The words of this utterance up to `consumed` (from the current start) are used up: later wording of the same utterance counts as a new one.
-    fn close_utt(&mut self, consumed: usize) { let skip = self.closed.filter(|c| c.0 == self.cur_utt).map_or(0, |c| c.1); self.closed = Some((self.cur_utt, skip + consumed)); }
+    fn close_utt(&mut self, consumed: usize) { self.ntok_at.clear(); let skip = self.closed.filter(|c| c.0 == self.cur_utt).map_or(0, |c| c.1); self.closed = Some((self.cur_utt, skip + consumed)); }
     /// 🧑 lost speech 2026-12-01 "when unsure, keep the text": a piece replaced by unrelated wording keeps the old wording; it goes again if the later wording starts with it (a dip coming back).
     fn piece_set(&mut self, utt: u64, t: String, fin: bool) {
         if let Some(s) = &mut self.s {
@@ -1447,6 +1463,7 @@ impl Core {
         w.s(self.s.as_ref().map_or("", |s| s.to.as_str())); w.list(&self.hand_late, |w, (u, n)| { w.u(*u); w.u(*n as u64); });
         w.u(self.cmd_heard.0); w.s(&self.cmd_heard.1); w.u(self.cmd_heard.2);
         w.o(self.start_utt);
+        w.list(&self.ntok_at, |w, (t, n)| { w.u(*t); w.u(*n as u64); });
         w.0.join("\x1f")
     }
 
@@ -1507,6 +1524,7 @@ impl Core {
             c.hand_late = r.list(|r| Some((r.u()?, r.u()? as usize))).unwrap_or_default();
             if let (Some(u), Some(t), Some(at)) = (r.u(), r.s(), r.u()) { c.cmd_heard = (u, t, at); }
             if let Some(u) = r.o() { c.start_utt = u; }
+            c.ntok_at = r.list(|r| Some((r.u()?, r.u()? as usize))).unwrap_or_default();
         }
         // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
         let l = &c.ledger;
@@ -1517,6 +1535,7 @@ impl Core {
         let mv = |t: u64| (t as i64 + shift).max(0) as u64;
         c.now = now;
         for t in c.pending.values_mut() { *t = mv(*t); }
+        for x in c.ntok_at.iter_mut() { x.0 = mv(x.0); }
         c.loading_since = c.loading_since.map(mv); c.last_interrupt = c.last_interrupt.map(mv); c.cur_announce = c.cur_announce.map(|(n, t)| (n, mv(t))); c.last_speech_ms = mv(c.last_speech_ms); c.cmd_heard.2 = mv(c.cmd_heard.2); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_arrival = c.last_arrival.map(|(a, b, t)| (a, b, mv(t))); c.last_reply.1 = mv(c.last_reply.1);
         for k in c.kw_ms.iter_mut() { *k = k.map(mv); }
         if let Some(s) = &mut c.s { s.verify_at = mv(s.verify_at); s.opened = mv(s.opened); }
