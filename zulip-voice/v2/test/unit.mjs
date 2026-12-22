@@ -234,7 +234,11 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
 
 // the start word followed by Chinese text with a full-width comma and no space
 
-{ const {pieceSchedule} = await import('../recorder.mjs'); assert.deepEqual(pieceSchedule(100), {maxS: 10, softS: 8, refreshMs: 5000}); assert.equal(pieceSchedule(50).maxS, 20); assert.equal(pieceSchedule(400).maxS, 6, 'a slow server gets shorter pieces, never under 6 s'); assert.equal(pieceSchedule(10).maxS, 20, 'capped'); }
+{ const {pieceSchedule} = await import('../recorder.mjs'); assert.deepEqual(pieceSchedule(100), {maxS: 10, softS: 8, refreshMs: 5000}); assert.equal(pieceSchedule(50).maxS, 20); assert.equal(pieceSchedule(400).maxS, 6, 'a slow server gets shorter pieces, never under 6 s'); assert.equal(pieceSchedule(10).maxS, 20, 'capped');
+  const {pieceEnds} = await import('../recorder.mjs'), slow = pieceSchedule(400);
+  assert.equal(pieceEnds(slow, 6016, 0), false, 'a piece is not cut mid-sentence at its target length (web log 2026-12-22 17:28)');
+  assert.equal(pieceEnds(slow, 15000, 300), false, 'nor at a short breath'); assert.equal(pieceEnds(slow, 6016, 700), true, 'it ends at a pause');
+  assert.equal(pieceEnds(slow, 3000, 700), false, 'not at a pause early in it'); assert.equal(pieceEnds(slow, 20000, 0), true, 'and at the cap'); }
 
 { // attachments keep their place in the text; never spoken
   const {messageChunks: mc} = await import('../text.mjs');

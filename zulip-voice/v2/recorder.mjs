@@ -11,13 +11,16 @@ const REPLY_PAUSE_MS = 1100, REPLY_MAX_CLIP_S = 30;   // a spoken reply (voice c
 const LISTEN_PAUSE_MS = 250;   // a start-word clip ends sooner: the command is one short word
 // Input mode (a spoken reply) keeps ONE growing piece instead of cutting at every pause: the recognizer does better with long context.
 // The wait after the end word is the time to transcribe the open piece (whole piece, re-sent each time), so the piece length is set by processing time: pieceSchedule(msPerAudioS) gives the longest piece that
-// transcribes within PIECE_TARGET_MS (measured from the relay's stt work times; 0.1 s per second of speech measured 2026-11-26 gives 10 s), clamped to 6..20 s. The piece ends at that length (or at a pause after 80% of it).
+// transcribes within PIECE_TARGET_MS (measured from the relay's stt work times; 0.1 s per second of speech measured 2026-11-26 gives 10 s), clamped to 6..20 s. The piece ends at the first pause after 80% of it (`pieceEnds`).
 // Refreshes only keep the displayed text live and cost Zulip calls (about 3 per send): one per half piece, a pause also sends it after at least one such gap.
 export const PIECE_TARGET_MS = 1000, PIECE_MIN_S = 6, PIECE_MAX_CAP_S = 20, PIECE_SILENCE_KEEP_MS = 1500, PIECE_PAUSE_MS = 700;
 export function pieceSchedule(msPerAudioS = 100, tight = false) {
   const maxS = tight ? PIECE_MAX_CAP_S : Math.min(PIECE_MAX_CAP_S, Math.max(PIECE_MIN_S, Math.round(PIECE_TARGET_MS / Math.max(1, msPerAudioS))));   // 🧑 "grow pieces": when Zulip calls are scarce, pieces are the longest allowed and refreshed half as often
   return {maxS, softS: Math.round(maxS * 0.8), refreshMs: Math.max(5000, maxS * 500) * (tight ? 2 : 1)};
 }
+/** Whether the open piece ends now. Web log 2026-12-22 17:28, 23:21: with a slow recognizer (`maxS` 6) pieces were cut at 6016 ms mid-sentence, and the recognizer ends each piece
+ * with a full stop ("closed when the post?" "Starts"). Only a pause ends a piece; speech without one is cut at the cap. */
+export const pieceEnds = (sched, clipMs, silentMs) => clipMs >= PIECE_MAX_CAP_S * 1000 || (clipMs >= sched.softS * 1000 && silentMs >= PIECE_PAUSE_MS);
 const MIN_SPEECH_MS = 250;
 const PREROLL_MS = 300;
 // 🧑 2026-12-03 (iPhone log 00:17: 1623 of 2396 near misses ended at a level of 0.004-0.008 with the noise floor at 0.000): iOS voice processing leaves speech this quiet, and a floor of 0.008 cut it off.
@@ -157,7 +160,7 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
       if (speaking || silentMs <= PIECE_SILENCE_KEEP_MS) { frames.push(frame); clipMs += ms; }   // a long silence inside a piece is not kept
       sinceEmitMs += ms;
       const sched = pieceSchedule(pieceMsPerAudioS(), pieceTight());
-      if (clipMs >= sched.maxS * 1000 || (clipMs >= sched.softS * 1000 && silentMs >= PIECE_PAUSE_MS)) { cut(false); return; }
+      if (pieceEnds(sched, clipMs, silentMs)) { log('mic', `piece ends: ${silentMs >= PIECE_PAUSE_MS ? 'pause' : 'cap'} (target ${sched.maxS} s, recognizer ${Math.round(pieceMsPerAudioS() ?? 100)} ms per s)`); cut(false); return; }
       const grown = speechMs - emittedSpeechMs, pausedNow = silentMs >= PIECE_PAUSE_MS && !lastEmitSettled && speechMs > 0;
       if (speechMs >= MIN_SPEECH_MS && partialReady() && ((grown >= 300 && sinceEmitMs >= sched.refreshMs) || (pausedNow && sinceEmitMs >= sched.refreshMs))) emitPiece(false);
       return;
