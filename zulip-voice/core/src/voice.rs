@@ -704,11 +704,19 @@ impl Core {
             Kw::Potato => {
                 self.check = None;
                 if !(same && self.mode == Mode::Command) || self.done_cmd.contains(&utt) || after_start(text, &self.cfg.start).is_some() { return false; }
-                // a sentence after a garbled command word is kept as command mode keeps any sentence (as a draft reply)
-                if Self::real_content(text) { return false; }
                 // a transcript that is all known commands is the command the spotter heard, its word dropped by the transcriber
                 let heard = normalize(&zh_to_en(&self.zh_fix(text)));
                 if parse_commands(&heard, &self.cfg.command, &self.cfg.cancel).iter().any(|c| !matches!(c, Cmd::Unknown(_))) { return false; }
+                // web 2026-12-22 23:03:27 "Potato" spotted, its clip transcribed "I don't know." (22:38:21: "Oh, oh, oh, ..."): that became a reply, and the "Back." said next was posted to
+                // the agent as text. The transcriber misheard the command word: the hit stands, its words are shown, never sent, and the window waits for the command.
+                if Self::real_content(text) {
+                    self.log(&format!("command word misheard as {text:?}: not a reply, command mode goes on"));
+                    self.out.push(Act::Notify(Prompt::Unrecognized(text.to_string())));
+                    if let Some(s) = &mut self.s { s.unconfirmed = false; }
+                    self.arm(Timer::Command, COMMAND_MS);
+                    self.drop_utt(utt);
+                    return true;
+                }
                 self.log(&format!("false command word: not in the transcript ({text:?}): the command session closes, reading goes on"));
                 self.close_session();
                 self.drop_utt(utt);

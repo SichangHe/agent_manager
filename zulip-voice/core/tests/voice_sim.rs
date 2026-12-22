@@ -1281,6 +1281,26 @@ fn kw_check_potato() {
         assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_))), "{said}: {}", e.acts()); e.ok();
     }
 }
+/// Web 2026-12-22 22:38 and 23:03 UTC: "potato", "back" went to the agent as the message "I don't know. Back.": the clip of the spotted command word was misheard as a sentence.
+#[test]
+fn misheard_command_word_never_becomes_a_reply() {
+    for heard in ["I don't know.", "Oh, oh, oh, oh, oh, oh, oh, oh, oh, oh, oh, oh,"] {
+        let mut e = env(); e.start();
+        hit_in(&mut e, Kw::Potato, heard);
+        assert!(e.core.in_command(), "{heard}: {}", e.acts());
+        e.after(2000); e.speak("Back."); e.after(3000);
+        assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(n) if n.dir == -1)), "{heard}: {}", e.acts());
+        e.speak("Tomato."); e.after(30_000);
+        assert!(e.sent.is_empty() && !e.core.session_open(), "{heard}: {}", e.acts()); e.ok();
+    }
+    // a sentence that is a command still runs, and one said on its own after the command word is still kept as a reply
+    let mut e = env(); e.start();
+    hit_in(&mut e, Kw::Potato, "Switch to terminal viz."); e.after(3000);
+    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::SwitchThread(_))), "{}", e.acts()); e.ok();
+    let mut e = env(); e.start();
+    hit_in(&mut e, Kw::Potato, "Potato."); e.speak("Please fix the build now."); e.after(1000);
+    assert!(e.core.session_open() && !e.core.in_command(), "{}", e.acts());
+}
 #[test]
 fn kw_check_tomato() {
     // 🧑 2026-12-04 "the end sound means the session is over": a transcript without the end word never reopens the reply; its words go with it
