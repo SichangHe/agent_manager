@@ -1752,3 +1752,20 @@ fn rewritten_utterance_after_the_spotted_start_word_is_the_reply() {
     assert_eq!(e.sent.len(), 1, "{}", e.acts());
     assert!(e.sent[0].contains("What are you saying"), "{}", e.acts()); e.ok();
 }
+/// 🧑 2026-12-21 nvim 22:14:46 "it also cut off the front of one of my responses": the start word was spotted while the running utterance read "The天使。";
+/// the recognizer rewrote it to "Attention. Do all of them? ..." and only the tail was sent.
+#[test]
+fn rewritten_one_word_before_the_start_word_keeps_the_reply_front() {
+    let mut e = env(); e.start();
+    e.utt += 1; let u = e.utt;
+    e.ev(Ev::Onset { utt: u });
+    for p in ["Okay.", "The天使。"] { e.ev(Ev::Partial { utt: u, text: p.into() }); e.after(1000); }
+    e.kw(Kw::Attention);
+    for p in ["Attention.", "Attention! Do all of them.", "Attention. Do all of them. Yes, I think.", "Attention. Do all of them? Yes, I think it makes sense to kick it.", "Attention. Do all of them? Yes, I think it makes sense to kick it to. An agent on.", "Attention. Do all of them? Yes, I think it makes sense to kick it to. An agent on exact.", "Attention. Do all of them? Yes, I think it makes sense to kick it to. An agent on exact, and just use.", "Attention. Do all of them? Yes, I think it makes sense to kick it to. An agent on exact, and just use, however many cores."] { e.after(1500); e.ev(Ev::Partial { utt: u, text: p.into() }); }
+    e.after(1500);
+    e.kw(Kw::Tomato);
+    e.ev(Ev::Partial { utt: u, text: "Attention. Do all of them? Yes, I think it makes sense to kick it to. An agent on exact, and just use, however many cores we have, tomato.".into() });
+    e.after(4000);
+    assert_eq!(e.sent.len(), 1, "{}", e.acts());
+    assert!(e.sent[0].starts_with("Do all of them"), "{:?}\n{}", e.sent, e.acts()); e.ok();
+}

@@ -926,6 +926,9 @@ impl Core {
             if let Some(rest) = rewritten.then(|| after_start(&heard, &self.cfg.start)).flatten() {
                 self.closed = Some((utt, heard.split_whitespace().count() - rest.split_whitespace().count()));
                 heard = rest;
+                // 🧑 2026-12-21 nvim 22:14:46 "it also cut off the front of one of my responses": the start word is cut here already; a sound-alike later in the
+                // dictation ("An agent on") is the reply, not another start word for the cut below
+                self.start_utt = None;
             } else {
             let ws: Vec<&str> = heard.split_whitespace().collect();
             if ws.len() <= skip { if fin { self.note_transcript_end(); } return; }
