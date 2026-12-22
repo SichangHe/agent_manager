@@ -37,6 +37,15 @@ const NUDGE_EVERY: Duration = Duration::from_secs(60);
 /// How often the generated Markdown of the work logs is committed.
 // 🧑 "Why is work_logs not a clean repo? Since it is fully generated, should we auto-commit too? Do avoid committing huge files and artifacts, binaries, tho."
 const COMMIT_EVERY: Duration = Duration::from_secs(600);
+/// How long origin may stay unreachable before the main manager is told; shorter outages mend themselves, and commits stay local meanwhile.
+const UNREACHABLE_S: i64 = 3600;
+/// When origin was first found unreachable in the current outage (Unix seconds); empty while it answers.
+const UNREACHABLE_SINCE: &str = "push-unreachable-since";
+
+/// Whether to tell about a failed commit or push: at once, except an unreachable origin only after `UNREACHABLE_S`. Pure.
+fn push_failure_due(error: &str, since_s: i64, now_s: i64) -> bool {
+    !error.starts_with(crate::history::UNREACHABLE) || now_s - since_s >= UNREACHABLE_S
+}
 pub const AWAITING: &str = "amh-awaiting.txt";
 const TOLD_HUMAN: &str = "amh-told-human.txt";
 /// The agent questions already sent to the human: lines of prompt IDs.
@@ -2138,6 +2147,11 @@ fn commit_once(settings: &Settings, store: &Store) -> Duration {
             let oversize = oversize_notice(&done.oversize);
             notices.push(("oversize-notified", oversize.clone(), oversize));
             notices.push(("push-failure-notified", String::new(), String::new()));
+            if !record(store, UNREACHABLE_SINCE).is_empty()
+                && let Err(error) = store.set_record(UNREACHABLE_SINCE, "")
+            {
+                log(&format!("{UNREACHABLE_SINCE}: {error}"));
+            }
             if !done.notes.is_empty() {
                 let text = format!("amh merge notes:\n{}", done.notes.join("\n"));
                 notices.push(("merge-notes-notified", text.clone(), text));
@@ -2145,11 +2159,22 @@ fn commit_once(settings: &Settings, store: &Store) -> Duration {
         }
         Err(error) => {
             log(&format!("Markdown commit failed: {error}"));
-            notices.push((
-                "push-failure-notified",
-                "failing".to_owned(),
-                format!("amh could not commit or push the work logs: {error}"),
-            ));
+            let now_s = crate::replies::now_s();
+            let since_s = record(store, UNREACHABLE_SINCE).trim().parse().unwrap_or_else(|_| {
+                if error.starts_with(crate::history::UNREACHABLE)
+                    && let Err(error) = store.set_record(UNREACHABLE_SINCE, &now_s.to_string())
+                {
+                    log(&format!("{UNREACHABLE_SINCE}: {error}"));
+                }
+                now_s
+            });
+            if push_failure_due(&error, since_s, now_s) {
+                notices.push((
+                    "push-failure-notified",
+                    "failing".to_owned(),
+                    format!("amh could not commit or push the work logs: {error}"),
+                ));
+            }
         }
     }
     let filing = record(store, "filing-problems");
@@ -2725,6 +2750,14 @@ pub fn run() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_outage_of_origin_is_not_reported() {
+        let offline = format!("{}: git ls-remote failed", crate::history::UNREACHABLE);
+        assert!(!super::push_failure_due(&offline, 1000, 1000 + super::UNREACHABLE_S - 1));
+        assert!(super::push_failure_due(&offline, 1000, 1000 + super::UNREACHABLE_S));
+        assert!(super::push_failure_due("amh: git push failed (exit status: 1): declined", 1000, 1000));
+    }
 
     #[test]
     fn only_one_watcher_holds_the_lock() {

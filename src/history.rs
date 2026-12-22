@@ -14,6 +14,8 @@ use std::process::{Command, Output, Stdio};
 pub const MAX_BYTES: u64 = 5 * 1024 * 1024;
 const REMOTE: &str = "origin";
 const PUSH_TRIES: usize = 3;
+/// How the error starts when origin did not answer (network, DNS or login), as opposed to refusing the push.
+pub const UNREACHABLE: &str = "amh: git origin unreachable";
 const SYNC_TRIES: usize = 3;
 const PATHSPEC: [&str; 2] = ["*.md", ":(exclude)amh_views"];
 
@@ -84,7 +86,8 @@ impl Repo {
             }
             false => Command::new("git"),
         };
-        command.arg("-C").arg(&self.root).args(args);
+        // English messages: `lost_race` reads them.
+        command.env("LC_ALL", "C").arg("-C").arg(&self.root).args(args);
         if let Some(index) = &self.index {
             command.env("GIT_INDEX_FILE", index);
         }
@@ -325,6 +328,7 @@ fn own_commit(
 /// Fetch, merge origin when it moved, push, and move the local branch to the pushed commit.
 fn publish(shared: &Repo, branch: &str, ours: String, outcome: &mut Outcome) -> Result<(), String> {
     let tracking = format!("refs/remotes/{REMOTE}/{branch}");
+    let mut last = String::new();
     for _ in 0..PUSH_TRIES {
         let fetched = shared.run(
             &[
@@ -336,24 +340,20 @@ fn publish(shared: &Repo, branch: &str, ours: String, outcome: &mut Outcome) -> 
             ],
             None,
         )?;
-        // A branch absent on origin is created by the push below.
         let theirs = if fetched.status.success() {
             shared.text(&["rev-parse", &tracking]).ok()
         } else {
+            // Only an origin that answers, and lists no such branch, lacks the branch (the push below creates it).
+            // The Mac, Dec 22: with DNS down both commands failed, which passed for a missing branch and ended as "push was rejected repeatedly".
+            let listed = shared.run(&["ls-remote", "--heads", REMOTE, &format!("refs/heads/{branch}")], None)?;
+            if !listed.status.success() {
+                return Err(format!("{UNREACHABLE}: {}", failure("ls-remote", &listed)));
+            }
+            if !listed.stdout.is_empty() {
+                return Err(format!("amh: {}", failure("fetch", &fetched)));
+            }
             None
         };
-        if !fetched.status.success()
-            && shared
-                .text(&["ls-remote", "--heads", REMOTE, branch])
-                .is_ok_and(|l| !l.is_empty())
-        {
-            return Err(format!(
-                "amh: git fetch failed ({}{}): {}",
-                fetched.status,
-                if fetched.status.code() == Some(124) { ", timed out" } else { "" },
-                String::from_utf8_lossy(&fetched.stderr).trim()
-            ));
-        }
         let mut target = ours.clone();
         if let Some(theirs) = theirs {
             if shared.succeeds(&["merge-base", "--is-ancestor", &theirs, &ours])? {
@@ -380,6 +380,13 @@ fn publish(shared: &Repo, branch: &str, ours: String, outcome: &mut Outcome) -> 
             None,
         )?;
         if !pushed.status.success() {
+            let why = failure("push", &pushed);
+            if !lost_race(&String::from_utf8_lossy(&pushed.stderr)) {
+                // Trying again at once cannot help; the next commit run does.
+                let reachable = shared.succeeds(&["ls-remote", "--heads", REMOTE])?;
+                return Err(format!("{}: {why}", if reachable { "amh" } else { UNREACHABLE }));
+            }
+            last = why;
             continue;
         }
         outcome.pushed = true;
@@ -389,7 +396,34 @@ fn publish(shared: &Repo, branch: &str, ours: String, outcome: &mut Outcome) -> 
         shared.out(&["update-ref", &tracking, &target], None)?;
         return Ok(());
     }
-    Err("amh: git push was rejected repeatedly".to_owned())
+    Err(format!("amh: git push was rejected {PUSH_TRIES} times: {last}"))
+}
+
+/// Whether a failed push's `stderr` says origin moved meanwhile, so fetching and merging again can help.
+fn lost_race(stderr: &str) -> bool {
+    ["[rejected]", "non-fast-forward", "fetch first", "cannot lock ref"].iter().any(|sign| stderr.contains(sign))
+}
+
+/// What a failed git `step` said: its exit status and error text on one line, without credentials in URLs, at most 400 characters.
+fn failure(step: &str, output: &Output) -> String {
+    let text = String::from_utf8_lossy(&output.stderr);
+    let words: Vec<String> = text.split_whitespace().map(without_login).collect();
+    format!(
+        "git {step} failed ({}{}): {}",
+        output.status,
+        if output.status.code() == Some(124) { ", timed out" } else { "" },
+        words.join(" ").chars().take(400).collect::<String>()
+    )
+}
+
+/// `word` with the login part of a URL in it (`https://USER:TOKEN@host`) replaced by `***`.
+fn without_login(word: &str) -> String {
+    let Some((scheme, rest)) = word.split_once("://") else { return word.to_owned() };
+    let host_end = rest.find('/').unwrap_or(rest.len());
+    match rest[..host_end].rfind('@') {
+        Some(at) => format!("{scheme}://***{}", &rest[at..]),
+        None => word.to_owned(),
+    }
 }
 
 /// Move the branch only if nobody else moved it meanwhile; their move wins, `false` is returned, and the next run resumes from it.
@@ -1131,6 +1165,30 @@ mod tests {
         commit_and_push(&a, || Ok(())).unwrap();
         assert_eq!(sh(&origin, &["show", "main:skip.md"]), "v2");
         fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn an_unreachable_origin_is_not_called_a_rejected_push() {
+        let (top, origin, a, _b) = setup("unreachable");
+        put(&a, "t.md", "one\ntwo\nthree\nfour\n");
+        sh(&a, &["remote", "set-url", "origin", top.join("gone.git").to_str().unwrap()]);
+        let error = commit_and_push(&a, || Ok(())).unwrap_err();
+        assert!(error.starts_with(UNREACHABLE), "{error}");
+        assert!(error.contains("does not appear to be a git repository"), "git's reason is kept: {error}");
+        // Back online, the commit made meanwhile goes out.
+        sh(&a, &["remote", "set-url", "origin", origin.to_str().unwrap()]);
+        assert!(commit_and_push(&a, || Ok(())).unwrap().pushed);
+        assert_eq!(sh(&origin, &["show", "main:t.md"]), "one\ntwo\nthree\nfour");
+        let _ = fs::remove_dir_all(top);
+    }
+
+    #[test]
+    fn push_failures_are_told_apart_and_logins_removed() {
+        assert!(lost_race(" ! [rejected] main -> main (fetch first)"));
+        assert!(!lost_race("ssh: Could not resolve hostname github.com"));
+        assert!(!lost_race(" ! [remote rejected] main -> main (pre-receive hook declined)"));
+        assert_eq!(without_login("'https://me:tok@en@github.com/x/y.git/':"), "'https://***@github.com/x/y.git/':");
+        assert_eq!(without_login("https://github.com/x@y"), "https://github.com/x@y");
     }
 
     #[test]
