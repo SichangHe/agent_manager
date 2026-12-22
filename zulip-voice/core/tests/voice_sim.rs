@@ -178,7 +178,8 @@ impl Env {
                 if self.playing && !matches!(sound, Sound::Waiting) && (self.poll.is_none() || self.core.playing()) { self.err(format!("sound over reading ({a:?})")); }
                 self.sound = Some((id, self.now + match sound { Sound::Earcon(_) => EARCON_MS, Sound::Waiting => u64::MAX / 4, _ => SAY_MS }));
             }
-            Act::StopSound => { if let Some((id, _)) = self.sound { self.sound = Some((id, self.now)); } }
+            // a stopped waiting sound is over at once (the core does not wait for its `SoundDone`, which still comes and changes nothing); any other sound ends and reports it
+            Act::StopSound => { if let Some((id, end)) = self.sound { if end >= u64::MAX / 4 { self.sound = None; self.later.push((self.now + 1, Ev::SoundDone(id))); } else { self.sound = Some((id, self.now)); } } }
             // the reply a false cancel word discarded comes back: the session reopens without a new start word (it had one)
             Act::Log(ref m) if m.starts_with("false cancel word") => self.start_seen = true,
             // speech that began in a reply sent by hand comes as a new reply (its start word was the one before the send)
@@ -906,6 +907,28 @@ fn waiting_sound_yields_to_everything() {
     assert_eq!(sounds(&e), ["Waiting", "Say(Notice(\"The message was updated.\"))", "Waiting"], "{}", e.acts());
     e.ev(Ev::Waiting(false)); e.after(100);
     assert!(e.sound.is_none(), "the waiting sound did not stop\n{}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-22 "The web app has the habit of random. Playing loading sound. I think the Neovim plugin does the same thing. It's just idle.": a shell carries out a step's
+/// actions in order, and one of them can call back into the core at once (the player reports its state). The nested step's `StopSound` then comes before the shell started
+/// the waiting sound the outer step asked for, so no `SoundDone` follows it. The stopped waiting sound frees the sound slot by itself: sounds start and stop again after it.
+#[test]
+fn waiting_sound_stopped_before_the_shell_started_it_frees_the_slot() {
+    let mut e = env();
+    e.ev(Ev::Waiting(true)); e.after(voice_core::voice::LOADING_SOUND_AFTER_MS + 10);
+    assert_eq!(sounds(&e), ["Waiting"], "{}", e.acts());
+    e.sound = None;   // not started yet: the stop below finds nothing playing, so the shell never reports it done
+    e.ev(Ev::Waiting(false));
+    assert!(e.acts.iter().any(|(_, a)| *a == Act::StopSound), "{}", e.acts());
+    e.after(1000);
+    e.ev(Ev::Cue(Earcon::Updated)); e.after(100);
+    assert_eq!(sounds(&e), ["Waiting", "Say(Notice(\"The message was updated.\"))"], "a sound after the stopped waiting sound never started\n{}", e.acts());
+    e.after(3000);
+    e.ev(Ev::Waiting(true)); e.after(voice_core::voice::LOADING_SOUND_AFTER_MS + 10);
+    assert_eq!(sounds(&e).last().map(String::as_str), Some("Waiting"), "the waiting sound never started again\n{}", e.acts());
+    let stops = e.acts.iter().filter(|(_, a)| *a == Act::StopSound).count();
+    e.ev(Ev::Waiting(false)); e.after(100);
+    assert_eq!(e.acts.iter().filter(|(_, a)| *a == Act::StopSound).count(), stops + 1, "the waiting sound was not stopped\n{}", e.acts());
+    assert!(e.sound.is_none(), "{}", e.acts()); e.ok();
 }
 /// Loading that ends within `LOADING_SOUND_AFTER_MS` is silent (the shells' own 150 ms timers moved here, migration step 2).
 #[test]

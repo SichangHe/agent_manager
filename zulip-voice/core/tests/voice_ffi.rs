@@ -45,9 +45,10 @@ fn loading_and_connection_through_the_c_abi() {
     let out = step(h, 14, "", 8.0, 150.0);
     assert!(out.contains("sound\u{1f}1\u{1f}waiting"), "{out:?}");
     let out = step(h, 28, "", 2.0, 1000.0);
-    assert!(out.contains("stop_sound"), "{out:?}");
+    // the stopped waiting sound frees the line at once (its `SoundDone` is not awaited): the sentence follows the stop in the same answer
+    assert!(out.contains("stop_sound") && out.find("stop_sound") < out.find("say\u{1f}help\u{1d}Connection lost."), "{out:?}");
     let out = step(h, 15, "", 1.0, 1010.0);
-    assert!(out.contains("say\u{1f}help\u{1d}Connection lost."), "{out:?}");
+    assert!(!out.contains("sound\u{1f}"), "the stopped waiting sound's late SoundDone started something: {out:?}");
     let out = step(h, 15, "", 2.0, 2500.0);
     assert!(!out.contains("waiting"), "loading sound while offline: {out:?}");
     let out = step(h, 28, "", 0.0, 3000.0);

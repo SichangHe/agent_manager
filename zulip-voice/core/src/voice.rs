@@ -501,7 +501,11 @@ impl Core {
             self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id); self.cur_waiting = true; self.wait_id = id; self.out.push(Act::Sound { id, sound: Sound::Waiting });
         }
     }
-    fn stop_waiting(&mut self) { if self.cur_waiting { self.cur_waiting = false; self.out.push(Act::StopSound); } }
+    fn stop_waiting(&mut self) { if self.cur_waiting { self.cur_waiting = false; self.out.push(Act::StopSound); self.free_waiting(); } }
+    /// 🧑 2026-12-22 "random. Playing loading sound ... It's just idle": the waiting sound, once stopped, frees the sound slot at once, without waiting for its `SoundDone`.
+    /// A shell that performs a step's actions in order can carry out a nested step's `StopSound` before it started the waiting sound of the outer step; no `SoundDone`
+    /// then ever came, the slot stayed taken by a sound the core no longer called waiting, and no sound (the waiting one included) could start or be stopped again.
+    fn free_waiting(&mut self) { if self.cur_sound == Some(self.wait_id) { self.cur_sound = crate::sound::done(self.cur_sound, self.wait_id); } }
     // 🧑 "all the problems should be sentences instead of. Beeping"
     fn earcon(&mut self, e: Earcon) {
         let words = match e {
@@ -562,7 +566,7 @@ impl Core {
     fn interrupt(&mut self) {
         if self.cur_sound.is_some() { self.keep_notices(); } self.keep_queued_notices();
         // an urgent notice cut by the human is not lost: it comes again when they are quiet
-        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); self.cur_waiting = false; self.cur_announce = None; } }   // a stopped announce is no longer being said (`announcing`)
+        if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); if std::mem::take(&mut self.cur_waiting) { self.free_waiting(); } self.cur_announce = None; } }   // a stopped announce is no longer being said (`announcing`)
     fn show(&mut self) {
         let Some(s) = &self.s else { return };
         // a reply bound to its thread (the end word was heard there) is not drafted into another thread shown since: it goes to its own (`Act::Send`)
@@ -819,7 +823,7 @@ impl Core {
         // 🧑 the human's speech wins at once: whatever the app is saying stops
         // (not an urgent notice: a noisy room would cut it for ever; a control word still does)
         // (nor the start, command, done or cancel sound: the answer to the control word just said, cut by the speech that holds it: 🧑 2026-12-13 "it doesn't play. starting indicator sound some of the times")
-        if self.cur_sound.is_some() && self.cur_urgent.is_none() && !self.cur_cue { self.out.push(Act::StopSound); self.cur_waiting = false; self.keep_notices(); }
+        if self.cur_sound.is_some() && self.cur_urgent.is_none() && !self.cur_cue { self.out.push(Act::StopSound); if std::mem::take(&mut self.cur_waiting) { self.free_waiting(); } self.keep_notices(); }
         self.keep_queued_notices();
         self.jobs.retain(|j| matches!(j, Job::Then(_)));   // the sounds go, what they were announcing (a navigation, reading) still happens
         if let Some(s) = &mut self.s { if s.verifying { s.after.push(utt); } }
