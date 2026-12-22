@@ -705,6 +705,26 @@ scenarios.endSoundEndsTheSessionForGood = async ctx => {
   assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /weather is nice/.test(m.content)), 'the reply was not posted');
 };
 
+// 🧑 2026-12-22 "I am seeing very large lag after I finish input mode ... the text appears in the input box for perhaps five seconds": at the end word the box closes and the
+// reply shows as being sent, however slow its last transcript is; what is typed meanwhile stays in the box and is not part of the reply
+scenarios.endWordClosesTheBoxAtOnce = async ctx => {
+  const {fake, app} = await endWordWorld(ctx, 'the weather is nice today');
+  fake.holdRelay(req => req.op === 'stt');
+  const ms = await app.page.evaluate(() => { const d = document.getElementById('draft'); d.value = 'the first words'; const t = performance.now(); window.__voice.vctl.hear.keyword('TOMATO');
+    return d.value === '' && /Sending/.test(document.querySelector('#closing-reply .state')?.textContent ?? '') ? performance.now() - t : -1; });
+  if (process.env.SCENARIO_TIMES) console.log(`end word -> box closed: ${ms.toFixed(1)} ms`);
+  assert.ok(ms >= 0, 'the box did not close within the end word\'s own step (before any transcript)');   // no wall-clock limit: a loaded CI machine would fail it at random
+  await app.page.evaluate(() => { document.getElementById('draft').value = 'typed later'; });
+  fake.holdRelay(false);
+  await app.waitFor('sent', () => /sending now/.test(window.__voice.log.text()), undefined, 25000);
+  await app.waitFor('bubble gone', () => !document.getElementById('closing-reply'), undefined, 3000);
+  await sleep(500);
+  const mine = fake.messages.filter(m => m.sender_id === HUMAN && m.subject === 'alpha' && /weather is nice/.test(m.content));
+  assert.equal(mine.length, 1, 'the reply was not posted once');
+  assert.ok(!/typed later/.test(mine[0].content), 'the typed text went into the reply');
+  assert.equal(await app.page.evaluate(() => document.getElementById('draft').value), 'typed later', 'the typed text was lost');
+};
+
 // 🧑 2026-12-19 "things get sent to the wrong thread" ... "I did not click before saying the end keyword. It's the other way around": the end word was heard in alpha,
 // the human clicked beta while the reply's last transcript was on its way, and the reply was posted in beta. It goes to the thread it was dictated in.
 scenarios.clickAfterEndWordKeepsTheReplyInItsThread = async ctx => {

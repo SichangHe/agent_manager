@@ -72,6 +72,12 @@ export function createVoiceControl(ctx) {
   /** One gate: manual dictation, an open session, an utterance being captured or transcribed, a sound, an open question, a pause. No playback starts while it is true. */
   const userSpeaking = () => ctx.dictating() || utterancePending || !!(bits() & (STATE.session | STATE.choice | STATE.suspended | STATE.sound));
   const setDraft = text => { draft.value = text; ctx.autosize(); };
+  // 🧑 2026-12-22 "the text appears in the input box for perhaps five seconds before it. Closes that and shows that it's sent": the reply waits for the transcript of its last clip
+  // (2-4 s, 13 s on a slow network). From the end word on it is shown as a message being sent, and the box is free: what is typed there meanwhile is not the reply's.
+  let closing = false;
+  const joined = (...parts) => parts.map(p => (p ?? '').trim()).filter(Boolean).join(' ');
+  const showClosing = () => ctx.showClosing?.(joined(base, lastText) || '…');
+  const endClosing = () => { closing = false; ctx.showClosing?.(null); };
 
   // ---- the core: events in, actions out ----
   let dictatingSent = false, hereSent = false, performing = 0;
@@ -89,7 +95,7 @@ export function createVoiceControl(ctx) {
     if (!(before & STATE.session)) { base = draft.value; baseThread = ctx.current?.() ?? null; basesLeft = {}; }
     performing++;
     try { for (const act of vcore.step(tag, text, a, b, c, d)) perform(act); } finally { performing--; }
-    if (restoreBase) { restoreBase = false; setDraft(base); ctx.saveDraft(); }
+    if (restoreBase) { restoreBase = false; setDraft(closing ? joined(base, draft.value) : base); if (closing) { endClosing(); for (const [t, b] of Object.entries(basesLeft)) ctx.store.set('voice2-draft:' + t, joined(b, ctx.store.get('voice2-draft:' + t, ''))); } ctx.saveDraft(); }
     syncAfter(before);
     while (!performing && raised.length) vs(...raised.shift());
   }
@@ -100,7 +106,7 @@ export function createVoiceControl(ctx) {
     if (!(before & (STATE.command | STATE.choice)) && (after & (STATE.command | STATE.choice))) armLocalCommands();
     if (!(before & STATE.command) && (after & STATE.command)) { recorder.setPieceMode(false); recorder.flush(); }
     recorder.setReplyMode(!!(after & STATE.session)); if (!(after & STATE.session) || (after & STATE.command)) recorder.setPieceMode(false); else if (!(before & STATE.session)) recorder.setPieceMode(true);
-    if (!(after & STATE.session)) { blobs.clear(); pieceUtt.clear(); }
+    if (!(after & STATE.session)) { blobs.clear(); pieceUtt.clear(); if (closing) endClosing(); }
     vcUi();
   }
   const sendWithFailedAudio = (text, topic, b = base) => {
@@ -120,16 +126,18 @@ export function createVoiceControl(ctx) {
       case 'sound': playSound(act); break;
       case 'stop_sound': if (currentSound) log('audio', `sound ${currentSound} stopped by the core`); player.stopSay(); if (player.ambientOn()) log('audio', 'waiting sound off'); player.ambient(false); recorder.unmute(); if (currentSound) { const id = currentSound; currentSound = null; setTimeout(() => vs(TAG.soundDone, '', id)); } break;
       case 'warm': log('vc', `warm ahead: ${act.names.join(', ')}`); player.warmSay(act.names.map(n => tr('say.nowOn', {name: readable(n)}))); player.warmChunks(act.names.map(n => ctx.warmItems?.(n) ?? [])); break;
-      case 'flush': recorder.flush(); break;
+      case 'flush': recorder.flush(); if (!closing) { closing = true; setDraft(''); showClosing(); } break;
       case 'capture_from': log('vc', `command clip starts where the command word ended (${act.ms}); the recorder's pre-roll holds it`); break;
-      case 'draft': if (act.text) { lastText = act.text; setDraft([base.trim(), act.text].filter(Boolean).join(' ')); } else { lastText = ''; restoreBase = true; } break;
+      case 'draft': if (act.text) { lastText = act.text; if (closing) showClosing(); else setDraft([base.trim(), act.text].filter(Boolean).join(' ')); } else { lastText = ''; restoreBase = true; } break;
       case 'heard': { const el = document.getElementById('heard'); if (el) { el.textContent = '\u200e' + act.text.slice(-200); clearTimeout(el._t); el._t = setTimeout(() => { el.textContent = ''; }, 8000); } break; }
       case 'send': {
         // 🧑 2026-12-19 "things get sent to the wrong thread": a reply whose end word was heard in another thread (the human clicked away while it was transcribed) goes there,
         // with the draft that thread had; the box shown now is not touched
+        const typed = closing;   // the box holds only what was typed since the end word: it stays
+        if (closing) endClosing();
         const to = act.thread && act.thread !== ctx.current?.() ? act.thread : null;
-        if (to) { const b = to === baseThread ? base : (basesLeft[to] ?? ''); delete basesLeft[to]; ctx.store.set('voice2-draft:' + to, ''); log('vc', `reply sent to ${to}, where it was dictated`); sendWithFailedAudio(act.text, to, b); break; }
-        restoreBase = false; setDraft(''); ctx.saveDraft(); sendWithFailedAudio(act.text); break;
+        if (to) { const b = to === baseThread ? base : (basesLeft[to] ?? ''); delete basesLeft[to]; if (!typed) ctx.store.set('voice2-draft:' + to, ''); log('vc', `reply sent to ${to}, where it was dictated`); sendWithFailedAudio(act.text, to, b); break; }
+        restoreBase = false; if (!typed) setDraft(''); ctx.saveDraft(); sendWithFailedAudio(act.text); break;
       }
       case 'switch': ctx.switchTopic(act.text, true); break;
       case 'switch_back': ctx.switchBack(); break;
@@ -400,7 +408,7 @@ export function createVoiceControl(ctx) {
     // announces a voice switch itself, and a switch by hand only when the shell tells it (tag 22, as nvim does); the web never did. It tells it for every switch, after the change:
     // the core says "Now on X" once (a voice switch's own announce is the same one)
     /** The shown thread is about to change (before the app saves its box): the thread left keeps only the draft it had before the reply; the reply's text is the core's. */
-    leavingThread() { if (sessionOpen() && !(bits() & STATE.command)) setDraft(base); },
+    leavingThread() { if (!closing && sessionOpen() && !(bits() & STATE.command)) setDraft(base); },
     announceSwitch(topic) {
       // the box now shown is the new thread's: the open reply is drawn after its draft (the core draws it again), the draft left behind is kept for a reply bound there
       if (sessionOpen() && !(bits() & STATE.command) && baseThread !== topic) { if (baseThread) basesLeft[baseThread] = base; base = draft.value; baseThread = topic; } vs(TAG.threads, threadLines()); vs(TAG.thread, topic, model.unreadAgentMessages(topic).length ? 1 : 0); vs(TAG.announce, topic); },   // any unread, also one with nothing to say (an amh footer): the core then asks for autoplay, which marks it read (🧑 2026-12-14)
@@ -451,7 +459,7 @@ export function createVoiceControl(ctx) {
     onGesture() { if (voiceControl && !recorder.active() && !voiceListening) setVoiceControl(true); },
     soundLeftMs: () => recorder.earconLeftMs(),
     /** The draft was sent by hand: a later timer must not send it again. */
-    closeForManualSend() { if (sessionOpen()) { vs(TAG.tap, '', 0); log('vc', 'draft sent by hand: voice session closed'); } },
+    closeForManualSend() { if (sessionOpen() && !closing) { vs(TAG.tap, '', 0); log('vc', 'draft sent by hand: voice session closed'); } },
     debugLine: () => `${suspended() ? 'SUSPENDED by pause (command word + resume to continue); ' : ''}on-device start word: setting ${kwsEnabled() ? 'on' : 'OFF'}, ${kwsSpotter.state().status}${kwsSpotter.state().detail ? ' (' + kwsSpotter.state().detail + ')' : ''}`,
   };
 }

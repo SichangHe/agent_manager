@@ -142,6 +142,7 @@ function renderFeed() {
   if (!messages.length) { const d = document.createElement('div'); d.className = 'empty'; d.id = 'empty'; d.textContent = !current ? t('feed.choose') : loading === current ? t('feed.loading') : t('feed.none'); feed.append(d); }
   for (const m of messages) appendMessage(m);
   for (const l of locals.get(current) ?? []) feed.append(localEl(l));
+  drawClosing();
   pinBottom();
   $('agent-name').textContent = current ?? t('agent.choose');
   highlight();
@@ -185,6 +186,19 @@ function appendMessage(m) {
   const later = [...feed.querySelectorAll('.msg[data-id]')].find(n => +n.dataset.id > m.id);
   feed.insertBefore(node, later ?? feed.querySelector('[data-local]'));
 }
+
+/** A voice reply whose end word was heard, while its last words are transcribed: shown as being sent (`null`: it was sent or dropped). */
+let closingReply = null;
+function drawClosing() {
+  feed.querySelector('#closing-reply')?.remove();
+  if (!closingReply || closingReply.topic !== current) return;
+  const stick = atBottom(), node = mineEl(closingReply.text, 'sending', {});
+  node.id = 'closing-reply';
+  feed.querySelector('#empty')?.remove();
+  feed.append(node);
+  if (stick) feed.scrollTop = feed.scrollHeight;
+}
+function showClosing(text) { closingReply = text === null ? null : {topic: closingReply?.topic ?? current, text}; drawClosing(); }
 
 function localEl(l) {
   const node = mineEl(l.text, l.state, {retry: () => sendStep(l.state === 'failed' ? 5 : 7, [l.localId]), discard: () => { sendStep(6, [l.localId]); locals.set(current, locals.get(current).filter(x => x !== l)); renderFeed(); }});
@@ -820,7 +834,7 @@ function navigate({dir, whole, count, restart, unread, end}) {
 }
 
 const vctl = createVoiceControl({
-  core, kept, store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, listed: () => rank('').map(x => x.t), warmItems: name => { const m = model.unreadAgentMessages(name)[0]; /* what is known: no Zulip call for a warm */ return m ? itemsOf(m).slice(0, 2) : []; }, sendLog, autoplay: () => autoplay, maybeAutoplay, resumeAfterPause, holdPlayback, readFrom,
+  showClosing, core, kept, store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, listed: () => rank('').map(x => x.t), warmItems: name => { const m = model.unreadAgentMessages(name)[0]; /* what is known: no Zulip call for a warm */ return m ? itemsOf(m).slice(0, 2) : []; }, sendLog, autoplay: () => autoplay, maybeAutoplay, resumeAfterPause, holdPlayback, readFrom,
   current: () => current, topicOf, dictating: () => dictation.active(), onClip: (...a) => dictation.onClip(...a), onLevel: drawLevel,
 });
 const dictation = createDictation({
