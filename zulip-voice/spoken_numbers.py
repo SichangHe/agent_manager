@@ -108,6 +108,16 @@ def spell(text: str, units: dict[str, str]) -> str:
     """`units` maps a unit written after a number ("FPS", "ms") to its words, "singular|plural" when they differ ("millisecond|milliseconds")."""
     number = number_regex(tuple(units))
     text = split_glued(text, units)
+    # 🧑 "where it screws up all the numbers. That's after a dollar sign": "$63.05" was read "$sixty-three point zero five"; say the amount, then "dollars".
+    def money(m: re.Match) -> str:
+        sign, amount = m.groups()
+        whole, _, frac = amount.replace(",", "").partition(".")
+        near = text[max(0, m.start() - 1): m.start()] + text[m.end(): m.end() + 1]
+        if re.search(f"[{CJK}]", near):
+            return ("负" if sign else "") + zh_int(int(whole)) + ("点" + "".join(DIGITS[int(c)] for c in frac) if frac else "") + "美元"
+        one = whole == "1" and not frac
+        return ("minus " if sign else "") + words(amount) + (" dollar" if one else " dollars")
+    text = re.sub(rf"(?<![A-Za-z0-9_])([-−]?)\$({NUM})(?![0-9])", money, text)
 
     def repl(m: re.Match) -> str:
         sign, whole, frac, pct, spaced, glued = m.groups()

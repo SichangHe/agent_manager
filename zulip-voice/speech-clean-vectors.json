@@ -508,6 +508,22 @@
   {
    "in": "MAX_RETRIES = 1_000_000",
    "out": "max retries = 1_000_000"
+  },
+  {
+   "in": "RKLB 28 sh @ $63.05 avg (now $61.35)",
+   "out": "R, K, L, B 28 sh @ sixty-three point zero five dollars avg (now sixty-one point three five dollars)"
+  },
+  {
+   "in": "$6,167 total",
+   "out": "six thousand one hundred sixty-seven dollars total"
+  },
+  {
+   "in": "costs $1 each",
+   "out": "costs one dollar each"
+  },
+  {
+   "in": "价格是$5.5。",
+   "out": "价格是五点五美元。"
   }
  ]
 }
