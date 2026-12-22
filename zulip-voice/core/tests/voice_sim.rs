@@ -1769,3 +1769,19 @@ fn rewritten_one_word_before_the_start_word_keeps_the_reply_front() {
     assert_eq!(e.sent.len(), 1, "{}", e.acts());
     assert!(e.sent[0].starts_with("Do all of them"), "{:?}\n{}", e.sent, e.acts()); e.ok();
 }
+/// 🧑 2026-12-22 "It's playing the loading sound. Again, and it's not doing anything. No message is being played, or is to be played." (nvim 22:13:25-22:13:50):
+/// the core held a message as unread that the shell had nothing to read for; the shell's answer to `Play` is "the reading ended, nothing more", after which
+/// the core neither asks again nor plays the waiting sound.
+#[test]
+fn nothing_to_read_answer_stops_the_asking_and_the_waiting_sound() {
+    let mut e = env();
+    e.content = false;   // the shell finds nothing to read for the message the core counts as unread
+    e.ev(Ev::MessageArrived { here: true, own: false, id: 0, sender: 0 });
+    let n = 0;
+    for _ in 0..10 { if e.acts.iter().any(|(_, a)| matches!(a, Act::Play)) { break; } e.after(100); }
+    e.ev(Ev::ChunkEnded { more: false });   // nvim_zulip's answer to that Play
+    let n = e.acts.len().max(n);
+    e.after(20_000);
+    let later: Vec<String> = e.acts[n..].iter().filter(|(_, a)| matches!(a, Act::Play | Act::Sound { sound: Sound::Waiting, .. })).map(|(t, a)| format!("{t} {a:?}")).collect();
+    assert!(later.is_empty(), "{later:?}\n{}", e.acts()); e.ok();
+}
