@@ -16,7 +16,6 @@
 	<key>ProgramArguments</key>
 	<array>
 		<string>/Users/sichanghe/.local/share/zulip-voice/tts-venv/bin/python</string>
-		<string>/usr/bin/python3</string>
 		<string>/Users/sichanghe/src/agent_manager/zulip-voice/mac-speech.py</string>
 		<string>stt</string>
 	</array>
