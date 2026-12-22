@@ -23,3 +23,8 @@ Static check 2026-12-18. Base 1e21d730841e725cff4c8e0ed9ee4bf8404b4241. File has
 - zulip-voice/auto-live.mjs  5045a32952aabecf
 - zulip-voice/service/relay.mjs  c92b4be846794761
 - zulip-voice/service/probe.mjs  892eaee763a01cda
+
+## Mac amh updates
+2026-12-20, 96a1bba: Mac update uses a single ~10 MB verified release download, SHA-256 check, atomic link replacement and one launchd restart. No local build, tests or bulk disk operations.
+
+2026-12-22, 487a9e5: same bounded Mac update as above, 16 MB download cap; verified daemon by one client request and process executable check.
