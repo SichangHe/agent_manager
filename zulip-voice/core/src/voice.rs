@@ -240,6 +240,8 @@ pub struct Core {
     closed: Option<(u64, usize)>, cur_utt: u64, cur_ntok: usize,
     /// The last command-mode partial that changed (utt, text, when): a streaming recognizer only ends an utterance after a silence, so a command still being transcribed holds the 8 s window.
     cmd_heard: (u64, String, u64),
+    /// The utterance and word count closed off at a spotted start word: a recognizer that rewrites those words ("Oh, yeah." -> "Attention. What ...") is cut after the start word instead.
+    pre_kw: Option<(u64, usize)>,
     /// The utterance the spotted start word was heard in: its words before the start word stay out of the reply.
     start_utt: Option<u64>,
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
@@ -636,6 +638,7 @@ impl Core {
         if acted && matches!(k, Kw::Attention | Kw::Potato) && bind == Some(self.cur_utt) && self.cur_ntok > 0 {
             self.log(&format!("{} words heard before the {} word are not part of the session", self.cur_ntok, if k == Kw::Attention { "start" } else { "command" }));
             self.close_utt(self.cur_ntok);
+            self.pre_kw = Some((self.cur_utt, self.cur_ntok));
         }
     }
     /// The transcript `text` holds control word `kw` (as the transcript side matches it everywhere: sound-alikes, Chinese hearings).
@@ -917,9 +920,17 @@ impl Core {
         let cmd_ctx = self.in_command() || self.choice.is_some() || normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
         if cmd_ctx && has_han(&heard) { heard = zh_to_en(&heard); }
         if skip > 0 {   // 🧑 lost speech 2026-12-01: what follows the words already used is a new utterance
+            // 🧑 2026-12-21 "cutting me off again" (nvim 16:21:14): the words closed off at the spotted start word ("Oh, yeah.") were rewritten into the
+            // start word itself ("Attention! What are you saying? ..."): what follows the start word is the reply, whatever the count
+            let rewritten = self.pre_kw.is_some_and(|p| p.0 == utt && p.1 == skip) && self.mode == Mode::Input;
+            if let Some(rest) = rewritten.then(|| after_start(&heard, &self.cfg.start)).flatten() {
+                self.closed = Some((utt, heard.split_whitespace().count() - rest.split_whitespace().count()));
+                heard = rest;
+            } else {
             let ws: Vec<&str> = heard.split_whitespace().collect();
             if ws.len() <= skip { if fin { self.note_transcript_end(); } return; }
             heard = ws[skip..].join(" ");
+            }
         }
         (self.cur_utt, self.cur_ntok) = (utt, heard.split_whitespace().count());
         // 🧑 2026-12-20 "It added junk to my input again" (nvim 19:57:53): the transcript lags, so words the recognizer invented just before the spotted start word

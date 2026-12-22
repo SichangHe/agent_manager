@@ -1735,3 +1735,20 @@ fn late_words_before_the_start_word_stay_out_of_the_reply() {
     e.after(500); e.kw(Kw::Tomato); e.after(3000);
     assert_eq!(e.sent, ["I tried the feature."], "{}", e.acts()); e.ok();
 }
+/// 🧑 2026-12-21 nvim 16:21:14 "cutting me off again": the start word was spotted while the running utterance read "Oh, yeah."; the recognizer then
+/// rewrote it to "Attention. What are you saying? ..." The words after the start word are the reply: the session never times out as empty.
+#[test]
+fn rewritten_utterance_after_the_spotted_start_word_is_the_reply() {
+    let mut e = env(); e.start();
+    e.utt += 1; let u = e.utt;
+    e.ev(Ev::Onset { utt: u });   // the plugin sends it with the utterance's first words
+    for p in ["Okay.", "I'm not sure.", "Oh, yeah."] { e.ev(Ev::Partial { utt: u, text: p.into() }); e.after(2000); }
+    e.kw(Kw::Attention);
+    for p in ["Attention.", "Attention. What are you?", "Attention! What are you saying? If I understand.", "Attention! What are you saying? If I understand correctly, you are saying.", "Attention! What are you saying? If I understand correctly, you are saying that.", "Attention! What are you saying? If I understand correctly, you're saying that. Currently."] { e.after(1500); e.ev(Ev::Partial { utt: u, text: p.into() }); }
+    assert!(e.core.session_open(), "the reply closed while the human spoke: {}", e.acts());
+    e.after(1500);
+    e.ev(Ev::Final { utt: u, text: "Attention! What are you saying? If I understand correctly, you're saying that currently.".into(), speech_ms: 9000, no_speech: 0.0, logprob: -0.2 });
+    e.after(500); e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!(e.sent.len(), 1, "{}", e.acts());
+    assert!(e.sent[0].contains("What are you saying"), "{}", e.acts()); e.ok();
+}
