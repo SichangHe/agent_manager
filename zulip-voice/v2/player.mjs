@@ -107,16 +107,18 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     // second request (posted after it, so the relay starts on it first): first audio after one chunk's rendering, one extra request per cold start, nothing rendered twice.
     const k = pace.first(group.length, status !== 'playing');   // the core's split (`pace::first_request`)
     const parts = k < group.length ? [group.slice(0, k), group.slice(k)] : [group];
-    const sent = parts.map(g => sendBatch(g));
+    // 🧑 2026-12-22 after "next message" the loading sound played ~16 s: the two POSTs raced, the look-ahead reached the relay first and was rendered whole before the
+    // chunk waited for (relay queued=15538ms). Look-ahead (the second part, or anything asked for while the reading plays) is marked so: the relay renders it after.
+    const sent = parts.map((g, i) => sendBatch(g, i > 0 || status === 'playing'));
     return sent[0];
   }
   /** One on-demand request for the consecutive chunks `group` of one message; resolves null when its audio is in `localParts`, else the failure. */
-  function sendBatch(group) {
+  function sendBatch(group, ahead = false) {
     const first = group[0];
     const batch = {msgId: first.msgId, from: first.idx, to: first.idx + group.length - 1};
     batch.done = (async () => {
       wait.mark('tts-sent', `${group.length} chunk(s)`);
-      const r = await voice.ttsBatch(group.map(g => g.text));
+      const r = await voice.ttsBatch(group.map(g => g.text), {ahead});
       wait.mark(r.ok ? 'tts-back' : 'tts-failed', formatTts(r.ok ? r.clip.req : r.req) + (r.ok ? '' : ' ' + r.error));
       if (!r.ok) return r;
       localParts.set(`${first.msgId}:${first.idx}`, {...r.clip, id: r.clip.id, messageId: first.msgId, firstIdx: first.idx});
@@ -138,7 +140,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
         if (ms) { await new Promise(r => setTimeout(r, ms)); continue; }
         const list = warmQueue.shift(), first = list[0], key = `${first.msgId}:${first.idx}`;
         if (bundleOf(first)) continue;
-        const r = await oneAtATime(() => voice.ttsBatch(list.map(x => x.text)));
+        const r = await oneAtATime(() => voice.ttsBatch(list.map(x => x.text), {ahead: true}));
         if (!r.ok) { warmedKeys.delete(key); continue; }
         localParts.set(key, {...r.clip, messageId: first.msgId, firstIdx: first.idx});
         warmed.push(key);
@@ -457,7 +459,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     async warmSay(texts) {
       for (const t of texts.map(x => x.replace(/[_-]/g, ' '))) {
         if (sayCache.has(t) || navigator.onLine === false) continue;
-        const r = await oneAtATime(() => voice.ttsBatch([t]));
+        const r = await oneAtATime(() => voice.ttsBatch([t], {ahead: true}));
         if (r.ok) sayCache.set(t, r.clip);
       }
     },

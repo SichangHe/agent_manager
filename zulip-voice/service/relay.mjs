@@ -48,6 +48,7 @@ export function parseRequest(message, humanId, streamId) {
   if (request.op === 'tts' && request.texts !== undefined) {
     if (!Array.isArray(request.texts) || !request.texts.length || request.texts.length > (request.proactive ? MAX_TAIL_BATCH : MAX_BATCH) || request.texts.some(t => typeof t !== 'string' || !t.trim()) || request.texts.join('').length > (request.proactive ? 4 * MAX_TEXT_CHARS : MAX_TEXT_CHARS)) return invalid;
   } else if (request.op === 'tts' && (typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_TEXT_CHARS)) return invalid;
+  if (request.op === 'tts' && request.ahead !== undefined && typeof request.ahead !== 'boolean') return invalid;
   if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.noise !== undefined && typeof request.noise !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return invalid;
   if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return invalid;
   if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return invalid;
@@ -239,9 +240,11 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   const tenantNamed = name => tenants.find(t => t.name === (name ?? '')) ?? human;
   let saving = Promise.resolve();
   const save = () => { saving = saving.catch(() => {}).then(async () => { await writeFile(statePath + '.tmp', JSON.stringify(records), {mode: 0o600}); await rename(statePath + '.tmp', statePath); }); return saving; };
-  const pools = {stt: createPool(2), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3)), ttsBg: createPool(1)};   // TTS a human waits for and proactive renders have separate pools: a long proactive bundle never holds the slot an explicit request needs
+  const pools = {stt: createPool(2), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3)), ttsAhead: createPool(1), ttsBg: createPool(1)};   // TTS a human waits for and proactive renders have separate pools: a long proactive bundle never holds the slot an explicit request needs
   /** Explicit (non-proactive) TTS requests accepted and not yet finished: proactive renders pause at the next piece boundary while any exist. */
   let explicitTts = 0;
+  /** Look-ahead TTS requests (`ahead`: chunks a page asks for before it needs them) accepted and not yet finished: they yield to `explicitTts`, proactive renders yield to them. */
+  let aheadTts = 0;
   /** Rendered WAVs of short texts by normalized text ("Now on <topic>" announces, prompts): a repeat needs no worker call. Bounded, oldest dropped first. */
   const wavCache = new Map();
   const WAV_CACHE_MAX = 300, WAV_CACHE_CHARS = 80;
@@ -250,7 +253,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   /** Resolves once no STT job runs or waits: proactive TTS yields to dictation (on the M1 both share the CPU). */
   const sttIdle = async () => { while (pools.stt.stats().running + pools.stt.stats().waiting > 0) await new Promise(r => setTimeout(r, 50)); };
   /** Proactive work waits here before each worker call: STT and explicit TTS (what a human waits for) always go first. */
-  const humanIdle = async () => { while (explicitTts > 0 || pools.stt.stats().running + pools.stt.stats().waiting > 0) await new Promise(r => setTimeout(r, 25)); };
+  const humanIdle = async (ahead = false) => { while (explicitTts > 0 || (!ahead && aheadTts > 0) || pools.stt.stats().running + pools.stt.stats().waiting > 0) await new Promise(r => setTimeout(r, 25)); };
   /** A proactive text cut into worker calls of whole sentences, about `max` chars each, so a waiting explicit request starts within one piece's render time (well under 1 s for 200 chars). A trailing U+2029 paragraph mark stays on the last piece. */
   const proactivePieces = (text, max = 200) => {
     if (text.length <= max) return [text];
@@ -314,6 +317,9 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       if (!request.proactive) {
         const hit = wavCache.get(cacheKey(text));
         if (hit) { wavs.push(hit); cached++; continue; }
+        // 🧑 2026-12-22 after "next message" the loading sound played ~16 s (relay queued=15538ms): a look-ahead request that reached the relay first held the one
+        // render slot for all its chunks while the chunk the human waited for queued behind it. Look-ahead renders text by text, each after what a human waits for.
+        if (request.ahead) await humanIdle(true);
         const wav = await renderOne(text);
         cachePut(text, wav);
         wavs.push(wav);
@@ -643,9 +649,10 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       await save();
       const enqueuedMs = now();
       const eventLagMs = message.timestamp ? Math.max(0, now() - message.timestamp * 1000) : null;
-      const explicit = request.op === 'tts' && !request.proactive;
+      const ahead = request.op === 'tts' && !request.proactive && request.ahead === true, explicit = request.op === 'tts' && !request.proactive && !ahead;
       if (explicit) explicitTts++;
-      (request.op === 'tts' && request.proactive ? pools.ttsBg : pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant).finally(() => { if (explicit) explicitTts--; }));
+      if (ahead) aheadTts++;
+      (request.op === 'tts' && request.proactive ? pools.ttsBg : ahead ? pools.ttsAhead : pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant).finally(() => { if (explicit) explicitTts--; if (ahead) aheadTts--; }));
     },
     /**
      * Pre-renders speech for new agent messages so playback starts instantly. Policy: the first message of a burst gets a one-chunk head bundle at once

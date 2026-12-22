@@ -119,7 +119,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
   /** On-demand speech for several chunks in ONE request: `{ok: true, clip}` with `clip.texts`/`offsetsMs`; used when the service has no bundle.
    * `clip.req` (or `req` of a failure) says where the time went: `sentAt` (page clock), `attempts`, `late`, and the answering request's `roundTripMs`, `postMs` (posting the request),
    * the relay's `lagMs` (Zulip to relay), `queueMs`, `workMs` (rendering + encoding + upload; `synthMs` is the GPU part when the relay says) and `backMs` (the result's way back to this page). */
-  async function ttsBatch(texts) {
+  async function ttsBatch(texts, {ahead = false} = {}) {
     const sentAt = performance.now(), TIMEOUT = cfg.ttsTimeoutMs ?? 25000;
     const req = (r, attempts, late) => {
       const tm = r.result?.timings ?? {}, known = [r.postMs, tm.eventLagMs, tm.queueMs, tm.workMs].map(x => Number.isFinite(x) ? x : 0);
@@ -127,9 +127,9 @@ export function createVoice({zulip, cfg, log, onDelay}) {
         backMs: Number.isFinite(r.totalMs) ? Math.max(0, r.totalMs - known.reduce((a, b) => a + b, 0)) : undefined};
     };
     const ok = (r, attempts, late) => ({ok: true, clip: {...r.result, arrivedMs: Date.now(), req: req(r, attempts, late)}});
-    const first = await request('tts', {texts}, TIMEOUT, undefined, true, cfg.ttsLateMs ?? 90000);   // patient: a rate limit is waited out at the shared gate, never retried clip by clip
+    const first = await request('tts', {texts, ...(ahead ? {ahead: true} : {})}, TIMEOUT, undefined, true, cfg.ttsLateMs ?? 90000);   // patient: a rate limit is waited out at the shared gate, never retried clip by clip
     if (first.ok) return ok(first, 1, false);
-    const retry = request('tts', {texts}, TIMEOUT, undefined, true);   // a second request, while the first's late answer is still taken: whichever comes first plays
+    const retry = request('tts', {texts, ...(ahead ? {ahead: true} : {})}, TIMEOUT, undefined, true);   // a second request, while the first's late answer is still taken: whichever comes first plays
     const never = new Promise(() => {});
     const lateOk = first.late ? first.late.then(r => r?.ok ? r : never) : never;
     const r = await Promise.race([lateOk.then(x => ({x, late: true})), retry.then(x => ({x, late: false}))]);

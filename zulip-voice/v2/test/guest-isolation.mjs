@@ -323,4 +323,25 @@ await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, b
   globalThis.document = oldDocument;
 }
 
+// 🧑 2026-12-22 after "next message" the loading sound played ~16 s (web log 17:55, relay queued=15538ms): the page sent the chunk it waits for and the look-ahead
+// chunks behind it as two requests; the look-ahead reached the relay first and the relay (one TTS render at a time in production) rendered all of it first.
+// A look-ahead request (`ahead`) yields to every request a human waits for: the waited-for chunk waits for at most the one render in progress.
+{
+  const renders = [];
+  const slowTts = async (url, opts) => {
+    if (String(url).startsWith('http://127.0.0.1:8770/tts')) { renders.push(JSON.parse(opts.body).text); await sleep(150); }
+    return z.fetchImpl(url, opts);
+  };
+  const before = process.env.VOICE_TTS_CONCURRENCY; process.env.VOICE_TTS_CONCURRENCY = '1';
+  const relay2 = await createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, botId: ID.RELAY_BOT, agentBotId: ID.AGENT, streamId: ID.HR, taskStreamId: ID.TASK, stateDir: resolve(dir, 'state-ahead'), fetchImpl: slowTts, humanApi: z.api(ID.HUMAN)});
+  if (before === undefined) delete process.env.VOICE_TTS_CONCURRENCY; else process.env.VOICE_TTS_CONCURRENCY = before;
+  const send = async (id, fields) => relay2.handle(await z.post(ID.HUMAN, ID.HR, 'tts', JSON.stringify({voice: 1, id, op: 'tts', ...fields})));
+  await send('ahead-00000001', {texts: ['Ahead one.', 'Ahead two.', 'Ahead three.', 'Ahead four.'], ahead: true});
+  await sleep(30);
+  await send('waited-0000001', {texts: ['Waited for.']});
+  for (const start = Date.now(); Date.now() - start < 8000 && !['ahead-00000001', 'waited-0000001'].every(id => z.results(ID.HR).some(r => r.body.id === id)); ) await sleep(20);
+  assert.ok(renders.indexOf('Waited for.') >= 0 && renders.indexOf('Waited for.') <= 1, 'the chunk waited for was rendered after the look-ahead: ' + JSON.stringify(renders));
+  assert.equal(renders.length, 5, 'every text rendered once: ' + JSON.stringify(renders));
+}
+
 console.log('ok guest isolation');

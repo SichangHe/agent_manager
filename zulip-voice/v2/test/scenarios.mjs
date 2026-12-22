@@ -495,6 +495,20 @@ scenarios.waitingSoundStartedByTheOsIsPaused = async ctx => {
   await app.waitFor('logged and paused', () => /waiting sound started by something else/.test(window.__voice.log.text()) && window.__ringback.paused, undefined, 3000);
 };
 
+// 🧑 2026-12-22 after "next message" the loading sound played ~16 s (web log 17:55, relay queued=15538ms): the chunk waited for and the look-ahead went as two requests that
+// raced; the relay rendered the look-ahead first. The look-ahead request says so (`ahead`), the one waited for does not: the relay renders it first (guest-isolation.mjs).
+scenarios.lookAheadRequestIsMarked = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.unlock();
+  fake.post({topic: 'alpha', content: report('Cold start')});
+  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
+  const tts = fake.relayRequests.filter(r => r.op === 'tts' && !r.proactive);
+  assert.ok(tts.length >= 2, 'expected the chunk waited for and the look-ahead as two requests: ' + JSON.stringify(tts.map(r => r.texts?.length)));
+  const [a, b] = tts;   // in the order they reached the relay, which is the race
+  assert.equal([a, b].filter(r => r.ahead === true).length, 1, 'exactly one of the two is look-ahead: ' + JSON.stringify([a, b].map(r => ({n: r.texts?.length, ahead: r.ahead}))));
+  assert.ok([a, b].find(r => r.ahead === undefined).texts.length <= [a, b].find(r => r.ahead).texts.length, 'the chunk waited for is the small request');
+};
+
 // (e) 2026-11-28 e4a8946: the page never starts more Zulip calls than its cap in any minute, however many user actions and events ask for them.
 scenarios.callCap = async ctx => {
   const {fake, app} = await world(ctx);
