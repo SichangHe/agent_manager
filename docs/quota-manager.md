@@ -24,7 +24,15 @@ observer (`amh quota serve`, `--live` to act)
     - `quota-redeem.journal`: write-ahead log of redemptions
     - `quota-notices.json`, `amh-quota-appeared.txt`: amh side
 - the watcher's minute pass (`quota_observer::watcher_pass`) clears Claude's session limit evidence on `quota_appeared` and tells about a dead observer
-- amh never pauses or holds back workers for pool quota; a session's own limit pause stays (`docs/session-quota-pauses.md`)
+- priority pausing (`src/quota_pause.rs`, main machine, in the watcher's pass): 🧑 "Of course we need priority pausing"
+    - predicted from `quota_pace`: a provider whose burn minus its uncertainty is above its ceiling (the most it can burn without running dry before a refill) pauses its lowest-priority workers, in proportion to the excess
+    - order: `amh task priorities` (`launch.priority_tasks`, unread urgent, numbers lower first, unset last)
+    - never wait: managers, guests, `hold.never`, held agents, other machines' tasks
+    - waiting: `omnigent::send` refuses all but the human's messages (queued ones are retried), no reminders or revival; a turn already running goes on
+    - one change per provider per hour, judged on burn since the last change (up to 6 h); workers return once burn plus uncertainty is under the ceiling
+    - `quota-pause.json` in the state folder; older than 15 min (dead watcher or observer) pauses nobody
+    - the main manager is told when a pause starts and ends; `amh quota status` shows it; `quota.priority_pause = "false"` turns it off
+- a session's own limit pause: `docs/session-quota-pauses.md`
 - notices once per key via `quota-notices.json`, to `quota.notify_task` (default `quota_support.md`)
     - observer dead, proxy unreadable twice, actuator failed twice, uncertain or rejected redemption
 

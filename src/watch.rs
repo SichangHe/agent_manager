@@ -1467,6 +1467,10 @@ impl Watcher {
                     true => omnigent::status(settings, task.address()),
                     false => ("elsewhere", format!("its agent is not on this machine ({})", task.address())),
                 };
+                let (state, evidence) = match crate::quota_pause::waiting(task.address()) {
+                    Some(why) if state == "ready" => ("paused", format!("low priority while quota is short; your messages still reach it ({why})")),
+                    _ => (state, evidence),
+                };
                 let session = match task.address().starts_with(omnigent::PREFIX) {
                     true => omnigent::session_times(settings, task.address()),
                     false => omnigent::SessionFacts::default(),

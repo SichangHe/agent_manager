@@ -36,6 +36,7 @@ mod quota_apikey;
 mod quota_core;
 mod quota_observer;
 mod quota_pace;
+mod quota_pause;
 mod remote;
 mod release;
 mod replies;

@@ -89,6 +89,10 @@ pub fn watcher_pass(settings: &Settings, store: &Store) -> Vec<String> {
             "the quota snapshot is over 15 minutes old: the observer (`amh quota serve`) is not running.",
         );
     }
+    // Only on fresh readings: without them the pause file goes stale and nobody waits.
+    if let Some(fresh) = snapshot.as_ref().filter(|s| now - s.generated_at <= core::TTL_S) {
+        lines.extend(crate::quota_pause::pass(settings, store, &fresh.buckets, now));
+    }
     let snapshot = snapshot.unwrap_or_default();
     let last = store.record(APPEARED_RECORD).unwrap_or_default();
     let recorded = |pool: &str| {
@@ -1146,7 +1150,7 @@ pub fn status(state_dir: &Path, now: i64) -> Result<String, String> {
     )
     .map(|r| crate::quota_pace::summary_lines(&r))
     .unwrap_or_else(|e| format!("pace: {e}\n"));
-    Ok(status_text(&snapshot, now, &events) + &pace + &apikey::lines(&snapshot.api_keys, now))
+    Ok(status_text(&snapshot, now, &events) + &pace + &crate::quota_pause::status_lines(state_dir, now) + &apikey::lines(&snapshot.api_keys, now))
 }
 
 #[cfg(test)]

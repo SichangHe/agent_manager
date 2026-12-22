@@ -66,6 +66,10 @@ pub fn problems(
         if !work::expects_agent(&task) || crate::remote::task_elsewhere(settings, &task) || crate::remote::task_retired(settings, &task) {
             continue;
         }
+        // Waiting for quota on purpose: no reminder, revival or stall count.
+        if crate::quota_pause::waiting(task.address()).is_some() {
+            continue;
+        }
         let (state, evidence) = omnigent::status(settings, task.address());
         if let Some(problem) = work::problem_of(&task, state) {
             found.push((task, problem, evidence));

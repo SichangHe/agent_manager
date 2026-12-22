@@ -487,6 +487,10 @@ fn send_checked(
     if let Some(why) = held(address) {
         return Err(format!("{address} is held ({why}); keep requests pending"));
     }
+    // The human's own messages (sent without a slot check) always go through.
+    if slot_checked && let Some(why) = crate::quota_pause::waiting(address) {
+        return Err(format!("{address} waits for quota, as a low-priority task ({why}); keep requests pending"));
+    }
     let current = match api(
         settings,
         "GET",
