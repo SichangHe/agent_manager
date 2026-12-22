@@ -244,6 +244,7 @@ async function loadTopic(topic) {
   if (!r.ok) return [];
   const fresh = r.data.messages.map(ing).filter(addFetched);
   model.markRead(reads.pending());   // our reads the server has not confirmed yet stay read
+  reads.sync(topic);   // a fetched copy older than our own confirmed flag stays read (the core: `read.rs` FetchedUnread)
   model.markLoaded(topic);
   if (topic === current) { if (fresh.length === r.data.messages.length) hasEarlier = !r.data.found_oldest; for (const m of fresh) appendMessage(m); }
   return fresh;
@@ -270,6 +271,7 @@ async function loadRecent() {
     if (x.ok) for (const m of x.data.messages) addFetched(ing(m));
   }
   model.markRead(reads.pending());
+  if (current) reads.sync(current);
 }
 
 
@@ -348,7 +350,7 @@ function onEvent(event) {
       model.markRead(event.messages);
       reads.forget(event.messages);
       for (const id of event.messages) if (!reads.mine(id)) player.removeFuture(id);   // our own read flag coming back is not 'read elsewhere'
-    } else { model.markUnread(event.messages.filter(id => { const m = model.find(id); return !(m && model.isMine(m)); }), Object.fromEntries(Object.entries(event.message_details ?? {}).filter(([, d]) => d.type === 'stream').map(([id, d]) => [id, keyFor(d.stream_id, d.topic)]))); }
+    } else { const ids = event.messages.filter(id => { const m = model.find(id); return !(m && model.isMine(m)); }); model.markUnread(ids, Object.fromEntries(Object.entries(event.message_details ?? {}).filter(([, d]) => d.type === 'stream').map(([id, d]) => [id, keyFor(d.stream_id, d.topic)]))); reads.unmarked(ids); }
     renderUnread();
   }
 }

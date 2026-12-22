@@ -6,6 +6,9 @@
 //! - a message starting to play reads every earlier unread message of its thread, never itself (web `onItemStart`, nvim `mark_upto(first - 1)`): reading moves forward
 //! - a failed request keeps its ids read here and asks again after `flags::FLAG_RETRY_MS` (the web's rule; nvim showed them unread again)
 //! - an id read elsewhere, or deleted, is no longer ours to send
+//! - 🧑 2026-12-19 "when the connection is unstable ... the web app would replay the previous message from the agent": a fetched copy (history or snapshot) saying unread
+//!   is not an unread event: it may predate our own flag (a reload racing the flag request on reconnect). For an id this client flagged within `flags::ECHO_MS` it is stale:
+//!   the id stays read (and is shown read again). Only `Unmarked` (the server's `update_message_flags` remove event) makes such an id unread.
 use crate::flags::{self, Flags};
 use crate::reads::{self, Reads};
 
@@ -39,6 +42,8 @@ pub enum Ev<'a> {
     Forget(Vec<u64>),
     /// Ids an earlier run had not confirmed (its `persist`): read, sent as soon as possible.
     Restore(Vec<u64>),
+    /// A fetched copy of `id` (history, register snapshot) says unread where this client had it read: stale when this client flagged it lately, else unread again.
+    FetchedUnread(u64),
 }
 
 #[derive(Default)]
@@ -65,6 +70,8 @@ impl ReadState {
             Ev::Flush => (vec![], flags::Ev::Flush),
             Ev::Answered { ok } => (vec![], flags::Ev::Sent { ok }),
             Ev::Forget(ids) => (vec![], flags::Ev::Forget(ids)),
+            Ev::FetchedUnread(id) if self.queue.ours(id, now) => (vec![id], flags::Ev::Tick),   // our flag is newer than the copy: keep it read
+            Ev::FetchedUnread(id) => { let ids = self.policy.step(reads::Ev::Unmarked(id)); (ids.clone(), flags::Ev::Add(ids)) }
             Ev::Restore(ids) => { self.policy.restore_read(&ids); (ids.clone(), flags::Ev::Restore(ids)) }
         };
         let f = self.queue.step(q, now);

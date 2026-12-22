@@ -360,6 +360,34 @@ scenarios.heardMessageRepostedAfterSendIsNotReplayed = async ctx => {
   }
 };
 
+// 🧑 2026-12-19 "It seems like that when the connection is unstable. Sometimes the web app would replay the previous message from the agent after I finish my input.":
+// on reconnect the page re-registers, its read-flag request goes out with the thread reload; the flag is answered first, then the reload's older copy (unread) arrives.
+// That copy overwrote the read flag, the core took it for an unread event, and autoplay read the heard message again. The core now keeps an id it flagged lately read.
+scenarios.staleReloadAfterReconnectDoesNotReplay = async ctx => {
+  const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 300}});
+  await app.unlock();
+  let flagged = false;
+  const releaseFlags = fake.hold((m, path) => m === 'POST' && path === 'messages/flags' && (flagged = true));
+  const x = fake.post({topic: 'alpha', content: 'Short agent note.'});
+  await app.waitFor('heard', id => new RegExp(`audio\\s+start ${id}:0`).test(window.__voice.log.text()), x);
+  await app.waitFor('idle', () => window.__voice.player.snapshot().status === 'idle', undefined, 15000);
+  for (let i = 0; i < 100 && !flagged; i++) await sleep(50);
+  assert.ok(flagged, 'the read flag request never went out');
+  let reloaded = false;
+  const releaseReload = fake.hold((m, path, p) => m === 'GET' && path === 'messages' && (p.narrow ?? []).some(n => n.operator === 'topic') && (reloaded = true), {after: true});
+  fake.expireQueue();   // the queue is gone (a long drop): the next poll re-registers
+  for (let i = 0; i < 300 && !reloaded; i++) await sleep(50);
+  if (!reloaded) console.log((await app.page.evaluate(() => window.__voice.log.text())).slice(-3000), fake.calls.slice(-10), fake.polls.slice(-5));
+  assert.ok(reloaded, 'the page did not reload the thread');
+  releaseFlags();
+  for (let i = 0; i < 100 && !fake.isRead(x); i++) await sleep(20);
+  await sleep(200);
+  releaseReload();
+  await sleep(2500);
+  const starts = (await app.page.evaluate(id => window.__voice.log.text().match(new RegExp(`audio\\s+start ${id}:0`, 'g')) ?? [], x)).length;
+  assert.equal(starts, 1, 'the heard message was played again after the reconnect');
+};
+
 // (d) 2026-11-29 a229bdf: after a connection drop while waiting for audio, playback resumes by itself on reconnect (it used to stop and need a tap). Since 2026-12-12 offline is said ("connection lost"), not the waiting sound.
 scenarios.dropWhileLoadingResumesOnReconnect = async ctx => {
   const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 500}});

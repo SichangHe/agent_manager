@@ -20,7 +20,7 @@ export function createReads({zulip, model, store, onChange, core}) {
     for (const m of model.agentMessages(topic)) {
       const read = !!m.flags?.includes('read'), was = known.get(m.id);
       if (was === undefined) run(rs.step(READ.known, {id: m.id, thread: thread(topic), read, at: m.timestamp * 1000, text: m.content}));
-      else if (was !== read) run(rs.step(read ? READ.remote : READ.unmarked, {id: m.id}));
+      else if (was !== read) { const out = run(rs.step(read ? READ.remote : READ.fetchedUnread, {id: m.id})); known.set(m.id, read || out.read.includes(m.id)); continue; }   // a fetched unread copy may predate our own flag: the core says (`read.rs`)
       known.set(m.id, read);
     }
   }
@@ -36,6 +36,8 @@ export function createReads({zulip, model, store, onChange, core}) {
   function arrived(m) { sync(m.subject); const read = !!m.flags?.includes('read'); known.set(m.id, read); return run(rs.step(READ.arrived, {id: m.id, thread: thread(m.subject), read, at: Date.now(), text: m.content})).read.includes(m.id); }
   /** An agent message was deleted (call before it leaves the model): a replacement already here may count read; the id is no longer ours to send. */
   function deleted(m) { sync(m.subject); known.delete(m.id); return run(rs.step(READ.deleted, {id: m.id, at: Date.now()})).read; }
+  /** The server's unread event (`update_message_flags` remove): unread again, whoever had read it. Call after `model.markUnread`. */
+  function unmarked(ids) { for (const id of ids) if (known.get(id)) { known.set(id, false); run(rs.step(READ.unmarked, {id})); } }
   const flush = () => run(rs.step(READ.flush));
   /** No longer ours to send (read elsewhere, or deleted). */
   function forget(ids) { run(rs.step(READ.forget, {ids})); }
@@ -51,5 +53,5 @@ export function createReads({zulip, model, store, onChange, core}) {
   const restored = store.get(KEY, []);
   if (restored.length) run(rs.step(READ.restore, {ids: restored}));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flush(); });
-  return {mark, started, arrived, deleted, own, catchUp, flush, mine: rs.ours, forget, has: id => pending.includes(id), pending: () => pending, size: () => pending.length};
+  return {mark, started, arrived, deleted, own, catchUp, flush, unmarked, sync, mine: rs.ours, forget, has: id => pending.includes(id), pending: () => pending, size: () => pending.length};
 }

@@ -162,7 +162,7 @@ export function createNav(core, now = () => performance.now()) {
 
 /** The read state (`../core/src/read.rs`: which ids are read and when the flag request goes out, one owner). Tags are documented at `rs_step` in `../core/src/ffi.rs`.
  * `step(tag, {id, thread, read, at, text, ids, ok})` -> `{read, send, wakeMs, persist, anchor}`. */
-export const READ = {known: 0, arrived: 1, deleted: 2, heard: 3, past: 4, hand: 5, sent: 6, remote: 7, unmarked: 8, own: 9, catchUp: 10, started: 11, tick: 12, flush: 13, answered: 14, forget: 15, restore: 16};
+export const READ = {known: 0, arrived: 1, deleted: 2, heard: 3, past: 4, hand: 5, sent: 6, remote: 7, unmarked: 8, own: 9, catchUp: 10, started: 11, tick: 12, flush: 13, answered: 14, forget: 15, restore: 16, fetchedUnread: 17};
 export function createReadState(core) {
   const h = core.rs_new();
   const nums = t => t.split(' ').filter(Boolean).map(Number);

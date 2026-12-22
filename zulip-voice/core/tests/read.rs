@@ -97,3 +97,33 @@ fn read_state_through_the_c_abi() {
     assert_eq!(call(14, "", 0.0, 0.0, 1, 1510.0), "\n\n-\n\n-");
     assert_eq!(call(16, "20 21", 0.0, 0.0, 0, 1520.0), "20 21\n20 21\n-\n20 21\n-");
 }
+
+/// 🧑 2026-12-19 "when the connection is unstable. Sometimes the web app would replay the previous message from the agent after I finish my input":
+/// on reconnect the page reloads the thread while its flag request is in flight; the request is answered first, then the older copy (unread) arrives.
+/// A fetched unread copy of an id we flagged lately is stale: it stays read. The server's unread event still makes it unread.
+#[test]
+fn a_stale_fetched_copy_does_not_unread_our_own_flag() {
+    let mut r = ReadState::new();
+    known(&mut r, 1, 1, false, 0);
+    r.step(Ev::Policy(P::Heard(1)), 0);
+    assert_eq!(r.step(Ev::Flush, 1).send, vec![1]);
+    assert!(r.step(Ev::Answered { ok: true }, 2).persist.is_empty());
+    let out = r.step(Ev::FetchedUnread(1), 3);
+    assert_eq!(out.read, vec![1], "the stale copy is shown read again");
+    assert!(out.send.is_empty() && out.persist.is_empty());
+    assert!(r.step(Ev::Started(2), 4).read.is_empty());
+    known(&mut r, 2, 1, false, 5);
+    assert!(r.step(Ev::Started(2), 6).read.is_empty(), "1 is still read: nothing earlier to read");
+    r.step(Ev::Policy(P::Unmarked(1)), 7);
+    assert_eq!(r.step(Ev::Started(2), 8).read, vec![1], "the server's unread event does make it unread");
+}
+
+/// A fetched unread copy of an id this client never flagged (read elsewhere, then unread there) is unread here too.
+#[test]
+fn a_fetched_unread_copy_of_a_foreign_read_is_unread() {
+    let mut r = ReadState::new();
+    known(&mut r, 1, 1, true, 0);
+    known(&mut r, 2, 1, false, 0);
+    assert!(r.step(Ev::FetchedUnread(1), 1).read.is_empty());
+    assert_eq!(r.step(Ev::Started(2), 2).read, vec![1]);
+}
