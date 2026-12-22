@@ -1,6 +1,7 @@
 /**
  * 🧑 2026-12-19 "Sometimes the web app takes forever to. Play a play playback.": one request rendered all 4 chunks of a message (work=24127 ms) before any sound.
- * Fake relay with one GPU that renders N ms per chunk, one chunk at a time, and answers a request once all its chunks are done. Asserts the first chunk starts
+ * Fake relay with one GPU that renders N ms per chunk, one chunk at a time, and answers a request once all its chunks are done;
+ * a text already made or being made is not made again (the relay's `renderShared`, `aheadMade`; tested in guest-isolation.mjs). Asserts the first chunk starts
  * after about one chunk's rendering, every chunk is rendered once, and all chunks play in order. `node test/first-audio.mjs`
  */
 import assert from 'node:assert/strict';
@@ -28,13 +29,13 @@ globalThis.navigator ??= {};
 
 const MSG = 7, texts = Array.from({length: 4}, (_, i) => `sentence number ${i} of a long agent message.`), DUR = 3 * N;   // audio of a chunk: about 3x its rendering (0.33x realtime)
 let gpu = Promise.resolve(), n = 0;
-const rendered = [];
+const rendered = [], made = new Map();
 const voice = {
   bundleFor: () => undefined,
   chunkIndex: (p, m, idx) => p.messageId === m && idx >= p.firstIdx && idx < p.firstIdx + p.texts.length ? idx - p.firstIdx : -1,
   ttsBatch: async ts => {   // one GPU, chunks rendered one at a time in arrival order; the request answers when its last chunk is done
-    for (const t of ts) gpu = gpu.then(() => new Promise(r => setTimeout(r, N))).then(() => rendered.push(t));
-    await gpu;
+    for (const t of ts) if (!made.has(t)) made.set(t, gpu = gpu.then(() => new Promise(r => setTimeout(r, N))).then(() => rendered.push(t)));
+    await Promise.all(ts.map(t => made.get(t)));
     const id = `b${n++}`, p = {id, texts: ts, offsetsMs: ts.map((_, k) => k * DUR), durationMs: ts.length * DUR, audioURL: `u:${id}`, arrivedMs: Date.now(), req: {}};
     parts.set(p.audioURL, p); return {ok: true, clip: p};
   },

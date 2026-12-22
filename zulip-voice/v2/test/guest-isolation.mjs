@@ -342,6 +342,18 @@ await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, b
   for (const start = Date.now(); Date.now() - start < 8000 && !['ahead-00000001', 'waited-0000001'].every(id => z.results(ID.HR).some(r => r.body.id === id)); ) await sleep(20);
   assert.ok(renders.indexOf('Waited for.') >= 0 && renders.indexOf('Waited for.') <= 1, 'the chunk waited for was rendered after the look-ahead: ' + JSON.stringify(renders));
   assert.equal(renders.length, 5, 'every text rendered once: ' + JSON.stringify(renders));
+  // the page then waits for a chunk that its look-ahead request holds, and asks for it alone: it is answered before the look-ahead, and still rendered once
+  renders.length = 0;
+  const long = 'More one, ' + 'a chunk of ordinary length, longer than what the relay keeps in its cache of short texts, '.repeat(2);
+  await send('ahead-00000002', {texts: [long, 'More two.', 'More three.', 'More four.'], ahead: true});
+  for (const start = Date.now(); Date.now() - start < 5000 && renders.length < 2; ) await sleep(5);   // the long chunk is made, the request goes on
+  await send('waited-0000002', {texts: [long]});
+  await send('waited-0000003', {texts: ['More three.']});
+  const has = id => z.results(ID.HR).some(r => r.body.id === id);
+  let aheadLast = false;
+  for (const start = Date.now(); Date.now() - start < 8000 && !['ahead-00000002', 'waited-0000002', 'waited-0000003'].every(has); ) { if (has('waited-0000002') && has('waited-0000003') && !has('ahead-00000002')) aheadLast = true; await sleep(5); }
+  assert.ok(aheadLast, 'the chunks waited for were answered with or after the whole look-ahead');
+  assert.deepEqual([...renders].sort(), ['More four.', long, 'More three.', 'More two.'].sort(), 'every text rendered once');
 }
 
 console.log('ok guest isolation');

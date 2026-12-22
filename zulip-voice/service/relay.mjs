@@ -307,21 +307,32 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     return `bytes=${audio.length} stt=${now() - t}ms`;
   }
 
+  // A chunk asked for alone while a look-ahead request holds it is made once: `rendering` has the renders going on (cache key -> promise), `aheadMade` the finished
+  // chunks of look-ahead requests not answered yet (most chunks are too long for `wavCache`); both are dropped as those end.
+  const rendering = new Map(), aheadMade = new Map();
+  const madeWav = text => wavCache.get(cacheKey(text)) ?? aheadMade.get(cacheKey(text));
+  function renderShared(text) {
+    const key = cacheKey(text);
+    let job = rendering.get(key);
+    if (!job) { job = renderOne(text).then(wav => { cachePut(text, wav); return wav; }).finally(() => rendering.delete(key)); rendering.set(key, job); }
+    return job;
+  }
+
   /** Renders `texts` with the GPU worker into one WAV bundle and uploads it: `result` gets `offsetsMs`, `durationMs`, `texts`, upload links. */
   async function synthesize(request, result, record) {
     const t = now();
     const texts = request.texts ?? [request.text];
-    const wavs = [];
+    const wavs = [], kept = [];
     let cached = 0;
-    for (const text of texts) {
+    try { for (const text of texts) {
       if (!request.proactive) {
-        const hit = wavCache.get(cacheKey(text));
+        const hit = madeWav(text);
         if (hit) { wavs.push(hit); cached++; continue; }
         // 🧑 2026-12-22 after "next message" the loading sound played ~16 s (relay queued=15538ms): a look-ahead request that reached the relay first held the one
         // render slot for all its chunks while the chunk the human waited for queued behind it. Look-ahead renders text by text, each after what a human waits for.
         if (request.ahead) await humanIdle(true);
-        const wav = await renderOne(text);
-        cachePut(text, wav);
+        const wav = madeWav(text) ?? await renderShared(text);   // looked up again: the wait above may have been for this very text
+        if (request.ahead) { aheadMade.set(cacheKey(text), wav); kept.push(cacheKey(text)); }
         wavs.push(wav);
         continue;
       }
@@ -329,7 +340,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       const parts = [];
       for (const piece of proactivePieces(text)) { await humanIdle(); parts.push(await renderOne(piece)); }
       wavs.push(parts.length === 1 ? parts[0] : bundleWavs(parts).bytes);
-    }
+    } } finally { for (const k of kept) aheadMade.delete(k); }
     const gpuMs = now() - t;
     result.synthMs = gpuMs;   // the rendering part of `timings.workMs` (the rest is encoding and upload): a client's slow-playback report tells GPU time from the rest
     const bundle = bundleWavs(wavs);

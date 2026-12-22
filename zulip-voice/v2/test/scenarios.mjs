@@ -509,6 +509,18 @@ scenarios.lookAheadRequestIsMarked = async ctx => {
   assert.ok([a, b].find(r => r.ahead === undefined).texts.length <= [a, b].find(r => r.ahead).texts.length, 'the chunk waited for is the small request');
 };
 
+// 🧑 2026-12-19 "Sometimes the web app takes forever to. Play a play playback." (reports 2026-12-22 19:01, 19:26): the next chunk was inside a look-ahead request still rendering;
+// it is asked for alone as soon as it is waited for, and plays while the look-ahead is still on its way
+scenarios.waitedForChunkInsideLookAheadIsAskedForAlone = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.unlock();
+  fake.holdRelay(req => req.op === 'tts' && req.ahead === true);   // the look-ahead never answers
+  fake.post({topic: 'alpha', content: report('Slow look-ahead')});
+  await app.waitFor('second chunk plays', () => { const s = window.__voice.player.snapshot(); return s.status === 'playing' && s.index >= 1; }, undefined, 25000);
+  assert.match(await app.page.evaluate(() => window.__voice.log.text()), /is waited for inside a look-ahead request: asked for alone/);
+  fake.holdRelay(false);
+};
+
 // (e) 2026-11-28 e4a8946: the page never starts more Zulip calls than its cap in any minute, however many user actions and events ask for them.
 scenarios.callCap = async ctx => {
   const {fake, app} = await world(ctx);

@@ -97,7 +97,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     if (source === 'service' || source === 'local' || list !== items) return null;
     if (source === 'join') {   // prefetching the next chunks must not post a request of its own: the batch in flight covers them
       wait.mark('tts-joined', `${first.msgId}:${first.idx}`);
-      return batches.find(b => b.msgId === first.msgId && first.idx >= b.from && first.idx <= b.to).done;
+      return firstDone(covering(first));
     }
     const run = [];   // the chunks of this message that follow and have no audio yet
     for (let j = i; j < list.length && list[j].msgId === first.msgId && list[j].idx === first.idx + run.length && !bundleOf(list[j]); j++) run.push(list[j]);
@@ -112,16 +112,31 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const sent = parts.map((g, i) => sendBatch(g, i > 0 || status === 'playing'));
     return sent[0];
   }
+  const covering = it => batches.filter(b => b.msgId === it.msgId && it.idx >= b.from && it.idx <= b.to);
+  /** Resolves null as soon as one of the requests `list` has its audio, else the last failure. */
+  const firstDone = list => new Promise(res => { let left = list.length; for (const b of list) b.done.then(r => { if (!r || !--left) res(r); }); });
+  // 🧑 2026-12-19 "Sometimes the web app takes forever to. Play a play playback." (reports 2026-12-22 18:01, 19:01, 19:26: "tts-joined", then 9-14 s): the chunk the human now waits
+  // for was inside a look-ahead request still rendering, which answers only when all its chunks are made. The chunk is asked for alone as well: the relay renders
+  // it before the rest of the look-ahead (or answers from its cache), and whichever answer comes first plays.
+  function rush(i) {
+    const it = items[i];
+    if (!it || bundleOf(it)) return;
+    const list = covering(it);
+    if (!list.length || list.some(b => !b.ahead || b.from === b.to)) return;
+    log('audio', `chunk ${it.msgId}:${it.idx} is waited for inside a look-ahead request: asked for alone`);
+    sendBatch([it], false, ':now');
+    clips.delete(i);   // the look-ahead's answer alone was awaited there
+  }
   /** One on-demand request for the consecutive chunks `group` of one message; resolves null when its audio is in `localParts`, else the failure. */
-  function sendBatch(group, ahead = false) {
+  function sendBatch(group, ahead = false, keyTail = '') {
     const first = group[0];
-    const batch = {msgId: first.msgId, from: first.idx, to: first.idx + group.length - 1};
+    const batch = {msgId: first.msgId, from: first.idx, to: first.idx + group.length - 1, ahead};
     batch.done = (async () => {
       wait.mark('tts-sent', `${group.length} chunk(s)`);
       const r = await voice.ttsBatch(group.map(g => g.text), {ahead});
       wait.mark(r.ok ? 'tts-back' : 'tts-failed', formatTts(r.ok ? r.clip.req : r.req) + (r.ok ? '' : ' ' + r.error));
       if (!r.ok) return r;
-      localParts.set(`${first.msgId}:${first.idx}`, {...r.clip, id: r.clip.id, messageId: first.msgId, firstIdx: first.idx});
+      localParts.set(`${first.msgId}:${first.idx}${keyTail}`, {...r.clip, id: r.clip.id, messageId: first.msgId, firstIdx: first.idx});
       return null;
     })().finally(() => batches.splice(batches.indexOf(batch), 1));
     batches.push(batch);
@@ -229,7 +244,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     wait.mark(loaded === true ? 'canplay' : loaded === 'timeout' ? 'load-timeout' : 'load-failed');
     if (myGen !== gen()) return {stale: true};
     if (loaded === 'timeout') { clips.delete(i); return {error: 'audio load timed out'}; }   // the clip itself is fine: the retry loads it again, no new speech
-    if (!loaded) { clips.delete(i); localParts.delete(`${r.bundle.part.messageId ?? items[i]?.msgId}:${r.bundle.part.firstIdx}`); voice.dropPart?.(r.bundle.part); return {error: 'audio failed to load'}; }
+    if (!loaded) { clips.delete(i); for (const [k, p] of localParts) if (p === r.bundle.part) localParts.delete(k); voice.dropPart?.(r.bundle.part); return {error: 'audio failed to load'}; }
     slot.ready = true; slot.bundleId = variantId(r.bundle.part); slot.used = Date.now();
     return {slot, seekMs: r.bundle.startMs, bundle: r.bundle};
   }
@@ -297,7 +312,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   }
   async function doLoad(gen, i) {
     if (!items[i]) { feed(LOADED, gen, 0); return; }
-    clipFor(i); prefetch(i);
+    rush(i); clipFor(i); prefetch(i);
     const r = await attach(i, gen);
     if (r.stale) return;
     if (r.error) { error = r.error; clips.delete(i); feed(LOADED, gen, 0); return; }
