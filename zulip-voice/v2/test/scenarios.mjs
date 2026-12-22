@@ -446,6 +446,55 @@ scenarios.loadingSoundStartsAtOnce = async ctx => {
   await app.waitFor('waiting sound off', () => !window.__voice.player.ambientOn(), undefined, 3000);
 };
 
+// 🧑 2026-12-22 "The web app has the habit of random. Playing loading sound. ... It's just idle.": three ways the waiting sound played on with nothing loading.
+// (1) a live swap while audio loaded: the restored core still believed it loaded, and the new player, idle, never said otherwise (it reports changes only).
+scenarios.swapWhileLoadingLeavesNoWaitingSound = async ctx => {
+  const {fake, app, swap} = await world(ctx, {live: true, prefs: {'voice2-autoplay': false}});   // no autoplay: the new build starts no reading of its own
+  await app.unlock();
+  fake.holdRelay(true);
+  fake.post({topic: 'alpha', content: report('Held')});
+  await app.waitFor('message shown', () => document.querySelectorAll('.msg').length === 1);
+  await app.page.locator('#play').click();
+  await app.waitFor('waiting sound on', () => /waiting sound on/.test(window.__voice.log.text()), undefined, 15000);
+  await swap(text => text.replace('if (handoff.wasPlaying) setTimeout(resumeAfterPause, 300);', ''));   // the new player does not carry the reading on: idle
+  await app.waitFor('the core was restored', () => /voice core restored from the previous version/.test(window.__voice.log.text()), undefined, 8000);
+  await app.page.evaluate(() => window.__voice.vctl.autoplayChanged());   // any later event lets the core act on what it believes (here: a config push)
+  await sleep(2000);
+  const st = await app.page.evaluate(() => ({status: window.__voice.player.position().status, on: window.__voice.player.ambientOn(), log: window.__voice.log.text().slice(-1500)}));
+  assert.ok(!['loading', 'error'].includes(st.status), `the new player loads (${st.status}): not the case under test`);
+  assert.ok(!st.on, 'the waiting sound plays on an idle player after the swap\n' + st.log);
+  fake.holdRelay(false);
+};
+// (2) the shell carried out a nested step's stop before the outer step's waiting sound started: that sound then played on, and nothing stopped it.
+scenarios.reportDuringWaitingSoundStartIsHandledAfterIt = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.unlock();
+  await app.page.evaluate(() => {   // the player reports "no longer loading" at once, from inside the start of the waiting sound
+    const p = window.__voice.player, ambient = p.ambient; let once = true;
+    p.ambient = on => { if (on && once) { once = false; window.__voice.vctl.loading(false); } return ambient(on); };
+  });
+  fake.holdRelay(true);
+  fake.post({topic: 'alpha', content: report('Held')});
+  await app.waitFor('waiting sound on', () => /waiting sound on/.test(window.__voice.log.text()), undefined, 15000);
+  await app.waitFor('the waiting sound is stopped', () => !window.__voice.player.ambientOn(), undefined, 2000).catch(async () => assert.fail('the waiting sound plays on after the core stopped it\n' + await app.page.evaluate(() => window.__voice.log.text().slice(-1500))));
+  fake.holdRelay(false);
+};
+// (3) the looping element started by something else (the OS, media keys) is logged and paused.
+scenarios.waitingSoundStartedByTheOsIsPaused = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.unlock();
+  await app.page.evaluate(() => { const play = HTMLMediaElement.prototype.play; HTMLMediaElement.prototype.play = function () { if (this.loop) window.__ringback = this; return play.call(this); }; });
+  fake.holdRelay(true);
+  const m = fake.post({topic: 'alpha', content: report('Held')});
+  await app.waitFor('waiting sound on', () => /waiting sound on/.test(window.__voice.log.text()), undefined, 15000);
+  fake.holdRelay(false);
+  await app.waitFor('it plays', id => new RegExp(`audio\\s+start ${id}:0`).test(window.__voice.log.text()), m, 20000);
+  await app.waitFor('waiting sound off', () => !window.__voice.player.ambientOn(), undefined, 3000);
+  assert.ok(await app.page.evaluate(() => !!window.__ringback), 'the ringback element was not found');
+  await app.page.evaluate(() => { window.__ringback.play().catch(() => {}); });   // what a media key does
+  await app.waitFor('logged and paused', () => /waiting sound started by something else/.test(window.__voice.log.text()) && window.__ringback.paused, undefined, 3000);
+};
+
 // (e) 2026-11-28 e4a8946: the page never starts more Zulip calls than its cap in any minute, however many user actions and events ask for them.
 scenarios.callCap = async ctx => {
   const {fake, app} = await world(ctx);

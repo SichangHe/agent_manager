@@ -219,6 +219,14 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   assert.doesNotMatch(vc, /END_WORD_QUIET_MS/);   // an on-device end word sends at once
 }
 
+{ // 🧑 2026-12-22 "random. Playing loading sound": the core's answer to a status can change the player at once, and that newer status is reported first (nested);
+  // the outer report then told the core the older one ("loading" after "playing"), and the waiting sound played with nothing loading. The player's status now is reported (source-level guard).
+  const app = readFileSync(new URL('../app.mjs', import.meta.url), 'utf8');
+  const body = app.slice(app.indexOf('function renderTransport('), app.indexOf("$('play').dataset.state = status;"));
+  assert.match(body, /reportLoading\(player\.position\(\)\.status\)/);
+  assert.doesNotMatch(body, /reportLoading\(status\)/);
+}
+
 { // the command chime does not swallow the speech that follows the command word (source-level guard)
   const {readFileSync} = await import('node:fs');
   assert.match(readFileSync(new URL('../recorder.mjs', import.meta.url), 'utf8'), /if \(replyMode\) \{ preroll\.push\(frame\);[^]*?\} else preroll = \[\];\s*return;/);

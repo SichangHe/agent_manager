@@ -606,7 +606,7 @@ function renderTransport({status, error, stopped = false}) {
   // Before the core hears of the idle: its beep holds a resume due now (the last chunk is reported ended only after this), see endOfQueueResumeDoesNotReplay.
   if (status === 'idle' && prevStatus === 'playing' && !stopped) { log('audio', 'queue finished: end beep'); vctl.queueEnd(); }
   if (status !== prevStatus) vctl.playback(status);
-  reportLoading(status);
+  reportLoading(player.position().status);   // the player's status now: the core's answer above may have changed it already (a nested report came first; this one is not older)
   $('play').dataset.state = status;
   try { navigator.mediaSession.playbackState = status === 'playing' || status === 'loading' ? 'playing' : status === 'paused' ? 'paused' : 'none'; } catch { /* unsupported */ }
   $('play').setAttribute('aria-label', status === 'playing' ? t('pause') : t('play'));
@@ -1376,7 +1376,9 @@ if (handoff) {
   if (nowMsgId !== null) highlight();
   feed.scrollTop = handoff.scrollTop;
   if (handoff.dict) dictation.restore(handoff.dict);
-  setTimeout(() => vctl.resume(handoff.vc), 400);
+  // 🧑 2026-12-22 "random. Playing loading sound ... It's just idle": the restored core still believed the old player's audio was loading, and this player reports changes
+  // only; idle, it never said "not loading" and the waiting sound looped. After the restore it tells its own state once.
+  setTimeout(() => { vctl.resume(handoff.vc); loadingSent = null; reportLoading(player.position().status); log('audio', `loading told to the restored core: ${loadingSent}`); }, 400);
   if (handoff.wasPlaying) setTimeout(resumeAfterPause, 300);   // playback carries on from the chunk it was in
   log('app', handoff.restored ? `swap not done, still on ${BUILD}: ${handoff.restored}` : `swapped in from ${handoff.build}${navCut() ? `; cut off at ${navCut().msgId}:${navCut().idx}` : ''}`);
 }

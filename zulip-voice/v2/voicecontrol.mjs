@@ -74,17 +74,24 @@ export function createVoiceControl(ctx) {
   const setDraft = text => { draft.value = text; ctx.autosize(); };
 
   // ---- the core: events in, actions out ----
-  let dictatingSent = false, hereSent = false;
+  let dictatingSent = false, hereSent = false, performing = 0;
+  /** Events raised while the actions of a step are carried out (the player reports at once, e.g. loading): handled after all of that step's actions. */
+  const raised = [];
   function vs(tag, text = '', a = 0, b = 0, c = 0, d = 0) {
+    // 🧑 2026-12-22 "random. Playing loading sound ... It's just idle": a nested step's `stop_sound` was carried out before the outer step's waiting sound was started,
+    // so that sound then played on, stopped by nothing. The core's actions run in its order; an event they raise waits for the rest of them.
+    if (performing) { raised.push([tag, text, a, b, c, d]); return; }
     // the core learns the thread shown at start (it hears of every switch after): a reply's end word binds the reply to it (`send`)
     if (!hereSent && tag !== TAG.here) { let cur = null; try { cur = ctx.current?.(); } catch { /* the app is still starting */ } if (cur) { hereSent = true; vs(TAG.here, cur); } }
     // the core learns of typing or dictation by hand before any other event: an urgent notice arriving between two polls was spoken over it (WebKit, full run)
     if (tag !== TAG.dictating) { let d = dictatingSent; try { d = !!ctx.dictating(); } catch { /* the app is still starting */ } if (d !== dictatingSent) { dictatingSent = d; vs(TAG.dictating, '', d ? 1 : 0); } }
     const before = bits();
     if (!(before & STATE.session)) { base = draft.value; baseThread = ctx.current?.() ?? null; basesLeft = {}; }
-    for (const act of vcore.step(tag, text, a, b, c, d)) perform(act);
+    performing++;
+    try { for (const act of vcore.step(tag, text, a, b, c, d)) perform(act); } finally { performing--; }
     if (restoreBase) { restoreBase = false; setDraft(base); ctx.saveDraft(); }
     syncAfter(before);
+    while (!performing && raised.length) vs(...raised.shift());
   }
   /** What follows any change of the core's state: the shell's own state (hold, local commands, recorder modes, UI) follows the bits. `before`: the bits before the change. */
   function syncAfter(before) {

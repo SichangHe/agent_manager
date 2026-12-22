@@ -56,6 +56,9 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   });
   const sayEl = audio.say, earEl = audio.ear, ambientEl = Object.assign(audio.ambient, {loop: true, volume: 0});   // the waiting sound (generated locally on first use)
   let ambientUrl = '', ambientSpans = [], ambientOn = false, ambientPlaying = false, ambientJob = null;
+  // 🧑 2026-12-22 "random. Playing loading sound": the looping element can be started by something else (the OS, media keys, an audio session change) with nothing logging or
+  // stopping it. Only this player's own start counts; any other is logged and paused. A property, not a listener: the element is kept across a swap, the newest player owns it.
+  ambientEl.onplay = () => { if (ambientPlaying) return; log('audio', 'waiting sound started by something else (OS, media keys): paused'); ambientEl.pause(); };
   let rate = 1, lastTimeMs = 0;
   const clips = new Map();
   try { navigator.audioSession.type = 'playback'; } catch { /* unsupported */ }
@@ -370,7 +373,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     },
     isUnlocked: () => unlocked,
     /** An app swap: silences this player's elements (they stay in `kept`) without telling the core or the app. */
-    detach() { sayGen++; ambientJob?.stop?.(); ambientJob = null; for (const el of [...slots.map(s => s.el), sayEl, earEl, ambientEl]) el.pause(); ambientOn = false; if (ambientSpans.length) ambientSpans.at(-1)[1] = Math.min(ambientSpans.at(-1)[1], Date.now()); },
+    detach() { sayGen++; ambientJob?.stop?.(); ambientJob = null; ambientPlaying = false; ambientEl.onplay = null; for (const el of [...slots.map(s => s.el), sayEl, earEl, ambientEl]) el.pause(); ambientOn = false; if (ambientSpans.length) ambientSpans.at(-1)[1] = Math.min(ambientSpans.at(-1)[1], Date.now()); },
     /** The waiting sound: a quiet phone ringback, made locally, played through the audio actor; `ambient(true)` starts it at once (after any sound playing), `ambient(false)` stops it at once. */
     ambient(on) {
       if (on === ambientOn) return;
