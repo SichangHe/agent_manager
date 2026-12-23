@@ -96,8 +96,7 @@
 {"name": "drop_and_reconnect_reads_once", "why": "a message that came during a lost connection is read once after it",
  "seed": [{"as": "one", "text": "Apples are red.", "unread": false}],
  "steps": [{"pause": 1500}, {"net": false}, {"pause": 3000}, {"post": {"as": "two", "text": "Plums are blue."}}, {"net": true}, {"wait": {"reading": "two"}}],
- "expect": {"heard": ["two: Plums are blue."], "unread": []},
- "known_failing": {"nvim": "read once, but marked read up to a minute late: the retries of the drop use up the background half of the call cap"}},
+ "expect": {"heard": ["two: Plums are blue."], "unread": []}},
 
 {"name": "reply_while_offline_is_sent_once", "why": "a reply typed without a connection is posted once when it is back", "autoplay": false,
  "seed": [{"as": "one", "text": "Apples are red.", "unread": false}],
@@ -115,8 +114,7 @@
 
 {"name": "page_reload_during_input", "only": "web", "why": "a reload in the middle of a spoken reply keeps its words in the box", "autoplay": false,
  "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"reload": true}, {"pause": 1500}],
- "expect": {"draft": "fix the build", "posted": []},
- "known_failing": {"web": "the words of a spoken reply not yet sent are gone after a reload"}},
+ "expect": {"draft": "fix the build", "posted": []}},
 
 {"name": "two_tabs_read_once", "only": "web", "why": "with the app open in two tabs a message is heard once, not twice at the same time",
  "steps": [{"second_tab": true}, {"post": {"as": "one", "text": "Apples are red."}}, {"pause": 2000}],

@@ -1379,6 +1379,8 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 renderRate(); renderAuto(); renderPrevButton(); $('prev-agent').onclick = switchBack; $('next-unread').onclick = switchNextUnread;
 // A saved Voice control setting re-arms after reload: try at once, else on the first tap anywhere.
 vctl.start();
+{ const open = store.get('voice2-open-reply', null);   // the page was reloaded in the middle of a spoken reply: its words wait in its thread's box, unsent (a swap of the version goes on with it)
+  if (open && !handoff) { store.set('voice2-open-reply', null); if (open.topic && open.text) { store.set('voice2-draft:' + open.topic, open.text); log('app', 'words of a spoken reply cut off by a reload are back in the box'); } } }
 if (current) { draftEl.value = store.get('voice2-draft:' + current, ''); renderFeed(); renderUnread(); }
 autosize();
 renderConn(events.info());
