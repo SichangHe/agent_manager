@@ -1424,7 +1424,11 @@ fn kw_check_garbled_start_word_keeps_the_dictation() {
         assert!(e.core.session_open() && e.draft.to_lowercase().contains("fix the build before lunch"), "{said}: {}", e.acts());
         e.kw(Kw::Tomato); e.after(3000);
         assert_eq!(e.sent.len(), 1, "{}", e.acts()); e.ok();
+        assert!(e.sent[0].to_lowercase().starts_with("fix the build"), "{:?}", e.sent);
     }
+    // 2026-12-23 20:52 "Tension, resume," was posted; and the word itself, said later in the reply, stays
+    let mut e = env(); e.start(); hit_in(&mut e, Kw::Attention, "Tension, resume the tests,"); e.after(300); e.speak("Tension is high"); e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!(e.sent.len(), 1, "{}", e.acts()); assert!(e.sent[0].starts_with("resume the tests") && e.sent[0].contains("Tension is high"), "{:?}", e.sent); e.ok();
 }
 /// Review #3: a reply restored after a false cancel word is never sent by the silence timer, only by the end word; on timeout it closes, its draft kept.
 #[test]

@@ -708,10 +708,16 @@ impl Core {
         self.on_keyword(word, 0);
         self.spotted_ms = None;
     }
+    /// `text` begins with the start word cut at its front ("Tension, resume" was posted, 2026-12-23 20:52; "Hattention"). Only for the utterance the spotter heard "attention" in:
+    /// elsewhere these are words of their own.
+    fn garbled_start(&self, text: &str) -> bool {
+        self.word_is(&self.cfg.start, "attention") && normalize(text).split(' ').next().is_some_and(|w| w.ends_with("tension") || w.ends_with("tention"))
+    }
     /// The transcript `text` holds control word `kw` (as the transcript side matches it everywhere: sound-alikes, Chinese hearings).
     fn kw_heard(&self, kw: Kw, text: &str) -> bool {
         let c = &self.cfg;
         let t = self.zh_fix(text);
+        if kw == Kw::Attention && self.garbled_start(&t) { return true; }
         let alts = [t.clone(), zh_to_en(&t), zh_end_to_en(&t, &c.end)];
         alts.iter().any(|t| {
             let ws: Vec<&str> = t.split_whitespace().collect();
@@ -1085,6 +1091,9 @@ impl Core {
             if let Some(i) = (1..ws.len()).find(|&i| after_start(&ws[i..].join(" "), &self.cfg.start).is_some()) {
                 if fin { self.log(&format!("{i} words before the start word are not part of the reply")); }
                 heard = ws[i..].join(" ");
+            } else if after_start(&heard, &self.cfg.start).is_none() && self.garbled_start(&heard) {
+                if fin { self.log(&format!("{:?} is the spotted start word, misheard: not part of the reply", ws[0])); }
+                heard = ws[1..].join(" ");
             }
         }
         // A transcript that starts with the command word or the start word is not noise whatever its confidence ("Potato." alone scores low): the keyword spotter may have missed it, and this is the fallback.
