@@ -86,8 +86,10 @@ pub fn request_effects(store: &Store) -> Result<(), String> {
         drop(finding);
         if !resolved.is_empty() {
             let _phase = crate::store::Phase::new("request_effects.unblock");
-            for mut task in store.active_mentioning(&resolved)? {
-                if requests::unblock(&mut task, &resolved)? {
+            let ids: Vec<String> = resolved.iter().map(|(id, _)| id.clone()).collect();
+            for mut task in store.active_mentioning(&ids)? {
+                let own: Vec<String> = resolved.iter().filter(|(_, actor)| actor == task.address()).map(|(id, _)| id.clone()).collect();
+                if requests::unblock(&mut task, &ids, &own)? {
                     store.save(&task)?;
                 }
             }
@@ -2263,13 +2265,14 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 dir => dir.map(str::to_owned),
             };
             work::NEW_DIR.with_borrow_mut(|new| *new = dir);
+            let ordered = if human_started(false) { "on the human's order".to_owned() } else { format!("by {}", crate::log::caller()) };
             let new = agents::replace(
                 &settings,
                 &store,
                 &name,
                 message,
                 text("tool").map(|tool| (tool, text("model").unwrap_or_default(), "")),
-                "on the human's order",
+                &ordered,
             );
             work::NEW_DIR.with_borrow_mut(|new| *new = None);
             let new = new?;

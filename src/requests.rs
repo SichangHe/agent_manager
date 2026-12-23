@@ -261,7 +261,7 @@ pub fn decide(
     let withdrawn = request.stage == Stage::Added;
     request.evidence = match (withdrawn, in_place) {
         (true, true) => format!("withdrawn by {creator}, because its creator {} is gone", request.creator),
-        (true, false) => "withdrawn by its creator".to_owned(),
+        (true, false) => "closed by its creator: answered, or no longer needed".to_owned(),
         (false, true) => format!("{}; approved by {creator}, because its creator {} is gone", request.evidence, request.creator),
         (false, false) => request.evidence.clone(),
     };
@@ -433,6 +433,10 @@ pub fn unwait(task: &mut Task, id: &str, drop: &[String]) -> Result<(), String> 
 
 /// Record messages in markdown before delivery, so an interrupted action can retry them.
 pub fn queue(task: &mut Task, to: &str, message: &str) -> Result<(), String> {
+    // The human's items have no agent to tell: such notices were queued and dropped, 685 times by Dec 23 2026.
+    if to == crate::tasks::HUMAN_TASK {
+        return Ok(());
+    }
     let mut queued = notifications(task)?;
     queued.push(json!({"to": to, "text": message}));
     set_notifications(task, queued);
@@ -720,14 +724,17 @@ pub const OLD_S: i64 = 7 * 86400;
 /// A list with more open items than this is flagged.
 pub const LONG_LIST: usize = 15;
 
-pub fn unblock(task: &mut Task, resolved: &[String]) -> Result<bool, String> {
+/// Drop the `resolved` requests from what `task` waits for. Its agent is told once nothing is left to wait for, unless it resolved one of them itself (`own`).
+// workflow_study.md, 2026-12-23: 896 of 1,350 such notices went to the agent that had just resolved the dependency; each cost it a turn.
+pub fn unblock(task: &mut Task, resolved: &[String], own: &[String]) -> Result<bool, String> {
     let mut records = sync(task)?;
     let mut changed = false;
     for request in &mut records {
         let was_blocked = !request.blockers.is_empty();
+        let knows = request.blockers.iter().any(|id| own.contains(id));
         let n = request.blockers.len();
         request.blockers.retain(|id| !resolved.contains(id));
-        if was_blocked && request.blockers.is_empty() {
+        if was_blocked && request.blockers.is_empty() && !knows {
             queue(
                 task,
                 &task.name.clone(),
@@ -761,6 +768,23 @@ mod tests {
         };
         assert!(crate::tasks::add_item(&mut task, "deliver the requested change", human).is_ok());
         task
+    }
+
+    #[test]
+    fn an_agent_is_not_told_that_what_it_resolved_itself_is_resolved() -> Result<(), String> {
+        for (own, told) in [(true, 0), (false, 1)] {
+            let mut owner = task("owner.md", false);
+            let mut dependency = task("dependency.md", true);
+            let waiting = sync(&mut owner)?[0].id.clone();
+            let blocker = sync(&mut dependency)?[0].id.clone();
+            let all = [owner.clone(), dependency];
+            wait(&mut owner, &waiting, std::slice::from_ref(&blocker), &all)?;
+            let done = [blocker];
+            assert!(unblock(&mut owner, &done, if own { &done } else { &[] })?);
+            assert_eq!(ready_items(&owner), ["deliver the requested change"]);
+            assert_eq!(notifications(&owner)?.len(), told);
+        }
+        Ok(())
     }
 
     #[test]
@@ -832,7 +856,7 @@ mod tests {
         .ok_or("unexpected unavailable runtime")?;
         assert!(nudges.is_empty());
         finish(&mut dependency, &blocker, "dependency delivered")?;
-        unblock(&mut owner, std::slice::from_ref(&blocker))?;
+        unblock(&mut owner, std::slice::from_ref(&blocker), &[])?;
         assert_eq!(ready_items(&owner), ["deliver the requested change"]);
         assert_eq!(
             crate::work::problem_of(&owner, "ready"),
@@ -979,7 +1003,7 @@ mod tests {
         let blockers = &sync(&mut owner)?[0].blockers;
         assert!(blockers.contains(&blocker) && blockers.iter().any(|b| b.starts_with(EXTERNAL)));
         // A resolved request ID never releases an external wait.
-        assert!(unblock(&mut owner, std::slice::from_ref(&blocker))?);
+        assert!(unblock(&mut owner, std::slice::from_ref(&blocker), &[])?);
         assert!(!ready_items(&owner).contains(&item.as_str()));
         assert!(wait_on(&mut owner, &waiting, Some(("  ", end))).is_err());
         wait_on(&mut owner, &waiting, None)?;
@@ -1099,11 +1123,11 @@ mod tests {
         );
         assert!(finish(&mut dependent, &dependent_id, "finished").is_err());
         finish(&mut blocker, &blocker_id, "delivered")?;
-        assert!(!unblock(&mut dependent, &[])?);
+        assert!(!unblock(&mut dependent, &[], &[])?);
         decide(&mut blocker, &blocker_id, "creator.md", true, "", false)?;
-        assert!(unblock(&mut dependent, std::slice::from_ref(&blocker_id))?);
+        assert!(unblock(&mut dependent, std::slice::from_ref(&blocker_id), &[])?);
         assert_eq!(notifications(&dependent)?.len(), 1);
-        assert!(!unblock(&mut dependent, std::slice::from_ref(&blocker_id))?);
+        assert!(!unblock(&mut dependent, std::slice::from_ref(&blocker_id), &[])?);
         assert_eq!(notifications(&dependent)?.len(), 1);
         Ok(())
     }

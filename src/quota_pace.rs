@@ -159,8 +159,10 @@ fn account_pace(
     now: i64,
 ) -> Value {
     let hours_left = reset.map(|r| ((r - now) as f64 / 3600.0).max(0.0));
+    // A reset credit empties the window without moving its end (Dec 23 2026): start after the last fall, else the burn comes out negative.
+    let refilled = samples.windows(2).rposition(|pair| pair[1].used < pair[0].used - 1.0).map_or(0, |at| at + 1);
     // Only this quota period: samples whose reset matches the current one, so a reset's drop to 0 is never fitted.
-    let points: Vec<(f64, f64)> = samples
+    let points: Vec<(f64, f64)> = samples[refilled..]
         .iter()
         .filter(|s| match (s.reset, reset) {
             (Some(a), Some(b)) => (a - b).abs() <= SAME_RESET_S,
@@ -542,6 +544,12 @@ mod tests {
         assert_eq!(verdict(10.0, 0.3, 1.0), "over");
         assert_eq!(verdict(0.5, 0.3, 1.0), "under");
         assert_eq!(verdict(0.9, 0.3, 1.0), "on");
+        let mut refilled = vec![Sample { t: now - 3 * 3600 - 300, used: 99.0, reset: Some(reset) }];
+        refilled.append(&mut samples);
+        let p = account_pace(&refilled, 90.0, Some(reset), false, now);
+        assert!((p["rate_pct_per_h"].as_f64().unwrap() - 10.0).abs() < 0.5, "a reset credit left the window's end where it was");
+        let mut samples = refilled;
+        samples.remove(0);
         let gone = account_pace(&samples, 100.0, Some(reset), true, now);
         assert_eq!(gone["needed_pct_per_h"], 0.0);
     }
