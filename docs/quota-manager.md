@@ -50,6 +50,8 @@ settings (dotted keys, `env.toml` or `config.toml`)
 - `quota.proxy_key_file` (required for the observer), `quota.proxy_url`
 - `quota.deny`: comma list of auth file names never to use; a new credential is used at once
 - `quota.redeem`: `"true"`
+    - Claude: only for the weekly limit: weekly reading at least 99 %, or at least 90 % with a proxy cooldown that ends with the weekly window (a burst between two readings)
+    - an account reset in this cycle is not published as exhausted
 - `quota.notify_task`
 - `quota.apikeys`: comma list naming the proxy's `claude-api-key` entries in config order (the management API shows no names)
 - `quota.apikey.<name>.monthly_usd`: monthly limit in USD; wins over `monthly_tokens`; used, pace, used-up check and late priority are all in USD

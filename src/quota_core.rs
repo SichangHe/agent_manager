@@ -641,12 +641,24 @@ const REDEEM_GAP_S: i64 = 6 * 3600;
 // 🧑 "Yes" (to redeeming Codex resets automatically as soon as an account runs out)
 // 🧑 "I see we have full resets. Use it right after earlier accounts run out?" (Claude full resets)
 /// A Claude reset is spent only on the weekly limit: a 5h limit clears by itself within hours.
+///
+/// A burst can hit the limit while the last reading is still lower; then the proxy's cooldown, which ends with the weekly window, tells (Dec 15 2026: 18 s after it).
 fn weekly_out(b: &Bucket) -> bool {
+    let full = |w: &Window| w.state == WinState::Active && w.used_pct >= OK_BELOW_PCT;
+    let until_weekly = |w: &Window| {
+        b.status == Status::Exhausted
+            && matches!((w.resets_at, b.next_reset), (Some(end), Some(until)) if (end - until).abs() <= SAME_END_S)
+    };
     b.pool != "claude"
-        || b.windows.iter().any(|w| {
-            w.kind == Kind::D7 && w.state == WinState::Active && w.used_pct >= OK_BELOW_PCT
-        })
+        || b.windows.iter().any(|w| w.kind == Kind::D7 && full(w))
+        || (!b.windows.iter().any(|w| w.kind == Kind::H5 && full(w))
+            && b.windows.iter().any(|w| w.kind == Kind::D7 && w.state == WinState::Active && w.used_pct >= BURST_FROM_PCT && until_weekly(w)))
 }
+
+/// A burst between two readings is not taken to cover more than the rest from here.
+const BURST_FROM_PCT: f64 = 90.0;
+/// A cooldown that ends this close to a window's end is for that window.
+const SAME_END_S: i64 = 300;
 
 pub fn should_redeem(journal: &[Value], b: &Bucket, authorized: bool, now: i64) -> bool {
     let recent = journal.iter().any(|e| {

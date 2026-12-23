@@ -996,6 +996,15 @@ pub fn cycle(
             }
         }
     }
+    // An account reset just now is no longer out: published as exhausted, it would send the main manager to Codex until the next observation.
+    let reset_now: BTreeMap<String, i64> = core::redeemed_at(&files.journal()?).into_iter().filter(|(_, at)| *at == now).collect();
+    let (buckets, pools) = if reset_now.is_empty() {
+        (buckets, pools)
+    } else {
+        let left = core::forget_pre_redemption_buckets(&buckets, &reset_now);
+        let pools = core::pools(&left, now);
+        (left, pools)
+    };
     let snapshot = Snapshot {
         generated_at: now,
         live,
@@ -1247,6 +1256,17 @@ mod tests {
                         }
                     }
                     json!({"status_code": if consume_status == 201 { 504 } else { consume_status }, "body": "{}"})
+                } else if let Some(url) = body["url"].as_str().filter(|u| u.starts_with(CLAUDE_API)) {
+                    let answer = if url.ends_with("/reset_rate_limits") {
+                        l.lock().expect("log").push(format!("{} {} {}", body["method"].as_str().unwrap_or_default(), url, body["data"].as_str().unwrap_or_default()));
+                        credits.lock().expect("credits").clear();
+                        json!({"result": "reset"})
+                    } else if url.ends_with("/profile") {
+                        json!({"organization": {"uuid": "org-1"}})
+                    } else {
+                        json!({"cedar_ember": {"eligible": true, "grants": credits.lock().expect("credits").clone()}})
+                    };
+                    json!({"status_code": 200, "body": answer.to_string()})
                 } else {
                     let list = json!({"credits": credits.lock().expect("credits").clone()});
                     json!({"status_code": 200, "body": list.to_string()})
@@ -1305,6 +1325,59 @@ mod tests {
         )
     }
 
+    /// `used` percent of the weekly window; `out`: the proxy cools the account down until this time.
+    fn claude(used: f64, now: i64, week_end: i64, out: Option<i64>) -> Value {
+        let iso = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|t| t.to_rfc3339()).unwrap_or_default();
+        let mut file = json!({"name": "claude-1-a@x.org.json", "provider": "claude", "email": "a@x.org", "auth_index": "c1", "disabled": false,
+            "quota": {"observed_at": iso(now - 20), "signals": {"Anthropic-Ratelimit-Unified-7d-Utilization": (used / 100.0).to_string(), "Anthropic-Ratelimit-Unified-7d-Reset": week_end.to_string()}}});
+        if let Some(until) = out {
+            file["cooldowns"] = json!([{"reason": "credential_quota", "retry_at": iso(until)}]);
+        }
+        file
+    }
+
+    #[test]
+    fn a_claude_weekly_limit_claims_the_full_reset_once() {
+        let now = 1_798_000_000;
+        let week_end = now + 10 * 3600;
+        let grants = || {
+            vec![
+                json!({"id": "launch-fable", "resets_left": 1, "paused": false, "ends_at": "2027-03-09T07:59:00+00:00", "clears": ["seven_day_overage_included"]}),
+                json!({"id": "full-reset", "resets_left": 1, "paused": false, "ends_at": "2027-03-08T07:59:00+00:00", "clears": ["seven_day", "seven_day_cowork"]}),
+            ]
+        };
+        for (case, used, out, claims) in [
+            ("reads-100", 100.0, None, 1),
+            ("burst-past-a-97-reading", 97.0, Some(week_end + 18), 1),
+            ("five-hour-limit", 60.0, Some(now + 7200), 0),
+            ("not-out", 97.0, None, 0),
+        ] {
+            let dir = temp(&format!("claude-{case}"));
+            let proxy = fake_proxy(json!({"files": [claude(90.0, now - 600, week_end, None)]}), grants(), 200);
+            let settings = settings_for(&proxy, &dir, &[("quota.redeem", "true")]);
+            let (store, files, mut memory) = (store_for(&dir), Files { dir: dir.clone() }, Memory::default());
+            let p = Proxy::new(&settings).expect("proxy");
+            for t in [now - 600, now - 300] {
+                cycle(&settings, &store, &p, &files, &mut memory, true, t).expect("cycle");
+            }
+            assert!(steps_of(&files).is_empty(), "{case}: nothing at 90%");
+            *proxy.files.lock().expect("files") = json!({"files": [claude(used, now, week_end, out)]});
+            let snapshot = cycle(&settings, &store, &p, &files, &mut memory, true, now).expect("cycle");
+            for t in [300, 600] {
+                cycle(&settings, &store, &p, &files, &mut memory, true, now + t).expect("cycle");
+            }
+            let calls: Vec<String> = proxy.log.lock().expect("log").iter().filter(|c| c.contains("reset_rate_limits")).cloned().collect();
+            assert_eq!(calls.len(), claims, "{case}: {calls:?}");
+            if claims == 1 {
+                assert!(calls[0].starts_with("POST https://api.anthropic.com/api/organizations/org-1/reset_rate_limits"));
+                assert!(calls[0].contains("\"grant_id\":\"full-reset\"") && calls[0].contains("\"program\":\"cedar_ember\""));
+                assert_eq!(steps_of(&files), ["intent", "called", "confirmed"], "{case}");
+                assert!(snapshot.buckets.iter().all(|b| b.status != Status::Exhausted), "{case}: no longer published as out");
+            }
+            fs::remove_dir_all(&dir).expect("cleanup");
+        }
+    }
+
     #[test]
     fn full_cycle_against_a_fake_proxy_redeems_once_and_never_twice() {
         let dir = temp("cycle");
@@ -1323,7 +1396,7 @@ mod tests {
         );
         let p = Proxy::new(&settings).expect("proxy");
         let first = cycle(&settings, &store, &p, &files, &mut memory, true, now).expect("cycle");
-        assert!(first.buckets.iter().any(|b| b.status == Status::Exhausted));
+        assert!(first.buckets.iter().all(|b| b.status != Status::Exhausted), "`a` was reset in this cycle");
         let calls = proxy.log.lock().expect("log").clone();
         // Only the momentary disable that clears the proxy's cooldown after the redemption, at once re-enabled.
         let off = calls
