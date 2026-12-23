@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {parseAgentMessage, messageChunks, speechPieces, speechText, useCore, assembleReply, isCancelWord} from '../text.mjs';
 import {loadCore as loadWasmCore} from '../zulip.mjs';
-import {parseRequest, sttTimeoutMs, wavDurationMs} from '../../service/relay.mjs';
+import {parseRequest, sttWithRetry, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
 import {packParts} from '../voice.mjs';
 import {spelling, compose, ready, does, valid} from '../keywords.mjs';
@@ -618,14 +618,25 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   assert.deepEqual(rs.reload(null, [5, 8], 5), {vanished: [], arrived: []});
   assert.deepEqual(rs.reload([5], [8], null), {vanished: [], arrived: [8]});
 }
-{   // a clip's length, as the page sizes its pieces by and as the relay's transcription limit grows with (the page took 8-bit clips for 16-bit: half as long)
+{   // a clip's length (the page's transcription times took 8-bit clips for 16-bit: half as long)
   const {resampleToWav, clipSeconds} = await import('../recorder.mjs');
   const clip = async s => { const blob = resampleToWav([new Float32Array(48000 * s)], 48000); return {blob, bytes: Buffer.from(await blob.arrayBuffer())}; };
   const [two, twenty] = [await clip(2), await clip(20)];
   assert.equal(clipSeconds(two.blob), 2); assert.equal(wavDurationMs(twenty.bytes), 20000);
-  assert.equal(sttTimeoutMs(two.bytes), 16000); assert.equal(sttTimeoutMs(twenty.bytes), 25000);
-  assert.equal(sttTimeoutMs(Buffer.from('not a wav')), 15000);
-  assert.ok(2 * sttTimeoutMs((await clip(120)).bytes) < 60000, 'both tries end before the page gives up');
+}
+{ // the relay asks the speech service again after a dropped connection, never after a timeout
+  let calls = 0;
+  assert.equal(await sttWithRetry(async () => { if (++calls === 1) throw Error('socket hang up'); return 'text'; }), 'text');
+  assert.equal(calls, 2);
+  calls = 0;
+  const keepAlive = setTimeout(() => {}, 5000);   // the timeout's own timer does not keep node running
+  const hang = signal => new Promise((_, reject) => { calls++; signal.addEventListener('abort', () => reject(signal.reason)); });
+  await assert.rejects(sttWithRetry(hang, 30), {name: 'TimeoutError'});
+  assert.equal(calls, 1);
+  calls = 0;
+  await assert.rejects(sttWithRetry(signal => calls ? hang(signal) : (calls++, Promise.reject(Error('dropped'))), 30), {name: 'TimeoutError'});
+  assert.equal(calls, 2, 'the second try ends at the same deadline');
+  clearTimeout(keepAlive);
 }
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers

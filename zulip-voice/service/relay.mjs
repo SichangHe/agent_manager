@@ -16,8 +16,12 @@ const MAX_BATCH = 20;
 const MAX_TAIL_BATCH = 60;       // chunks in one pre-rendered tail bundle (about 4 minutes of speech)
 const SHORT_MESSAGE_CHUNKS = 3;
 const FIRST_TAIL_CHUNKS = 2;     // the first tail bundle after the head; later ones double  // messages up to this many chunks are rendered as a single bundle
-/** How long one transcription may take: 15 s and half a second per second of audio (reply pieces go up to 20 s). At most 28 s: the one retry must end within the 60 s the client waits. */
-export const sttTimeoutMs = wav => Math.min(28000, 15000 + (wavDurationMs(wav) ?? 0) / 2);
+const STT_TIMEOUT_MS = 45000;    // both tries together: the client waits 60 s, and Zulip, the clip's download and the queue need some of it
+/** `call(signal)`, once more if the connection drops: the single-threaded speech service can drop one under load. Never again after the timeout: the service still finishes the first job, so a second would wait behind it and double the load. */
+export async function sttWithRetry(call, timeoutMs = STT_TIMEOUT_MS) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  return call(signal).catch(error => { if (signal.aborted) throw error; return call(signal); });
+}
 const SEND_DEADLINE_MS = 6000;   // `send` posts what is transcribed by now; slower clips are added by an edit
 const COALESCE_MS = 3000;        // messages arriving within this window of the first share one tail bundle
 const ORPHAN_SWEEP_MS = 1000 * Number(process.env.VOICE_ORPHAN_SWEEP_S || 300);   // listing 500 messages and attachments costs 3+ calls; deletes are capped below
@@ -294,8 +298,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       if (request.noise) { result.text = ''; result.noise = true; return `noise kept bytes=${audio.length}`; }
     }
     const t = now();
-    const sttCall = () => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.lang === 'en' || request.lang === 'zh' ? {'X-Lang': request.lang} : {}), ...(request.kws ? {'X-Kws': '1'} : {})}, signal: AbortSignal.timeout(sttTimeoutMs(audio))});
-    const response = await sttCall().catch(() => sttCall());   // one retry: the single-threaded speech service can drop a connection under load
+    const response = await sttWithRetry(signal => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.lang === 'en' || request.lang === 'zh' ? {'X-Lang': request.lang} : {}), ...(request.kws ? {'X-Kws': '1'} : {})}, signal}));
     if (!response.ok) throw Error('Transcription failed: HTTP ' + response.status);
     const data = await response.json();
     if (typeof data.text !== 'string') throw Error('Invalid transcript');
