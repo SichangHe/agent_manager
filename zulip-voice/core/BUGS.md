@@ -3,6 +3,14 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## Start and command words not instant (🧑 2026-12-22)
+- symptom: 🧑 "Also, the command and input start word no longer feel. Instantaneous, like they did a few days back. I can see now. That the NeoVim plugin recognizes the command start word and doesn't enter the. Command mode for another second."
+- cause: the on-device spotter misses some words (nvim logs: 6 of 10 command words on Dec 14, 7 of 20 on Dec 22); standby then acted on the utterance's final only, seconds later. No code change was found that made it worse
+- fix: a partial whose first word is the start or command word acts as a spotter hit, once per utterance (`on_missed_word`). Was in nvim's `handsfree.lua` `on_text` (nvim_zulip 044a468, 5474364) since 2026-12-22, now in the core for every shell
+- limits: the web sends no partials in standby, so there a missed word still waits for its clip's transcript; how soon a partial comes is the recognizer's
+- kept fixed by: core `missed_word_opens_its_mode_at_the_first_partial`, `a_word_that_acted_does_not_act_again`; nvim `tests/kws_partial.lua` (at most 50 ms)
+- deployment: pending voice-core release (no ABI change; an older snapshot still loads)
+
 ## web: a switch by hand said no "Now on X" (🧑 2026-12-18)
 - symptom: 🧑 "Currently, on the web app. Switching agent does not play any notification sound that says. Now, at something something agent anymore. This is a regression" (log 2026-12-19 00:41:44: the switch to m1_terminal_viz, no `sound N: announce`)
 - cause: 32317e0 (2026-12-01) moved "Now on X" into the core: `on_thread` announces only a voice switch, and a switch by hand only when the shell sends `Announce` (tag 22, added for nvim in e10c92a). The web's `announceSwitch` sent only the thread change, so every tap, key, search, next/previous button or urgent pop-up switch was silent (before 32317e0 the web said "Now on X" for any switch with voice control on). Voice switches still announced (not changed today; web scenario `voiceSwitchSaysNowOn`)

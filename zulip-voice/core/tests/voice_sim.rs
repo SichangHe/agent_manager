@@ -1858,3 +1858,46 @@ fn command_transcribed_just_before_the_spotted_command_word_runs() {
     e.after(3000);
     assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::SwitchNext(_))), "{}", e.acts()); e.ok();
 }
+/// 🧑 2026-12-22 "the command and input start word no longer feel. Instantaneous": the spotter misses some words (7 of 20 commands in one evening's nvim log); the first
+/// partial that begins with the word opens the mode in the same step, not the utterance's final seconds later, and nothing said after the word is lost.
+#[test]
+fn missed_word_opens_its_mode_at_the_first_partial() {
+    for (partials, fin, mode) in [(&["Potato."][..], "Potato. Switch next.", Kw::Potato), (&["Potato. Potato."][..], "Potato. Potato. Switch next.", Kw::Potato), (&["Potato. Switch next."][..], "Potato. Switch next.", Kw::Potato),
+        (&["Attention."][..], "Attention. Fix the build now.", Kw::Attention), (&["Attention. Fix the"][..], "Attention. Fix the build now.", Kw::Attention)] {
+        let mut e = env(); e.start();
+        e.utt += 1; let u = e.utt;
+        e.ev(Ev::Onset { utt: u }); e.after(700);
+        e.ev(Ev::Partial { utt: u, text: partials[0].into() });
+        assert!(e.core.session_open() && e.core.in_command() == (mode == Kw::Potato), "{partials:?} opened nothing\n{}", e.acts());
+        e.after(1500); e.ev(Ev::Partial { utt: u, text: fin.into() });
+        e.after(1500); e.ev(Ev::Final { utt: u, text: fin.into(), speech_ms: 3000, no_speech: 0.0, logprob: -0.2 });
+        if mode == Kw::Attention { e.kw(Kw::Tomato); }
+        e.after(4000);
+        if mode == Kw::Attention { assert_eq!(e.sent, ["Fix the build now."], "{partials:?}\n{}", e.acts()); }
+        else { assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::SwitchNext(_))).count(), 1, "{partials:?}\n{}", e.acts()); }
+        e.ok();
+    }
+}
+/// The recognizer delivers an utterance again after its session ended, still beginning with the word (2026-12-04: the session opened over and over): the word acts once.
+#[test]
+fn a_word_that_acted_does_not_act_again() {
+    for spotted in [true, false] {
+        let mut e = env(); e.start();
+        e.utt += 1; let u = e.utt;
+        e.ev(Ev::Onset { utt: u });
+        if spotted { e.kw(Kw::Potato); } else { e.ev(Ev::Partial { utt: u, text: "Potato.".into() }); }
+        e.after(1200); e.kw(Kw::Tornado);
+        assert!(!e.core.session_open(), "{}", e.acts());
+        let opened = e.core.sessions_opened();
+        for t in ["Potato. Tornado.", "Potato. Tornado."] { e.after(700); e.ev(Ev::Partial { utt: u, text: t.into() }); }
+        assert_eq!(e.core.sessions_opened(), opened, "spotted {spotted}\n{}", e.acts()); e.ok();
+    }
+}
+#[test]
+fn a_partial_with_the_word_inside_a_sentence_waits_for_the_final() {
+    let mut e = env(); e.start();
+    e.utt += 1; let u = e.utt;
+    e.ev(Ev::Onset { utt: u });
+    e.ev(Ev::Partial { utt: u, text: "I said potato salad.".into() });
+    assert!(!e.core.session_open(), "{}", e.acts()); e.ok();
+}

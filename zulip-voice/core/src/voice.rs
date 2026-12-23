@@ -181,6 +181,8 @@ const GATE_MAX_MS: u64 = 3000;
 const SAME_KW_MS: u64 = 1500;
 /// How long the keyword spotter may take to report a word after it was said: transcribed words that arrived later than this before the hit may follow the word.
 pub const SPOT_LAG_MS: u64 = 1000;
+/// The transcript of a spotted word comes within this long.
+pub const SPOT_WAIT_MS: u64 = 5000;
 const SWITCH_WINDOW_MS: u64 = 3000;
 /// Reading of the old thread stays quiet this long after a voice switch, waiting for the new thread (then it resumes: the switch went nowhere).
 const SWITCH_WAIT_MS: u64 = 1500;
@@ -249,6 +251,10 @@ pub struct Core {
     ntok_at: Vec<(u64, usize)>,
     /// The utterance the spotted start word was heard in: its words before the start word stay out of the reply.
     start_utt: Option<u64>,
+    /// The utterance whose start or command word can no longer open a session from a partial: it served one, or the spotter caught the word.
+    word_done_utt: u64,
+    /// When the spotter caught a start or command word whose transcript has not come yet.
+    spotted_ms: Option<u64>,
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
@@ -374,7 +380,7 @@ impl Core {
             Ev::Topics(t) => { self.topics = t; self.all_threads.clear(); }
             Ev::Threads(t) => { self.all_threads = t; self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
-            Ev::VoiceOn(on) => { self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.done_cmd.clear(); self.closed = None; self.ntok_at.clear(); self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
+            Ev::VoiceOn(on) => { self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.word_done_utt = 0; self.spotted_ms = None; self.done_cmd.clear(); self.closed = None; self.ntok_at.clear(); self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
             Ev::Dictating(d) => self.dictating = d,
             Ev::Keyword { word, end_ms } => { self.out.push(Act::Heard(format!("[{word:?}]").to_uppercase())); self.last_final = None; self.on_keyword(word, end_ms) }
             Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }
@@ -383,9 +389,9 @@ impl Core {
             Ev::MicBack => { if std::mem::replace(&mut self.mic_lost, false) { self.earcon(Earcon::Ready); } }
             Ev::ClipEnd { utt } => { if self.pending.contains_key(&utt) { self.clipped.insert(utt); } }
             Ev::Partial { utt, text } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); }
-                if self.mode == Mode::Command && self.s.is_some() && !normalize(&text).is_empty() && (self.cmd_heard.0 != utt || self.cmd_heard.1 != *text) { self.cmd_heard = (utt, text.clone(), self.now); } self.on_text(utt, text, false, None) }
+                if self.mode == Mode::Command && self.s.is_some() && !normalize(&text).is_empty() && (self.cmd_heard.0 != utt || self.cmd_heard.1 != *text) { self.cmd_heard = (utt, text.clone(), self.now); } self.on_text(utt, text.clone(), false, None); self.on_missed_word(utt, &text, false); }
             // idempotent: the same final delivered again straight away (a shell retry) changes nothing
-            Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); } if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text, true, Some((speech_ms, no_speech, logprob))); } }
+            Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); } if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text.clone(), true, Some((speech_ms, no_speech, logprob))); self.on_missed_word(utt, &text, true); } }
             Ev::Failed { utt } => { self.hand_late.retain(|h| h.0 != utt); if self.check.as_ref().is_some_and(|c| c.utt == utt) { self.check = None; } self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => {
                 let asked = self.playing;
@@ -608,6 +614,7 @@ impl Core {
     fn on_keyword(&mut self, k: Kw, end_ms: u64) {
         let i = k as usize;
         if !self.on || self.dictating { return; }
+        if matches!(k, Kw::Attention | Kw::Potato) { self.spotted_ms = Some(self.now); }
         if self.kw_ms[i].is_some_and(|t| self.now - t < SAME_KW_MS) {   // the same word again: a spoken prompt still stops, our own earcon for the first hit does not
             if self.cur_urgent.is_some() || self.cur_spoken { self.interrupt(); }
             return;
@@ -656,6 +663,21 @@ impl Core {
                 self.pre_kw = Some((self.cur_utt, before));
             }
         }
+    }
+    /// 🧑 2026-12-22 "the NeoVim plugin recognizes the command start word and doesn't enter the command mode for another second": the spotter misses some words, and
+    /// standby acts on finals only, which a streaming recognizer gives seconds later. A partial whose first word is the start or command word is that word heard: it acts
+    /// as a spotter hit, which this very transcript then confirms. Once per utterance: the recognizer delivers it again after its session ended, still beginning with the word.
+    fn on_missed_word(&mut self, utt: u64, text: &str, fin: bool) {
+        if !self.on || self.dictating { return; }
+        let idle = self.s.is_none() && self.choice.is_none();
+        if !idle || self.spotted_ms.take().is_some_and(|t| self.now.saturating_sub(t) < SPOT_WAIT_MS) { self.word_done_utt = utt; }
+        if fin || !idle || self.word_done_utt == utt || utt <= self.floor_utt { return; }
+        let said = normalize(text);
+        let word = match said.split(' ').next() { Some(w) if w == self.cfg.command => Kw::Potato, Some(w) if w == self.cfg.start => Kw::Attention, _ => return };
+        self.word_done_utt = utt;
+        self.log("the transcript begins with the word the spotter missed: it acts now");
+        self.on_keyword(word, 0);
+        self.spotted_ms = None;
     }
     /// The transcript `text` holds control word `kw` (as the transcript side matches it everywhere: sound-alikes, Chinese hearings).
     fn kw_heard(&self, kw: Kw, text: &str) -> bool {
@@ -1472,6 +1494,7 @@ impl Core {
         w.u(self.cmd_heard.0); w.s(&self.cmd_heard.1); w.u(self.cmd_heard.2);
         w.o(self.start_utt);
         w.list(&self.ntok_at, |w, (t, n)| { w.u(*t); w.u(*n as u64); });
+        w.u(self.word_done_utt); w.o(self.spotted_ms);
         w.0.join("\x1f")
     }
 
@@ -1533,6 +1556,7 @@ impl Core {
             if let (Some(u), Some(t), Some(at)) = (r.u(), r.s(), r.u()) { c.cmd_heard = (u, t, at); }
             if let Some(u) = r.o() { c.start_utt = u; }
             c.ntok_at = r.list(|r| Some((r.u()?, r.u()? as usize))).unwrap_or_default();
+            if let (Some(u), Some(t)) = (r.u(), r.o()) { (c.word_done_utt, c.spotted_ms) = (u, t); }
         }
         // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
         let l = &c.ledger;
@@ -1544,7 +1568,7 @@ impl Core {
         c.now = now;
         for t in c.pending.values_mut() { *t = mv(*t); }
         for x in c.ntok_at.iter_mut() { x.0 = mv(x.0); }
-        c.loading_since = c.loading_since.map(mv); c.last_interrupt = c.last_interrupt.map(mv); c.cur_announce = c.cur_announce.map(|(n, t)| (n, mv(t))); c.last_speech_ms = mv(c.last_speech_ms); c.cmd_heard.2 = mv(c.cmd_heard.2); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_arrival = c.last_arrival.map(|(a, b, t)| (a, b, mv(t))); c.last_reply.1 = mv(c.last_reply.1);
+        c.loading_since = c.loading_since.map(mv); c.last_interrupt = c.last_interrupt.map(mv); c.cur_announce = c.cur_announce.map(|(n, t)| (n, mv(t))); c.last_speech_ms = mv(c.last_speech_ms); c.cmd_heard.2 = mv(c.cmd_heard.2); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.spotted_ms = c.spotted_ms.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_arrival = c.last_arrival.map(|(a, b, t)| (a, b, mv(t))); c.last_reply.1 = mv(c.last_reply.1);
         for k in c.kw_ms.iter_mut() { *k = k.map(mv); }
         if let Some(s) = &mut c.s { s.verify_at = mv(s.verify_at); s.opened = mv(s.opened); }
         if let Some((s, _, _)) = c.check.as_mut().and_then(|k| k.undo.as_mut()) { s.verify_at = mv(s.verify_at); s.opened = mv(s.opened); }
