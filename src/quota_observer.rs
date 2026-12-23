@@ -21,7 +21,7 @@ type Settings = BTreeMap<String, String>;
 const INTERVAL_S: u64 = 300;
 /// Reset credits are listed this often to watch their expiry.
 const CREDIT_POLL_S: i64 = 1800;
-const POLL_NOW: &str = "quota-poll-now";
+pub const POLL_NOW: &str = "quota-poll-now";
 const PROXY_TIMEOUT_S: u64 = 30;
 /// A failing proxy or actuator is told to the human after this many tries in a row.
 const NOTICE_AFTER_FAILURES: u32 = 2;
@@ -223,8 +223,8 @@ impl Proxy {
         ids.filter_map(|m| m["id"].as_str().map(str::to_owned)).collect()
     }
 
-    /// `(auth_index, priority)` of each Claude API key of the proxy config, in config order.
-    pub fn api_keys(&self) -> Result<Vec<(String, i64)>, String> {
+    /// Each Claude API key of the proxy config, in config order.
+    pub fn api_keys(&self) -> Result<Vec<apikey::Listed>, String> {
         let answer = self
             .agent
             .get(&format!("{}/claude-api-key", self.url))
@@ -237,11 +237,10 @@ impl Proxy {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|k| {
-                (
-                    k["auth-index"].as_str().unwrap_or_default().to_owned(),
-                    k["priority"].as_i64().unwrap_or_default(),
-                )
+            .map(|k| apikey::Listed {
+                auth_index: k["auth-index"].as_str().unwrap_or_default().to_owned(),
+                priority: k["priority"].as_i64().unwrap_or_default(),
+                excluded: k["excluded-models"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(str::to_owned)).collect(),
             })
             .collect())
     }
@@ -260,6 +259,7 @@ impl Proxy {
                 "claude-api-key",
                 json!({"index": index, "value": {"priority": rank}}),
             ),
+            Act::KeyExcluded(_, index, models) => ("claude-api-key", json!({"index": index, "value": {"excluded-models": models}})),
         };
         let sent = self
             .agent
@@ -714,6 +714,10 @@ pub fn cycle(
             .into_iter()
             .map(|(name, index, rank)| Act::KeyPriority(name, index, rank)),
     );
+    let claude_up = core::pools(&buckets, now).get("claude").is_some_and(|pool| pool.state == Status::Available);
+    // Also a key that someone excluded by hand while it has no credit (oak_proxy.md did on Dec 23 2026) is opened again by amh.
+    ours.extend(api_keys.iter().filter(|k| live && k.no_credit).map(apikey::KeyUse::rank_name));
+    acts.extend(apikey::exclusions(&api_keys, &ours, claude_up).into_iter().map(|(name, index, models)| Act::KeyExcluded(name, index, models)));
     let intended: BTreeSet<String> = acts.iter().map(|a| format!("{a:?}")).collect();
     for act in &acts {
         let key = format!("{act:?}");
@@ -730,7 +734,8 @@ pub fn cycle(
                 match act {
                     Act::Disable(n) => ours.insert(n.clone()),
                     Act::Enable(n) => ours.remove(n),
-                    Act::Priority(..) | Act::KeyPriority(..) => false,
+                    Act::KeyExcluded(n, _, models) if models.is_empty() => ours.remove(&format!("apikey:{n}")),
+                    Act::Priority(..) | Act::KeyPriority(..) | Act::KeyExcluded(..) => false,
                 };
                 files.event(now, "action", &key, json!({}));
             }

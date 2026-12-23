@@ -502,16 +502,17 @@ function gateCtx() {
   const status = player.position().status;
   return {userHold: tap.hold(), sessionOpen: vctl.sessionOpen(), speaking: vctl.userSpeaking(), dictating: dictation.active(), autoplay, hasThread: !!current, idle: status === 'idle', paused: status === 'paused', pausedAcrossSwap: pausedAcrossSwap(), replacing: vctl.replacing(), micQuietMs: vctl.micQuietMs(), soundLeftMs: vctl.soundLeftMs?.() ?? 0};
 }
-function resumeAfterPause() {
+/** `asked`: the human said "play" (or the core goes on with what they asked for), so it reads with autoplay off too. */
+function resumeAfterPause(asked = false) {
   const gate = policy.resumeGate(gateCtx());   // the core decides (`app.rs`): a hold stays, the mic must be quiet 🧑 "playback began over the human's speech", a chime finishes first
   if (gate < 0) { log('app', 'held by pause: not resuming'); return; }
-  if (gate > 0) { clearTimeout(resumeAfterPause.t); resumeAfterPause.t = setTimeout(resumeAfterPause, gate); return; }
+  if (gate > 0) { clearTimeout(resumeAfterPause.t); resumeAfterPause.t = setTimeout(resumeAfterPause, gate, asked); return; }
   player.unlock(); setFollow(true); if (nowMsgId !== null) scrollToNow();
   const st = player.position().status;
   if (st === 'paused') { player.resume(); return; }
   const cut = st === 'idle' && navCut();   // a reading cut off in an unread message (the core keeps where): on with it, then the unread after it
   if (cut) { log('app', `resume cut-off reading ${cut.msgId}:${cut.idx}`); if (playNav(navAsk('A'))) return; }
-  maybeAutoplay();
+  maybeAutoplay(asked);
 }
 
 /** After an app swap the new player is idle but the human's pause still stands: nothing autoplays, and a play tap resumes the paused chunk. */
@@ -519,12 +520,14 @@ const OTHER_TAB_RETRY_MS = 3000;
 function pausedAcrossSwap() {
   return !!(tap.hold() && player.position().status === 'idle' && navCut());
 }
-function maybeAutoplay() {
-  const gate = policy.autoplayGate(gateCtx());   // the core decides (`app.rs`): never over a chime, a replacement, speech or a swap-held pause
-  if (gate > 0) { clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, gate); return; }
+function maybeAutoplay(asked = false) {
+  const ctx = gateCtx();
+  if (asked) ctx.autoplay = true;
+  const gate = policy.autoplayGate(ctx);   // the core decides (`app.rs`): never over a chime, a replacement, speech or a swap-held pause
+  if (gate > 0) { clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, gate, asked); return; }
   if (gate < 0) return;
   if (!turn.mine() && model.unreadAgentMessages(current).length) {   // another tab may be speaking: asked again later, when what it read is marked read
-    turn.ask().then(ok => { if (ok) { maybeAutoplay(); return; } clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, OTHER_TAB_RETRY_MS); });
+    turn.ask().then(ok => { if (ok) { maybeAutoplay(asked); return; } clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, OTHER_TAB_RETRY_MS, asked); });
     return;
   }
   // The core picks what plays (`nav.rs` over `plan.rs`): a reading cut off mid-way goes on there, then forward only (anything older than the newest read message counts as read and is never played again), nothing at or before the watermark.
@@ -542,7 +545,7 @@ function maybeAutoplay() {
     return;
   }
   if (switchedTo === current) switchedTo = null;   // something will play: that is the answer
-  if (!player.isUnlocked()) { navEv('H'); showBanner(t('toast.tapListenN', {n: queue.length}), 'tap', () => { player.unlock(); maybeAutoplay(); }); return; }
+  if (!player.isUnlocked()) { navEv('H'); showBanner(t('toast.tapListenN', {n: queue.length}), 'tap', () => { player.unlock(); maybeAutoplay(asked); }); return; }
   hideBanner();
   player.play(itemsFor(queue), 0);
 }

@@ -479,8 +479,13 @@ pub fn before_cancel(t: &str, cancel: &str) -> String {
 /// Words after the command word, parsed in order: "next three back one switch to human manager". Names after "switch to" take the rest of the utterance.
 pub fn parse_commands(text: &str, command: &str, cancel: &str) -> Vec<Cmd> {
     let all = normalize(text);
-    let owned: Vec<String> = all.split(' ').filter(|w| !w.is_empty() && !is_command_word(w, command)).map(|s| s.to_string()).collect();
-    let mut ts: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+    let mut owned: Vec<&str> = vec![];
+    let mut after_word: Vec<bool> = vec![];   // the command word was said right before it
+    let mut word = false;
+    for w in all.split(' ').filter(|w| !w.is_empty()) {
+        if is_command_word(w, command) { word = true; } else { owned.push(w); after_word.push(word); word = false; }
+    }
+    let mut ts = owned.clone();
     let mut out = vec![];
     while !ts.is_empty() {
         let n = restore(&ts);
@@ -493,8 +498,12 @@ pub fn parse_commands(text: &str, command: &str, cancel: &str) -> Vec<Cmd> {
         if n > 0 { ts.drain(..n); out.push(Cmd::SwitchBack); break; }
         if matches!(ts[0], "switch" | "switched" | "switching" | "go") && matches!(ts.get(1), Some(&"to" | &"agent" | &"agents")) {
             let skip = if matches!(ts[1], "agent" | "agents") && ts.get(2) == Some(&"to") { 3 } else { 2 };
-            out.push(Cmd::SwitchTo(ts[skip.min(ts.len())..].join(" ")));
-            break;
+            // the name ends where the command word is said again ("switch to beta {command} back one message", playtest 2026-12-23)
+            let (skip, gone) = (skip.min(ts.len()), owned.len() - ts.len());
+            let end = (skip + 1..ts.len()).find(|i| after_word[gone + i]).unwrap_or(ts.len());
+            out.push(Cmd::SwitchTo(ts[skip..end].join(" ")));
+            ts.drain(..end);
+            continue;
         }
         if matches!(ts[0], "help" | "commands") || ts.starts_with(&["what", "can", "i", "say"]) {
             let n = if ts[0] == "what" { 4 } else { 1 };

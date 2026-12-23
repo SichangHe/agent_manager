@@ -124,7 +124,7 @@ export function createVoiceControl(ctx) {
   let restoreBase = false;
   function perform(act) {
     switch (act.kind) {
-      case 'play': ctx.resumeAfterPause(); setTimeout(() => { if (!['playing', 'loading'].includes(player.position().status)) vs(TAG.chunkEnded, '', 1); }, 600); break;
+      case 'play': ctx.resumeAfterPause(true); setTimeout(() => { if (!['playing', 'loading'].includes(player.position().status)) vs(TAG.chunkEnded, '', 1); }, 600); break;
       case 'read_from': ctx.readFrom(act.id, act.chunk); break;
       case 'pause': if (['playing', 'loading'].includes(player.position().status)) player.pause(); break;
       case 'sound': playSound(act); break;

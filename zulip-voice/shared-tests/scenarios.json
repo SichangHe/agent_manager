@@ -168,5 +168,44 @@
 
 {"name": "words_near_a_control_word", "why": "2026-12-13 the human: replies cut at \"timely\" and discarded at \"turned\"",
  "steps": [{"say": "{start} it turned out somewhat timely after all {end}"}, {"wait": {"posted": 1}}],
- "expect": {"posted": ["alpha: it turned out somewhat timely after all"]}}
+ "expect": {"posted": ["alpha: it turned out somewhat timely after all"]}},
+
+{"name": "words_of_the_last_reply_said_again_are_kept", "why": "playtest 2026-12-23: a part that repeats the end of the last reply was missing from the next one",
+ "steps": [{"say": "{start} measure it twice {end}"}, {"wait": {"posted": 1}}, {"pause": 1000}, {"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"pause": 1500}, {"say": "measure it twice {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["alpha: measure it twice", "alpha: fix the build measure it twice"]}},
+
+{"name": "the_same_reply_to_two_threads_is_sent_twice", "why": "playtest 2026-12-23: the second one was never sent, without a word",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"say": "{start} try it again {end}"}, {"wait": {"posted": 1}}, {"pause": 1000}, {"open": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 3000}, {"say": "{start} try it again {end}"}, {"pause": 3000}],
+ "expect": {"posted": ["alpha: try it again", "beta: try it again"], "mode": "none"}},
+
+{"name": "the_thread_opened_during_a_reply_stays", "why": "playtest 2026-12-23: after the reply the old thread was back, and every later reply went there",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"open": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 1000}, {"say": "right now {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"say": "{start} thank you {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["beta: fix the build right now", "beta: thank you"], "thread": "beta"}},
+
+{"name": "switch_back_goes_on_with_the_cut_reading", "why": "playtest 2026-12-23: nothing was read after \"switch back\"",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"post": {"as": "one", "text": "Line one is here.\n\nLine two is here.\n\nLine three is here.\n\nLine four is here.\n\nLine five is here.\n\nLine six is here."}}, {"wait": {"reading": "one"}}, {"pause": 1000}, {"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 2000}, {"say": "{command} switch back"}, {"wait": {"thread": "alpha"}}, {"pause": 2500}, {"wait": {"quiet": true}}],
+ "expect": {"unread": []}},
+
+{"name": "a_message_made_shorter_while_it_is_read", "why": "playtest 2026-12-23: the reading goes on with the new text",
+ "steps": [{"post": {"as": "one", "text": "Line one is here.\n\nLine two is here.\n\nLine three is here.\n\nLine four is here.\n\nLine five is here."}}, {"wait": {"reading": "one"}}, {"pause": 600}, {"edit": {"as": "one", "text": "Apples are yellow."}}, {"pause": 2000}, {"wait": {"quiet": true}}],
+ "expect": {"unread": []}},
+
+{"name": "play_by_voice_with_autoplay_off", "why": "playtest 2026-12-23: \"playing\" was said and nothing was read",
+ "seed": [{"as": "one", "text": "Apples are red."}],
+ "autoplay": false,
+ "steps": [{"pause": 1000}, {"say": "{command} play"}, {"pause": 1500}, {"wait": {"quiet": true}}],
+ "expect": {"unread": []}},
+
+{"name": "a_thread_opened_in_a_busy_minute_is_read", "why": "playtest 2026-12-23: with about 20 events in a minute a thread opened stayed empty and nothing was marked read, for up to a minute",
+ "seed": [{"as": "c", "topic": "gamma", "text": "Hello gamma.", "unread": false}],
+ "steps": [{"post": {"as": "m0", "topic": "beta", "text": "Note 0."}}, {"pause": 250}, {"post": {"as": "m1", "topic": "beta", "text": "Note 1."}}, {"pause": 250}, {"post": {"as": "m2", "topic": "beta", "text": "Note 2."}}, {"pause": 250}, {"post": {"as": "m3", "topic": "beta", "text": "Note 3."}}, {"pause": 250}, {"post": {"as": "m4", "topic": "beta", "text": "Note 4."}}, {"pause": 250}, {"post": {"as": "m5", "topic": "beta", "text": "Note 5."}}, {"pause": 250}, {"post": {"as": "m6", "topic": "beta", "text": "Note 6."}}, {"pause": 250}, {"post": {"as": "m7", "topic": "beta", "text": "Note 7."}}, {"pause": 250}, {"post": {"as": "m8", "topic": "beta", "text": "Note 8."}}, {"pause": 250}, {"post": {"as": "m9", "topic": "beta", "text": "Note 9."}}, {"pause": 250}, {"post": {"as": "m10", "topic": "beta", "text": "Note 10."}}, {"pause": 250}, {"post": {"as": "m11", "topic": "beta", "text": "Note 11."}}, {"pause": 250}, {"post": {"as": "m12", "topic": "beta", "text": "Note 12."}}, {"pause": 250}, {"post": {"as": "m13", "topic": "beta", "text": "Note 13."}}, {"pause": 250}, {"post": {"as": "m14", "topic": "beta", "text": "Note 14."}}, {"pause": 250}, {"post": {"as": "m15", "topic": "beta", "text": "Note 15."}}, {"pause": 250}, {"post": {"as": "m16", "topic": "beta", "text": "Note 16."}}, {"pause": 250}, {"post": {"as": "m17", "topic": "beta", "text": "Note 17."}}, {"pause": 250}, {"post": {"as": "m18", "topic": "beta", "text": "Note 18."}}, {"pause": 250}, {"post": {"as": "m19", "topic": "beta", "text": "Note 19."}}, {"pause": 250}, {"post": {"as": "m20", "topic": "beta", "text": "Note 20."}}, {"pause": 250}, {"post": {"as": "m21", "topic": "beta", "text": "Note 21."}}, {"pause": 250}, {"post": {"as": "m22", "topic": "beta", "text": "Note 22."}}, {"pause": 250}, {"post": {"as": "m23", "topic": "beta", "text": "Note 23."}}, {"pause": 250}, {"post": {"as": "last", "topic": "gamma", "text": "Plums are blue."}}, {"pause": 500}, {"open": "gamma"}, {"wait": {"thread": "gamma"}}, {"pause": 4000}, {"wait": {"quiet": true}}],
+ "expect": {"heard": ["last: Plums are blue."]}},
+
+{"name": "switch_and_back_in_one_breath", "why": "playtest 2026-12-23: the name took every word after it: \"No agent called beta back one message\", and no switch",
+ "seed": [{"as": "b", "topic": "beta", "text": "Hello beta.", "unread": false}, {"as": "a", "text": "Hello.", "unread": false}],
+ "steps": [{"say": "{command} switch to beta {command} back one message"}, {"wait": {"thread": "beta"}}, {"wait": {"quiet": true}}],
+ "expect": {"thread": "beta"}}
 ]

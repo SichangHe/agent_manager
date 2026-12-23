@@ -1,6 +1,6 @@
 //! Monthly quota of the Claude API keys in the proxy config: use read from the proxy usage store, reset at the end of the UTC month, and a priority that holds the keys back until late in the month. See `docs/quota-manager.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use chrono::{Datelike, TimeZone, Utc};
@@ -100,11 +100,26 @@ pub struct KeyUse {
     pub resets_at: i64,
     /// When the key's newest request failed with a client error (e.g. Anthropic's "Your credit balance is too low"), within `FAIL_HOLD_H`: the key is held back so requests do not try it first.
     pub failing_since: Option<i64>,
+    /// That request was refused because the key's account has no credit.
+    pub no_credit: bool,
+    /// The models the proxy does not use this key for.
+    pub excluded: Vec<String>,
 }
 
 /// How long a key whose newest request failed with a client error stays held before amh lets the proxy try it first again.
 // 🧑 "each Claude request first fails on a key and falls back to a subscription, about 1 s slower." / "That is insane. Why on earth would you do that"
 pub const FAIL_HOLD_H: i64 = 6;
+
+/// What amh excludes from a key without credit. A low priority is not enough: once every subscription is out, the proxy tries the key anyway, and the agent gets its "credit balance is too low", which ends its turn (Dec 23 2026: 47 agents failed so).
+const EVERY_MODEL: &str = "claude-*";
+
+/// One Claude API key as the proxy lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listed {
+    pub auth_index: String,
+    pub priority: i64,
+    pub excluded: Vec<String>,
+}
 
 /// The first instant of the next UTC month.
 pub fn month_end(now: i64) -> i64 {
@@ -152,7 +167,7 @@ impl KeyUse {
 
     pub fn to_json(&self) -> Value {
         json!({"name": self.name, "index": self.index, "auth_index": self.auth_index, "priority": self.priority,
-            "used": self.used, "usd": self.usd, "unpriced": self.unpriced, "unrecorded_days": self.unrecorded_days, "burn_per_h": self.burn_per_h, "limit": self.limit, "resets_at": self.resets_at, "failing_since": self.failing_since})
+            "used": self.used, "usd": self.usd, "unpriced": self.unpriced, "unrecorded_days": self.unrecorded_days, "burn_per_h": self.burn_per_h, "limit": self.limit, "resets_at": self.resets_at, "failing_since": self.failing_since, "no_credit": self.no_credit, "excluded": self.excluded})
     }
 
     pub fn from_json(v: &Value) -> Option<Self> {
@@ -176,6 +191,8 @@ impl KeyUse {
             limit: v["limit"].as_f64(),
             resets_at: v["resets_at"].as_i64()?,
             failing_since: v["failing_since"].as_i64(),
+            no_credit: v["no_credit"].as_bool().unwrap_or_default(),
+            excluded: v["excluded"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(str::to_owned)).collect(),
         })
     }
 }
@@ -256,11 +273,11 @@ fn usage_since(
     ))
 }
 
-/// When `auth_index`'s newest request failed with a client error (400-403) less than `FAIL_HOLD_H` ago; its time.
-fn failing_since(db: &Connection, auth_index: &str, now: i64) -> Result<Option<i64>, String> {
+/// When `auth_index`'s newest request failed with a client error (400-403) less than `FAIL_HOLD_H` ago: its time, and whether it was for lack of credit.
+fn failing_since(db: &Connection, auth_index: &str, now: i64) -> Result<Option<(i64, bool)>, String> {
     let newest = db
         .query_row(
-            "SELECT CAST(strftime('%s', ts) AS INTEGER), failed, status FROM req
+            "SELECT CAST(strftime('%s', ts) AS INTEGER), failed, status, COALESCE(json_extract(raw, '$.fail') LIKE '%credit balance is too low%', 0) FROM req
              WHERE ts >= date(?1, 'unixepoch', '-1 day') AND json_extract(raw, '$.auth_index') = ?2
              ORDER BY CAST(strftime('%s', ts) AS INTEGER) DESC LIMIT 1",
             params![now - FAIL_HOLD_H * 3600, auth_index],
@@ -269,6 +286,7 @@ fn failing_since(db: &Connection, auth_index: &str, now: i64) -> Result<Option<i
                     row.get::<_, i64>(0)?,
                     row.get::<_, Option<i64>>(1)?,
                     row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, bool>(3)?,
                 ))
             },
         )
@@ -277,18 +295,18 @@ fn failing_since(db: &Connection, auth_index: &str, now: i64) -> Result<Option<i
             rusqlite::Error::QueryReturnedNoRows => Ok(None),
             e => Err(format!("proxy usage store: {e}")),
         })?;
-    Ok(newest.and_then(|(at, failed, status)| {
+    Ok(newest.and_then(|(at, failed, status, no_credit)| {
         (failed.unwrap_or_default() != 0
             && status.is_some_and(|s| (400..=403).contains(&s))
             && now - at < FAIL_HOLD_H * 3600)
-            .then_some(at)
+            .then_some((at, no_credit))
     }))
 }
 
-/// The keys as the proxy lists them (`(auth_index, priority)` in config order, from `GET claude-api-key`), named by `quota.apikeys` in the same order, with their usage this month.
+/// The keys as the proxy lists them (in config order, from `GET claude-api-key`), named by `quota.apikeys` in the same order, with their usage this month.
 pub fn read(
     settings: &Settings,
-    listed: &[(String, i64)],
+    listed: &[Listed],
     now: i64,
 ) -> Result<Vec<KeyUse>, String> {
     let names: Vec<&str> = settings::get(settings, "quota.apikeys")
@@ -314,7 +332,7 @@ pub fn read(
         .iter()
         .zip(listed)
         .enumerate()
-        .map(|(index, (name, (auth_index, priority)))| {
+        .map(|(index, (name, Listed { auth_index, priority, excluded }))| {
             let get = |unit| {
                 settings::get(settings, &format!("quota.apikey.{name}.{unit}"))
                     .parse::<f64>()
@@ -322,6 +340,7 @@ pub fn read(
             };
             let usd_limit = get("monthly_usd");
             let usd = usd_limit.is_some();
+            let failing = failing_since(&db, auth_index, now)?;
             let (used, unpriced) = usage_since(&db, auth_index, month_start(now), usd)?;
             Ok(KeyUse {
                 name: (*name).to_owned(),
@@ -336,7 +355,9 @@ pub fn read(
                     / BURN_H as f64,
                 limit: usd_limit.or_else(|| get("monthly_tokens")),
                 resets_at: month_end(now),
-                failing_since: failing_since(&db, auth_index, now)?,
+                failing_since: failing.map(|(at, _)| at),
+                no_credit: failing.is_some_and(|(_, no_credit)| no_credit),
+                excluded: excluded.clone(),
             })
         })
         .collect()
@@ -363,6 +384,22 @@ pub fn changes(keys: &[KeyUse], ranks: &BTreeMap<String, i64>) -> Vec<(String, u
         })
         .filter(|(k, want)| k.priority != *want)
         .map(|(k, want)| (k.name.clone(), k.index, want))
+        .collect()
+}
+
+/// `(key name, index, excluded models)` changes. A key refused for lack of credit gets no Claude request during its hold. After that it is tried again, but only while a subscription is `available`: one request then finds out whether there is credit and falls back, where during an outage every agent would fail on it. `ours`: the keys amh excluded, by rank name; an exclusion by anyone else stays.
+pub fn exclusions(keys: &[KeyUse], ours: &BTreeSet<String>, available: bool) -> Vec<(String, usize, Vec<String>)> {
+    keys.iter()
+        .filter_map(|k| {
+            let excluded = k.excluded.iter().any(|m| m == EVERY_MODEL);
+            let others = k.excluded.iter().filter(|m| *m != EVERY_MODEL).cloned();
+            let want: Vec<String> = match (k.no_credit, excluded) {
+                (true, false) => others.chain([EVERY_MODEL.to_owned()]).collect(),
+                (false, true) if available && ours.contains(&k.rank_name()) => others.collect(),
+                _ => return None,
+            };
+            Some((k.name.clone(), k.index, want))
+        })
         .collect()
 }
 
@@ -403,7 +440,7 @@ pub fn lines(keys: &[KeyUse], now: i64) -> String {
             };
             let failing = k.failing_since.map_or(String::new(), |at| {
                 format!("; FAILING: its last request was refused {} ago, so it is held back", span_h((now - at) as f64 / 3600.0))
-            });
+            }) + if k.excluded.iter().any(|m| m == EVERY_MODEL) { "; gets no Claude requests" } else { "" };
             format!(
                 "api key {}: {quota}; monthly, resets in {}; priority {}{unpriced}{unrecorded}{failing}\n",
                 k.name,
@@ -431,6 +468,8 @@ mod tests {
             burn_per_h: 0.0,
             limit,
             failing_since: None,
+            no_credit: false,
+            excluded: Vec::new(),
             resets_at: month_end(
                 Utc.with_ymd_and_hms(2026, 11, 21, 6, 0, 0)
                     .unwrap()
@@ -494,6 +533,36 @@ mod tests {
             changes(&[refused], &ranks),
             vec![("claude-1".to_owned(), 0, HELD_PRIORITY)]
         );
+    }
+
+    #[test]
+    fn a_key_without_credit_gets_no_requests_until_a_subscription_can_catch_the_next_try() {
+        let all = || vec![EVERY_MODEL.to_owned()];
+        let (none, ours) = (BTreeSet::new(), BTreeSet::from(["apikey:claude-1".to_owned()]));
+        let refused = KeyUse { failing_since: Some(1), no_credit: true, excluded: vec!["x".into()], ..key(0.0, None, -1) };
+        assert_eq!(exclusions(&[refused.clone()], &none, false), [("claude-1".to_owned(), 0, vec!["x".to_owned(), EVERY_MODEL.to_owned()])]);
+        assert_eq!(exclusions(&[KeyUse { excluded: all(), ..refused.clone() }], &ours, true), [], "done already");
+        assert_eq!(exclusions(&[KeyUse { no_credit: false, ..refused }], &none, true), [], "refused for another reason");
+        let over = KeyUse { excluded: all(), ..key(0.0, None, -1) };
+        assert_eq!(exclusions(&[over.clone()], &ours, false), [], "the subscriptions are out");
+        assert_eq!(exclusions(&[over.clone()], &ours, true), [("claude-1".to_owned(), 0, vec![])]);
+        assert_eq!(exclusions(&[over], &none, true), [], "someone else excluded it");
+    }
+
+    #[test]
+    fn a_refusal_for_lack_of_credit_is_told_from_others() -> Result<(), Box<dyn std::error::Error>> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE req(ts TEXT, failed INT, status INT, raw TEXT)")?;
+        for (auth, body) in [("a", json!("Your credit balance is too low to access")), ("b", json!({"error": "prompt is too long"})), ("c", Value::Null)] {
+            let raw = json!({"auth_index": auth, "fail": {"status_code": 400, "body": body.to_string()}}).to_string();
+            db.execute("INSERT INTO req VALUES ('2026-12-23T20:42:01.7Z', 1, 400, ?1)", params![raw])?;
+        }
+        let at = Utc.with_ymd_and_hms(2026, 12, 23, 20, 42, 1).unwrap().timestamp();
+        assert_eq!(failing_since(&db, "a", at + 60)?, Some((at, true)));
+        assert_eq!(failing_since(&db, "b", at + 60)?, Some((at, false)));
+        assert_eq!(failing_since(&db, "c", at + 60)?, Some((at, false)));
+        assert_eq!(failing_since(&db, "a", at + FAIL_HOLD_H * 3600)?, None);
+        Ok(())
     }
 
     #[test]
