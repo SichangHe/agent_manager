@@ -97,6 +97,22 @@ fn locked() -> Result<fs::File, String> {
     Ok(lock)
 }
 
+/// Whether `path` is a symlink whose own target is `installed`, so it already follows every release.
+///
+/// 🤖 nslm1_setup.md: ~/.config/bin/amh is tracked in the .config repo as `../../.cargo/bin/amh`; repointing it left that repo modified after every release.
+fn links_to(path: &Path, installed: &Path) -> bool {
+    let (Ok(target), Some(dir), Some(name)) = (fs::read_link(path), path.parent(), installed.file_name()) else {
+        return false;
+    };
+    let target = dir.join(target);
+    // Compare the directories resolved, not the files: both files resolve to the release itself.
+    target.file_name() == Some(name)
+        && match (target.parent().map(fs::canonicalize), installed.parent().map(fs::canonicalize)) {
+            (Some(Ok(a)), Some(Ok(b))) => a == b,
+            _ => false,
+        }
+}
+
 /// Point the installed command at release `name` atomically, then restart the watcher.
 fn switch(name: &str) -> Result<String, String> {
     let link = installed();
@@ -114,7 +130,7 @@ fn switch(name: &str) -> Result<String, String> {
         })?;
     // 🤖 M1: "launchd ran a stale ~/.local/bin/amh that amh release never updates": every other installed copy of the command points at the release too.
     for other in [home().join(".local/bin/amh"), home().join(".config/bin/amh")] {
-        if other == link || fs::symlink_metadata(&other).is_err() {
+        if other == link || fs::symlink_metadata(&other).is_err() || links_to(&other, &link) {
             continue;
         }
         let temp = other.with_extension("new");
@@ -424,5 +440,35 @@ pub fn launchd_label(settings: &std::collections::BTreeMap<String, String>) -> S
                 .to_owned()
         }
         label => label.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::links_to;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn a_link_through_the_installed_command_is_left_alone() {
+        let root = std::env::temp_dir().join(format!("amh-release-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in [".cargo/bin", ".config/bin", "lib/v1"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let release = root.join("lib/v1/amh");
+        fs::write(&release, "").unwrap();
+        let installed = root.join(".cargo/bin/amh");
+        symlink(&release, &installed).unwrap();
+        let tracked = root.join(".config/bin/amh");
+        symlink("../../.cargo/bin/amh", &tracked).unwrap();
+        assert!(links_to(&tracked, &installed));
+        // Straight to a release (what earlier versions wrote), or a plain copy: must be repointed.
+        fs::remove_file(&tracked).unwrap();
+        symlink(&release, &tracked).unwrap();
+        assert!(!links_to(&tracked, &installed));
+        fs::remove_file(&tracked).unwrap();
+        fs::write(&tracked, "").unwrap();
+        assert!(!links_to(&tracked, &installed));
+        fs::remove_dir_all(&root).unwrap();
     }
 }
