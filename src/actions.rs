@@ -1352,7 +1352,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 &replaces,
                 &attach,
                 text("report_label"),
-                crate::urgent::for_channel(flag("urgent"), given),
+                flag("urgent"),
             )?;
             say(&receipt);
             say(&reminder);
@@ -1363,7 +1363,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             let _lock = store.lock()?;
             // 🧑 stock news watch "is not really urgent": PB urgent reports no longer lift their task to the top.
             // 🧑 via human_mgr.md: "Something re-ranks verus_quiz to one above whatever I put first": a task with its own channel ([zulip.task_streams], e.g. verus-quiz, which pushes to the phone) is not lifted either; the human's ranking holds.
-            if crate::urgent::for_channel(flag("urgent"), given) && text("report_label").is_none()
+            if flag("urgent") && text("report_label").is_none()
                 && crate::zulip::task_stream(&settings, task.tag()).is_none()
                 && let Some(id) = receipt
                     .lines()
@@ -2002,6 +2002,15 @@ pub fn run(values: &Value) -> Result<u8, String> {
             if !known {
                 return Err(WAIT_HOW.to_owned());
             }
+            // 🧑 "Let a Codex infra agent change amh s.t. "blocking" status is per-task instead of per-agent"
+            // superterm.md, Dec 23 2026: blocked on one question, its 4 other items were never reminded of.
+            // Until a date it is a deliberate pause of everything.
+            if need("status") == "blocked" && until.is_none() {
+                let ready = requests::ready_items(&task).len();
+                if ready > 0 {
+                    return Err(format!("amh: {ready} open item(s) of {} wait for nothing, and blocking the whole task would silence them. Make each item that must wait do so: `amh todo wait ID --for {}` (IDs: `amh todo list`)", task.name, on.unwrap_or("OTHER.md#N")));
+                }
+            }
             tasks::set_status(&mut task, need("status"), on)?;
             store.save(&task)?;
             store.place(&task)?;
@@ -2137,19 +2146,48 @@ pub fn run(values: &Value) -> Result<u8, String> {
         ("agent", "org") => {
             let active = store.active()?;
             let roots = main_manager_roots(&settings, &active);
-            crate::org::chart(
+            let scanned = omnigent::use_saved_scan(&store.state_dir).is_some_and(|age_s| age_s <= 600);
+            let chart = crate::org::chart(
                 &active,
                 &roots.iter().map(String::as_str).collect::<Vec<_>>(),
-                |task| omnigent::held(task.address()),
+                |task| match () {
+                    () if crate::remote::task_elsewhere(&settings, task) => crate::org::Agent::Elsewhere(task.field("machine").unwrap_or_default().to_owned()),
+                    () => match omnigent::held(task.address()) {
+                        Some(why) => crate::org::Agent::Held(why),
+                        None if scanned => crate::org::Agent::Here(omnigent::status(&settings, task.address()).0),
+                        None => crate::org::Agent::Unknown,
+                    },
+                },
                 &decide::parse_stalls(&store.record("amh-stalls.txt").unwrap_or_default()),
-            )
+            );
+            omnigent::end_scan();
+            chart
         }
         ("agent", "tree") => {
             let active = store.active()?;
+            let levels = match text("depth") {
+                None => 0,
+                Some(given) => given.parse().ok().filter(|n| *n > 0).ok_or("amh: --depth: give a number from 1 on")?,
+            };
+            // 🧑 "work like the tree command but with depth configurable. If one runs it in a tmux window where an agent is at it should by default print out the subtree of agents under it. Otherwise it should print out the entire tree starting from the main manager"
+            let from = match text("who") {
+                Some(who) => {
+                    let name = work::task_name(who);
+                    Some(active.iter().find(|task| task.name == name || task.address() == who).ok_or_else(|| format!("amh: no active task {who}"))?)
+                }
+                None if flag("all") => None,
+                None => store.own(text("task_file")).ok().and_then(|own| active.iter().find(|task| task.name == own.name)),
+            };
             let roots = main_manager_roots(&settings, &active);
+            if let Some(from) = from.filter(|from| text("who").is_some() || !roots.iter().any(|root| root == from.address())) {
+                let note = if text("who").is_none() { "\n(only the agents under yours; the whole tree: --all)" } else { "" };
+                say(&format!("{}{note}\n", work::subtree(&active, from, levels)));
+                return Ok(0);
+            }
             work::listing(
                 active,
                 &roots.iter().map(String::as_str).collect::<Vec<_>>(),
+                levels,
                 |task| flag("summarize_retired") && crate::remote::task_retired(&settings, task),
             ) + "\n"
         }

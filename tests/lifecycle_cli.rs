@@ -693,6 +693,11 @@ fn waits_need_an_item_or_date_and_the_human_owns_items() -> Result<(), Box<dyn s
         "2099-01-01 09:00",
     ])?;
     assert!(fs::read_to_string(root.join("a.md"))?.contains("blocked_on: until 2099-01-01"));
+    // A block on an item would silence items that wait for nothing.
+    workspace.ok(&["task", "status", "a", "running"])?;
+    workspace.ok(&["todo", "add", "independent work", "--task-file", "a"])?;
+    let silenced = workspace.run(&["task", "status", "a", "blocked", "--on", "human.md#2"])?;
+    assert!(!silenced.status.success() && String::from_utf8_lossy(&silenced.stderr).contains("amh todo wait ID --for human.md#2"));
     Ok(())
 }
 

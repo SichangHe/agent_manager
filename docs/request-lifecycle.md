@@ -41,7 +41,7 @@ transitions
 dependencies and delivery
 - blocking applies to individual request items; other ready items keep receiving reminders
     - reminders omit requests awaiting dependencies or resolution approval
-    - legacy `status: blocked` still pauses the whole task; a `long_running` task's `blocked_on` does not suppress ready-item reminders
+    - `status: blocked` pauses the whole task: until a date, or, when no item is ready, on another item or task (refused else, since Dec 23 2026); a `long_running` task's `blocked_on` does not suppress ready-item reminders
     - unrecorded legacy items remain ready; malformed request metadata falls back to reminding about all open items
 - `todo wait ID --for ID` adds dependency IDs; repeated flags permit several
     - rejects missing IDs and cycles; already resolved blockers need no edge

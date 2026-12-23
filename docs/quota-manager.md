@@ -80,3 +80,4 @@ prompt cache of Claude agents
     - it also turns on Claude Code's own summary of conversations over 200k tokens that are about to lose their cache
     - whether subscription quota counts tokens as the price list does is not published
 - sessions take it when their Claude process next starts
+- Dec 23 2026: 1 % of the weekly quota bought USD 31-41 at list prices in 19 of 21 stretches (21 and 27 in the others), before and after the reset and with 5 min or 1 h cache writes: the subscription counts tokens much as the price list does
