@@ -216,14 +216,28 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
   - web: done (app.mjs `checkForUpdate`)
   - nvim: n/a
 
-## Gaps
+## Differences to remove
 
-Neovim is missing, most important first:
-- On-device keyword spotting: without `voice.local_stt`, every phrase costs an upload and a server round trip; with works-stt it is transcribed on the laptop instead.
-- Unsent-recording retry and offline cache of conversations (the outbox is done).
+(2026-12-23, replaces the old "Gaps"; owner voice_shared_core.md. "read": seen in the code by the owner. "told": from m1_terminal_viz.md, voice_m1.md or oak_max_stt.md, not checked by the owner. The statuses above date from 2026-11-23 and may be outdated.)
 
-Web is missing, most important first:
-- Local speech (works-tts), which nvim has.
-- Local speech-to-text (works-stt), which nvim has.
-- Microphone chooser: unsure.
-- New topic, edit, reactions: missing in both.
+Speech out
+- text cleanup rules exist twice (`speech_clean.py`, works-tts `Clean.swift`): dollar amounts are fixed for the web only (read). Fix: `speech-clean/`, one Rust copy
+- engine: web uses Kokoro in PyTorch on the M1, Neovim `wtts` (Kokoro in MLX) on the laptop, with the web's service as fallback (told)
+- Mandarin pronunciation exists twice (`zh_g2p.py`, works-tts `Mandarin.swift`) (read)
+- "ask for the awaited chunk alone" exists twice: `player.mjs` `rush`, `player.lua` `get_bundle` (Neovim side read)
+
+Speech in
+- web: the browser cuts clips and each is transcribed alone; Neovim: `wstt record` streams on the laptop (told)
+- web drops clips without speech (Silero); Neovim does not (told)
+- web sets English in English mode; Neovim has a language setting since ce5a99b
+- the list of likely words is ignored on both until the next `wstt` release, which reads one vocabulary file for both (told)
+
+Voice control
+- start word missed by the spotter: Neovim acts on a partial transcript, in Lua (`handsfree.lua` `on_text`); web waits for the final one (told). Belongs in the core
+- spotter: web runs its own in the browser, Neovim the one in `wstt`; hit rates differ (told)
+- end word: web closes the box at once and shows "Sending"; Neovim closes it about 1 s later (told)
+- "events raised during a step wait for its end" exists twice: `voicecontrol.mjs` `vs`, `handsfree.lua` (told)
+- Neovim's `ffmpeg` microphone fallback is muted during sounds, the `wstt` stream is not (told)
+
+Tests
+- regressions are tested per app (`v2/test/scenarios.mjs`; nvim_zulip `tests/e2e/flows.lua`), with no shared list of which report is covered on which app
