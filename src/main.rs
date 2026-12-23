@@ -46,6 +46,7 @@ mod request;
 mod requests;
 mod revive;
 mod settings;
+mod settings_check;
 mod sessions;
 mod store;
 mod taskfile;
@@ -250,6 +251,13 @@ fn main() -> ExitCode {
     unsafe { std::env::remove_var("AMH_DETACHED") };
     let command = cli::command();
     let values = parsed(&command, &command.clone().get_matches());
+    // Reads only the settings files, which may be the very thing that keeps every other command from working.
+    if values["group"].as_str() == Some("settings") {
+        let files: Vec<String> = values["file"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(str::to_owned).collect();
+        let (report, good) = settings_check::run(&files);
+        print!("{report}");
+        return ExitCode::from(u8::from(!good));
+    }
     // Stage 1 of the rework: with `AMH_CLIENT=1`, commands go to a running amhd instead of opening the store here.
     if let Some(code) = through_daemon(&values) {
         return code;

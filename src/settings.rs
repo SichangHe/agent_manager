@@ -53,20 +53,34 @@ fn flatten(key: String, value: &toml::Value, values: &mut BTreeMap<String, Strin
     }
 }
 
+/// The settings of one TOML text, under dotted keys.
+pub fn parse(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let table: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
+    let mut values = BTreeMap::new();
+    flatten(String::new(), &toml::Value::Table(table), &mut values);
+    Ok(values)
+}
+
+/// The settings of one file; `None` when there is no such file.
+pub fn read_file(path: &std::path::Path) -> Result<Option<BTreeMap<String, String>>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => parse(&text).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The two settings files and whether each must exist; the later one's values win.
+pub fn files() -> [(PathBuf, bool); 2] {
+    [(config_dir().join("config.toml"), false), (state_dir().join("env.toml"), true)]
+}
+
 /// Read both files; `env.toml` must exist, and its values win over `config.toml`.
 pub fn load() -> Result<BTreeMap<String, String>, String> {
     let mut values = BTreeMap::new();
-    for (path, required) in [
-        (config_dir().join("config.toml"), false),
-        (state_dir().join("env.toml"), true),
-    ] {
+    for (path, required) in files() {
         match fs::read_to_string(&path) {
-            Ok(text) => {
-                let table: toml::Table = text
-                    .parse()
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                flatten(String::new(), &toml::Value::Table(table), &mut values);
-            }
+            Ok(text) => values.extend(parse(&text).map_err(|error| format!("{}: {error}", path.display()))?),
             Err(error) if required => {
                 return Err(format!("cannot read {}: {error}", path.display()));
             }

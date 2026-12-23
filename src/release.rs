@@ -181,6 +181,16 @@ fn switch(name: &str) -> Result<String, String> {
     Ok(format!("live: {}\n", target.display()))
 }
 
+/// Whether HEAD's history holds a rewritten copy of `commit`: other hash, same author, author time and commit time. The public history was rewritten once (Dec 23 2026) to remove private strings, while machines still ran builds of the old one.
+fn rewritten(repo: &Path, commit: &str) -> Result<bool, String> {
+    let same = "--format=%at %ct %ae";
+    let Some(old) = run_status(repo, "git", &["log", "-1", same, commit])? else {
+        return Ok(false);
+    };
+    let old = old.trim();
+    Ok(!old.is_empty() && run(repo, "git", &["log", same, "HEAD"])?.lines().any(|line| line == old))
+}
+
 /// Build the clean commit checked out in `repo`, test it, install it read-only and switch to it.
 ///
 /// Refused when the tree has changes, when the commit is not on `origin/main` (unless `hotfix`), or when the live release is not an ancestor of it.
@@ -220,6 +230,7 @@ pub fn release(repo: &Path, hotfix: bool) -> Result<String, String> {
             &["merge-base", "--is-ancestor", live_commit, "HEAD"],
         )?
         .is_none()
+            && !rewritten(repo, live_commit)?
         {
             return Err(format!(
                 "amh: the live build {live_commit} is not part of {commit}; rebase onto it first, never overwrite a newer build"

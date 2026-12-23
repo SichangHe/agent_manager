@@ -24,6 +24,7 @@
         env_file = "/ABSOLUTE/PATH/.local/state/amh/zulip.env"
         # to run agents here too: [omnigent] url, token; and main_manager
         ```
+- check both settings files after an edit: `amh settings check` names settings amh does not read, wrong values and missing files, never a value
 - state sync (🧑 "I think I said yes now get those stage synchronized"; 🧑 "keep everyone on the same branch"; 🧑 "amh should be able to handle the possibility of having multiple machines sharing the work_logs"): every machine's work-log folder is a clone of the private `SichangHe/work_logs` on branch `main`; amh merges concurrent writers (`src/history.rs`)
     - setup, in the folder `work_logs` names in `env.toml`: `git clone git@github.com:SichangHe/work_logs.git` (it checks out `main`); the watcher's commit job then commits and pushes it every few minutes
     - restarting amh on a machine whose checkout is still on an old `machine-NAME` branch (ruby1, nslm1, sapphire1; sapphire1's history is already in main, so its merge is a no-op but the switch is still needed): first merge that branch into `main` (`git checkout main && git merge --allow-unrelated-histories machine-NAME`; on add/add conflicts union the bodies with `git merge-file --union` and keep main's frontmatter), push `main`, and leave the checkout on `main` tracking `origin/main`

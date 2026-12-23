@@ -259,6 +259,19 @@ pub fn pin(task: &mut Task, section: &str) -> Result<(), String> {
 /// The task's priority for the clients' ordering, lower first; the frontmatter field `priority`.
 pub const PRIORITY: &str = "priority";
 
+/// The human replied in the task's thread: one place later among tasks of similar priority, so "switch next" moves on to the next thread. A task without a number stays without.
+// 🧑 "maybe we reduce the priority level by 1 automatically whenever I reply, so you can exploit this mechanism to "pin" very important tasks by setting very high priorities and order other tasks with similar priorities"
+pub fn answered(task: &mut Task) -> bool {
+    let Some(number) = task.fields.iter_mut().find(|(key, _)| key == PRIORITY) else {
+        return false;
+    };
+    let Some(later) = number.1.trim().parse::<i64>().ok().and_then(|n| n.checked_add(1)) else {
+        return false;
+    };
+    number.1 = later.to_string();
+    true
+}
+
 /// Task tags with their priorities, lower first, tasks without one last, ties by tag.
 /// Configured tasks precede unread urgent messages, then the rest by priority.
 pub fn by_priority(tasks: Vec<Task>, urgent: &[String], pinned: &[&str]) -> Vec<(String, Option<i64>)> {
@@ -485,6 +498,16 @@ mod tests {
             ("runat", "omnigent://s1"),
         ];
         task("t_work.md", &fields, &[], "request\n")
+    }
+
+    #[test]
+    fn a_reply_moves_a_task_one_place_later() {
+        let mut task = Task::parse("a.md", "---\nstatus: running\nrunat: omnigent://a\npriority: -5\n---\n").unwrap();
+        assert!(answered(&mut task));
+        assert_eq!(task.field(PRIORITY), Some("-4"));
+        let mut unset = Task::parse("a.md", "---\nstatus: running\nrunat: omnigent://a\n---\n").unwrap();
+        assert!(!answered(&mut unset));
+        assert_eq!(unset.field(PRIORITY), None);
     }
 
     #[test]

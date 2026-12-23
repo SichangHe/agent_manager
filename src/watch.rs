@@ -443,6 +443,17 @@ fn received(store: &Store, task: &str, stored: &str) {
     }
 }
 
+/// The human replied to a task of another machine: this machine's record holds the number the clients order by.
+fn answered_elsewhere(store: &Store, name: &str) {
+    let saved = store.lock().and_then(|_lock| {
+        let mut task = store.load(name)?;
+        if crate::tasks::answered(&mut task) { store.save(&task) } else { Ok(()) }
+    });
+    if let Err(error) = saved {
+        log(&format!("priority of {name} not lowered after the human's reply: {error}"));
+    }
+}
+
 /// Store one human email and queue it for the agent of the right task file; returns that task file's name.
 fn take_in(
     settings: &Settings,
@@ -465,6 +476,7 @@ fn take_in(
         log(&format!("reopened {}: the human wrote in its thread", task.name));
     }
     task.body = decide::queued(&task.body, name);
+    crate::tasks::answered(&mut task);
     store.queue_mail(Some(name), &task, name)?;
     Ok(task.name)
 }
@@ -588,6 +600,7 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
         {
             log(&format!("Zulip {id} -> {tag}: left to its machine, which reads its own threads"));
             crate::handoff::left(store, id, &tag, crate::replies::now_s())?;
+            answered_elsewhere(store, &task.name);
             cursor = id;
             store.set_record(cursor_file, &cursor.to_string())?;
             continue;
@@ -604,6 +617,9 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
             let text = format!("{HUMAN_MARK}{tag}:\n{body}");
             let posted = crate::remote::post(settings, tag, &text)?;
             log(&format!("Zulip {id} -> {tag} on another machine (agents' channel {posted})"));
+            if let Some(task) = &thread_task {
+                answered_elsewhere(store, &task.name);
+            }
             cursor = id;
             store.set_record(cursor_file, &cursor.to_string())?;
             continue;
@@ -647,6 +663,10 @@ fn take_in_zulip(settings: &Settings, store: &Store) -> Result<(), String> {
                 write_private(&stored, &decide::stored_mail(&subject, body))
                     .map_err(|error| format!("cannot store Zulip message: {error}"))?;
                 task.body = decide::queued(&task.body, &name);
+                // A reply to a report does not answer the thread.
+                if !report {
+                    crate::tasks::answered(&mut task);
+                }
                 store.queue_mail(Some(&key), &task, &name)?;
                 log(&format!("Zulip {id} -> {}", task.name));
                 received(store, &task.name, &name);

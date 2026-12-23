@@ -33,7 +33,7 @@ pub struct Jobs {
 }
 
 /// Today's local `HH:MM` in seconds since the epoch.
-fn at_today_s(at: &str) -> Option<u64> {
+pub fn at_today_s(at: &str) -> Option<u64> {
     let time = NaiveTime::parse_from_str(at, "%H:%M").ok()?;
     let moment = Local::now().date_naive().and_time(time);
     u64::try_from(moment.and_local_timezone(Local).earliest()?.timestamp()).ok()
