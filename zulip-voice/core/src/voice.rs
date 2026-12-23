@@ -224,6 +224,8 @@ struct Lost { s: Session, wait: Vec<(u64, usize)>, back: Option<u64> }
 struct Choice { names: Vec<String>, confirm: bool }
 /// One queue owns all audio: a sound, a reading (message chunks: `Play`), or an action that waits its turn.
 enum Job { Sound(Sound), Chunk, Then(Act) }
+/// The answer to a control word: the start, command, done and cancel tones. The human's speech neither cuts nor drops them.
+fn is_cue(s: &Sound) -> bool { matches!(s, Sound::Earcon(Earcon::Ready | Earcon::Command | Earcon::Done | Earcon::Cancel)) }
 
 impl Default for Mode { fn default() -> Self { Mode::Standby } }
 #[derive(Default)]
@@ -571,7 +573,7 @@ impl Core {
                     self.gate_since = None; self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id);
                     self.cur_urgent = if let Sound::Urgent(t, _) = &sound { Some(t.clone()) } else { None };
                     self.cur_spoken = matches!(sound, Sound::Say(_) | Sound::Announce(_));
-                    self.cur_cue = matches!(sound, Sound::Earcon(Earcon::Ready | Earcon::Command | Earcon::Done | Earcon::Cancel));
+                    self.cur_cue = is_cue(&sound);
                     self.cur_cmd_cue = matches!(sound, Sound::Earcon(Earcon::Command));
                     self.cur_announce = if let Sound::Announce(n) = &sound { Some((n.clone(), self.now)) } else { None };
                     self.cur_notice = if let Sound::Say(p @ Prompt::Notice(_)) = &sound { let again = self.retold.iter().position(|r| r == p).map(|i| self.retold.remove(i)).is_some(); Some((p.clone(), again)) } else { None };
@@ -949,7 +951,9 @@ impl Core {
         // (nor the start, command, done or cancel sound: the answer to the control word just said, cut by the speech that holds it: 🧑 2026-12-13 "it doesn't play. starting indicator sound some of the times")
         if self.cur_sound.is_some() && self.cur_urgent.is_none() && !self.cur_cue { self.out.push(Act::StopSound); if std::mem::take(&mut self.cur_waiting) { self.free_waiting(); } self.keep_notices(); }
         self.keep_queued_notices();
-        self.jobs.retain(|j| matches!(j, Job::Then(_)));   // the sounds go, what they were announcing (a navigation, reading) still happens
+        // the sounds go, what they were announcing (a navigation, reading) still happens; so does the answer to a control word, which waits here while the sound that word stopped ends
+        // (🧑 2026-12-23 "sometimes. You don't play the notification sounds when things start or end")
+        self.jobs.retain(|j| match j { Job::Then(_) => true, Job::Sound(s) => is_cue(s), Job::Chunk => false });
         if let Some(s) = &mut self.s { if s.verifying { s.after.push(utt); } }
         if self.s.is_some() { self.arm_session_timer(); }
     }
