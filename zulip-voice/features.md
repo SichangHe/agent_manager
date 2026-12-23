@@ -237,7 +237,7 @@ Speech in
 - the list of likely words is ignored on both until the next `wstt` release, which reads one vocabulary file for both (told)
 
 Voice control
-- start word missed by the spotter: Neovim acts on a partial transcript, in Lua (`handsfree.lua` `on_text`); web waits for the final one (told). Belongs in the core
+- start or command word missed by the spotter: the core acts on a transcript that begins with it, partial or final (`on_missed_word`); web sends no partials in standby, so Neovim can act earlier
 - spotter: web runs its own in the browser, Neovim the one in `wstt`; hit rates differ (told)
 - end word: web closes the box at once and shows "Sending"; Neovim closes it about 1 s later (told)
 - "events raised during a step wait for its end" exists twice: `voicecontrol.mjs` `vs`, `handsfree.lua` (told)
