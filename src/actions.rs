@@ -2088,6 +2088,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             for task in store.active()? {
                 let (state, evidence) = match task.address() {
                     "retired" => ("retired", String::new()),
+                    _ if crate::remote::task_elsewhere(&settings, &task) => ("elsewhere", crate::remote::where_it_runs(&task)),
                     at => omnigent::status(&settings, at),
                 };
                 say(&(work::listed(&task, state, &evidence) + "\n"));
@@ -2114,6 +2115,16 @@ pub fn run(values: &Value) -> Result<u8, String> {
             ) + "\n"
         }
         ("agent", "status") => {
+            // This machine's Omnigent knows nothing of another machine's agent: "missing" made agents on Oak report exxact_main_manager.md as down.
+            let who = need("who");
+            let task = match who.starts_with(omnigent::PREFIX) {
+                true => store.active_mentioning(&[who.to_owned()])?.into_iter().find(|task| task.address() == who),
+                false => store.load(who).ok(),
+            };
+            if let Some(task) = task.filter(|task| crate::remote::task_elsewhere(&settings, task)) {
+                say(&format!("elsewhere: {}\n", crate::remote::where_it_runs(&task)));
+                return Ok(0);
+            }
             let at = agents::address_of(&store, need("who"))?;
             // From the watcher's scan when it is under 2 min old, else asked live.
             struct EndScan;

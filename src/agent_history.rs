@@ -203,10 +203,12 @@ fn bars(title: &str, note: &str, dates: &[(String, String)], values: &[Option<f6
     }
     let peak = values.iter().flatten().copied().fold(f64::MIN, f64::max);
     let mut labelled = false;
-    let every = (dates.len() / 10).max(1);
+    // Labels with a time of day are wider: fewer of them, and none cut off at the right edge.
+    let wide = dates.iter().any(|(axis, _)| axis.len() > 7);
+    let every = dates.len().div_ceil(if wide { 7 } else { 11 }).max(1);
     for (i, ((axis, hover), value)) in dates.iter().zip(values).enumerate() {
         let x = LEFT + slot * i as f64 + (slot - bar) / 2.0;
-        if i % every == 0 {
+        if i % every == 0 && !(wide && x > W - 50.0) {
             // A label centred on the last bars would be cut off at the edge.
             let at_end = x + bar / 2.0 > W - 24.0;
             svg += &format!("<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"{}\">{axis}</text>\n", if at_end { W } else { x + bar / 2.0 }, H - 8.0, if at_end { "end" } else { "middle" });

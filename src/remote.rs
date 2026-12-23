@@ -35,6 +35,15 @@ pub fn task_elsewhere(settings: &Settings, task: &crate::tasks::Task) -> bool {
     }
 }
 
+/// What to say of a task on another machine instead of a state this machine cannot know.
+pub fn where_it_runs(task: &crate::tasks::Task) -> String {
+    format!(
+        "it belongs to machine {}, and only amh there knows whether it runs; its address here may be old. Do not replace it from here. `amh tell agent {}` reaches it",
+        task.field("machine").unwrap_or_default(),
+        task.name
+    )
+}
+
 /// Whether machine `name` is listed in `zulip.retired_machines` (comma-separated): its agents are gone for good.
 // 🧑 "Shut down all activities on exxact after the next reboot" / "Assume all agents on exxact is permanently dead"
 pub fn retired(settings: &Settings, name: &str) -> bool {

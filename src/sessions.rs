@@ -289,13 +289,13 @@ fn set_state(store: &Store, topic: &str, state: &str) -> Result<(), String> {
     store.set_record(&format!("state-{topic}"), state)
 }
 
-/// The first terminal condition code pb-ai-search printed before falling back to Codex.
+/// The first failure code pb-ai-search printed before falling back to Codex.
 fn failed_code(stderr: &str) -> String {
     stderr
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .find_map(|event| {
-            (event["condition"]["category"] == "terminal").then(|| event["condition"]["code"].as_str().map(str::to_owned)).flatten()
+            (event["ok"] == false && event["condition"]["category"] != "fallback").then(|| event["condition"]["code"].as_str().map(str::to_owned)).flatten()
         })
         .unwrap_or_else(|| "unknown failure".to_owned())
 }
@@ -535,6 +535,7 @@ mod tests {
         assert!(status_line("failed 40 pb-ai-search exit status: 1 for turn 7", 100).ends_with("pb-ai-search exit status: 1 for turn 7"));
         let stderr = "{\"condition\":{\"category\":\"terminal\",\"code\":\"terminal_internal_failure\"},\"ok\":false}\n{\"condition\":{\"category\":\"fallback\",\"code\":\"answered_by_codex\"},\"ok\":true}";
         assert_eq!(failed_code(stderr), "terminal_internal_failure");
+        assert_eq!(failed_code(&stderr.replace("\"terminal\"", "\"picker\"").replace("terminal_internal_failure", "picker_model_not_verified")), "picker_model_not_verified");
     }
 
     #[test]

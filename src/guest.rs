@@ -155,7 +155,7 @@ pub fn profile_of_stored(settings: &Settings, root: &Path, name: &str) -> Option
 }
 
 /// `guest.name`, which names the guest.
-fn name(settings: &Settings) -> &str {
+pub fn name(settings: &Settings) -> &str {
     match settings::get(settings, "guest.name") {
         "" => "guest",
         name => name,

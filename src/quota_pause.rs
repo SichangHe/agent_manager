@@ -75,9 +75,11 @@ pub fn waiting(address: &str) -> Option<String> {
 
 /// Whether task `name` never waits: a guest's agent, or listed in `hold.never` (task files, `prefix*` allowed).
 fn never(settings: &Settings, name: &str) -> bool {
+    // Topic agents are named after the guest (`guest::topic_task`).
+    let guests = format!("{}_*", crate::guest::name(settings).chars().take(5).collect::<String>());
     settings::get(settings, "hold.never")
         .split(',')
-        .chain(["guest_*", "demo_*"])
+        .chain(["guest_*", guests.as_str()])
         .map(str::trim)
         .any(|rule| rule.strip_suffix('*').map_or(rule == name, |prefix| name.starts_with(prefix)))
 }
