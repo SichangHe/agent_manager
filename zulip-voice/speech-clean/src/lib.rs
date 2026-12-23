@@ -4,10 +4,12 @@
 //! Rules, their order and the config format: `README.md`.
 mod ffi;
 mod numbers;
+mod pace;
 mod words;
 
 use fancy_regex::{Captures, Regex as Re};
 use numbers::{Numbers, HAN};
+pub use pace::{Joiner, Step};
 use std::collections::BTreeMap;
 
 const DEFAULT_TOML: &str = include_str!("../../wtts-config.default.toml");

@@ -70,10 +70,9 @@ class Speech:
             self.tts_zh = KPipeline(
                 lang_code="z", repo_id="hexgrad/Kokoro-82M", device=self.device, model=self.tts.model
             )
-            if ZH_G2P == "fix":
-                # 🧑 "the Text to speech model you are using for Chinese seems bad. It breaks up sentences poorly and pronounces characters that have multiple different pronunciation. Incorrectly,"
-                zh_g2p.load()
-                self.tts_zh.g2p = zh_g2p.g2p
+            # 🧑 "the Text to speech model you are using for Chinese seems bad. It breaks up sentences poorly and pronounces characters that have multiple different pronunciation. Incorrectly,"
+            zh_g2p.load()
+            self.tts_zh.g2p = zh_g2p.g2p
             self.speak("中文已就绪。")
             self.speak("Speech is ready. Please choose your conversation.")
         elif self.engine == "qwen3":
@@ -93,39 +92,19 @@ class Speech:
 
     def speak(self, text: str) -> bytes | str:
         """Return a mono WAV or an error, without retaining conversation text."""
-        chunks, last_speech = [], False
         text, paragraph = speech_clean.split_paragraph_mark(text)
-        rules = speech_clean.current()
-        question_samples = SAMPLE_RATE_HZ * rules.question_ms // 1000  # extra silence after a sentence that is a question
-        tail_extra = 0  # ... of the last sentence of the previous run
-        for chinese, run in split_chinese(rules.clean(text)):
+
+        def say(chinese: bool, part: str):
             pipeline, voice = (self.tts_zh, ZH_VOICE) if chinese else (self.tts, "af_heart")
-            # "fix": one Kokoro call per clause so 。！？；：，、 each get their own pause (Kokoro itself cuts only at ASCII .!?)
-            parts = zh_g2p.clauses(run) if chinese and ZH_G2P == "fix" else [(run, 0)]
-            for part, pause_ms in parts:
-                asked = False
-                for result in (r for seg in rules.split_questions(part) for r in pipeline(seg, voice=voice)):  # one call per question: it gets its own pause
-                    if result.audio is not None:
-                        if last_speech:  # 🧑 "no gap between chunks of audio ... squashed": Kokoro yields one result per sentence; trimmed, they need a sentence pause back
-                            chunks.append(np.zeros(max(SENTENCE_PAUSE_SAMPLES, question_samples if asked else 0), dtype=np.float32))
-                        chunks.append(trim_silence(result.audio.cpu().numpy()))
-                        last_speech = True
-                        asked = speech_clean.ends_with_question(result.graphemes or "")
-                # Kokoro pads each run with ~0.4 s lead and ~0.5-1 s tail silence; trimmed, a small pause remains.
-                chunks.append(np.zeros(RUN_PAUSE_SAMPLES + SAMPLE_RATE_HZ * pause_ms // 1000 + (question_samples if asked and last_speech else 0), dtype=np.float32))
-                tail_extra = question_samples if asked and last_speech else 0
-                last_speech = False
-        if chunks:
-            chunks.pop()
-            # 🧑 "give me some room to think after each question": a question gets question_ms of silence, the end of a paragraph or bullet paragraph_ms (the longer one when both)
-            tail = max(CHUNK_TAIL_SAMPLES, tail_extra, SAMPLE_RATE_HZ * rules.paragraph_ms // 1000 if paragraph else 0)
-            chunks.append(np.zeros(tail, dtype=np.float32))  # the relay joins chunks back to back: this is the gap between them
-        if not any(c.size for c in chunks):
+            return ((result.audio.cpu().numpy(), result.graphemes or "") for result in pipeline(part, voice=voice) if result.audio is not None)
+
+        audio = speech_clean.current().speak(text, paragraph, SAMPLE_RATE_HZ, say)
+        if not audio.size:
             return "No speech produced for this text."
         output = io.BytesIO()
         sf.write(
             output,
-            np.concatenate(chunks),
+            audio,
             SAMPLE_RATE_HZ,
             format="WAV",
             subtype="PCM_16",
@@ -256,38 +235,6 @@ class Speech:
 
 
 ZH_VOICE = os.environ.get("VOICE_ZH_VOICE", "zf_xiaoxiao")
-# "fix": zh_g2p.py (polyphones, tone sandhi, clause pauses); "legacy": misaki's default zh G2P and Kokoro's own chunking
-ZH_G2P = os.environ.get("VOICE_ZH_G2P", "fix")
-RUN_PAUSE_SAMPLES = SAMPLE_RATE_HZ * 3 // 100  # 30 ms (+10 ms lead, +60 ms tail kept = ~110 ms) between runs
-SILENCE_LEVEL = 0.01
-SENTENCE_PAUSE_SAMPLES = SAMPLE_RATE_HZ * 35 // 100  # 350 ms between sentences
-CHUNK_TAIL_SAMPLES = SAMPLE_RATE_HZ * 45 // 100  # 450 ms after each chunk
-EDGE_KEEP_SAMPLES = SAMPLE_RATE_HZ // 100  # 10 ms kept at each trimmed edge
-
-
-def trim_silence(audio: np.ndarray) -> np.ndarray:
-    """Cut leading and trailing near-silence, keeping 10 ms at each edge."""
-    loud = np.flatnonzero(np.abs(audio) > SILENCE_LEVEL)
-    if loud.size == 0:
-        return audio[:0]
-    return audio[max(0, loud[0] - EDGE_KEEP_SAMPLES) : loud[-1] + 1 + EDGE_KEEP_SAMPLES * 6]
-
-
-HAN = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
-CHINESE_RUN = re.compile(f"[{HAN}](?:[{HAN}\u3000-\u303f\uff00-\uffef0-9\\s]*[{HAN}\u3000-\u303f\uff00-\uffef])?")
-
-
-def split_chinese(text: str) -> list[tuple[bool, str]]:
-    """Text cut into (is_chinese, run) pieces in order; a Chinese run starts with a Han character and keeps CJK punctuation and digits inside it."""
-    pieces, at = [], 0
-    for m in CHINESE_RUN.finditer(text):
-        if re.search(r"\w", text[at:m.start()]):
-            pieces.append((False, text[at:m.start()]))
-        pieces.append((True, m.group()))
-        at = m.end()
-    if re.search(r"\w", text[at:]):
-        pieces.append((False, text[at:]))
-    return pieces
 
 
 def handler(speech: Speech, port: int) -> type[BaseHTTPRequestHandler]:

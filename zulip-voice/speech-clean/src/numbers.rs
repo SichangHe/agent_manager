@@ -174,7 +174,8 @@ impl Numbers {
         // 🧑 "where it screws up all the numbers. That's after a dollar sign"
         let text = sub(&self.money, &text, |m| {
             let (minus, amount) = (!m.g(1).is_empty(), m.g(2));
-            if m.before().chars().next_back().is_some_and(is_cjk) || m.after().chars().next().is_some_and(is_cjk) {
+            // blanks between do not matter, as for every other number: "这个要 $5.5" was read in English
+            if last_char(m.before()).is_some_and(is_cjk) || m.after().trim_start().chars().next().is_some_and(is_cjk) {
                 return format!("{}{}美元", if minus { "负" } else { "" }, zh_words(amount));
             }
             format!("{}{} {}", if minus { "minus " } else { "" }, words(amount), if amount == "1" { "dollar" } else { "dollars" })

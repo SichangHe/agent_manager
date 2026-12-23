@@ -1,8 +1,7 @@
-"""Mandarin front end for Kokoro-82M v1.0 (lang_code "z"): fixes polyphones, tone sandhi and clause pauses.
+"""Mandarin front end for Kokoro-82M v1.0 (lang_code "z"): fixes polyphones and tone sandhi (clause pauses: speech-clean/src/pace.rs).
 
 misaki 0.9.4's default zh G2P (`ZHG2P(version=None)`) is jieba segmentation + pypinyin's small default phrase dictionary
-and no tone sandhi, and Kokoro cuts text only at ASCII `.!?`, so a whole Chinese paragraph is one utterance with
-the same short pause at every punctuation mark. Here: jieba POS segmentation, pypinyin with the large phrase dictionary,
+and no tone sandhi. Here: jieba POS segmentation, pypinyin with the large phrase dictionary,
 misaki's 3-3, 一 and 不 tone sandhi, a few extra phrase fixes, then misaki's own pinyin-to-IPA so the v1.0 voices still get the phonemes they know.
 """
 
@@ -75,30 +74,3 @@ def g2p(text: str, *args, **kwargs) -> tuple[str, None]:
         else:
             ps += seg
     return ps.replace(chr(815), ""), None
-
-
-# Pause (ms) after a clause, on top of the ~70 ms Kokoro's trimmed edges leave.
-PAUSE_MS = {"。": 200, "！": 200, "？": 200, "；": 150, "：": 130, "，": 70, "、": 40}
-CLAUSE = re.compile(r"[^。！？；：，、]+[。！？；：，、]*|[。！？；：，、]+")
-MIN_CLAUSE = 4  # shorter clauses (e.g. "好，") are joined to the next one: a few syllables alone sound clipped
-
-
-def clauses(text: str) -> list[tuple[str, int]]:
-    """Cut Chinese text after each of 。！？；：，、 into `(clause incl. its punctuation, pause ms after)`."""
-    out: list[tuple[str, int]] = []
-    carry = ""
-    for m in CLAUSE.findall(text):
-        piece = carry + m
-        marks = re.search(r"[。！？；：，、]+$", piece)
-        pause = max((PAUSE_MS[c] for c in marks.group()), default=0) if marks else 0
-        if len(re.findall(r"[㐀-鿿]", piece)) < MIN_CLAUSE and pause < PAUSE_MS["。"]:
-            carry = piece
-            continue
-        carry = ""
-        out.append((piece, pause))
-    if carry:
-        if out:
-            out[-1] = (out[-1][0] + carry, out[-1][1])
-        else:
-            out.append((carry, 0))
-    return out

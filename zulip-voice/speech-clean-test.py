@@ -30,8 +30,6 @@ for c in json.loads((here / "pause-vectors.json").read_text())["cases"]:
     text, paragraph = speech_clean.split_paragraph_mark(c["in"])
     check(text, c["text"], f"pause text of {c['in']!r}")
     check(paragraph, c["paragraph"], f"pause paragraph of {c['in']!r}")
-    check(speech_clean.ends_with_question(c["text"]), c["question"], f"pause question of {c['in']!r}")
-check(default.split_questions("Is it? Yes. Why? 你好吗？好的。 Ok"), ["Is it?", "Yes. Why?", "你好吗？", "好的。 Ok"], "split_questions")
 check((default.question_ms, default.paragraph_ms), (1500, 800), "pause defaults")
 check((user.question_ms, user.paragraph_ms), (700, 0), "pause user overlay")
 

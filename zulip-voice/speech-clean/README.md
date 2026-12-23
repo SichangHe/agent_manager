@@ -10,7 +10,7 @@ One copy of the rules for both apps. 🧑 2026-12-23 "I think we've been having 
 - rules, in this order:
     - the user's `[[clean.replace]]` rules, on the raw text.
     - `drop` characters are removed; `space` characters (Unicode spaces, bullets, dingbats, `·`, CJK brackets) become spaces.
-    - fullwidth digits, letters, `％`, `．` become ASCII; the Chinese pause marks `，。！？；：、` stay (see `zh_g2p.clauses`).
+    - fullwidth digits, letters, `％`, `．` become ASCII; the Chinese pause marks `，。！？；：、` stay (see pauses below).
     - `‐‑‒` become `-`; a dash between digits is `range` (` to `); other dashes (`—–―`) become `dash` (`dash_han` beside Han).
     - ellipses (`…`, `⋯`, 2+ dots outside words, numbers, paths): dropped beside other punctuation ("Really…?" is "Really?"); `ellipsis_han` after Han; `ellipsis_end` at the end; else `ellipsis`.
     - `[clean.symbols]`: arrows `→` `->` `=>` are ` to `, `←` is ` from `, `↔` is ` and `.
@@ -18,5 +18,7 @@ One copy of the rules for both apps. 🧑 2026-12-23 "I think we've been having 
     - numbers (`src/numbers.rs`): a decimal ("63.7" is "sixty-three point seven"), a percent and a number with a `[clean.units]` unit after it ("68.4 FPS") are spelled as words; plain integers stay digits.
     - identifiers and codes (`spell_codes`): in-word `-` and `_` are spaces, camelCase and letter-digit runs are split; a word the engine's lexicon lacks is split into known words or spelled letter by letter with pauses.
     - `quotes` are dropped (apostrophes inside words stay) and whitespace is collapsed.
+- pauses and joining, `src/pace.rs`: the text is cut into English and Chinese runs, Chinese runs into clauses, runs into questions; the engine speaks each piece, the silence it
+  makes around each is trimmed, and fixed pauses are put between (350 ms between sentences, `question_ms` after a question, 40 to 200 ms more after Chinese marks, 450 ms or `paragraph_ms` at the end)
 - C interface: `src/ffi.rs`
 - tests (CI, Linux and Mac): `cargo test --release` runs the shared vectors, `../speech-clean-test.py` runs them the way the speech server calls it
