@@ -106,6 +106,8 @@ pub enum Ev {
     Announce(String),
     /// The thread shown when the shell starts (no switch: nothing is said, nothing stops); fills the core's thread only while it is unknown. A reply's end word binds it to this thread (`Act::Send`).
     Here(String),
+    /// Utterances `first..=last` of the open reply, each transcribed already, transcribed again as one recording: their text is replaced where the new one says the same (`rejoin`).
+    Joined { first: u64, last: u64, text: String },
     /// An urgent message arrived in `topic` (any thread but the one shown).
     Urgent { topic: String },
     /// The log upload the core asked for (`UploadLog`) ended; a failure is said through the same sound queue as everything else (it never overlaps reading or another sound).
@@ -444,6 +446,7 @@ impl Core {
             Ev::Conn(c) => self.on_conn(c),
             Ev::QueueEnd => { if self.dictating || self.s.is_some() || self.speaking() { self.log("end of messages: no beep, the human is in an input session"); } else { self.sound(Sound::Earcon(Earcon::End)); } }
             // a shell may tell the announce of every switch, also one the core announces itself (a voice switch: web `announceSwitch`): an announce of the same thread already queued or playing is it
+            Ev::Joined { first, last, text } => self.rejoin(first, last, &text),
             Ev::Here(name) => { if self.cur_thread.is_empty() && !name.is_empty() { self.cur_thread = name; if !self.all_threads.is_empty() { self.topics = rank_threads(&self.all_threads, &self.cur_thread); } } }
             Ev::Announce(name) => { if !self.on { self.log(&format!("announce of {name} not said: voice control is off")); } else if self.announcing(&name) { self.log(&format!("announce of {name}: already said")); } else if !(self.dictating || self.s.is_some() || self.speaking()) { self.sound(Sound::Announce(name)); } }
             Ev::Waiting(on) => {
@@ -1192,6 +1195,23 @@ impl Core {
             }
             s.pieces.insert(utt, (t, fin));
         }
+        self.show();
+    }
+
+    /// 🧑 full stops in the middle of dictated sentences: parts cut at pauses, heard again as one. Taken only when it loses nothing: every part is final and still in the reply, and
+    /// three quarters of the words agree both ways (a hallucination, a cut or a control word heard in it leaves the parts as they are).
+    fn rejoin(&mut self, first: u64, last: u64, text: &str) {
+        let said = after_start(text, &self.cfg.start).unwrap_or_else(|| text.to_string());   // the first part holds the start word
+        let t = clean(&said, &self.cfg);
+        let Some(s) = self.s.as_mut().filter(|_| self.mode == Mode::Input) else { return };
+        let whole = normalize(&t) == normalize(&said) && first < last && (first..=last).all(|u| s.pieces.get(&u).is_some_and(|p| p.1)) && !s.stash.iter().any(|x| (first..=last).contains(&x.0));
+        let old = normalize(&join("", s.pieces.range(first..=last).map(|p| p.1.0.as_str())));
+        let (o, mut n): (Vec<&str>, Vec<String>) = (old.split(' ').filter(|w| !w.is_empty()).collect(), normalize(&t).split(' ').filter(|w| !w.is_empty()).map(String::from).collect());
+        let (no, nn) = (o.len(), n.len());
+        let same = o.iter().filter(|w| n.iter().position(|x| x == *w).map(|i| n.swap_remove(i)).is_some()).count();
+        if !whole || same * 4 < no * 3 || same * 4 < nn * 3 || no == 0 { self.log(&format!("parts {first}-{last} heard again as one: not taken ({same} of {no} words, {nn} new)")); return; }
+        for u in first..=last { s.pieces.insert(u, (if u == first { t.clone() } else { String::new() }, true)); }
+        self.log(&format!("parts {first}-{last} heard again as one: taken"));
         self.show();
     }
 

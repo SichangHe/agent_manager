@@ -717,6 +717,53 @@ scenarios.endSoundEndsTheSessionForGood = async ctx => {
   assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /weather is nice/.test(m.content)), 'the reply was not posted');
 };
 
+// Full stops in the middle of dictated sentences: with `voice2-join` on, parts cut at pauses are transcribed again as one recording and the draft takes that text; off, nothing is asked again.
+for (const on of [true, false]) scenarios[on ? 'partsHeardAgainAsOne' : 'partsHeardOnceWhenJoiningIsOff'] = async ctx => {
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false, 'voice2-join': on}});
+  const answers = ['we are using the ghost.', 'Stuff works for today.', 'We are using the ghost stuff works for today.'];
+  let asked = 0; fake.setStt(() => answers[Math.min(asked++, 2)]);
+  await app.unlock();
+  await app.page.evaluate(async () => {
+    const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION');
+    for (const id of [901, 902]) await c.hear.clip(new Blob([new Uint8Array(46 + 32000)], {type: 'audio/wav'}), {ms: 2000, speechMs: 1800, piece: {id, seq: 1}, final: true});
+  });
+  const want = on ? answers[2] : `${answers[0]} ${answers[1]}`;
+  await app.waitFor('the draft', w => document.getElementById('draft').value === w, want, 8000);
+  await sleep(500);
+  assert.equal(asked, on ? 3 : 2);
+};
+// 🧑 2026-12-23 "After input mode finishes on the web app, it scrolls to the bottom. Don't do that. Just stay where you are.": a spoken reply sent while reading further up moves nothing;
+// at the end of the thread the page still shows the reply, and a typed message still goes to the end
+scenarios.spokenReplyLeavesThePageWhereItIs = async ctx => {
+  const seed = f => { for (let i = 1; i <= 12; i++) f.post({topic: 'alpha', content: `[Alpha] Message ${i}. ` + 'It has some more words to read. '.repeat(12), unread: false}); };
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', seed, prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
+  await app.unlock();
+  const mine = () => fake.messages.filter(m => m.sender_id === HUMAN && m.subject === 'alpha').length;
+  const top = () => app.page.evaluate(() => document.getElementById('feed').scrollTop);
+  const toEnd = () => app.page.evaluate(() => { const f = document.getElementById('feed'); return f.scrollHeight - f.scrollTop - f.clientHeight; });
+  const scroll = to => app.page.evaluate(async y => { const f = document.getElementById('feed'); f.style.scrollBehavior = 'auto'; f.dispatchEvent(new Event('touchmove')); f.scrollTop = y < 0 ? f.scrollHeight : y; await new Promise(r => setTimeout(r, 300)); }, to);
+  const speak = async (id, text) => {
+    const n = mine(); fake.setStt(text);
+    await app.page.evaluate(async id => {
+      const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION');
+      const clip = seq => c.hear.clip(new Blob([new Uint8Array(46 + 32000)], {type: 'audio/wav'}), {ms: 2000, speechMs: 1800, piece: {id, seq}, final: seq > 1});
+      await clip(1); c.hear.keyword('TOMATO'); await clip(2);
+    }, id);
+    for (let i = 0; i < 80 && mine() === n; i++) await sleep(100);
+    assert.equal(mine(), n + 1, 'the reply was not posted');
+    await sleep(800);   // it comes back from Zulip and replaces the one shown as being sent
+  };
+  await scroll(400); const before = await top();
+  assert.ok(before > 300 && await toEnd() > 500, `the thread is too short for this test: ${before}, ${await toEnd()}`);
+  await speak(911, 'please fix the build');
+  assert.equal(await top(), before, 'the page moved after a spoken reply');
+  await scroll(-1); await speak(912, 'and the docs');
+  assert.ok(await toEnd() < 5, 'at the end of the thread the reply is not in view');
+  await scroll(400); const n = mine();
+  await app.page.evaluate(() => { document.getElementById('draft').value = 'typed by hand'; document.getElementById('composer').requestSubmit(); });
+  for (let i = 0; i < 80 && mine() === n; i++) await sleep(100);
+  await sleep(800); assert.ok(await toEnd() < 5, 'a typed message does not show');
+};
 // 🧑 2026-12-22 "I am seeing very large lag after I finish input mode ... the text appears in the input box for perhaps five seconds": at the end word the box closes and the
 // reply shows as being sent, however slow its last transcript is; what is typed meanwhile stays in the box and is not part of the reply
 scenarios.endWordClosesTheBoxAtOnce = async ctx => {

@@ -2060,3 +2060,20 @@ fn a_pause_told_by_the_shell_holds() {
         e.kw(Kw::Potato); e.speak("pause"); e.after(2000); e.kw(Kw::Potato); e.speak("resume"); e.after(3000); assert!(e.playing, "{}", e.acts()); e.ok();
     }
 }
+/// Parts of a reply cut at pauses are heard again as one recording: taken when it says the same, never when it loses or adds something.
+#[test]
+fn parts_heard_again_as_one() {
+    let go = |joined: &str| {
+        let mut e = env(); e.start(); e.kw(Kw::Attention); let first = e.utt + 1;
+        e.speak("Attention. Count the tasks using the ghost."); let last = e.utt + 1; e.speak("Stuff, then steal from it.");
+        e.ev(Ev::Joined { first, last, text: joined.into() }); e.after(300);
+        e.kw(Kw::Tomato); e.speak("Now. Tomato."); e.after(6000); e.ok(); assert_eq!(e.sent.len(), 1, "{}", e.acts()); e.sent[0].clone()
+    };
+    assert_eq!(go("Count the tasks using the ghost stuff, then steal from it."), "Count the tasks using the ghost stuff, then steal from it. Now.");
+    assert_eq!(go("Attention. Count the tasks using the ghost stuff, then steal from it."), "Count the tasks using the ghost stuff, then steal from it. Now.");
+    let parts = "Count the tasks using the ghost. Stuff, then steal from it. Now.";
+    for bad in ["", "Thank you.", "Count the tasks.", "Count the tasks using the ghost stuff, then steal from it. Potato next.", "Count the tasks using the ghost stuff, then steal from it and thank you all for watching this video today."] { assert_eq!(go(bad), parts, "{bad}"); }
+    // after the reply was sent nothing happens
+    let mut e = env(); e.start(); e.kw(Kw::Attention); let first = e.utt + 1; e.speak("Fix the build please."); let last = e.utt + 1; e.speak("It is red. Tomato."); e.after(6000);
+    let n = e.sent.len(); e.ev(Ev::Joined { first, last, text: "Fix the build please, it is red.".into() }); e.after(6000); assert_eq!(e.sent.len(), n); assert!(!e.core.session_open());
+}
