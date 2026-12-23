@@ -3,7 +3,7 @@
 //! The shell reports the tap with what it sees (player status, input session, connection) and carries out the one `Act` returned; it keeps no hold of its own and asks
 //! `user_hold` / `tap_force` for the gates of `app.rs`.
 //! Rules (each was a web rule, kept):
-//! - a play tap during an input session (or dictation) is refused: the session holds the reading
+//! - a play tap, also one on a message in the feed, is refused during an input session (or dictation): the session holds the reading
 //! - a tap while audio loads is idempotent: within `REPEAT_MS` of the last play tap it only says "loading"; later it pauses; offline it says "waiting for the connection" and keeps waiting
 //! - a tap after an error retries, at most once per `REPEAT_MS`
 //! - pausing (tap, feed tap, media pause, spoken "pause") holds: nothing autoplays or resumes by itself (not even on reconnect) until a play tap, "resume" or a reading starts
@@ -90,6 +90,8 @@ impl Tap {
             Ev::FeedTap { seen, on_sentence, sentence_is_now, on_message } => {
                 let other = on_sentence && on_message && !sentence_is_now;   // a different sentence still seeks
                 if matches!(seen.status, Status::Playing | Status::Loading) && !other { return self.pause(); }
+                // 🧑 2026-12-23 "if I have auto play off and voice control on, it still plays. Okay. When I exit input mode": a touch on a message while speaking queued it, and it played after the input
+                if seen.input_open { return if on_message || seen.status == Status::Paused { Act::HeldByInput } else { Act::Nothing }; }
                 if on_sentence && on_message { return Act::Seek; }
                 if seen.status == Status::Paused { self.hold = false; return Act::ResumeGated; }
                 if on_message { Act::PlayTapped } else { Act::Nothing }

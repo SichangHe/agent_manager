@@ -52,6 +52,18 @@ fn an_error_is_retried_once_per_repeat() {
     assert_eq!(t.step(Ev::Tap(seen(Status::Error)), REPEAT_MS + 1), Act::Retry);
 }
 
+/// 🧑 2026-12-23 "if I have auto play off and voice control on, it still plays. Okay. When I exit input mode, automatically." (web log 05:10:25: a message queued while the human spoke)
+#[test]
+fn a_feed_tap_during_input_starts_nothing() {
+    let mut t = Tap::new();
+    for status in [Status::Idle, Status::Paused, Status::Error] {
+        for on_sentence in [false, true] {
+            let seen = Seen { status, input_open: true, online: true, browser_online: true, paused_across_swap: false };
+            assert_eq!(t.step(Ev::FeedTap { seen, on_sentence, sentence_is_now: false, on_message: true }, 0), Act::HeldByInput);
+        }
+    }
+}
+
 /// The feed: while audio plays, a tap on empty space or the playing sentence pauses, another sentence seeks; paused, empty space resumes; idle, a message reads it.
 #[test]
 fn feed_taps() {

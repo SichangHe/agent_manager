@@ -1016,6 +1016,40 @@ fn play_the_shell_cannot_start_is_asked_again() {
     assert!(e.playing, "no second Play after the first went unanswered\n{}", e.acts()); e.ok();
 }
 
+/// 🧑 2026-12-23 "if I have auto play off and voice control on, it still plays. Okay. When I exit input mode, automatically." (web log 05:10:04: nothing was being read as the
+/// input opened): something to read in the thread counted as a reading the input had interrupted. However the input ends, nothing starts with autoplay off.
+#[test]
+fn an_input_starts_no_reading_with_autoplay_off() {
+    for end in ["sent", "cancelled", "empty", "command"] {
+        let mut cfg = Cfg::default(); cfg.autoplay = false;
+        let mut e = Env::new(cfg, &["terminal_viz", "human_mgr"]); e.start(); e.after(1000);
+        e.ev(Ev::MessageArrived { here: true, own: false, id: 7, sender: 2 }); e.after(1000);
+        let asked = |e: &Env| e.acts.iter().filter(|(_, a)| matches!(a, Act::Play | Act::ReadFrom { .. })).count();
+        let before = asked(&e);
+        e.kw(if end == "command" { Kw::Potato } else { Kw::Attention });
+        match end {
+            "sent" => { e.speak("please go on"); e.kw(Kw::Tomato); e.speak("tomato"); }
+            "cancelled" => { e.speak("please go on"); e.kw(Kw::Tornado); e.speak("tornado"); }
+            _ => {}
+        }
+        e.after(60_000);
+        assert_eq!(asked(&e), before, "autoplay is off, yet a reading started after an input that was {end}\n{}", e.acts());
+    }
+}
+
+/// The other half: a reading the input did interrupt goes on after it, autoplay or not, also one caught between two chunks.
+#[test]
+fn an_interrupted_reading_goes_on_with_autoplay_off() {
+    for between in [false, true] {
+        let mut cfg = Cfg::default(); cfg.autoplay = false;
+        let mut e = Env::new(cfg, &["terminal_viz", "human_mgr"]); e.start(); e.after(1000);
+        e.ev(Ev::ChunkStarted); e.playing = true; e.after(1000);
+        if between { e.ev(Ev::ChunkEnded { more: true }); e.playing = false; }
+        e.kw(Kw::Attention); e.speak("please go on"); e.kw(Kw::Tomato); e.speak("tomato"); e.after(10_000);
+        assert!(e.playing, "the reading did not come back (between chunks: {between})\n{}", e.acts());
+    }
+}
+
 /// 'resume' always asks the shell to play, also when the core believes a reading plays
 #[test]
 fn resume_always_asks() {

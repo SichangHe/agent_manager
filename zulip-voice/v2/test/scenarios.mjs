@@ -1504,6 +1504,23 @@ scenarios.heardLineCoversNoControl = async ctx => {
   }
 };
 
+// 🧑 2026-12-23 "if I have auto play off and voice control on, it still plays. Okay. When I exit input mode, automatically.": an unread message is on screen, the input opens, the human
+// touches the message while speaking (or does not), and the input ends: nothing may be read.
+scenarios.inputStartsNoReadingWithAutoplayOff = async ctx => {
+  for (const touch of [false, true]) {
+    const {app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}, seed: f => { f.post({topic: 'alpha', content: report('Unread', 'Not asked for.')}); }});
+    await app.unlock();
+    await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
+    await app.waitFor('input open', () => window.__voice.vctl.sessionOpen());
+    if (touch) await app.page.evaluate(() => document.querySelector('.msg.agent .s').click());
+    await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TORNADO'));
+    await app.waitFor('input closed', () => !window.__voice.vctl.sessionOpen());
+    await sleep(4000);   // the quiet the page waits for before it reads, and more
+    const log = await app.log();
+    assert.ok(!/audio\s+(start \d|idle -> )/.test(log), `a reading started after the input (touched: ${touch}):\n${log.split('\n').filter(l => /audio|app  |vc  /.test(l)).slice(-15).join('\n')}`);
+  }
+};
+
 // The keywords are for the human only: a guest's relay answers an empty list, and the page shows no button and no help.
 scenarios.keywordsHiddenForGuest = async ctx => {
   const {app} = await world(ctx, {fakeOpts: {keywords: []}});

@@ -3,13 +3,26 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## Reading starts when an input ends, although autoplay is off (🧑 2026-12-23)
+- symptom: 🧑 "if I have auto play off and voice control on, it still plays. Okay. When I exit input mode, automatically." (web log 05:10:04-05:11:14: nothing was being read when the input opened)
+- cause 1: a touch on a message during the input queued it silently (only the play button was refused then); it is what the log's 05:10:25 fits, though touches were not logged
+- cause 2: `open_as` took "this thread has something to read" for a reading the input interrupted and set `resume_pending`, which overrides autoplay off in `settle`
+- fix: a feed tap during an input is refused as the play button is (`tap.rs`), and taps and skips are logged; with autoplay off only a reading that had started comes back: one playing, or between two chunks (`midway`)
+- kept fixed by: core `a_feed_tap_during_input_starts_nothing`, web scenario `inputStartsNoReadingWithAutoplayOff`, core `an_input_starts_no_reading_with_autoplay_off`, `an_interrupted_reading_goes_on_with_autoplay_off`
+
+## web: a message is read twice (found while recording the app, 2026-12-23)
+- symptom: the first agent message to arrive was read twice in full, 4 of 4 recordings
+- cause: voice control on, thread idle, microphone quiet: the core starts the reading while it is told of the message; the page then saw a reading and appended the same message to it
+- fix: the page appends only a message that is not queued yet (nvim already did)
+- kept fixed by: web scenario `firstMessageIsReadOnce`
+
 ## Start and command words not instant (🧑 2026-12-22)
 - symptom: 🧑 "Also, the command and input start word no longer feel. Instantaneous, like they did a few days back. I can see now. That the NeoVim plugin recognizes the command start word and doesn't enter the. Command mode for another second."
 - cause: the on-device spotter misses some words (nvim logs: 6 of 10 command words on Dec 14, 7 of 20 on Dec 22); standby then acted on the utterance's final only, seconds later. No code change was found that made it worse
 - fix: a partial whose first word is the start or command word acts as a spotter hit, once per utterance (`on_missed_word`). Was in nvim's `handsfree.lua` `on_text` (nvim_zulip 044a468, 5474364) since 2026-12-22, now in the core for every shell
 - limits: the web sends no partials in standby, so there a missed word still waits for its clip's transcript; how soon a partial comes is the recognizer's
 - kept fixed by: core `missed_word_opens_its_mode_at_the_first_partial`, `a_word_that_acted_does_not_act_again`; nvim `tests/kws_partial.lua` (at most 50 ms)
-- deployment: pending voice-core release (no ABI change; an older snapshot still loads)
+- deployment: core released 2026-12-23 00:46 UTC, web v2.0-7da9c0116b (no ABI change; an older snapshot still loads)
 
 ## web: a switch by hand said no "Now on X" (🧑 2026-12-18)
 - symptom: 🧑 "Currently, on the web app. Switching agent does not play any notification sound that says. Now, at something something agent anymore. This is a regression" (log 2026-12-19 00:41:44: the switch to m1_terminal_viz, no `sound N: announce`)

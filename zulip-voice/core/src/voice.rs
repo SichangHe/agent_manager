@@ -255,6 +255,8 @@ pub struct Core {
     word_done_utt: u64,
     /// When the spotter caught a start or command word whose transcript has not come yet.
     spotted_ms: Option<u64>,
+    /// A reading that had started is between two chunks: `playing` is false, yet an input that opens now interrupts it.
+    midway: bool,
     last_speech_ms: u64, empty_closed_at: Option<u64>, last_reply: (String, u64), kw_ms: [Option<u64>; 4],
     out: Vec<Act>, now: u64, n_opened: u64,
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
@@ -406,7 +408,10 @@ impl Core {
                 else if !asked && self.s.is_some() { self.pause_msg(); if !self.user_held { self.resume_pending = true; } self.log("a reading the shell started is inside a session: paused, it goes on after"); }
             }
             // the shell's poll also reports a reading dropped while nothing played (a switch): that says nothing about the thread's unread messages
-            Ev::ChunkEnded { more } => { self.disarm(Timer::PlayAck); if self.playing || more || !self.arrived { self.content = more; } self.playing = false; }
+            Ev::ChunkEnded { more } => {
+                // a `Play` still unanswered is no reading that had started (the web answers `more` when nothing came of it)
+                self.midway = more && (self.midway || (self.playing && !self.armed[Timer::PlayAck as usize]));
+                self.disarm(Timer::PlayAck); if self.playing || more || !self.arrived { self.content = more; } self.playing = false; }
             Ev::MessageArrived { here, own, id, sender } => { if here { if !own { self.content = true; }   // the human's own message is nothing to read: it arriving must not restart a reading that ended (the last agent message played again after every reply)
                  if id > 0 { self.last_arrival = Some((id, sender, self.now)); } self.on_replacement(id, sender); } }
             Ev::MessageDeleted { id, sender, chunk } => self.on_deleted(id, sender, chunk),
@@ -810,7 +815,9 @@ impl Core {
         let quiet = kind == Mode::Command;
         self.interrupt(); self.disarm_all();
         // reading that was going on, or held by a switch, comes back when the session ends
-        self.resume_pending = self.resume_pending || self.playing || (self.content && !self.user_held);
+        // 🧑 2026-12-23 "if I have auto play off and voice control on, it still plays. Okay. When I exit input mode, automatically.": something to read in the thread is no
+        // interrupted reading; with autoplay off only one that had started, or a spoken "resume" not yet carried out, comes back
+        self.resume_pending = self.resume_pending || self.playing || ((self.midway || self.want_play || (self.cfg.autoplay && self.content)) && !self.user_held);
         self.pause_msg();
         self.empty_closed_at = None;
         self.s = Some(Session { fixed: String::new(), stash: vec![], pieces: BTreeMap::new(), verifying: false, verify_at: 0, unconfirmed: false, shown: String::new(), segs: vec![], cut: None, opened: self.now, done_played: false, after: vec![], to: String::new() });
@@ -1199,7 +1206,7 @@ impl Core {
                 Cmd::SwitchTo(name) => { done += 1; self.close_session(); self.drop_command_earcon(); self.switch_to(&name); left = true; }
                 Cmd::Cancel => { self.cancel_session(); return; }
                 Cmd::Nav(n) => { done += 1; said.push(Prompt::Nav(n.clone())); navs.push(n); }
-                Cmd::Pause | Cmd::Stop => { done += 1; self.pause_msg(); self.user_held = true; if c == Cmd::Stop { self.earcon(Earcon::Tick); } said.push(Prompt::Paused); pausing |= c == Cmd::Pause; }
+                Cmd::Pause | Cmd::Stop => { done += 1; self.want_play = false; self.pause_msg(); self.user_held = true; if c == Cmd::Stop { self.earcon(Earcon::Tick); } said.push(Prompt::Paused); pausing |= c == Cmd::Pause; }
                 Cmd::Play => { done += 1; self.want_play = true; if self.suspended { self.suspended = false; } self.user_held = false; self.earcon(Earcon::Tick); said.push(Prompt::Playing); forced = true; }
                 // 🧑 2026-12-05 "in voice mode, if I don't remember a command, I can never know it": help speaks the command list and the command window stays open for "help <group>"
                 Cmd::Help(g) => { let t = help_text(g, self.cfg.chinese_ui, [&self.shown(&self.cfg.start), &self.shown(&self.cfg.end), &self.shown(&self.cfg.cancel)]); wait_ms += t.len() as u64 * SPEECH_MS_PER_CHAR; self.hinted = true; said.push(Prompt::Help(t)); }
@@ -1304,7 +1311,7 @@ impl Core {
         self.interrupt(); self.pause_msg();
         self.replace = None; self.resume_at = None; self.disarm(Timer::Replace);
         // 🧑 2026-12-05 "after switching agents, it tends to stop playing for reasons I don't understand": a switch (any way) ends the spoken "pause" like it ends the hold: the new thread plays and voice commands work again
-        self.content = playable; self.user_held = false; self.suspended = false; self.resume_pending &= self.want_play; self.arrived = playable; self.last_why = Some("");
+        self.content = playable; self.midway = false; self.user_held = false; self.suspended = false; self.resume_pending &= self.want_play; self.arrived = playable; self.last_why = Some("");
         if let Some(c) = self.choice.take() { let _ = c; self.disarm(Timer::Choice); }
         // a redirect (an urgent thread sending you back) is a second change within moments: the thread you land on is the one announced
         self.switching = false;
@@ -1495,6 +1502,7 @@ impl Core {
         w.o(self.start_utt);
         w.list(&self.ntok_at, |w, (t, n)| { w.u(*t); w.u(*n as u64); });
         w.u(self.word_done_utt); w.o(self.spotted_ms);
+        w.b(self.midway);
         w.0.join("\x1f")
     }
 
@@ -1557,6 +1565,7 @@ impl Core {
             if let Some(u) = r.o() { c.start_utt = u; }
             c.ntok_at = r.list(|r| Some((r.u()?, r.u()? as usize))).unwrap_or_default();
             if let (Some(u), Some(t)) = (r.u(), r.o()) { (c.word_done_utt, c.spotted_ms) = (u, t); }
+            c.midway = r.b().unwrap_or(false);
         }
         // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
         let l = &c.ledger;

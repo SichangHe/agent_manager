@@ -1,5 +1,5 @@
-# reading held by a switch (autoplay is the shell's, off here) -> ATTENTION -> reply -> TOMATO: the session's end releases the hold, reading resumes
-cfg autoplay=0
+# reading that an ATTENTION session interrupts goes on when the session ends (until 2026-12-23 with autoplay=0, which then meant "the shell does autoplay"; now it is the human's setting, and nothing starts with it off)
+cfg autoplay=1
 topics human_mgr|terminal_viz
 0 thread terminal_viz
 1000 kw ATTENTION

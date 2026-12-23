@@ -554,6 +554,7 @@ function endOfQueue() {
  * succession only move the highlighted target, and the core's last target plays when they stop. Previous restarts the chunk if it played >2 s (unless `noRestart`).
  */
 function jump(direction, whole = false, noRestart = false, defer = false, count = 1) {
+  log('app', `skip ${direction * count}${whole ? ' message' : ''}`);
   navEv(`P ${Math.round(player.currentTime() * 1000)}`);
   // 🧑 "It wraps back when skipping next from the end ... Skipping forward at the end should just run out instead of wrapping to the beginning": the core goes only to an unread chunk or past the last heard one, else reading ends.
   const r = navAsk(`N ${whole ? 1 : 0} ${direction} ${count} ${noRestart ? 0 : 1} - ${defer ? 1 : 0}`);
@@ -591,7 +592,8 @@ setInterval(() => {
 const seen = () => ({status: player.position().status, inputOpen: vctl.sessionOpen() || dictation.active(), online: zulip.isOnline(), browserOnline: navigator.onLine, pausedAcrossSwap: pausedAcrossSwap()});
 /** Carries out the tap machine's answer (`tap.rs`); `tapped`: the message and chunk of a feed tap. */
 function doTap(act, tapped = {}) {
-  if (act === 'heldByInput') { flash('✕'); toast(t('toast.heldInput')); log('app', 'play tap during an input session: held'); }
+  if (act !== 'nothing') log('app', `tap${tapped.message ? ` on ${tapped.message.id}` : ''}: ${act}`);   // what started a reading must be in the log
+  if (act === 'heldByInput') { flash('✕'); toast(t('toast.heldInput')); }
   else if (act === 'pause') { player.pause(); flash('❚❚'); }
   else if (act === 'resume') { flash('▶'); player.resume(); }
   else if (act === 'resumeGated') { flash('▶'); resumeAfterPause(); }
