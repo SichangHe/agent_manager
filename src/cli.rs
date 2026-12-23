@@ -136,6 +136,7 @@ pub fn command() -> Command {
             )
             .subcommand(Command::new("approve").about("Approve resolution of a request you created; before its owner asked for that, this withdraws the request. The main manager may do this for a creator whose agent is gone.")
                 .arg(Arg::new("id").required(true).value_name("ID"))
+                .arg(Arg::new("reason").long("reason").value_name("TEXT").help("how it ended, e.g. 'the human said yes: ...' or 'withdrawn, outdated'; whoever waits for it reads this"))
                 .arg(Arg::new("task_file").long("task-file").value_name("NAME.md").help("your task file, when amh cannot tell who you are"))
             )
             .subcommand(Command::new("reject").about("Return a request you created to its owner for more work.")

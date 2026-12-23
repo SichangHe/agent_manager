@@ -86,10 +86,11 @@ pub fn request_effects(store: &Store) -> Result<(), String> {
         drop(finding);
         if !resolved.is_empty() {
             let _phase = crate::store::Phase::new("request_effects.unblock");
-            let ids: Vec<String> = resolved.iter().map(|(id, _)| id.clone()).collect();
+            let ids: Vec<String> = resolved.iter().map(|(id, ..)| id.clone()).collect();
+            let how: BTreeMap<String, String> = resolved.iter().map(|(id, _, evidence)| (id.clone(), evidence.clone())).collect();
             for mut task in store.active_mentioning(&ids)? {
-                let own: Vec<String> = resolved.iter().filter(|(_, actor)| actor == task.address()).map(|(id, _)| id.clone()).collect();
-                if requests::unblock(&mut task, &ids, &own)? {
+                let own: Vec<String> = resolved.iter().filter(|(_, actor, _)| actor == task.address()).map(|(id, ..)| id.clone()).collect();
+                if requests::unblock(&mut task, &ids, &own, &how)? {
                     store.save(&task)?;
                 }
             }
@@ -1671,7 +1672,12 @@ pub fn run(values: &Value) -> Result<u8, String> {
             )?;
             store.save(&owner)?;
             request_effects(&store)?;
-            format!("{}: {}\n", id, request.stage.text())
+            let reword = if action.1 == "approve" && owner.name == tasks::HUMAN_TASK {
+                "To reword a question to the human, leave it open and use `amh todo replace ID 'NEW TEXT'`: what waits for it keeps waiting.\n"
+            } else {
+                ""
+            };
+            format!("{}: {}\n{reword}", id, request.stage.text())
         }
         ("todo", "wait") => {
             let _lock = store.lock()?;
