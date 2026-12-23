@@ -108,9 +108,10 @@ class Stt:
 
     def transcribe_file(self, path, language=None) -> str:
         if path is None:
-            fd, path = tempfile.mkstemp(suffix=".wav")
-            os.close(fd)
-            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "1", path], check=True)
+            with tempfile.TemporaryDirectory() as d:
+                silence = str(Path(d) / "silence.wav")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "1", silence], check=True)
+                return self.transcribe_file(silence, language)
         args = [str(BIN / "wstt"), "transcribe", "--no-clipboard", *(["--language", language] if language else []), path]
         with self.lock:
             out = subprocess.run(args, capture_output=True, text=True, timeout=120)

@@ -2,7 +2,7 @@
  * A browser rig for human-like playtests: the built page against the fake Zulip, with a timeline of everything the human would hear or see
  * (earcons, spoken prompts, cut sounds, reading started or paused, waiting sound, session open/closed), stamped in ms from `mark()`.
  */
-import {mkdtempSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {createFake} from './fake-zulip.mjs';
@@ -13,7 +13,7 @@ export const PARAGRAPHS = n => Array.from({length: n}, (_, i) => `Paragraph ${i 
 export const report = (topic, title, n = 4) => ({topic, content: `[${topic}] ${title}\n\n${PARAGRAPHS(n)}`});
 const NAMES = Object.fromEntries(Object.entries(EARCON_NOTES).map(([k, v]) => [JSON.stringify(v), k]));
 
-export const buildDist = () => { const d = mkdtempSync(tmpdir() + '/zv-int-'); execFileSync('node', [new URL('../build.mjs', import.meta.url).pathname, d], {stdio: 'ignore'}); return d; };
+export const buildDist = () => { const d = mkdtempSync(tmpdir() + '/zv-int-'); process.on('exit', () => rmSync(d, {recursive: true, force: true})); execFileSync('node', [new URL('../build.mjs', import.meta.url).pathname, d], {stdio: 'ignore'}); return d; };
 
 /** Opens a world. `seed(fake)` runs before the page loads. Returns {fake, app, hear, tl(), mark(), close()}. */
 export async function rig(dist, {seed = () => {}, topic = 'alpha', ttsMs = 4000, browserName, mic = 'quiet'} = {}) {

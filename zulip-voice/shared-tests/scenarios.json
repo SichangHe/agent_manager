@@ -105,8 +105,7 @@
 {"name": "reply_while_offline_is_sent_once", "why": "a reply typed without a connection is posted once when it is back", "autoplay": false,
  "seed": [{"as": "one", "text": "Apples are red.", "unread": false}],
  "steps": [{"pause": 1500}, {"net": false}, {"pause": 3000}, {"type": "hello from the train"}, {"pause": 2000}, {"net": true}, {"wait": {"posted": 1}}],
- "expect": {"posted": ["alpha: hello from the train"]},
- "known_failing": {"web": "by its design the web keeps the text in the box and posts nothing; Neovim queues it and posts it. Which one is right is not decided"}},
+ "expect": {"posted": ["alpha: hello from the train"]}},
 
 {"name": "pause_while_the_app_speaks_holds", "why": "the reading starts as voice control comes on (tone, \"Now on ...\"); a pause pressed then holds",
  "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green."}}, {"wait": {"started": "one"}}, {"key": "play"}, {"wait": {"paused": true}}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],
@@ -122,8 +121,7 @@
 
 {"name": "two_tabs_read_once", "only": "web", "why": "with the app open in two tabs a message is heard once, not twice at the same time",
  "steps": [{"second_tab": true}, {"post": {"as": "one", "text": "Apples are red."}}, {"pause": 2000}],
- "expect": {"heard": ["one: Apples are red."], "heard_in_second_tab": []},
- "known_failing": {"web": "every open tab reads the message aloud"}},
+ "expect": {"heard": ["one: Apples are red."], "heard_in_second_tab": []}},
 
 {"name": "pause_in_the_middle_of_a_part_holds", "why": "after a pause nothing is read, also not what arrives, until play",
  "steps": [{"post": {"as": "one", "text": "The first paragraph is long enough that a pause half a second after its start falls well inside it.\n\nThe second paragraph is just as long, so that there is something left to read after the pause was pressed."}}, {"wait": {"reading": "one"}}, {"pause": 500}, {"key": "play"}, {"wait": {"paused": true}}, {"pause": 500}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],

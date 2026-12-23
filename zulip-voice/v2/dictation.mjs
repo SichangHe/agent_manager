@@ -21,7 +21,7 @@ export function createDictation(ctx) {
   /** The UI flips to recording on the tap itself; microphone setup finishes in the background and a failure reverts it. */
   async function start() {
     if (dict) return;
-    player.unlock();
+    player.unlock(); ctx.turn.take();
     if (ctx.voiceDown()) toast(t('dict.voiceDown'));
     const wasPlaying = ['playing', 'loading'].includes(player.position().status);
     const mine = dict = {base: draft.value, parts: [], stopping: false, sendAfter: false, cancelled: false, wasPlaying};

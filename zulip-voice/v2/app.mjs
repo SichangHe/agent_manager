@@ -6,6 +6,7 @@ import {useCore} from './text.mjs';
 import {createVoice} from './voice.mjs';
 import {createSender, createNav, navFromLegacy, appPolicy, READ, createTap, TAP, createDirectives} from './vcore.mjs';
 import {createPlayer} from './player.mjs';
+import {createTurn} from './turn.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
 import {store} from './store.mjs';
@@ -110,6 +111,7 @@ if (cache) {   // an older build cached channel-topic messages twice (also witho
   }
   for (const list of Object.values(cache.msgs ?? {})) for (const m of list) if (m.t0 !== undefined) keyInfo.set(m.subject, {streamId: m.stream_id, topic: m.t0}); model.restore(cache); current ??= cache.current; }
 
+const turn = kept.turn ??= createTurn({log});   // one tab speaks or listens at a time
 const player = createPlayer({core, kept,
   log, voice, mayPlay: () => policy.mayPlay({saying: player.saying(), sessionOpen: vctl.sessionOpen(), dictating: dictation.active(), tapForce: tap.force(), midMessage, speaking: vctl.userSpeaking()}),   // the core decides (`app.rs`): 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is made or spoken; 🧑 "it randomly stops in the middle of agent playback": background speech holds only the start of a new message; a play tap overrides it
   onItemStart(item) { tap.step(TAP.started); midMessage = !item.last; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); navEv(`S ${item.msgId} ${item.idx}`); if (skipTarget) return; reads.started(item.msgId); /* the core reads the earlier unread (was `markRead`, undefined since 667d15e) */ nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
@@ -513,6 +515,7 @@ function resumeAfterPause() {
 }
 
 /** After an app swap the new player is idle but the human's pause still stands: nothing autoplays, and a play tap resumes the paused chunk. */
+const OTHER_TAB_RETRY_MS = 3000;
 function pausedAcrossSwap() {
   return !!(tap.hold() && player.position().status === 'idle' && navCut());
 }
@@ -520,6 +523,10 @@ function maybeAutoplay() {
   const gate = policy.autoplayGate(gateCtx());   // the core decides (`app.rs`): never over a chime, a replacement, speech or a swap-held pause
   if (gate > 0) { clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, gate); return; }
   if (gate < 0) return;
+  if (!turn.mine() && model.unreadAgentMessages(current).length) {   // another tab may be speaking: asked again later, when what it read is marked read
+    turn.ask().then(ok => { if (ok) { maybeAutoplay(); return; } clearTimeout(maybeAutoplay.t); maybeAutoplay.t = setTimeout(maybeAutoplay, OTHER_TAB_RETRY_MS); });
+    return;
+  }
   // The core picks what plays (`nav.rs` over `plan.rs`): a reading cut off mid-way goes on there, then forward only (anything older than the newest read message counts as read and is never played again), nothing at or before the watermark.
   const a = navAsk('A');
   if (a.hand.length) reads.mark(READ.hand, a.hand);
@@ -612,6 +619,14 @@ function doTap(act, tapped = {}) {
 }
 function togglePlay() { player.unlock(); doTap(tap.step(TAP.tap, seen())); }
 
+/** Nothing read aloud here, not listening, not dictating: another tab may speak (a paused tab, perhaps forgotten, does not keep the others silent). */
+function syncTurn() { if (!['loading', 'playing'].includes(player.position().status) && !vctl.enabled() && !dictation.active()) turn.free(); }
+setInterval(syncTurn, 1000);
+turn.onLost = () => {
+  // held, as by the pause key: else the paused reading would resume by itself and take the turn back
+  if (['loading', 'playing', 'error'].includes(player.position().status)) { holdPlayback(true); player.pause(); }
+  vctl.yield(); toast(t('toast.otherTab'));
+};
 let lastTransport = {status: 'idle'};
 function renderTransport({status, error, stopped = false}) {
   lastTransport = {status, error};
@@ -622,7 +637,7 @@ function renderTransport({status, error, stopped = false}) {
   // 🧑 "no idea whether it just got stuck or it's finished", then "instead of using words for end of message, we should revert back to the beeping": the reading ran out by itself (not `stop()`: a switch, a skip past the end).
   // Before the core hears of the idle: its beep holds a resume due now (the last chunk is reported ended only after this), see endOfQueueResumeDoesNotReplay.
   if (status === 'idle' && prevStatus === 'playing' && !stopped) { log('audio', 'queue finished: end beep'); vctl.queueEnd(); }
-  if (status !== prevStatus) vctl.playback(status);
+  if (status !== prevStatus) { if (['loading', 'playing'].includes(status)) turn.take(); vctl.playback(status); }
   reportLoading(player.position().status);   // the player's status now: the core's answer above may have changed it already (a nested report came first; this one is not older)
   $('play').dataset.state = status;
   try { navigator.mediaSession.playbackState = status === 'playing' || status === 'loading' ? 'playing' : status === 'paused' ? 'paused' : 'none'; } catch { /* unsupported */ }
@@ -838,16 +853,17 @@ function navigate({dir, whole, count, restart, unread, end}) {
 
 const vctl = createVoiceControl({
   showClosing, core, kept, store, log, lat, player, zulip, voice, model, draft: draftEl, autosize, saveDraft, navigate, send, sendLocal, switchTopic, switchBack, switchNextUnread, listed: () => rank('').map(x => x.t), warmItems: name => { const m = model.unreadAgentMessages(name)[0]; /* what is known: no Zulip call for a warm */ return m ? itemsOf(m).slice(0, 2) : []; }, sendLog, autoplay: () => autoplay, maybeAutoplay, resumeAfterPause, holdPlayback, readFrom,
-  current: () => current, topicOf, dictating: () => dictation.active(), onClip: (...a) => dictation.onClip(...a), onLevel: drawLevel,
+  turn, current: () => current, topicOf, dictating: () => dictation.active(), onClip: (...a) => dictation.onClip(...a), onLevel: drawLevel,
 });
 const dictation = createDictation({
-  policy, log, player, voice, recorder: () => vctl.recorder, draft: draftEl, autosize, saveDraft, send, sendLocal, resumeAfterPause, holdPlayback, maybeAutoplay,
+  policy, turn, log, player, voice, recorder: () => vctl.recorder, draft: draftEl, autosize, saveDraft, send, sendLocal, resumeAfterPause, holdPlayback, maybeAutoplay,
   voiceDown: () => voiceState.ok === false, isLive: () => events.info().state === 'live',
 });
 $('composer').onsubmit = event => {
-  if (!zulip.isOnline() && !dictation.active()) { event.preventDefault(); flash('✕'); toast(t('offline.skip')); log('app', 'send while offline: not sent, kept in the draft'); return; }
   event.preventDefault();
   if (dictation.active()) { dictation.stop({send: true}); return; }
+  // offline it waits in the thread and goes by itself, once, as spoken replies and Neovim's do (panel 2026-12-23; its objection: a reply that waited for hours may no longer fit)
+  if (!zulip.isOnline() && draftEl.value.trim()) { toast(t('offline.queued')); log('app', 'send while offline: waits for the connection'); }
   send();
 };
 
