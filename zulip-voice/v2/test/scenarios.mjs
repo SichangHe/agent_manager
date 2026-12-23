@@ -1344,6 +1344,21 @@ scenarios.directiveSwitchesAfterItsMessageIsHeardOnce = async ctx => {
   await app.waitFor('switched to beta again', () => window.__voice.current() === 'beta', undefined, 15000);
 };
 
+// 2026-12-23 (seen while recording the app, 4 of 4 times): the first agent message after the page opened was read twice in full. With voice control on, the core starts the reading
+// while it is told of the message; the page then saw a reading and appended the same message to it.
+scenarios.firstMessageIsReadOnce = async ctx => {
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true}, seed: f => { f.post({sender: IDS.HUMAN, topic: 'alpha', content: 'please do it', unread: false}); }});
+  await app.unlock();
+  for (const [title, text] of [['First', 'Only paragraph.'], ['Second', 'Another paragraph.']]) {
+    await app.waitFor('microphone quiet for a while', () => window.__voice.vctl.micQuietMs() > 2500, undefined, 10000);   // sooner, the core's own start is held back and nothing overlaps
+    const id = fake.post({topic: 'alpha', content: report(title, text)});
+    await app.waitFor('message queued', id => window.__voice.player.queuedMsgIds().includes(id), id, 15000);
+    await app.waitFor('read to its end', () => window.__voice.player.snapshot().status === 'idle', undefined, 30000);
+    const ends = (await app.log()).match(new RegExp(`read\\s+message ${id} finished`, 'g')) ?? [];
+    assert.equal(ends.length, 1, `${title} message was read ${ends.length} times`);
+  }
+};
+
 // 🧑 2026-12-13 the relay posted a voice reply at its deadline ("...reach the internet, but.") and added the late clips by an edit (log 00:25:42 "message 649800555 edited");
 // the web app kept showing the text before the edit while nvim showed the whole reply.
 scenarios.ownMessageEditIsShown = async ctx => {

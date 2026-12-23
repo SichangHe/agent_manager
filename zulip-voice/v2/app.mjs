@@ -418,7 +418,8 @@ function onNewAgentMessage(m) {
   const act = policy.arrival({hasItems: items.length > 0, speaking: vctl.userSpeaking(), blocked: vctl.sessionOpen() || dictation.active(), autoplay, hereRunning: !idle, unlocked: player.isUnlocked()});
   if (act === 'heard') reads.mark(READ.heard, [m.id]);   // nothing to hear
   else if (act === 'banner') showBanner(t('toast.tapListen'), 'tap', () => { player.unlock(); maybeAutoplay(); });
-  else if (act === 'append') { player.append(items); nav.msgs(current, planMsgs()); }   // the core moves the position through the appended message too
+  else if (act === 'append') { if (!player.queuedMsgIds().includes(m.id)) player.append(items);   // the core may have started this message's reading in `messageArrived` above (nvim: `queued`)
+    nav.msgs(current, planMsgs()); }   // the core moves the position through the appended message too
   else if (act === 'start') maybeAutoplay();
   // 'later': stays unread; the end of the speech, session or dictation autoplays it
   runSwitch(d);
