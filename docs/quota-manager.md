@@ -72,3 +72,11 @@ api keys (`quota_apikey`)
 
 tests: `cargo test quota`
 - pure tables and random-input properties in `quota_core`; fake proxy on a real socket for full cycles, crash, timeout, shadow, new credential in `quota_observer`
+
+prompt cache of Claude agents
+- `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` in `env` of `~/.claude/settings.json` (Oak, since Dec 23 2026): main conversations keep their cache for 1 h, subagents for the default 5 min
+    - behind the proxy Claude Code takes itself for an API user and asks for 5 min, so every wake after a longer pause wrote the whole conversation again
+    - estimate from 29 h of requests at list prices: 10 % less in total (main conversations 12 %), although 1 h writes cost 2x input instead of 1.25x
+    - it also turns on Claude Code's own summary of conversations over 200k tokens that are about to lose their cache
+    - whether subscription quota counts tokens as the price list does is not published
+- sessions take it when their Claude process next starts

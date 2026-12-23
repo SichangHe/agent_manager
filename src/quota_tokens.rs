@@ -43,7 +43,7 @@ impl Log {
         let mut query = db
             .prepare(
                 "SELECT CAST(strftime('%s', ts) AS INTEGER) AS t, account,
-                    coalesce(input_uncached, 0) + 0.1 * coalesce(cache_read, 0) + 1.25 * coalesce(cache_write, 0) + 5.0 * coalesce(output, 0)
+                    coalesce(input_uncached, 0) + 0.1 * coalesce(cache_read, 0) + 1.25 * coalesce(cache_write, 0) + 0.75 * coalesce(json_extract(raw, '$.tokens.cache_creation_1h_tokens'), 0) + 5.0 * coalesce(output, 0)
                  FROM req WHERE ts >= ?1 AND failed = 0 AND account IS NOT NULL AND t BETWEEN ?2 AND ?3 ORDER BY t",
             )
             .map_err(error)?;
