@@ -77,6 +77,17 @@ pub fn migrate(connection: &mut Connection) -> Result<(), String> {
     transaction.commit().map_err(error)
 }
 
+/// `migrate` the store of `state_dir`, when it has one. The watcher does it too: on a machine where amhd never ran, no `outbox` existed, so its outbox worker did not start (Exxact, Dec 2026).
+pub fn migrate_store(state_dir: &Path) -> Result<(), String> {
+    let path = state_dir.join("amh.sqlite3");
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut connection = Connection::open(&path).map_err(error)?;
+    connection.busy_timeout(std::time::Duration::from_secs(30)).map_err(error)?;
+    migrate(&mut connection)
+}
+
 /// Outcomes of requests by their client-made id, so a retry gets the stored answer instead of running again.
 const V2: &str = "
 CREATE TABLE request_outcomes (

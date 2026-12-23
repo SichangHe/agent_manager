@@ -121,9 +121,16 @@ impl Database {
                 inode_of(path),
             ));
         }
+        // SQLite does not wait (`busy_timeout`) for this switch, which collides when several commands open a new store at once.
+        let began = std::time::Instant::now();
+        while let Err(failure) = connection.execute_batch("PRAGMA journal_mode=WAL") {
+            if failure.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) || began.elapsed() > Duration::from_secs(30) {
+                return Err(error(failure));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         connection.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=NORMAL; -- WAL: no corruption on a crash; the last commits may be lost on power loss, not on a process crash
+            "PRAGMA synchronous=NORMAL; -- WAL: no corruption on a crash; the last commits may be lost on power loss, not on a process crash
              PRAGMA wal_autocheckpoint=0; -- checkpoints run in the background (`checkpoint`), not inside a commit that holds the store lock
              PRAGMA journal_size_limit=33554432; -- a checkpointed WAL shrinks back to 32 MB
              PRAGMA mmap_size=0;
@@ -148,60 +155,50 @@ impl Database {
              CREATE INDEX IF NOT EXISTS sent_mail_at ON sent_mail (at);
              CREATE TABLE IF NOT EXISTS todo_moves (seq INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, address TEXT NOT NULL, section TEXT NOT NULL);"
         ).map_err(error)?;
-        // When a failed message may be tried again (Unix seconds); added after the table existed.
-        let has_retry: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'retry_at')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(error)?;
-        // A task's status, computed from its text and indexed, so active tasks are found without reading every task.
-        // 🧑 "Still unacceptably slow. Should be some ms. Why so slow"
-        let has_status: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('tasks') WHERE name = 'status')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(error)?;
-        if !has_status {
-            connection
-                .execute_batch(
-                    "ALTER TABLE tasks ADD COLUMN status TEXT GENERATED ALWAYS AS (
-                         substr(text, instr(text, char(10) || 'status: ') + 9,
-                                instr(substr(text, instr(text, char(10) || 'status: ') + 9), char(10)) - 1)
-                     ) VIRTUAL;
-                     CREATE INDEX IF NOT EXISTS tasks_by_status ON tasks(status);",
-                )
-                .map_err(error)?;
+        // Columns added after their table existed: (table, column, how to add it).
+        const ADDED: [(&str, &str, &str); 3] = [
+            // When a failed message may be tried again (Unix seconds).
+            ("messages", "retry_at", "ALTER TABLE messages ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0;"),
+            // A task's status, computed from its text and indexed, so active tasks are found without reading every task.
+            // 🧑 "Still unacceptably slow. Should be some ms. Why so slow"
+            (
+                "tasks",
+                "status",
+                "ALTER TABLE tasks ADD COLUMN status TEXT GENERATED ALWAYS AS (
+                     substr(text, instr(text, char(10) || 'status: ') + 9,
+                            instr(substr(text, instr(text, char(10) || 'status: ') + 9), char(10)) - 1)
+                 ) VIRTUAL;
+                 CREATE INDEX IF NOT EXISTS tasks_by_status ON tasks(status);",
+            ),
+            // A task's agent address, likewise computed and indexed, so `own` finds the caller's task in one lookup.
+            (
+                "tasks",
+                "runat",
+                "ALTER TABLE tasks ADD COLUMN runat TEXT GENERATED ALWAYS AS (
+                     CASE WHEN instr(text, char(10) || 'runat: ') > 0 THEN
+                     substr(text, instr(text, char(10) || 'runat: ') + 8,
+                            instr(substr(text, instr(text, char(10) || 'runat: ') + 8), char(10)) - 1) END
+                 ) VIRTUAL;
+                 CREATE INDEX IF NOT EXISTS tasks_by_runat ON tasks(runat);",
+            ),
+        ];
+        let has = |table: &str, column: &str| -> Result<bool, String> {
+            let sql = "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo(?1) WHERE name = ?2)";
+            connection.query_row(sql, [table, column], |row| row.get(0)).map_err(error)
+        };
+        let mut complete = true;
+        for (table, column, _) in ADDED {
+            complete &= has(table, column)?;
         }
-        // A task's agent address, likewise computed and indexed, so `own` finds the caller's task in one lookup.
-        let has_runat: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('tasks') WHERE name = 'runat')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(error)?;
-        if !has_runat {
-            connection
-                .execute_batch(
-                    "ALTER TABLE tasks ADD COLUMN runat TEXT GENERATED ALWAYS AS (
-                         CASE WHEN instr(text, char(10) || 'runat: ') > 0 THEN
-                         substr(text, instr(text, char(10) || 'runat: ') + 8,
-                                instr(substr(text, instr(text, char(10) || 'runat: ') + 8), char(10)) - 1) END
-                     ) VIRTUAL;
-                     CREATE INDEX IF NOT EXISTS tasks_by_runat ON tasks(runat);",
-                )
-                .map_err(error)?;
-        }
-        if !has_retry {
-            connection
-                .execute_batch(
-                    "ALTER TABLE messages ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0",
-                )
-                .map_err(error)?;
+        if !complete {
+            // Several commands may open a new store at once: look again under the write lock, or two add the same column ("duplicate column name: status", Dec 2026).
+            let adding = rusqlite::Transaction::new_unchecked(&connection, rusqlite::TransactionBehavior::Immediate).map_err(error)?;
+            for (table, column, sql) in ADDED {
+                if !has(table, column)? {
+                    adding.execute_batch(sql).map_err(error)?;
+                }
+            }
+            adding.commit().map_err(error)?;
         }
         if let Ok(mut known) = READY.lock() {
             known.push((path.to_owned(), inode_of(path)));
@@ -2032,6 +2029,26 @@ mod tests {
         assert_eq!(values, db.events()?);
         assert!(rendered.ends_with('\n'));
         Ok(())
+    }
+
+    #[test]
+    fn a_new_store_can_be_opened_by_many_at_once() {
+        let dir = std::env::temp_dir().join(format!("amh-open-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for round in 0..30 {
+            let folder = dir.join(round.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            let gate = std::sync::Barrier::new(6);
+            std::thread::scope(|scope| {
+                for _ in 0..6 {
+                    scope.spawn(|| {
+                        gate.wait();
+                        Database::open(&folder.join("amh.sqlite3")).map(drop).unwrap();
+                    });
+                }
+            });
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
