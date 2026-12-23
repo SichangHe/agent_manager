@@ -2105,6 +2105,19 @@ fn a_command_in_the_place_of_invented_words_runs() {
     e.kw(Kw::Potato); e.after(500); e.ev(Ev::Partial { utt, text: "Oh, go back.".into() }); e.ev(Ev::Final { utt, text: "Oh, go back.".into(), speech_ms: 900, no_speech: 0.0, logprob: -0.1 }); e.after(500);
     assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::SwitchBack | Act::Navigate(_))), "{}", e.acts());
 }
+/// 🧑 2026-12-23 "sometimes. You don't play the notification sounds when things start or end": the control word stops a sound, its tone waits for that sound's end, and the human speaks on.
+#[test]
+fn a_tone_waiting_for_a_stopped_sound_is_not_lost_to_speech() {
+    for (word, tone) in [(Kw::Attention, Earcon::Ready), (Kw::Potato, Earcon::Command), (Kw::Tomato, Earcon::Done), (Kw::Tornado, Earcon::Cancel)] {
+        let mut e = env(); e.start();
+        if matches!(word, Kw::Tomato | Kw::Tornado) { e.kw(Kw::Attention); e.after(2000); e.say(&["attention fix"], "attention fix the build", 900); e.after(300); }
+        for _ in 0..200 { if e.sound.is_some() { break; } if matches!(word, Kw::Tomato | Kw::Tornado) { e.after(100); } else { e.ev(Ev::Cue(Earcon::Notice)); } }
+        assert!(e.sound.is_some(), "a sound plays\n{}", e.acts());
+        let n = e.acts.len();
+        e.kw(word); e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(1500);
+        assert_eq!(e.acts[n..].iter().filter(|(_, a)| matches!(a, Act::Sound { sound: Sound::Earcon(t), .. } if *t == tone)).count(), 1, "{tone:?}\n{}", e.acts());
+    }
+}
 /// Two commands in quick succession: the spotter's second hit falls within the time in which it is taken for the first word heard twice; the transcript tells that it was said again.
 #[test]
 fn a_second_command_right_after_the_first_runs() {
