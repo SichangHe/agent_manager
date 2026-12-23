@@ -2105,6 +2105,21 @@ fn a_command_in_the_place_of_invented_words_runs() {
     e.kw(Kw::Potato); e.after(500); e.ev(Ev::Partial { utt, text: "Oh, go back.".into() }); e.ev(Ev::Final { utt, text: "Oh, go back.".into(), speech_ms: 900, no_speech: 0.0, logprob: -0.1 }); e.after(500);
     assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::SwitchBack | Act::Navigate(_))), "{}", e.acts());
 }
+/// Two commands in quick succession: the spotter's second hit falls within the time in which it is taken for the first word heard twice; the transcript tells that it was said again.
+#[test]
+fn a_second_command_right_after_the_first_runs() {
+    for gap in [100, 400, 900, 1400] {
+        let mut e = env(); e.start();
+        e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.kw(Kw::Potato); e.after(200);
+        e.ev(Ev::Partial { utt, text: "potato pause".into() }); e.ev(Ev::Final { utt, text: "potato pause".into(), speech_ms: 600, no_speech: 0.0, logprob: -0.1 });
+        assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Pause)), "{gap}\n{}", e.acts());
+        e.after(gap); let n = e.acts.len();
+        e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.kw(Kw::Potato); e.after(200);
+        for _ in 0..2 { e.ev(Ev::Partial { utt, text: "potato resume".into() }); e.after(300); }
+        e.ev(Ev::Final { utt, text: "potato resume".into(), speech_ms: 600, no_speech: 0.0, logprob: -0.1 }); e.after(6000);
+        assert!(!e.core.suspended() && e.acts[n..].iter().any(|(_, a)| matches!(a, Act::Play | Act::ReadFrom { .. })), "{gap}\n{}", e.acts()); e.ok();
+    }
+}
 /// 🧑 2026-12-23 "Send voice to server" became a reply: it sends the log, with which the recent voice goes.
 #[test]
 fn send_voice_sends_the_log() {

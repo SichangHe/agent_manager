@@ -638,11 +638,12 @@ impl Core {
     fn on_keyword(&mut self, k: Kw, end_ms: u64) {
         let i = k as usize;
         if !self.on || self.dictating { return; }
-        if matches!(k, Kw::Attention | Kw::Potato) { self.spotted_ms = Some(self.now); }
         if self.kw_ms[i].is_some_and(|t| self.now - t < SAME_KW_MS) {   // the same word again: a spoken prompt still stops, our own earcon for the first hit does not
             if self.cur_urgent.is_some() || self.cur_spoken { self.interrupt(); }
             return;
         }
+        // only a hit that acts keeps the transcript from acting on the word (`on_missed_word`): "potato pause", "potato resume" within the 1.5 s lost the resume (nvim e2e relay_hung_local_voice, 2026-12-23)
+        if matches!(k, Kw::Attention | Kw::Potato) { self.spotted_ms = Some(self.now); }
         if self.suspended && k != Kw::Potato { return; }
         self.kw_ms[i] = Some(self.now);
         // 🧑 a control word cuts every sound and prompt at once
@@ -701,6 +702,7 @@ impl Core {
         let word = match said.split(' ').next() { Some(w) if w == self.cfg.command => Kw::Potato, Some(w) if w == self.cfg.start => Kw::Attention, _ => return };
         self.word_done_utt = utt;
         self.log("the transcript begins with the word the spotter missed: it acts now");
+        self.kw_ms[word as usize] = None;   // said again, not one word spotted twice: this utterance begins with it and nothing was done for it
         self.on_keyword(word, 0);
         self.spotted_ms = None;
     }
