@@ -687,7 +687,7 @@ pub fn remind_waits(
             task,
             &task.name.clone(),
             &format!(
-                "These items still wait:\n- {}\nIf a wait is over, clear it (`amh todo wait ID --clear-on`) and do the item; if it waits on the human, make it the human's item (`amh todo wait ID --ask-human`); if the item is finished or no longer wanted, resolve it (`amh todo done`). A standing rule is no item: write it into the suitable instructions and resolve the item. Otherwise nothing is needed; the next reminder comes later.",
+                "These items still wait:\n- {}\nIf a wait is over, clear it (`amh todo wait ID --clear-on`) and do the item; if it waits on the human, make it the human's item (`amh todo wait ID --ask-human`); if the item is finished or no longer wanted, resolve it (`amh todo done`). A remark about the moment is no item: resolve it. Write the human's words into instructions only if they asked for a lasting change to them. Otherwise nothing is needed; the next reminder comes later.",
                 due.join("\n- ")
             ),
         )?;

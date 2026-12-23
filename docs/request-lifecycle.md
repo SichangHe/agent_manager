@@ -86,7 +86,8 @@ validation
 keeping lists short
 - 🧑 "I previously noticed a widespread problem of agents keeping lots of TODOs around. Let the relevant agent study this and how to prevent this"
 - 🧑 "Standing rules should be documented instead of being recorded as tasks. This should be in the suitable instructions"
-    - ACCEPT: a standing rule is no item; write it into the suitable instructions or ask the manager
+    - 🧑 (Dec 23 2026) "We also must prevent agents from adding these temporary comments as permanent instructions"; their words go into instructions "only when human asked for persistent instructions to change"
+    - ACCEPT and both reminders: change instructions only when the human asks for a lasting change to them; a remark about the moment is followed now, never saved as a rule
 - 🧑 "I think tasks can block on other tasks, a date, or else should cause reminders to the responsible agent. Let's disallow blocking on someone. First they need to create a task and let that someone own it, and block on this task"
 - waits name a dependency, never someone
     - item: `amh todo wait ID --for OTHER_ID` (request IDs, incl. the human's) or `--until DATE` (blocker `until: RFC3339`)
@@ -102,6 +103,6 @@ keeping lists short
     - `amh todo wait ID --ask-human` turns an old free-text wait into the human's item plus a dependency
     - dates `added_at` on records: first `request added` event, else the pass time
 - flags: over 15 open items or ready items over 7 d old
-    - idle reminder adds the counts and the 3 oldest with the choice: done, wait on a dependency, or move a standing rule into instructions
+    - idle reminder adds the counts and the 3 oldest with the choice: done, wait on a dependency, or resolve a remark about the moment (into instructions only if the human asked for a lasting change)
     - `amh ls` rows show `(N open, M ready over 7 d)`
 - adding an item that matches an open one, ignoring the human mark, quotes and spacing, is skipped with a note
