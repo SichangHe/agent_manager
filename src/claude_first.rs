@@ -63,7 +63,7 @@ fn publish(
     store.set_record(TOPIC, &format!("{id} {content}"))
 }
 
-fn quota(settings: &Settings, state_dir: &Path, now_s: i64) -> Result<Status, String> {
+pub fn quota(settings: &Settings, state_dir: &Path, now_s: i64) -> Result<Status, String> {
     let main = settings::get(settings, "zulip.main_bot");
     if remote::is_main(settings) || remote::stream(settings).is_none() {
         return Ok(crate::quota_observer::load_snapshot(state_dir)

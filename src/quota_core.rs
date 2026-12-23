@@ -518,6 +518,8 @@ pub enum Act {
     Priority(String, i64),
     /// A Claude API key from the proxy config: `(name, index in the proxy's key list, priority)`.
     KeyPriority(String, usize, i64),
+    /// The models such a key is not used for: `(name, index, the whole new list)`.
+    KeyExcluded(String, usize, Vec<String>),
 }
 
 /// What the proxy must change so its routing matches the buckets; the observer is the sole writer of `disabled` and `priority`.

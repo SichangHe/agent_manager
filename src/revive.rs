@@ -9,10 +9,13 @@ use crate::omnigent::Live;
 use crate::store::Store;
 use crate::tasks::Task;
 use crate::work::Problem;
-use crate::{agents, fallback, omnigent};
+use crate::quota_core::Status;
+use crate::{agents, claude_first, fallback, omnigent, quota_observer};
 
 type Settings = BTreeMap<String, String>;
 
+/// In an agent's evidence: its runner still runs.
+const RUNNING: &str = "runner_online=True";
 const RECORD: &str = "amh-revive.json";
 /// Seconds a resume gets before the agent is replaced instead.
 const RESUME_WAIT_S: i64 = 600;
@@ -25,8 +28,10 @@ const MAX_REPLACES_H: usize = 6;
 const HOUR_S: i64 = 3600;
 /// More agents down at once than this looks like an Omnigent or provider outage, or a reboot.
 const MAX_DOWN: usize = 10;
-/// During such an outage, resumes sent per pass (a pass is a minute), so runners restart at the machine's start rate.
-const OUTAGE_RESUMES: usize = 2;
+/// During such an outage, runners started per pass (a pass is a minute), at the machine's start rate.
+const OUTAGE_STARTS: usize = 2;
+/// During such an outage, resumes sent per pass to agents whose runner still runs: they cost only a turn.
+const OUTAGE_RESUMES: usize = 10;
 /// An outage that lasts this long is treated as over: what is still down is replaced as usual (capped per hour).
 // 🧑 "Agent should handle all agent resumptions, or maybe just restart those agents if resumption doesn't work": after the Nov 25 reboot 17-28 agents stayed down for hours because the outage guard did nothing.
 const OUTAGE_S: i64 = 1800;
@@ -167,6 +172,7 @@ pub fn pass(
     );
     let before = state.clone();
     let active = store.active().unwrap_or_default();
+    let mut waiting: BTreeSet<String> = BTreeSet::new();
     // Remember when each agent address was first seen, so a new agent is never replaced within `MIN_AGE_S`.
     state
         .tasks
@@ -182,7 +188,7 @@ pub fn pass(
             };
         }
     }
-    let down: BTreeMap<&str, (&Task, &String)> = found
+    let mut down: BTreeMap<&str, (&Task, &String)> = found
         .iter()
         .filter(|(task, problem, evidence)| {
             matches!(problem, Problem::Missing | Problem::Error)
@@ -193,6 +199,23 @@ pub fn pass(
         })
         .map(|(task, _, evidence)| (task.name.as_str(), (task, evidence)))
         .collect();
+    // Refused by an API key without credit: the subscriptions have just run out, or the key was just tried again. Either way the observer should look now, not in up to 5 minutes.
+    if down.iter().any(|(name, (_, evidence))| evidence.contains("Credit balance is too low") && state.tasks.get(*name).is_some_and(|seen| seen.resumed_s.is_none())) {
+        let _ = std::fs::write(store.state_dir.join(quota_observer::POLL_NOW), "");
+    }
+    // While Claude's quota is out, a resumed Claude agent only fails again and is then replaced: wait for the quota, then resume it, also one resumed in vain just before.
+    // Dec 23 2026: "agents failed for quota did not all resume" (oak_proxy.md, exxact_mig_low.md).
+    let claude_down: Vec<&str> = down.iter().filter(|(_, (task, _))| task.field("tool") == Some("claude")).map(|(name, _)| *name).collect();
+    if !claude_down.is_empty() && matches!(claude_first::quota(settings, &store.state_dir, now_s), Ok(Status::Exhausted)) {
+        logs.push(format!("revive: {} Claude agents down wait for Claude quota", claude_down.len()));
+        for name in claude_down {
+            down.remove(name);
+            waiting.insert(name.to_owned());
+            if let Some(seen) = state.tasks.get_mut(name) {
+                seen.resumed_s = None;
+            }
+        }
+    }
     // An agent that stayed up for `MIN_AGE_S` after a resume gets a fresh resume next time; one that falls over sooner is replaced.
     for (name, seen) in &mut state.tasks {
         if !down.contains_key(name.as_str())
@@ -211,13 +234,14 @@ pub fn pass(
     let young_outage = state.outage_s.is_some_and(|since| now_s < since + OUTAGE_S);
     if outage {
         logs.push(format!(
-            "revive: {} agents down at once (outage since {}s ago); resuming {OUTAGE_RESUMES} per pass{}",
+            "revive: {} agents down at once (outage since {}s ago); resuming {OUTAGE_RESUMES} per pass, {OUTAGE_STARTS} of them without a runner{}",
             down.len(),
             now_s - state.outage_s.unwrap_or(now_s),
             if young_outage { ", replacing none yet" } else { "" }
         ));
     }
-    let down_names: BTreeSet<String> = down.keys().map(|&name| name.to_owned()).collect();
+    let down_names: BTreeSet<String> = down.keys().map(|&name| name.to_owned()).chain(waiting).collect();
+    let mut starts_left = if outage { OUTAGE_STARTS } else { usize::MAX };
     let mut resumes_left = if outage { OUTAGE_RESUMES } else { usize::MAX };
     let mut replaced = young_outage;
     state.replaces_s.retain(|&s| s > now_s - HOUR_S);
@@ -227,7 +251,7 @@ pub fn pass(
         };
         match step(&seen, &state.replaces_s, now_s) {
             Step::Wait | Step::Capped => {}
-            Step::Resume if resumes_left == 0 => {}
+            Step::Resume if resumes_left == 0 || starts_left == 0 && !evidence.contains(RUNNING) => {}
             Step::Resume => {
                 let text = "amh: your session failed or stopped. Resume your task from where you left off: check your open items with `amh todo list`. Background commands and timers you had running are gone: start again those you still need.";
                 let sent = omnigent::send(settings, task.address(), text);
@@ -235,6 +259,9 @@ pub fn pass(
                     continue;
                 }
                 resumes_left -= 1;
+                if !evidence.contains(RUNNING) {
+                    starts_left -= 1;
+                }
                 logs.push(format!(
                     "{name}: down ({evidence}); resume sent: {}",
                     sent.as_ref()
@@ -284,7 +311,7 @@ pub fn pass(
         let Some(live) = omnigent::live(&seen.at).filter(|_| omnigent::held(&seen.at).is_none()) else {
             continue;
         };
-        if !lost_jobs(seen, &live, now_s) || resumes_left == 0 || down_names.contains(name) {
+        if !lost_jobs(seen, &live, now_s) || resumes_left == 0 || starts_left == 0 || down_names.contains(name) {
             continue;
         }
         let sent = omnigent::send(settings, &seen.at, &lost_text(&seen.jobs));
@@ -292,6 +319,7 @@ pub fn pass(
             continue;
         }
         resumes_left -= 1;
+        starts_left -= 1;
         logs.push(format!(
             "{name}: its runner is gone with {} background command(s); told it: {}",
             seen.jobs.len(),
@@ -319,6 +347,29 @@ mod tests {
             resumed_s,
             ..Seen::default()
         }
+    }
+
+    #[test]
+    fn claude_agents_wait_for_quota_and_then_get_a_fresh_resume() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("amh-revive-quota-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root)?;
+        let store = Store { root: root.clone(), state_dir: root.clone() };
+        crate::database::Database::open(&root.join("amh.sqlite3"))?;
+        let task = Task::parse("x.md", "---\nstatus: running\ntool: claude\nrunat: omnigent://a\n---\n")?;
+        store.save(&task)?;
+        // Resumed in vain just before, and old enough to be replaced.
+        let state = State { tasks: BTreeMap::from([("x.md".to_owned(), seen(1, Some(2)))]), ..State::default() };
+        store.set_record(RECORD, &state.to_json().to_string())?;
+        let now_s = 100_000;
+        std::fs::write(crate::quota_observer::snapshot_path(&root), json!({"generated_at": now_s, "pools": {"claude": {"state": "exhausted"}}}).to_string())?;
+        let found = [(task, Problem::Error, "session_status=failed runner_online=True Credit balance is too low".to_owned())];
+        let logs = pass(&Settings::new(), &store, &found, now_s);
+        assert_eq!(logs, ["revive: 1 Claude agents down wait for Claude quota"]);
+        let after = State::from_json(&serde_json::from_str(&store.record(RECORD)?)?);
+        assert_eq!(after.tasks["x.md"].resumed_s, None, "gets a resume once the quota is back");
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
     }
 
     fn live(online: bool, runner: &str, ended: bool, jobs: &[&str]) -> Live {

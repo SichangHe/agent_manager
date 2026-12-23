@@ -67,6 +67,7 @@ api keys (`quota_apikey`)
 - usage: sum of `total` (or USD, see `monthly_usd`) per `auth_index` (in each row's `raw`) of the usage store since the UTC month start; burn over the last 6 h
 - reset: next UTC month start; need = quota left / hours left
 - priority: 🧑 "Queue them up for use based on when they reset just like the other things": a usable key (quota left, last request not refused) is ranked among the Claude subscriptions by its reset time (the UTC month end); any other key is held at -1; set via `PATCH claude-api-key` by index
+- a key refused for lack of credit is also closed to `claude-*` (`excluded-models`), so that agents do not fail on it once the subscriptions are out. After the 6 h hold amh opens it again, but only while a subscription is available: one request then finds out whether there is credit
 - `proxy_actions` never touches them; only this step writes their priority
 
 tests: `cargo test quota`
