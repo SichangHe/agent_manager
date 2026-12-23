@@ -17,7 +17,7 @@ const report = (title, body = PARAGRAPHS) => `[alpha] ${title}\n\n${body}`;
 export const scenarios = {};
 
 /** Starts a fake, a page on it, and the first gesture; `seed(fake)` runs before the page loads. `topic` is the open thread. */
-async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, prefs, live = false, fakeMic = false, phone = false} = {}) {
+export async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, prefs, live = false, fakeMic = false, phone = false} = {}) {
   const fake = createFake(fakeOpts);
   seed(fake);
   let srv = ctx.srv, publish;

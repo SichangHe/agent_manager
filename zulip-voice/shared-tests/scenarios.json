@@ -1,0 +1,180 @@
+[
+{"name": "reads_unread_in_order", "why": "opening a thread reads what is unread, oldest first, once",
+ "seed": [{"as": "old", "text": "An old line.", "unread": false}, {"as": "one", "text": "Apples are red.\n\nPears are green."}, {"as": "two", "text": "Plums are blue."}],
+ "steps": [{"wait": {"reading": "one"}}],
+ "expect": {"heard": ["one: Apples are red. Pears are green.", "two: Plums are blue."], "unread": [], "posted": []}},
+
+{"name": "arrival_during_reading", "why": "a message that arrives while another is read is read after it, once",
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green."}}, {"wait": {"reading": "one"}}, {"post": {"as": "two", "text": "Plums are blue."}}],
+ "expect": {"heard": ["one: Apples are red. Pears are green.", "two: Plums are blue."], "unread": []}},
+
+{"name": "numbers_money_equals", "why": "2026-12-22 the human: \"TTS is pronouncing equal signs as X\"; the text asked for must be the same in both apps",
+ "steps": [{"post": {"as": "one", "text": "It costs $5.50 now.\n\nSet x = 3 and y == 4.\n\nWe saw 1,234 rows, 63.7% done, 10-20 left."}}],
+ "expect": {"heard": ["one: It costs $5.50 now. Set x = 3 and y == 4. We saw 1,234 rows, 63.7% done, 10-20 left."]}},
+
+{"name": "code_links_table", "why": "Markdown that is not prose is read the same way",
+ "steps": [{"post": {"as": "one", "text": "Run `make all` in [the docs](https://example.com/a/b).\n\n```sh\nmake clean\nmake all\n```\n\nSee https://example.com/x?y=1 for more.\n\n| Fruit | Count |\n|---|---|\n| Fig | 3 |\n\n- **First** point\n- *Second* point"}}],
+ "expect": {"heard": ["one: Run make all in the docs. See link for more. Table start. Fruit. Count. Row 1. Fig. 3. First point Second point"]}},
+
+{"name": "long_message_all_heard", "why": "every part of a long message is heard once and in order",
+ "steps": [{"post": {"as": "one", "text": "Line one is here.\n\nLine two is here.\n\nLine three is here.\n\nLine four is here.\n\nLine five is here.\n\nLine six is here.\n\nLine seven is here.\n\nLine eight is here.\n\nLine nine is here.\n\nLine ten is here.\n\nLine eleven is here.\n\nLine twelve is here."}}],
+ "expect": {"heard": ["one: Line one is here. Line two is here. Line three is here. Line four is here. Line five is here. Line six is here. Line seven is here. Line eight is here. Line nine is here. Line ten is here. Line eleven is here. Line twelve is here."], "unread": []}},
+
+{"name": "reply_during_reading", "why": "a spoken reply interrupts the reading, is posted once without the control words, and the reading goes on",
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green.\n\nPlums are blue."}}, {"wait": {"reading": "one"}}, {"say": "{start} please fix the build {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: please fix the build"], "unread": [], "mode": "none"}},
+
+{"name": "input_starts_no_reading_autoplay_off", "why": "2026-12-23 the human: \"if I have auto play off and voice control on, it still plays ... When I exit input mode, automatically.\"", "autoplay": false,
+ "seed": [{"as": "one", "text": "Apples are red."}],
+ "steps": [{"say": "{start} please fix the build {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"heard": [], "posted": ["alpha: please fix the build"], "unread": ["one"]}},
+
+{"name": "cancel_then_restore", "why": "2026-12-23 the human: \"if I say the cancel word. By mistake ... we need a command to restore previous input.\"",
+ "steps": [{"say": "{start} fix the build first {cancel}"}, {"wait": {"mode": "none"}}, {"pause": 1500}, {"say": "{command} restore"}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "and tell me {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: fix the build first and tell me"], "mode": "none"}},
+
+{"name": "cancelled_reply_is_not_posted", "why": "the cancel word discards the reply",
+ "steps": [{"say": "{start} never send this {cancel}"}, {"wait": {"mode": "none"}}],
+ "expect": {"posted": [], "mode": "none"}},
+
+{"name": "sentence_in_command_mode_is_posted", "why": "2026-11-26 the human: \"a sentence heard in command mode that isn't a command must not be thrown away\"; 2026-12-23 Neovim dropped it",
+ "steps": [{"say": "{command} please tell me how the long build is going today"}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "{end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"},
+ "known_failing": {"web": "core: `clean` cuts the text at the command word, so a sentence in the same utterance as the command word is empty and is dropped as not a command", "nvim": "the same, in the core"}},
+
+{"name": "sentence_with_end_word_in_command_mode", "why": "the same sentence with the end word in the same breath",
+ "steps": [{"say": "{command} please tell me how the long build is going today {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"},
+ "known_failing": {"web": "core: `command_final` ends command mode at the end word and drops the sentence before it, or `clean` empties it", "nvim": "the same, in the core"}},
+
+{"name": "short_reply_heard_whole", "why": "one step opens and ends a reply: the spotter misses every word and the recognizer first prints the whole utterance", "spotter_misses": true, "one_partial": true,
+ "steps": [{"say": "{start} yes please {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: yes please"], "mode": "none"}},
+
+{"name": "short_reply_from_command_mode_heard_whole", "why": "one step ends command mode, opens a reply and ends it", "spotter_misses": true, "one_partial": true,
+ "steps": [{"say": "{command}"}, {"wait": {"mode": "command"}}, {"say": "{start} yes please {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: yes please"], "mode": "none"},
+ "known_failing": {"nvim": "`act.send` in handsfree.lua returns without a word when the reply has no box yet: opened and ended in one step"}},
+
+{"name": "command_during_reply", "why": "one step ends a mode and another opens: the command word inside a reply",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"say": "{command} switch to beta"}, {"pause": 1500}],
+ "expect": {"thread": "alpha", "posted": []}},
+
+{"name": "start_after_command", "why": "one step ends a mode and another opens: the start word inside command mode",
+ "steps": [{"say": "{command}"}, {"wait": {"mode": "command"}}, {"say": "{start} fix the build {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: fix the build"], "mode": "none"},
+ "known_failing": {"nvim": "the same silent return of `act.send`"}},
+
+{"name": "two_replies_in_a_row", "why": "a second reply right after the first is its own message",
+ "steps": [{"say": "{start} first answer {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"say": "{start} second answer {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["alpha: first answer", "alpha: second answer"], "mode": "none"}},
+
+{"name": "first_segment_during_second_reply", "why": "the words of a sent reply do not come back in the next one when the recognizer commits its first segment",
+ "steps": [{"say": "{start} first answer {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"say": "{start} second"}, {"wait": {"mode": "input"}}, {"segment": true}, {"say": "answer {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["alpha: first answer", "alpha: second answer"], "mode": "none"},
+ "known_failing": {"nvim": "core stream.rs: `commit` turns on positions with `pos` 0, so the first segment brings back everything said before it"}},
+
+{"name": "replies_around_segments", "why": "the same with a segment before the first reply and between the two",
+ "steps": [{"segment": true}, {"say": "{start} first answer {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"segment": true}, {"say": "{start} second answer {end}"}, {"wait": {"posted": 2}}, {"segment": true}],
+ "expect": {"posted": ["alpha: first answer", "alpha: second answer"], "mode": "none"}},
+
+{"name": "tap_during_input", "why": "a tap on a message during an input starts no reading, also not after it", "autoplay": false,
+ "seed": [{"as": "one", "text": "Apples are red."}],
+ "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"tap": "one"}, {"pause": 1000}, {"say": "now {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"heard": [], "posted": ["alpha: fix the build now"], "unread": ["one"]},
+ "known_failing": {"nvim": "the read key during an input queues a reading that plays after it, autoplay off or not; the web refuses it"}},
+
+{"name": "update_during_input", "why": "a live update in the middle of a reply loses none of its words",
+ "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"update": true}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "and tell me {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: fix the build and tell me"], "mode": "none"}},
+
+{"name": "switch_by_voice_reads_there", "why": "a voice switch says where it is and reads what is unread there",
+ "seed": [{"as": "a", "text": "Apples are red.", "unread": false}, {"as": "b", "topic": "beta", "text": "Figs are sweet."}],
+ "steps": [{"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"wait": {"reading": "b"}}],
+ "expect": {"heard": ["b: Figs are sweet."], "said": ["Now on beta"], "thread": "beta", "unread": []}},
+
+{"name": "reply_after_switch_goes_there", "why": "a reply goes to the thread shown",
+ "seed": [{"as": "a", "text": "Apples are red.", "unread": false}, {"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"open": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}, {"say": "{start} hello there {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["beta: hello there"], "heard": []}},
+
+{"name": "drop_and_reconnect_reads_once", "why": "a message that came during a lost connection is read once after it",
+ "seed": [{"as": "one", "text": "Apples are red.", "unread": false}],
+ "steps": [{"pause": 1500}, {"net": false}, {"pause": 3000}, {"post": {"as": "two", "text": "Plums are blue."}}, {"net": true}, {"wait": {"reading": "two"}}],
+ "expect": {"heard": ["two: Plums are blue."], "unread": []},
+ "known_failing": {"nvim": "read once, but marked read up to a minute late: the retries of the drop use up the background half of the call cap"}},
+
+{"name": "reply_while_offline_is_sent_once", "why": "a reply typed without a connection is posted once when it is back", "autoplay": false,
+ "seed": [{"as": "one", "text": "Apples are red.", "unread": false}],
+ "steps": [{"pause": 1500}, {"net": false}, {"pause": 3000}, {"type": "hello from the train"}, {"pause": 2000}, {"net": true}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: hello from the train"]},
+ "known_failing": {"web": "by its design the web keeps the text in the box and posts nothing; Neovim queues it and posts it. Which one is right is not decided"}},
+
+{"name": "pause_holds_until_play", "why": "after a pause nothing is read, also not what arrives, until play",
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green."}}, {"wait": {"reading": "one"}}, {"key": "play"}, {"wait": {"paused": true}}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],
+ "expect": {"heard": ["one: Apples are red."], "unread": ["one", "two"]},
+ "known_failing": {"nvim": "a pause while a tone or prompt of the app is on is undone: the core plays the reading it had stopped for the sound"}},
+
+{"name": "page_reload_during_reading", "only": "web", "why": "a reload in the middle of a message goes on with it and loses nothing",
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green.\n\nPlums are blue."}}, {"wait": {"reading": "one"}}, {"pause": 1200}, {"reload": true}],
+ "expect": {"heard": ["one: Apples are red. Pears are green.", "one: Pears are green. Plums are blue."], "unread": []}},
+
+{"name": "page_reload_during_input", "only": "web", "why": "a reload in the middle of a spoken reply keeps its words in the box", "autoplay": false,
+ "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"reload": true}, {"pause": 1500}],
+ "expect": {"draft": "fix the build", "posted": []},
+ "known_failing": {"web": "the words of a spoken reply not yet sent are gone after a reload"}},
+
+{"name": "two_tabs_read_once", "only": "web", "why": "with the app open in two tabs a message is heard once, not twice at the same time",
+ "steps": [{"second_tab": true}, {"post": {"as": "one", "text": "Apples are red."}}, {"pause": 2000}],
+ "expect": {"heard": ["one: Apples are red."], "heard_in_second_tab": []},
+ "known_failing": {"web": "every open tab reads the message aloud"}},
+
+{"name": "pause_in_a_long_reading_holds", "why": "the same well after every tone",
+ "steps": [{"post": {"as": "one", "text": "Line one is here.\n\nLine two is here.\n\nLine three is here.\n\nLine four is here.\n\nLine five is here.\n\nLine six is here.\n\nLine seven is here.\n\nLine eight is here."}}, {"wait": {"reading": "one"}}, {"pause": 2500}, {"key": "play"}, {"wait": {"paused": true}}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 6000}],
+ "expect": {"unread": ["one", "two"]}},
+
+{"name": "edited_before_reading", "why": "a message changed before it is read is read as it is now", "autoplay": false,
+ "steps": [{"post": {"as": "one", "text": "Apples are red."}}, {"pause": 800}, {"edit": {"as": "one", "text": "Apples are yellow."}}, {"pause": 800}, {"tap": "one"}],
+ "expect": {"heard": ["one: Apples are yellow."], "unread": []}},
+
+{"name": "previous_and_next_message", "why": "the same commands move to the same message",
+ "seed": [{"as": "one", "text": "Apples are red."}, {"as": "two", "text": "Pears are green."}, {"as": "three", "text": "Plums are blue."}],
+ "steps": [{"wait": {"quiet": true}}, {"say": "{command} previous message"}, {"pause": 500}, {"wait": {"quiet": true}}, {"say": "{command} skip backward two"}, {"wait": {"quiet": true}}],
+ "expect": {"heard": ["one: Apples are red.", "two: Pears are green.", "three: Plums are blue.", "three: Plums are blue.", "two: Pears are green.", "three: Plums are blue."]}},
+
+{"name": "footer_only_message_is_done_on_switch", "why": "2026-12-14 the human: a thread whose last message is only a footer was never read, so \"switch next\" always came back to it",
+ "seed": [{"as": "b", "topic": "beta", "text": "open items:\n- check the build"}],
+ "steps": [{"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 3000}],
+ "expect": {"heard": [], "thread": "beta", "unread": []}},
+
+{"name": "directive_switches_after_reading", "why": "a `[switch: ...]` line opens that thread once the message was heard, and is not read aloud",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\n[switch: beta]"}}, {"wait": {"thread": "beta"}}],
+ "expect": {"heard": ["one: Apples are red."], "thread": "beta", "unread": []}},
+
+{"name": "switch_by_hand_says_where", "why": "2026-12-18 the human: \"Switching agent does not play any notification sound that says. Now, at something\"",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"pause": 1500}, {"open": "beta"}, {"pause": 1500}],
+ "expect": {"said": ["Now on beta"], "heard": [], "thread": "beta"}},
+
+{"name": "switch_with_autoplay_off_reads_nothing", "why": "2026-12-12 the human: \"switching threads would play. some of the message. Even when auto play is off\"",
+ "autoplay": false,
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet."}],
+ "steps": [{"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 2000}],
+ "expect": {"heard": [], "unread": ["b"], "thread": "beta"}},
+
+{"name": "same_words_in_two_replies", "why": "2026-12-18: the same short answer to two questions is posted twice",
+ "steps": [{"say": "{start} yes please {end}"}, {"wait": {"posted": 1}}, {"post": {"as": "one", "text": "Shall I delete it?"}}, {"wait": {"quiet": true}}, {"say": "{start} yes please {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["alpha: yes please", "alpha: yes please"]},
+ "known_failing": {"nvim": "the outbox takes the same text within two minutes for a repeat: the second reply is reported as sent and never posted"}},
+
+{"name": "lost_connection_is_said", "why": "2026-12-12 the human: a lost connection sounded like loading",
+ "autoplay": false,
+ "steps": [{"pause": 1500}, {"net": false}, {"pause": 5000}, {"net": true}, {"pause": 6000}],
+ "expect": {"said": ["Connection lost", "Reconnected"], "heard": []}},
+
+{"name": "words_near_a_control_word", "why": "2026-12-13 the human: replies cut at \"timely\" and discarded at \"turned\"",
+ "steps": [{"say": "{start} it turned out somewhat timely after all {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: it turned out somewhat timely after all"]}}
+]
