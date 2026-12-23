@@ -482,7 +482,7 @@ export function createVoiceControl(ctx) {
     async start() {
       if (!voiceControl) return;
       $('set-voice').checked = true; setVcState('waiting', 'tap');
-      if (await ctx.turn.ask()) setVoiceControl(true); else setVoiceControl(false, false);   // another tab listens or reads: this one waits until it is asked to
+      if (await ctx.turn.ask()) setVoiceControl(true); else { setVoiceControl(false, false); toast(tr('toast.otherTabHas')); }   // another tab listens or reads: this one waits until it is asked to
     },
     /** Another tab took the turn: this one stops listening; the saved setting stays. */
     yield() { if (voiceControl) setVoiceControl(false, false); },

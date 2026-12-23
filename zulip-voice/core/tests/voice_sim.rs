@@ -14,6 +14,8 @@ const BEAT_GAP_MS: u64 = 9000;
 const EARCON_MS: u64 = 300;
 const SAY_MS: u64 = 1500;
 const SWITCH_MS: u64 = 400;
+/// A tone may wait this long for a sound the control word stopped, or one that has to end first.
+const OWED_MS: u64 = 2500;
 
 struct Env {
     beat_since: Option<u64>, swap: bool, core: Core, now: u64, timers: [Option<u64>; 9], sound: Option<(u64, u64)>, later: Vec<(u64, Ev)>,
@@ -47,6 +49,10 @@ struct Env {
     poll: Option<Poll>, run: u64, was_playing: bool, was_run: u64, had_content: bool, prng: u64,
     /// Guarantee (nvim_zulip 54390bc): since when a reading plays that the core does not know of (nothing could pause it).
     unknown_since: Option<u64>, overlap_since: Option<u64>,
+    /// Guarantee (2026-12-23 "sometimes. You don't play the notification sounds when things start or end"): the tone owed for a session that opened (since when), or for one that ended (`None`: any answer).
+    owed: Option<(Option<Earcon>, u64)>, done_told: bool, owed_say: bool,
+    /// A stopped sound ends up to this long after its stop, as a real player does (nvim about 40 ms, the web up to 10).
+    stop_lag: u64,
 }
 /// How the polling shell tells a reading start.
 #[derive(Clone, Copy, PartialEq)]
@@ -63,7 +69,7 @@ const POLL_MS: u64 = 250;
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, end_thread: None, sent_to: vec![], last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new(), poll: None, run: 0, was_playing: false, was_run: 0, had_content: false, prng: 0x9E37_79B9_7F4A_7C15, unknown_since: None, overlap_since: None };
+        let mut e = Env { owed: None, done_told: false, owed_say: false, stop_lag: 0, swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, end_thread: None, sent_to: vec![], last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new(), poll: None, run: 0, was_playing: false, was_run: 0, had_content: false, prng: 0x9E37_79B9_7F4A_7C15, unknown_since: None, overlap_since: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -98,7 +104,11 @@ impl Env {
             if ev_start { self.start_seen = true; }
             let by_timeout = matches!(ev, Ev::TimerFired(voice_core::voice::Timer::Empty));   // designed: speech within GRACE_MS of an empty session's timeout is the reply (`standby_final`)
             if !self.core.session_open() { self.base = self.compose_box(); self.dict.clear(); }
+            let (from, n0, by_hand) = (self.acts.len(), self.core.sessions_opened(), matches!(ev, Ev::Tap(_)));
+            let was_cmd = self.core.in_command();
+            if matches!(ev, Ev::Onset { .. }) && self.owed_say { self.owed = None; }   // a spoken answer to a command gives way to the human's speech; tones do not
             let acts = self.core.step(ev, self.now);
+            let reopened_now = self.core.sessions_opened() != n0 && self.core.session_open();
             for a in acts { self.apply(a, &mut q); }
             // Guarantee (2026-12-07): one queue owns all audio; message chunks count too: after every step a sound (the waiting ringback aside) and a chunk never play together
             // (a polling shell's player may start a chunk by itself; the core hears of it at the next poll and pauses it then: overlaps up to one poll are the shell's)
@@ -120,6 +130,12 @@ impl Env {
             if l.open != open || l.n != self.core.sessions_opened() || l.verifying != self.core.verifying() { self.err(format!("the reply ledger disagrees with the session: {l:?}, open {open}, opened {}, verifying {}", self.core.sessions_opened(), self.core.verifying())); }
             if open && !self.was_open && !self.start_seen { self.err("a session opened after an end without a start keyword".into()); }
             if !open && self.was_open { self.start_seen = ev_start || by_timeout; }
+            if reopened_now { self.owed_say = false; self.owed = Some((Some(if self.core.in_command() { Earcon::Command } else { Earcon::Ready }), self.now)); }
+            // (the end tone may come at the spotted end word, before the reply goes)
+            if !open && self.was_open && !self.done_told && !by_hand { self.owed = Some((None, self.now)); self.owed_say = was_cmd; }
+            if reopened_now || (!open && self.was_open) { self.done_told = false; }
+            if self.switched || self.typing || !self.core.voice_on() || self.core.suspended() { self.owed = None; }
+            for i in from..self.acts.len() { if let Act::Sound { sound: Sound::Earcon(Earcon::Done), .. } = &self.acts[i].1 { self.done_told = open; } if let Act::Sound { sound, .. } = &self.acts[i].1 { if self.owed.as_ref().is_some_and(|o| match &o.0 { Some(k) => matches!(sound, Sound::Earcon(e) if e == k), None => !matches!(sound, Sound::Waiting | Sound::Urgent(..)) }) { self.owed = None; } } }
             if open && !self.was_open { self.opens += 1; if let Some((u, t)) = &trigger { if !self.core.in_command() && self.used.get(u) == Some(t) {
                     // text a send already used opens nothing, unless it has a start word after its last end word (the tail is new speech)
                     let ws: Vec<&str> = t.split(' ').collect();
@@ -179,7 +195,7 @@ impl Env {
                 self.sound = Some((id, self.now + match sound { Sound::Earcon(_) => EARCON_MS, Sound::Waiting => u64::MAX / 4, _ => SAY_MS }));
             }
             // a stopped waiting sound is over at once (the core does not wait for its `SoundDone`, which still comes and changes nothing); any other sound ends and reports it
-            Act::StopSound => { if let Some((id, end)) = self.sound { if end >= u64::MAX / 4 { self.sound = None; self.later.push((self.now + 1, Ev::SoundDone(id))); } else { self.sound = Some((id, self.now)); } } }
+            Act::StopSound => { if let Some((id, end)) = self.sound { if end >= u64::MAX / 4 { self.sound = None; self.later.push((self.now + 1, Ev::SoundDone(id))); } else { self.sound = Some((id, end.min(self.now + if self.stop_lag > 0 { self.now % self.stop_lag } else { 0 }))); } } }
             // the reply a false cancel word discarded comes back: the session reopens without a new start word (it had one)
             Act::Log(ref m) if m.starts_with("false cancel word") => self.start_seen = true,
             // so does one the human asked back
@@ -245,6 +261,7 @@ impl Env {
                 let since = *self.beat_since.get_or_insert(self.now);
                 if t.saturating_sub(since) > BEAT_GAP_MS { self.err(format!("no keep-alive beat for {} ms in an open session (since {since})", t - since)); self.beat_since = Some(t); }
             } else { self.beat_since = None; }
+            if let Some((k, since)) = self.owed { if t.saturating_sub(since) > OWED_MS { self.err(format!("no tone for a session that {} at {since}", if k.is_some() { "opened" } else { "ended" })); self.owed = None; } }
             // Guarantee (2026-12-08): a deleted message never leaves reading silent while unread messages remain: within `REPLACE_WAIT_MS` and a moment the core reads the replacement or what comes after, unless the human holds, speaks, types or a sound plays (those restart the wait)
             if let Some(since) = self.gap_since {
                 let calm = self.calm();

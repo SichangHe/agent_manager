@@ -2633,6 +2633,9 @@ pub fn run() -> u8 {
     };
     omnigent::NO_WAIT.store(true, std::sync::atomic::Ordering::Relaxed);
     // The outbox worker sends queued agent messages (`amh tell agent` to a down agent with no start slot free); without amhd nothing else does.
+    if let Err(error) = crate::daemon::migrate::migrate_store(&settings::state_dir()) {
+        log(&error);
+    }
     if let Err(error) = crate::daemon::outbox::start(settings::load().unwrap_or_default(), settings::state_dir()) {
         log(&error);
     }
