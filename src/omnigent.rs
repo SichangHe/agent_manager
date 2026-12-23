@@ -715,6 +715,8 @@ pub struct Live {
     pub ended: bool,
     /// Descriptions of the background commands; empty also while a turn runs, when Omnigent does not list them.
     pub jobs: Vec<String>,
+    /// The model it was started on or switched to, when it is not the usual one of its tool.
+    pub model: Option<String>,
 }
 
 static LIVE: std::sync::Mutex<BTreeMap<String, Live>> = std::sync::Mutex::new(BTreeMap::new());
@@ -733,6 +735,7 @@ fn live_of(session: &Value) -> Live {
         runner: shown(&session["runner_id"]),
         ended: session["active_response_id"].is_null(),
         jobs,
+        model: session_model(session).map(str::to_owned),
     }
 }
 

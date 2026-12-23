@@ -6,7 +6,10 @@ use chrono::DateTime;
 use serde_json::{Value, json};
 
 /// The tools whose quota is managed; Gemini is out of scope.
-pub const POOLS: [&str; 2] = ["claude", "codex"];
+pub const POOLS: [&str; 3] = ["claude", "codex", CODEX_OTHER];
+/// Codex accounts that do not serve the model our Codex agents run on: their quota is only for tasks started on another model.
+// 2026-12-23: a USC account without gpt-6.3-astra; counted with the others, its unused quota would have let twice as many Astra workers run.
+pub const CODEX_OTHER: &str = "codex-other";
 /// A reading older than this is unknown, never exhausted.
 pub const TTL_S: i64 = 900;
 /// Readings must be below this on `OK_STREAK` consecutive polls before a bucket turns available.
@@ -224,7 +227,7 @@ pub fn parse_auth_files(answer: &Value, now: i64) -> Vec<Reading> {
                 .filter(|e| !e.is_empty())
                 .unwrap_or(&name);
             let principal = match (pool, account_id) {
-                ("codex", id) if !id.is_empty() => format!("codex:{id}"),
+                ("codex" | CODEX_OTHER, id) if !id.is_empty() => format!("codex:{id}"),
                 // Two Claude credentials with one email were seen with different weekly resets, so the email does not identify the quota.
                 ("claude", _) => format!("claude:{name}"),
                 _ => format!("{pool}:{who}"),
@@ -451,6 +454,20 @@ pub fn pools(buckets: &[Bucket], now: i64) -> BTreeMap<String, Pool> {
         .collect()
 }
 
+/// Mark the Codex credentials that serve models, but not `main`; `served` lists a credential's models by its name.
+pub fn split_codex(answer: &mut Value, main: &str, served: impl Fn(&str) -> Vec<String>) {
+    for file in answer["files"].as_array_mut().into_iter().flatten() {
+        if file["provider"] == "codex"
+            && let Some(name) = file["name"].as_str()
+        {
+            let models = served(name);
+            if !models.is_empty() && !models.iter().any(|m| m == main) {
+                file["provider"] = Value::from(CODEX_OTHER);
+            }
+        }
+    }
+}
+
 /// Proxy priority per credential of each available bucket: higher is preferred.
 // 🧑 "Let the proxy agent make the proxy automatically prioritize accounts that would reset first"
 // 🧑 "The proxy should use the account that expires the first unless it starts to rate limit"
@@ -480,7 +497,11 @@ pub fn priorities(buckets: &[Bucket], keys: &[(String, i64)]) -> BTreeMap<String
         let extra: &[(String, i64)] = if pool == "claude" { keys } else { &[] };
         let mut ranks: BTreeSet<_> = mine.iter().map(|b| key(b)).collect();
         ranks.extend(extra.iter().map(|(_, at)| *at));
-        let n = ranks.len() as i64;
+        let mut n = ranks.len() as i64;
+        if pool == CODEX_OTHER {
+            // Ahead of every other Codex account for the models it does serve.
+            n += 10;
+        }
         let rank_of = |k: i64| n - ranks.iter().position(|r| *r == k).unwrap_or_default() as i64;
         for b in mine {
             result.extend(b.creds.iter().map(|c| (c.clone(), rank_of(key(b)))));
@@ -1066,6 +1087,24 @@ mod tests {
 
     fn run(prev: &[Bucket], files: Vec<Value>, now: i64) -> (Vec<Bucket>, Vec<Event>) {
         step(prev, &read(files), now)
+    }
+
+    #[test]
+    fn an_account_without_the_main_model_is_its_own_pool_and_goes_first() {
+        let file = |name: &str| json!({"name": name, "provider": "codex", "email": name, "id_token": {"chatgpt_account_id": name}});
+        let mut answer = json!({"files": [file("pro"), file("usc"), file("off")]});
+        split_codex(&mut answer, "astra", |name| match name {
+            "pro" => vec!["astra".into(), "sol".into()],
+            "usc" => vec!["sol".into()],
+            _ => vec![],
+        });
+        let readings = parse_auth_files(&answer, NOW);
+        let pools: Vec<&str> = readings.iter().map(|r| r.pool.as_str()).collect();
+        assert_eq!(pools, ["codex", CODEX_OTHER, "codex"]);
+        assert_eq!(readings[1].principal, "codex:usc", "its history goes on");
+        let (buckets, _) = step(&[], &readings, NOW);
+        let ranks = priorities(&buckets, &[]);
+        assert!(ranks["usc"] > ranks["pro"]);
     }
 
     #[test]
@@ -1753,7 +1792,7 @@ mod tests {
             ..Snapshot::default()
         };
         let back = Snapshot::from_json(&s.to_json());
-        assert_eq!(back.pools_at(NOW + 10).len(), 2);
+        assert_eq!(back.pools_at(NOW + 10).len(), POOLS.len());
         assert!(
             back.pools_at(NOW + TTL_S + 1)
                 .values()

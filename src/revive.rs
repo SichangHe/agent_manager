@@ -322,7 +322,7 @@ mod tests {
     }
 
     fn live(online: bool, runner: &str, ended: bool, jobs: &[&str]) -> Live {
-        Live { online, runner: runner.into(), ended, jobs: jobs.iter().map(|&j| j.to_owned()).collect() }
+        Live { online, runner: runner.into(), ended, jobs: jobs.iter().map(|&j| j.to_owned()).collect(), model: None }
     }
 
     #[test]

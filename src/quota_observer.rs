@@ -208,6 +208,21 @@ impl Proxy {
             .map_err(|e| format!("proxy auth-files: {e:?}"))
     }
 
+    /// The models a credential serves; empty when the proxy does not say.
+    fn models(&self, name: &str) -> Vec<String> {
+        let answer = self
+            .agent
+            .get(&format!("{}/auth-files/models", self.url))
+            .query("name", name)
+            .header("Authorization", &self.key)
+            .call();
+        let Ok(answer) = self.json(answer) else {
+            return Vec::new();
+        };
+        let ids = answer["models"].as_array().into_iter().flatten();
+        ids.filter_map(|m| m["id"].as_str().map(str::to_owned)).collect()
+    }
+
     /// `(auth_index, priority)` of each Claude API key of the proxy config, in config order.
     pub fn api_keys(&self) -> Result<Vec<(String, i64)>, String> {
         let answer = self
@@ -622,7 +637,7 @@ pub fn cycle(
     live: bool,
     now: i64,
 ) -> Result<Snapshot, String> {
-    let answer = match proxy.auth_files() {
+    let mut answer = match proxy.auth_files() {
         Ok(a) => {
             memory.proxy_failures = 0;
             a
@@ -647,6 +662,9 @@ pub fn cycle(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Snapshot::default(),
         Err(e) => return Err(format!("cannot read the snapshot: {e}")),
     };
+    if let Ok((main, _)) = crate::omnigent::launch_default(settings, "codex", false) {
+        core::split_codex(&mut answer, &main, |name| proxy.models(name));
+    }
     let mut readings = core::parse_auth_files(&answer, now);
     let redeemed = core::redeemed_at(&files.journal()?);
     core::forget_pre_redemption(&mut readings, &redeemed);
@@ -1085,6 +1103,9 @@ pub fn status_text(snapshot: &Snapshot, now: i64, events: &[Value]) -> String {
         out.push_str("STALE: the observer is not running; every pool counts as unknown\n");
     }
     for (name, pool) in snapshot.pools_at(now) {
+        if name == core::CODEX_OTHER && !snapshot.buckets.iter().any(|b| b.pool == name) {
+            continue;
+        }
         out.push_str(&format!("{name}: {}", pool.state.name()));
         if let Some(at) = pool.next_reset {
             out.push_str(&format!(", next reset in {}", span(at - now)));

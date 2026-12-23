@@ -85,9 +85,12 @@ fn never(settings: &Settings, name: &str) -> bool {
 }
 
 /// Each provider's workers as (tag, address), highest priority first, in the order of `amh task priorities`.
+/// Codex workers on a model that an account of the pool `codex-other` serves are left out too.
 /// Managers, the tasks of `hold.never` (intake, watchers), guests and other machines' tasks never wait, so they are not listed.
-fn workers(settings: &Settings, store: &Store) -> Result<BTreeMap<String, Vec<(String, String)>>, String> {
+fn workers(settings: &Settings, store: &Store, buckets: &[core::Bucket]) -> Result<BTreeMap<String, Vec<(String, String)>>, String> {
     let active = store.active()?;
+    let main = omnigent::launch_default(settings, "codex", false).map(|(model, _)| model).unwrap_or_default();
+    let other = buckets.iter().any(|b| b.pool == core::CODEX_OTHER && b.status == core::Status::Available);
     let mut able: BTreeMap<String, (String, String)> = active
         .iter()
         .filter(|task| {
@@ -102,6 +105,10 @@ fn workers(settings: &Settings, store: &Store) -> Result<BTreeMap<String, Vec<(S
         })
         .filter_map(|task| {
             let pool = task.field("tool").filter(|tool| core::POOLS.contains(tool))?;
+            // A worker on a model that another account serves does not burn this quota.
+            if pool == "codex" && other && omnigent::live(task.address()).and_then(|l| l.model).is_some_and(|m| m != main) {
+                return None;
+            }
             Some((task.tag().to_owned(), (pool.to_owned(), task.address().to_owned())))
         })
         .collect();
@@ -129,7 +136,7 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
     let mut state = serde_json::Map::new();
     let mut waiting = serde_json::Map::new();
     let off = settings::get(settings, "quota.priority_pause") == "false";
-    for (pool, ranked) in if off { BTreeMap::new() } else { workers(settings, store)? } {
+    for (pool, ranked) in if off { BTreeMap::new() } else { workers(settings, store, buckets)? } {
         let before = &old["pools"][&pool];
         let keep = before["keep"].as_u64().map(|k| k as usize);
         let changed_at = before["changed_at"].as_i64();
@@ -252,7 +259,7 @@ mod tests {
             ("hold.never".to_owned(), "disk_*,watch.md".to_owned()),
             ("launch.priority_tasks".to_owned(), "pinned.md".to_owned()),
         ]);
-        let ranked = workers(&settings, &store).unwrap();
+        let ranked = workers(&settings, &store, &[]).unwrap();
         let tags: Vec<&str> = ranked["codex"].iter().map(|(tag, _)| tag.as_str()).collect();
         assert_eq!(tags, ["pinned", "high", "low", "unset"]);
         std::fs::remove_dir_all(&dir).unwrap();

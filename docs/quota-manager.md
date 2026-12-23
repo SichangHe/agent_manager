@@ -16,6 +16,9 @@ observer (`amh quota serve`, `--live` to act)
 - reads only the proxy management API: `GET /auth-files`
     - per credential: freshest `quota.signals` or `model_quotas.*.signals`, plus `cooldowns` with reason `credential_quota` (the proxy saw a quota error)
     - never reads tokens; `id_token` is read only for `chatgpt_account_id`, the Codex principal
+- a Codex account that does not serve the usual model (`launch.codex.model`; `GET /auth-files/models`) is the pool `codex-other`
+    - it does not count in the pace, pause or fallback of `codex`, and it goes first for the models it serves
+    - to use it: `amh task start ... --model gpt-6.2-sol`; such workers are not paused for `codex` while it has quota
 - shadow mode (default): computes actions, logs `shadow: would ...` once per change, changes nothing
 - live mode: sole writer of proxy `priority` (soonest weekly reset first, exhausted at 0) and of `disabled` only for `quota.deny`; never disables an exhausted credential, since a pool with every credential disabled has no provider (Nov 9 incident); redeems
 - files in the state folder
