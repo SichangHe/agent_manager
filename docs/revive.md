@@ -12,8 +12,12 @@
     - still down 10 min after it, and the agent is 30+ min old: replaced (`agents::replace`, request and open items kept)
     - at most 1 replacement per pass and 6 per hour over all agents
     - an agent that stayed up 30 min after a resume gets a fresh resume next time
+- background commands that died with their runner (Omnigent's host killed or restarted)
+    - such an agent is only idle: its turn had ended and it waits for a command that no longer runs, so nothing above notices it
+    - each pass remembers the commands Omnigent lists (`background_tasks`) and the runner; when that runner stays gone, or another one took its place, for a minute, the agent gets one message that names them
+    - gap: a command started and lost between two passes, and timers of an agent that had no command running
 - outage or reboot: more than 10 down at once
     - resumes go out 2 per pass, so runners restart at the machine's start rate
     - nobody is replaced during the first 30 min; after that, the usual steps and caps apply
     - before Nov 29 the guard did nothing at all: after the Nov 25 reboot 17-28 agents stayed down for hours until the main manager replaced them by hand
-- state: record `amh-revive.json` (per task: address, first seen, resumed at; replacement times; outage start)
+- state: record `amh-revive.json` (per task: address, first seen, resumed at, background commands and runner; replacement times; outage start)

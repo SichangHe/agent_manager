@@ -3,8 +3,9 @@
 // Never touches held or quota-paused agents: `omnigent::status` reports them `paused`, so they never reach `found`.
 
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use crate::omnigent::Live;
 use crate::store::Store;
 use crate::tasks::Task;
 use crate::work::Problem;
@@ -15,6 +16,8 @@ type Settings = BTreeMap<String, String>;
 const RECORD: &str = "amh-revive.json";
 /// Seconds a resume gets before the agent is replaced instead.
 const RESUME_WAIT_S: i64 = 600;
+/// Seconds a runner must be gone before its background commands count as lost, so that a short loss of connection does not.
+const GONE_S: i64 = 50;
 /// No replacement within this many seconds of the agent's start (no-thrash rule: "not within 30 min").
 const MIN_AGE_S: i64 = 1800;
 /// Replacements per hour over all agents, so an outage does not restart everything at once.
@@ -34,6 +37,11 @@ struct Seen {
     at: String,
     seen_s: i64,
     resumed_s: Option<i64>,
+    /// Background commands last seen running, and the runner they ran under.
+    jobs: Vec<String>,
+    runner: String,
+    /// When that runner was first seen gone.
+    gone_s: Option<i64>,
 }
 
 #[derive(Default, Clone, PartialEq, Debug)]
@@ -55,6 +63,9 @@ impl State {
                         at: seen["at"].as_str().unwrap_or_default().to_owned(),
                         seen_s: seen["seen_s"].as_i64().unwrap_or_default(),
                         resumed_s: seen["resumed_s"].as_i64(),
+                        jobs: seen["jobs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+                        runner: seen["runner"].as_str().unwrap_or_default().to_owned(),
+                        gone_s: seen["gone_s"].as_i64(),
                     },
                 );
             }
@@ -74,7 +85,8 @@ impl State {
             .map(|(name, seen)| {
                 (
                     name.clone(),
-                    json!({"at": seen.at, "seen_s": seen.seen_s, "resumed_s": seen.resumed_s}),
+                    json!({"at": seen.at, "seen_s": seen.seen_s, "resumed_s": seen.resumed_s,
+                        "jobs": seen.jobs, "runner": seen.runner, "gone_s": seen.gone_s}),
                 )
             })
             .collect();
@@ -102,6 +114,39 @@ fn step(seen: &Seen, replaces_s: &[i64], now_s: i64) -> Step {
         return Step::Capped;
     }
     Step::Replace
+}
+
+/// Follow an agent's background commands; true when they died with their runner, which the agent cannot know: its turn had ended, and it waits for them.
+// exxact_main_manager.md, 2026-12-23: the Omnigent host was killed and restarted without its runners, and "agents idle but waiting on a background job are not noticed".
+fn lost_jobs(seen: &mut Seen, live: &Live, now_s: i64) -> bool {
+    if live.online && !live.jobs.is_empty() {
+        // Commands under a new runner do not bring the old ones back.
+        if seen.jobs.is_empty() || seen.runner == live.runner {
+            (seen.jobs, seen.runner, seen.gone_s) = (live.jobs.clone(), live.runner.clone(), None);
+            return false;
+        }
+    }
+    if seen.jobs.is_empty() {
+        return false;
+    }
+    if live.online && live.runner == seen.runner {
+        seen.gone_s = None;
+        if live.ended {
+            // They finished, and Omnigent woke the agent itself.
+            seen.jobs.clear();
+        }
+        return false;
+    }
+    now_s >= *seen.gone_s.get_or_insert(now_s) + GONE_S
+}
+
+fn lost_text(jobs: &[String]) -> String {
+    let shown = jobs.iter().take(5).map(|job| format!("\n- {job}")).collect::<String>();
+    let more = jobs.len().saturating_sub(5);
+    let more = if more > 0 { format!("\n- and {more} more") } else { String::new() };
+    format!(
+        "amh: the process that ran your session stopped (for example a restart of Omnigent's host), and with it the background commands and timers you had running:{shown}{more}\nNothing will wake you for them. Look at what they left behind, start again what you still need, and continue your task."
+    )
 }
 
 /// Whether the fallback owns this failure: a Codex agent failing on 429s, capacity, or a dropped stream.
@@ -133,7 +178,7 @@ pub fn pass(
             *entry = Seen {
                 at: at.to_owned(),
                 seen_s: now_s,
-                resumed_s: None,
+                ..Seen::default()
             };
         }
     }
@@ -172,6 +217,7 @@ pub fn pass(
             if young_outage { ", replacing none yet" } else { "" }
         ));
     }
+    let down_names: BTreeSet<String> = down.keys().map(|&name| name.to_owned()).collect();
     let mut resumes_left = if outage { OUTAGE_RESUMES } else { usize::MAX };
     let mut replaced = young_outage;
     state.replaces_s.retain(|&s| s > now_s - HOUR_S);
@@ -183,7 +229,7 @@ pub fn pass(
             Step::Wait | Step::Capped => {}
             Step::Resume if resumes_left == 0 => {}
             Step::Resume => {
-                let text = "amh: your session failed or stopped. Resume your task from where you left off: check your open items with `amh todo list`.";
+                let text = "amh: your session failed or stopped. Resume your task from where you left off: check your open items with `amh todo list`. Background commands and timers you had running are gone: start again those you still need.";
                 let sent = omnigent::send(settings, task.address(), text);
                 if sent.as_ref().is_err_and(|error| error == omnigent::NO_SLOT) {
                     continue;
@@ -196,6 +242,7 @@ pub fn pass(
                 ));
                 if let Some(seen) = state.tasks.get_mut(name) {
                     seen.resumed_s = Some(now_s);
+                    seen.jobs.clear();
                 }
             }
             Step::Replace if replaced => {}
@@ -233,6 +280,26 @@ pub fn pass(
             }
         }
     }
+    for (name, seen) in &mut state.tasks {
+        let Some(live) = omnigent::live(&seen.at).filter(|_| omnigent::held(&seen.at).is_none()) else {
+            continue;
+        };
+        if !lost_jobs(seen, &live, now_s) || resumes_left == 0 || down_names.contains(name) {
+            continue;
+        }
+        let sent = omnigent::send(settings, &seen.at, &lost_text(&seen.jobs));
+        if sent.as_ref().is_err_and(|error| error == omnigent::NO_SLOT) {
+            continue;
+        }
+        resumes_left -= 1;
+        logs.push(format!(
+            "{name}: its runner is gone with {} background command(s); told it: {}",
+            seen.jobs.len(),
+            sent.map_or_else(|error| error, |()| "ok".to_owned())
+        ));
+        seen.jobs.clear();
+        seen.gone_s = None;
+    }
     if state != before
         && let Err(error) = store.set_record(RECORD, &state.to_json().to_string())
     {
@@ -250,7 +317,30 @@ mod tests {
             at: "omnigent://a".into(),
             seen_s,
             resumed_s,
+            ..Seen::default()
         }
+    }
+
+    fn live(online: bool, runner: &str, ended: bool, jobs: &[&str]) -> Live {
+        Live { online, runner: runner.into(), ended, jobs: jobs.iter().map(|&j| j.to_owned()).collect() }
+    }
+
+    #[test]
+    fn background_commands_that_died_with_their_runner_are_told_once_the_runner_stays_gone() {
+        let mut s = seen(0, None);
+        assert!(!lost_jobs(&mut s, &live(false, "r1", true, &[]), 0), "an idle agent whose runner is parked lost nothing");
+        assert!(!lost_jobs(&mut s, &live(true, "r1", true, &["suite"]), 60));
+        assert!(!lost_jobs(&mut s, &live(true, "r1", false, &[]), 120), "a turn hides the commands, they still run");
+        assert!(!lost_jobs(&mut s, &live(false, "r1", true, &[]), 180), "perhaps only the connection");
+        assert!(!lost_jobs(&mut s, &live(true, "r1", false, &[]), 200) && s.gone_s.is_none());
+        assert!(!lost_jobs(&mut s, &live(false, "r1", true, &[]), 240));
+        assert!(lost_jobs(&mut s, &live(false, "r1", true, &[]), 300));
+        assert!(lost_jobs(&mut s, &live(true, "r2", false, &["new"]), 360), "also when something else woke it under a new runner");
+        assert!(lost_text(&s.jobs).contains("- suite"));
+        let mut done = seen(0, None);
+        lost_jobs(&mut done, &live(true, "r1", true, &["suite"]), 0);
+        assert!(!lost_jobs(&mut done, &live(true, "r1", true, &[]), 60) && done.jobs.is_empty(), "they finished");
+        assert!(!lost_jobs(&mut done, &live(false, "r1", true, &[]), 600));
     }
 
     #[test]
@@ -280,7 +370,7 @@ mod tests {
     #[test]
     fn state_round_trips() {
         let mut state = State::default();
-        state.tasks.insert("x.md".into(), seen(3, Some(4)));
+        state.tasks.insert("x.md".into(), Seen { jobs: vec!["a".into()], runner: "r".into(), gone_s: Some(5), ..seen(3, Some(4)) });
         state.replaces_s = vec![9];
         state.outage_s = Some(7);
         assert_eq!(State::from_json(&state.to_json()), state);

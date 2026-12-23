@@ -706,6 +706,41 @@ thread_local! {
     static SCAN: std::cell::RefCell<Option<BTreeMap<String, (&'static str, String)>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// What a session's last read said about its runner and the commands it left running.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Live {
+    pub online: bool,
+    pub runner: String,
+    /// The turn has ended: nothing but background commands may still run.
+    pub ended: bool,
+    /// Descriptions of the background commands; empty also while a turn runs, when Omnigent does not list them.
+    pub jobs: Vec<String>,
+}
+
+static LIVE: std::sync::Mutex<BTreeMap<String, Live>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn live_of(session: &Value) -> Live {
+    let mut jobs: Vec<String> = session["background_tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|job| shown(&job["description"]).chars().take(80).collect())
+        .collect();
+    let count = session["background_task_count"].as_u64().unwrap_or(0).min(50);
+    jobs.resize(jobs.len().max(count as usize), "a command".to_owned());
+    Live {
+        online: session["runner_online"] == true,
+        runner: shown(&session["runner_id"]),
+        ended: session["active_response_id"].is_null(),
+        jobs,
+    }
+}
+
+/// What the last read of `address` in this process said; `None` when it could not be read.
+pub fn live(address: &str) -> Option<Live> {
+    LIVE.lock().ok()?.get(address).cloned()
+}
+
 /// Fetch the status of every address in parallel and serve `status` from it until `end_scan`.
 pub fn begin_scan(settings: &Settings, addresses: &[String]) {
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -828,6 +863,12 @@ fn read_status(settings: &Settings, address: &str, refresh: bool) -> (&'static s
             None,
         )
     });
+    if let Ok(mut live) = LIVE.lock() {
+        match &found {
+            Ok(session) => live.insert(address.to_owned(), live_of(session)),
+            Err(_) => live.remove(address),
+        };
+    }
     match found {
         Ok(found) => match quota_paused(address, &found, crate::quota::Attempt::Observe) {
             Ok(true) => (
@@ -1246,6 +1287,17 @@ mod tests {
         assert!(!super::below_reserve(meminfo, 4096));
         assert!(super::below_reserve(meminfo, 4097));
         assert!(super::below_reserve("", 4096));
+    }
+
+    #[test]
+    fn background_commands_are_read_from_the_session() {
+        let session = json!({"status": "running", "runner_online": true, "runner_id": "r1", "active_response_id": null,
+            "background_task_count": 2, "background_tasks": [{"description": "run the suite", "command": "secret"}]});
+        let live = live_of(&session);
+        assert!(live.online && live.ended && live.runner == "r1");
+        assert_eq!(live.jobs, ["run the suite", "a command"]);
+        let busy = json!({"runner_online": true, "active_response_id": "x", "background_task_count": null});
+        assert!(live_of(&busy).jobs.is_empty() && !live_of(&busy).ended);
     }
 
     #[test]
