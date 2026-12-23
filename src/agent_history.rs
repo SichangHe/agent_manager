@@ -15,6 +15,8 @@ const SAMPLES: &str = "agent-samples.jsonl";
 const EVERY_S: i64 = 300;
 /// The collector was off from Dec 11 13:00 to Dec 22 16:11 Pacific, 2026: these whole days have no tokens recorded.
 const UNRECORDED: (NaiveDate, NaiveDate) = (NaiveDate::from_ymd_opt(2026, 12, 12).unwrap(), NaiveDate::from_ymd_opt(2026, 12, 21).unwrap());
+/// The hour in which the collector came back (Unix time / 3600), and the minutes of it that were recorded.
+const RESUMED: (i64, f64) = (1_797_984_000 / 3600, 49.0);
 /// How far back velocity and the lists of agents and models go.
 const RECENT_DAYS: i64 = 7;
 
@@ -141,16 +143,24 @@ pub fn tokens(db: &Path, since: NaiveDate, now_s: i64) -> Result<Option<Tokens>,
     let fail = |e: rusqlite::Error| format!("amh: {}: {e}", db.display());
     let db = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(fail)?;
     db.busy_timeout(std::time::Duration::from_secs(10)).map_err(fail)?;
-    // `ts` carries a local offset; strftime turns it into UTC.
-    let mut query = db
-        .prepare("SELECT CAST(strftime('%s', ts) AS INTEGER) / 3600 AS hour, provider = 'claude', CAST(SUM(COALESCE(total, 0)) AS REAL) FROM req WHERE hour IS NOT NULL GROUP BY 1, 2")
-        .map_err(fail)?;
-    let rows = query
-        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<bool>>(1)?.unwrap_or(false), row.get::<_, f64>(2)?)))
-        .map_err(fail)?;
+    // The store is in rollback-journal mode: a running read keeps the collector from writing, and it can lose records after 5 s.
+    // So each query covers one day of `ts` text, through its index, and lets go. `ts` carries an offset; strftime turns it into UTC.
+    let (first, last): (Option<String>, Option<String>) =
+        db.query_row("SELECT (SELECT MIN(ts) FROM req), (SELECT MAX(ts) FROM req)", [], |row| Ok((row.get(0)?, row.get(1)?))).map_err(fail)?;
+    let day_of = |ts: Option<String>| ts.and_then(|ts| ts.get(..10)?.parse::<NaiveDate>().ok());
+    let (Some(first), Some(last)) = (day_of(first), day_of(last)) else { return Ok(Some(Tokens::default())) };
     let mut out = Tokens::default();
-    for row in rows {
-        let (hour, claude, total) = row.map_err(fail)?;
+    let mut query = db
+        .prepare("SELECT CAST(strftime('%s', ts) AS INTEGER) / 3600 AS hour, provider = 'claude', CAST(SUM(COALESCE(total, 0)) AS REAL) FROM req WHERE ts >= ?1 AND ts < ?2 AND hour IS NOT NULL GROUP BY 1, 2")
+        .map_err(fail)?;
+    let mut rows: Vec<(i64, Option<bool>, f64)> = Vec::new();
+    // The date in the text is never before the Pacific one.
+    for day in first.max(since).iter_days().take_while(|day| *day <= last) {
+        let part = query.query_map([day.to_string(), (day + Duration::days(1)).to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+        rows.extend(part.and_then(Iterator::collect::<Result<Vec<_>, _>>).map_err(fail)?);
+    }
+    for (hour, claude, total) in rows {
+        let claude = claude.unwrap_or(false);
         let Some(at) = local(hour * 3600) else { continue };
         if at.date_naive() >= since {
             let day = out.days.entry(at.date_naive()).or_default();
@@ -158,27 +168,40 @@ pub fn tokens(db: &Path, since: NaiveDate, now_s: i64) -> Result<Option<Tokens>,
         }
         // The hour now running is not over, so it has no rate yet.
         if hour * 3600 > now_s - RECENT_DAYS * 86400 && hour < now_s / 3600 {
-            *out.hours.entry(hour * 3600).or_default() += total / 60.0;
+            *out.hours.entry(hour * 3600).or_default() += total / if hour == RESUMED.0 { RESUMED.1 } else { 60.0 };
         }
     }
-    // `ts` is text with an offset, so the index narrows by day and `strftime` decides.
-    let from_s = now_s - RECENT_DAYS * 86400;
-    let recent = "FROM req WHERE ts >= date(?1, 'unixepoch', '-1 day') AND CAST(strftime('%s', ts) AS INTEGER) > ?1";
-    out.models = db
-        .prepare(&format!("SELECT COALESCE(NULLIF(model, ''), '?'), CAST(SUM(COALESCE(total, 0)) AS REAL) {recent} GROUP BY 1 ORDER BY 2 DESC"))
-        .and_then(|mut query| query.query_map([from_s], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
-        .map_err(fail)?;
-    out.cached = db
-        .query_row(&format!("SELECT COALESCE(SUM(cache_read) * 1.0 / NULLIF(SUM(total), 0), 0.0) {recent}"), [from_s], |row| row.get(0))
-        .map_err(fail)?;
     // proxy-usage's `by_agent.py save` fills `agent_of`; a proxy without it has no names.
-    if db.table_exists(None, "agent_of").map_err(fail)? {
-        out.agents = db
-            .prepare(&format!("SELECT (SELECT agent FROM agent_of WHERE agent_of.session_id = req.session_id), CAST(SUM(COALESCE(total, 0)) AS REAL) {recent} GROUP BY 1 ORDER BY 2 DESC"))
-            .and_then(|mut query| query.query_map([from_s], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
-            .map_err(fail)?;
+    let named = db.table_exists(None, "agent_of").map_err(fail)?;
+    let agent = if named { "(SELECT agent FROM agent_of WHERE agent_of.session_id = req.session_id)" } else { "NULL" };
+    let mut query = db
+        .prepare(&format!("SELECT COALESCE(NULLIF(model, ''), '?'), {agent}, CAST(SUM(COALESCE(total, 0)) AS REAL), CAST(SUM(COALESCE(cache_read, 0)) AS REAL) FROM req WHERE ts >= ?1 AND ts < ?2 AND CAST(strftime('%s', ts) AS INTEGER) > ?3 GROUP BY 1, 2"))
+        .map_err(fail)?;
+    let from_s = now_s - RECENT_DAYS * 86400;
+    let from = DateTime::<Utc>::from_timestamp(from_s, 0).map_or(first, |at| at.date_naive() - Duration::days(1));
+    let (mut agents, mut models) = (BTreeMap::<Option<String>, f64>::new(), BTreeMap::<String, f64>::new());
+    let mut cached = 0.0;
+    for day in first.max(from).iter_days().take_while(|day| *day <= last) {
+        let part = query.query_map(rusqlite::params![day.to_string(), (day + Duration::days(1)).to_string(), from_s], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)));
+        let part: Vec<(String, Option<String>, f64, f64)> = part.and_then(Iterator::collect).map_err(fail)?;
+        for (model, agent, total, cache) in part {
+            *models.entry(model).or_default() += total;
+            *agents.entry(agent).or_default() += total;
+            cached += cache;
+        }
+    }
+    out.cached = cached / models.values().sum::<f64>().max(1.0);
+    out.models = most_first(models);
+    if named {
+        out.agents = most_first(agents);
     }
     Ok(Some(out))
+}
+
+fn most_first<K>(sums: BTreeMap<K, f64>) -> Vec<(K, f64)> {
+    let mut sums: Vec<(K, f64)> = sums.into_iter().collect();
+    sums.sort_by(|a, b| b.1.total_cmp(&a.1));
+    sums
 }
 
 /// 1234567 as "1.2 M".
@@ -357,8 +380,12 @@ pub fn page(days: &BTreeMap<NaiveDate, Day>, tokens: Option<&Tokens>) -> String 
 /// `amh agent history`: the last `count` days (all when `None`); with `html`, write the page there too.
 pub fn report(root: &Path, state_dir: &Path, usage: &Path, count: Option<i64>, html: Option<&Path>) -> Result<String, String> {
     let since = count.map_or(NaiveDate::MIN, |n| Utc::now().with_timezone(&ZONE).date_naive() - Duration::days(n.clamp(1, 100_000) - 1));
-    let days = days(root, state_dir, since);
+    let mut days = days(root, state_dir, since);
     let tokens = tokens(usage, since, Utc::now().timestamp())?;
+    // A day may have tokens and no agent event; the page and the table show it both.
+    for day in tokens.iter().flat_map(|tokens| tokens.days.keys()) {
+        days.entry(*day).or_default();
+    }
     let mut out = table(&days, tokens.as_ref());
     if let Some(path) = html {
         fs::write(path, page(&days, tokens.as_ref())).map_err(|e| format!("amh: cannot write {}: {e}", path.display()))?;
@@ -456,6 +483,12 @@ mod tests {
         assert_eq!(used.hours, BTreeMap::from([(1_793_581_200, 25100.0), (1_793_584_800, 0.0)]));
         assert_eq!(used.models, [("gpt".to_owned(), 1_500_000.0), ("opus".to_owned(), 6000.0), ("a<b".to_owned(), 60.0)]);
         assert_eq!(used.cached, 3000.0 / 1_506_060.0);
+        assert_eq!(tokens(&file, NaiveDate::MIN, 1_793_590_200).unwrap().unwrap().days.len(), 2, "all days, from the first record on");
+        db.execute_batch("INSERT INTO req VALUES ('2026-12-23T00:20:00Z', 'claude', 4900, 'opus', 's1', 0), ('2026-12-23T01:20:00Z', 'claude', 6000, 'opus', 's1', 0)").unwrap();
+        let later = tokens(&file, "2026-12-01".parse().unwrap(), 1_798_000_000).unwrap().unwrap();
+        assert_eq!(later.hours, BTreeMap::from([(1_797_984_000, 100.0), (1_797_987_600, 100.0)]), "the hour the collector came back had 49 minutes");
+        assert!(report(&root, &root, &file, None, None).unwrap().contains("\n2026-12-22  "), "a day with tokens and no agent event has a row");
+        db.execute_batch("DELETE FROM req WHERE ts > '2026-12'").unwrap();
         assert_eq!(used.agents, [], "no names are kept here");
         assert!(!page(&days, Some(&used)).contains("Tokens by agent"));
         db.execute_batch("CREATE TABLE agent_of(session_id TEXT PRIMARY KEY, agent TEXT, at INT); INSERT INTO agent_of VALUES ('s1', 'a.md', 0);").unwrap();
