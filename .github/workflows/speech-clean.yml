@@ -1,0 +1,22 @@
+# The shared text cleanup before speech (zulip-voice/speech-clean): the shared vectors on the systems it runs on, and a comparison with speech_clean.py while that copy exists.
+name: speech-clean
+on:
+  push:
+    paths: [zulip-voice/speech-clean/**, zulip-voice/*.json, zulip-voice/*.toml, zulip-voice/*.py, zulip-voice/speech-clean-words.txt, .github/workflows/speech-clean.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: cargo test --release --locked && cargo build --release --locked
+        working-directory: zulip-voice/speech-clean
+      - run: python3 zulip-voice/speech-clean/tests/compare.py zulip-voice/speech-clean/target/release/$(ls zulip-voice/speech-clean/target/release/ | grep -E "^libspeech_clean\.(so|dylib)$")
