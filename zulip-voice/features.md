@@ -221,9 +221,11 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
 (2026-12-23, replaces the old "Gaps"; owner voice_shared_core.md. "read": seen in the code by the owner. "told": from m1_terminal_viz.md, voice_m1.md or oak_max_stt.md, not checked by the owner. The statuses above date from 2026-11-23 and may be outdated.)
 
 Speech out
-- text cleanup rules: one Rust copy, `speech-clean/`, used by the web's speech server; Neovim gets it with the next wtts release, until then dollar amounts and "=" are right on the web only
+- text cleanup, what the engine is asked to speak, and the pauses: one Rust copy, `speech-clean/`, used by the web's speech server; Neovim gets it with wtts v0.4.9 (not released). Until then in Neovim:
+  "$5.50" and "=" are read wrong, sentences are 860 ms apart (web: 360 to 410), and the first Chinese text after an engine start takes about 14 s
+- English sentences are cut by Kokoro's own pipeline on the web and by `sentences` in works-tts `Main.swift` in Neovim (read)
 - engine: web uses Kokoro in PyTorch on the M1, Neovim `wtts` (Kokoro in MLX) on the laptop, with the web's service as fallback (told)
-- Mandarin pronunciation exists twice (`zh_g2p.py`, works-tts `Mandarin.swift`) (read)
+- Mandarin pronunciation: `zh_g2p.py` is the source; works-tts `Mandarin.swift` is a port with tables generated from it, equal on its 40 test texts (checked 2026-12-23)
 - "ask for the awaited chunk alone" exists twice: `player.mjs` `rush`, `player.lua` `get_bundle` (Neovim side read)
 
 Speech in
