@@ -526,6 +526,14 @@
    "out": "价格是五点五美元。"
   },
   {
+   "in": "这个要 $5.5",
+   "out": "这个要 五点五美元"
+  },
+  {
+   "in": "$5.5 够了吗？",
+   "out": "五点五美元 够了吗？"
+  },
+  {
    "in": "ID 11 also lives in slot 3, because 11 = 8 + 3.",
    "out": "ID 11 also lives in slot 3, because 11 equals 8 + 3."
   },
