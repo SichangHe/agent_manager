@@ -1,0 +1,9 @@
+# A switch to a thread whose name sounds like "stop" switches, and never pauses reading.
+topics human_mgr|stock_list_sort
+0 thread human_mgr
+50 chunk-start
+1000 kw POTATO
+1100 onset 1
+2600 final 1 Switch to stock list sort.
+expect act SwitchThread("stock_list_sort")
+expect noact Paused

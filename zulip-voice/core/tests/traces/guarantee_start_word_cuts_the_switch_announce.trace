@@ -1,0 +1,12 @@
+# A start word said while "Now on X" plays cuts it, opens input mode, and the reply goes to X.
+topics human_mgr|terminal_viz
+0 kw POTATO
+200 onset 1
+1200 final 1 Switch to human manager.
+1700 kw ATTENTION
+2000 onset 2
+3500 final 2 Seven lemons. Tomato.
+expect act Announce("human_mgr")
+expect actafter 1700 StopSound
+expect actafter 1700 Earcon(Ready)
+expect send Seven lemons.

@@ -662,5 +662,38 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   assert.equal(calls, 2, 'the second try ends at the same deadline');
   clearTimeout(keepAlive);
 }
+{ // a fetch on a dead socket may stay pending although its abort signal fired (iOS Safari after a network change); the call still ends at its timeout
+  const {createZulip} = await import('../zulip.mjs');
+  const deaf = () => new Promise(() => {});   // never settles, ignores the abort signal
+  const z = createZulip({site: 'http://x', email: 'a', key: 'b'}, () => {}, deaf);
+  const t0 = Date.now();
+  const r = await Promise.race([z.call('GET', 'events', {}, {timeoutMs: 300}), new Promise(res => setTimeout(() => res('hung'), 3000))]);
+  assert.notEqual(r, 'hung', 'a fetch on a dead socket hangs the call past its timeout');
+  assert.equal(r.ok, false); assert.equal(r.kind, 'timeout'); assert.ok(Date.now() - t0 < 2000);
+}
+
+{ // the page mutes the relay channel and every topic it posts to, so neither push nor email notifies
+  const oldDocument = globalThis.document, element = () => ({});
+  globalThis.document = {...oldDocument, getElementById: element, createElement: element, addEventListener() {}, documentElement: element(), body: element()};   // chrome.mjs looks up DOM nodes when imported
+  const {ensureRelayMuted} = await import('../account.mjs');
+  globalThis.document = oldDocument;
+  const posted = [], saved = new Map();
+  const zulip = {call: async (method, path, fields) => {
+    if (method === 'GET') return {ok: true, data: {subscriptions: [{stream_id: 11, is_muted: false, push_notifications: true, desktop_notifications: null, audible_notifications: true, email_notifications: true, wildcard_mentions_notify: true}]}};
+    posted.push({path, fields}); return {ok: true, data: {}};
+  }};
+  assert.equal(await ensureRelayMuted(zulip, 11, {get: (k, d) => saved.has(k) ? saved.get(k) : d, set: (k, v) => saved.set(k, v)}, () => {}), true);
+  const topics = posted.filter(p => p.path === 'user_topics' && p.fields.stream_id === 11 && p.fields.visibility_policy === 1).map(p => p.fields.topic);
+  for (const topic of ['ping', 'stt', 'tts', 'log', 'send', 'result']) assert.ok(topics.includes(topic), `relay topic ${topic} is not muted`);
+  const props = posted.find(p => p.path === 'users/me/subscriptions/properties')?.fields.subscription_data ?? [];
+  const value = property => props.find(d => d.stream_id === 11 && d.property === property)?.value;
+  assert.equal(value('is_muted'), true, 'the relay channel is not muted');
+  for (const p of ['push_notifications', 'email_notifications', 'desktop_notifications', 'audible_notifications', 'wildcard_mentions_notify']) assert.equal(value(p), false, `relay channel ${p} is left on`);
+}
+
+{ // no on-device "stop", "pause" or "wait" phrase: "stop" fired on names such as "stock ..."; these commands come only from the transcript
+  const G = await import('../grammar.mjs');
+  assert.ok(G.commandPhrases(['stock_list_sort']).every(p => !['stop', 'pause', 'wait'].includes(p.text)), 'an on-device stop or pause phrase');
+}
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers

@@ -1,0 +1,7 @@
+# "switch to" inside a dictated reply is part of the reply, never a switch.
+topics human_mgr|terminal_viz
+0 kw ATTENTION
+100 onset 1
+2500 final 1 The garden team could switch to terminal viz tomorrow. Tomato.
+expect send The garden team could switch to terminal viz tomorrow.
+expect noact SwitchThread

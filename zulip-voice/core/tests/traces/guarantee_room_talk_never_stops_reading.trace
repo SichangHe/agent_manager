@@ -1,0 +1,9 @@
+# Speech without a control word never pauses a reading that plays, also when it holds "wait".
+topics human_mgr|terminal_viz
+100 chunk-start
+1000 onset 1
+2500 final 1 Has the baker sold every loaf today?
+3000 onset 2
+3600 final 2 Oh dear, wait a moment.
+expect noact Pause
+expect noact Earcon(Command)

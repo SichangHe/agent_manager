@@ -1,0 +1,10 @@
+# The end word said alone after a pause, in its own short utterance that the spotter missed, ends the reply and sends it at once, not at a timeout.
+topics human_mgr|terminal_viz
+0 kw ATTENTION
+300 onset 1
+3000 final 1 Please water the tall plants.
+5000 onset 2
+5400 final 2 Tomato.
+expect send Please water the tall plants.
+expect sends 1
+expect actbefore 6500 Send(

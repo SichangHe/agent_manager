@@ -1,0 +1,9 @@
+# An unrecognized command is answered; no input mode opens from it or from the silence after it.
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+900 final 1 velvet teapot
+expect act TryHelp
+expect noact Earcon(Ready)
+expect noact Draft
+expect nosend

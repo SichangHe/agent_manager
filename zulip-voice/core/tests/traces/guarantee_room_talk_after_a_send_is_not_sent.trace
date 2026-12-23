@@ -1,0 +1,10 @@
+# Once the end word sent the reply, speech without a new start word is never sent and opens nothing.
+topics human_mgr|terminal_viz
+0 kw ATTENTION
+300 onset 1
+2500 final 1 Please paint the fence. Tomato.
+4000 onset 2
+6000 final 2 Has the baker sold every loaf today?
+expect send Please paint the fence.
+expect sends 1
+expect noact Draft("Has the

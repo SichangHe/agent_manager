@@ -1,0 +1,8 @@
+# After a command ran the session ends: no command-mode beat follows.
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+900 final 1 Next.
+expect act Navigate(Nav { dir: 1
+expect noactafter 2000 PulseCommand
+expect idle
