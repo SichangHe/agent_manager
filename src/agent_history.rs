@@ -143,8 +143,8 @@ pub fn tokens(db: &Path, since: NaiveDate, now_s: i64) -> Result<Option<Tokens>,
     let fail = |e: rusqlite::Error| format!("amh: {}: {e}", db.display());
     let db = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(fail)?;
     db.busy_timeout(std::time::Duration::from_secs(10)).map_err(fail)?;
-    // The store is in rollback-journal mode: a running read keeps the collector from writing, and it can lose records after 5 s.
-    // So each query covers one day of `ts` text, through its index, and lets go. `ts` carries an offset; strftime turns it into UTC.
+    // A long read kept the collector from writing on Dec 23 2026, and it lost records; its write-ahead log now prevents that, where it is on.
+    // Still, each query covers one day of `ts` text, through its index, and lets go. `ts` carries an offset; strftime turns it into UTC.
     let (first, last): (Option<String>, Option<String>) =
         db.query_row("SELECT (SELECT MIN(ts) FROM req), (SELECT MAX(ts) FROM req)", [], |row| Ok((row.get(0)?, row.get(1)?))).map_err(fail)?;
     let day_of = |ts: Option<String>| ts.and_then(|ts| ts.get(..10)?.parse::<NaiveDate>().ok());
