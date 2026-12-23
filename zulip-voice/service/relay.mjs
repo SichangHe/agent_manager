@@ -391,7 +391,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     const settled = Promise.allSettled(jobs);
     const timedOut = await Promise.race([settled.then(() => false), new Promise(r => setTimeout(() => r(true), SEND_DEADLINE_MS))]);
     let discarded = null;
-    const compose = () => { const r = assembleReply(texts.map(t => stripStartWord(canonZh(t ?? '', request.zhWords))), {cancelWord: request.cancelWord, commandWord: request.commandWord}); if (r.discard) discarded = r.why; return r.text; };
+    const compose = () => { const r = assembleReply(texts.map(t => stripStartWord(canonZh(t ?? '', request.zhWords, {command: request.commandWord, cancel: request.cancelWord}))), {cancelWord: request.cancelWord, commandWord: request.commandWord}); if (r.discard) discarded = r.why; return r.text; };
     const text = compose();
     // 🧑 2026-12-22 "fix this bug forever": a discarded reply's words go back to the client (`kept`), which puts them in the compose box: never lost
     if (discarded) { result.empty = true; result.discarded = discarded; result.kept = texts.map(t => t ?? '').join(' ').trim(); return `discarded (${discarded}), nothing posted, words returned`; }

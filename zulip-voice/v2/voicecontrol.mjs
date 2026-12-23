@@ -449,6 +449,7 @@ export function createVoiceControl(ctx) {
       const before = bits(), acts = s.core ? vcore.load(s.core) : null;
       if (!acts) { if (voiceControl && (s.session || s.command)) { vs(TAG.voiceOn, '', 1); vs(TAG.keyword, '', s.session ? KW.ATTENTION : KW[commandWord().toUpperCase()] ?? KW.TORNADO, Date.now()); } return; }   // a snapshot of another version or none: the open mode is opened again by its word
       ({base = '', lastText = ''} = {base: s.base, lastText: s.lastText});
+      pushConfig();   // the state brings the settings of the version it was saved in: the words of this one count (2026-12-23, the swapped defaults)
       for (const act of acts) perform(act);   // the timers that were pending go on with what remained of them
       syncAfter(before);
       if (voiceControl) vs(TAG.voiceOn, '', 1);   // utterance numbers start again in this version; an open session stays open

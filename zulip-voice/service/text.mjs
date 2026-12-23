@@ -284,10 +284,11 @@ export function replaceZhWord(text, word, token) {
   }
   return out.join('').replace(/ +/g, ' ').trim();
 }
-/** `text` with the Chinese control words in `words` (role -> word, from the settings) replaced by their roles' internal tokens. */
-export function canonZh(text, words) {
+/** `text` with the Chinese control words in `words` (role -> word, from the settings) replaced by their roles' internal tokens (`tokens`: those the sender of the
+ * text uses, role -> token: a page from before or after a change of the default words is read by its own). */
+export function canonZh(text, words, tokens = {}) {
   if (!words || !hasHan(text)) return text;
   let t = text;
-  for (const [role, w] of Object.entries(words)) if (ROLE_TOKEN[role] && hasHan(w)) t = replaceZhWord(t, w, ROLE_TOKEN[role]);
+  for (const [role, w] of Object.entries(words)) if (ROLE_TOKEN[role] && hasHan(w)) t = replaceZhWord(t, w, tokens[role] ?? ROLE_TOKEN[role]);
   return t;
 }

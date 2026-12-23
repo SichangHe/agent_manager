@@ -1544,6 +1544,21 @@ scenarios.restoreBringsACancelledReplyBack = async ctx => {
   assert.match(mine[0], /Fix the build first\. And tell me\./);
 };
 
+// The default words changed in an update (2026-12-23): the page's saved state brings the old ones, and this version's words count.
+scenarios.stateOfAnOlderVersionTakesTheWordsOfThisOne = async ctx => {
+  const {app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
+  await app.unlock();
+  await app.page.evaluate(() => {
+    const v = window.__voice.vctl; v.hear.on();
+    const s = v.snapshot(), f = s.core.split('\x1f');
+    if (f[2] !== 'tornado' || f[4] !== 'potato') throw new Error('the state does not start with the words: ' + f.slice(0, 5));
+    [f[2], f[4]] = ['potato', 'tornado'];
+    v.resume({...s, core: f.join('\x1f')});
+    v.hear.keyword('TORNADO');
+  });
+  await app.waitFor('command mode by the word of this version', () => /earcon command|command mode/.test(window.__voice.log.text()) && window.__voice.vctl.sessionOpen());
+};
+
 // The keywords are for the human only: a guest's relay answers an empty list, and the page shows no button and no help.
 scenarios.keywordsHiddenForGuest = async ctx => {
   const {app} = await world(ctx, {fakeOpts: {keywords: []}});

@@ -1,7 +1,7 @@
 /** Pure-logic checks (text chunking, message parsing, relay request validation, WAV duration). Prints only failures. */
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {parseAgentMessage, messageChunks, speechPieces, speechText, useCore, assembleReply, isCancelWord} from '../text.mjs';
+import {parseAgentMessage, messageChunks, speechPieces, speechText, useCore, assembleReply, isCancelWord, canonZh, ZH_DEFAULTS} from '../text.mjs';
 import {loadCore as loadWasmCore} from '../zulip.mjs';
 import {parseRequest, sttWithRetry, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
@@ -602,6 +602,12 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   assert.ok(r.text.startsWith("I'm very confused.") && r.text.includes('we turned a bit'), r.text);
   for (const w of ['turned', 'turn', 'turning']) { assert.equal(isCancelWord(w, 'tornado'), false, w); assert.equal(assembleReply([`Then we ${w} it off, please.`]).text, `Then we ${w} it off, please.`, 'as the command word it cuts nothing off'); }
   for (const w of ['tornado', 'tornadoes', 'turnado']) assert.equal(isCancelWord(w, 'tornado'), true, w);
+  // a page from before the swap of the default words and one from after it: each reply is read by the words its page sent
+  for (const [command, cancel] of [['potato', 'tornado'], ['tornado', 'potato']]) {
+    const read = t => assembleReply([canonZh(t, ZH_DEFAULTS, {command, cancel})], {commandWord: command, cancelWord: cancel});
+    assert.equal(read('请修复这个问题 发布指令').text, '请修复这个问题', `the command word, page with ${command}`);
+    assert.equal(read('请修复这个问题 全部作废').discard, true, `the cancel word, page with ${command}`);
+  }
   assert.equal(assembleReply(['Some reply. Potato.']).discard, true, 'the real cancel word still cancels');
 }
 
