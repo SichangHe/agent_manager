@@ -1482,8 +1482,33 @@ impl Core {
     }
 }
 
+/// Words no sentence ends with: the full stop after one, where a pause cut the audio, is the recognizer's (it closes every clip it is given with one).
+const NOT_LAST: &[&str] = &["a", "an", "the", "and", "or", "but", "because", "if", "to", "of", "with", "from", "into", "than", "my", "your", "our", "their"];
+/// The recognizer's capital at the start of a clip is taken back only from words that are never names.
+const NOT_NAMES: &[&str] = &["a", "an", "the", "and", "or", "but", "because", "if", "to", "of", "with", "from", "into", "than", "my", "your", "our", "their", "it", "is", "are", "was", "then", "so", "that", "this", "these", "those", "we", "you", "they", "he", "she", "in", "on", "at", "for", "not", "when", "what", "how", "where", "which", "as", "do", "does", "can", "would", "should", "there"];
+/// The parts of a reply as one text. 🧑 full stops in the middle of dictated sentences: "count the task ahead, and." "Use the limit to." "Only steal" (web, 2026-12-23).
 fn join<'a>(first: &'a str, rest: impl IntoIterator<Item = &'a str>) -> String {
-    std::iter::once(first).chain(rest).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+    let mut t = String::new();
+    for p in std::iter::once(first).chain(rest).map(str::trim).filter(|s| !s.is_empty()) {
+        let bare = t.trim_end_matches('.').len();
+        let open = bare < t.len() && t[..bare].rsplit(char::is_whitespace).next().is_some_and(|w| NOT_LAST.contains(&w.to_lowercase().as_str()));
+        if open { t.truncate(bare); }
+        if !t.is_empty() { t.push(' '); }
+        let w = p.split(|c: char| !c.is_alphanumeric() && c != '\'').next().unwrap_or("");
+        if open && NOT_NAMES.contains(&w.to_lowercase().as_str()) { t.push_str(&w.to_lowercase()); t.push_str(&p[w.len()..]); } else { t.push_str(p); }
+    }
+    t
+}
+#[cfg(test)]
+mod join_tests {
+    use super::join;
+    #[test]
+    fn a_pause_in_a_sentence_leaves_no_full_stop() {
+        assert_eq!(join("Count the task ahead, and.", ["The queue has the limit to.", "Only steal then.", "It is done."]), "Count the task ahead, and the queue has the limit to Only steal then. It is done.");
+        assert_eq!(join("We ask the.", ["Steven does.", "I am. I'm."]), "We ask the Steven does. I am. I'm.");
+        assert_eq!(join("", ["", "Fix it and."]), "Fix it and.");
+        assert_eq!(join("我们先看 the.", ["然后。"]), "我们先看 the 然后。");
+    }
 }
 /// Reply text without control words: no start word anywhere (the human's invariant: the start word never reaches a sent text), no end word anywhere ("Tomato." mid-reply is a command, never text), and the text from a command word on is dropped.
 /// 🧑 2026-11-30 the start word (also as 二天神) must never be sent

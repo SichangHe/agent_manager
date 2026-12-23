@@ -41,6 +41,10 @@
  "steps": [{"say": "{command} please tell me how the long build is going today"}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "{end}"}, {"wait": {"posted": 1}}],
  "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"}},
 
+{"name": "no_full_stop_where_a_pause_cut_a_sentence", "why": "2026-12-22/23 the human: full stops in the middle of dictated sentences; the recognizer ends every part with one",
+ "steps": [{"say": "{start} we should count the task ahead, and."}, {"wait": {"mode": "input"}}, {"pause": 1500}, {"say": "The queue has only the limit to."}, {"pause": 1500}, {"say": "Steal once. {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: we should count the task ahead, and the queue has only the limit to Steal once."], "mode": "none"}},
+
 {"name": "sentence_with_end_word_in_command_mode", "why": "the same sentence with the end word in the same breath",
  "steps": [{"say": "{command} please tell me how the long build is going today {end}"}, {"wait": {"posted": 1}}],
  "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"}},
