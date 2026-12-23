@@ -73,6 +73,8 @@ export function createVoiceControl(ctx) {
   const choiceOpen = () => !!(bits() & STATE.choice);
   /** One gate: manual dictation, an open session, an utterance being captured or transcribed, a sound, an open question, a pause. No playback starts while it is true. */
   const userSpeaking = () => ctx.dictating() || utterancePending || !!(bits() & (STATE.session | STATE.choice | STATE.suspended | STATE.sound));
+  /** The words of the open reply, saved beside the drafts: a reload of the page (or the phone ending the app) puts them in the box again (playtest 2026-12-23 `page_reload_during_input`). */
+  const saveOpen = () => store.set('voice2-open-reply', lastText && sessionOpen() ? {topic: baseThread ?? ctx.current?.(), text: joined(base, lastText)} : null);
   const setDraft = text => { draft.value = text; ctx.autosize(); };
   // 🧑 2026-12-22 "the text appears in the input box for perhaps five seconds before it. Closes that and shows that it's sent": the reply waits for the transcript of its last clip
   // (2-4 s, 13 s on a slow network). From the end word on it is shown as a message being sent, and the box is free: what is typed there meanwhile is not the reply's.
@@ -108,7 +110,7 @@ export function createVoiceControl(ctx) {
     if (!(before & (STATE.command | STATE.choice)) && (after & (STATE.command | STATE.choice))) armLocalCommands();
     if (!(before & STATE.command) && (after & STATE.command)) { recorder.setPieceMode(false); recorder.flush(); }
     recorder.setReplyMode(!!(after & STATE.session)); if (!(after & STATE.session) || (after & STATE.command)) recorder.setPieceMode(false); else if (!(before & STATE.session)) recorder.setPieceMode(true);
-    if (!(after & STATE.session)) { blobs.clear(); pieceUtt.clear(); if (closing) endClosing(); }
+    if (!(after & STATE.session)) { blobs.clear(); pieceUtt.clear(); if (closing) endClosing(); if (before & STATE.session) { lastText = ''; saveOpen(); } }
     vcUi();
   }
   const sendWithFailedAudio = (text, topic, b = base) => {
@@ -130,7 +132,7 @@ export function createVoiceControl(ctx) {
       case 'warm': log('vc', `warm ahead: ${act.names.join(', ')}`); player.warmSay(act.names.map(n => tr('say.nowOn', {name: readable(n)}))); player.warmChunks(act.names.map(n => ctx.warmItems?.(n) ?? [])); break;
       case 'flush': recorder.flush(); if (!closing) { closing = true; setDraft(''); showClosing(); } break;
       case 'capture_from': log('vc', `command clip starts where the command word ended (${act.ms}); the recorder's pre-roll holds it`); break;
-      case 'draft': if (act.text) { lastText = act.text; if (closing) showClosing(); else setDraft([base.trim(), act.text].filter(Boolean).join(' ')); } else { lastText = ''; restoreBase = true; } break;
+      case 'draft': if (act.text) { lastText = act.text; if (closing) showClosing(); else setDraft([base.trim(), act.text].filter(Boolean).join(' ')); saveOpen(); } else { lastText = ''; restoreBase = true; saveOpen(); } break;
       case 'heard': { const el = document.getElementById('heard'); if (el) { el.textContent = '\u200e' + act.text.slice(-200); clearTimeout(el._t); el._t = setTimeout(() => { el.textContent = ''; }, 8000); } break; }
       case 'send': {
         // 🧑 2026-12-19 "things get sent to the wrong thread": a reply whose end word was heard in another thread (the human clicked away while it was transcribed) goes there,

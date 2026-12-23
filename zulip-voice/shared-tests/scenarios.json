@@ -41,6 +41,10 @@
  "steps": [{"say": "{command} please tell me how the long build is going today"}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "{end}"}, {"wait": {"posted": 1}}],
  "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"}},
 
+{"name": "no_full_stop_where_a_pause_cut_a_sentence", "why": "2026-12-22/23 the human: full stops in the middle of dictated sentences; the recognizer ends every part with one",
+ "steps": [{"say": "{start} we should count the task ahead, and."}, {"wait": {"mode": "input"}}, {"pause": 1500}, {"say": "The queue has only the limit to."}, {"pause": 1500}, {"say": "Steal once. {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: we should count the task ahead, and the queue has only the limit to Steal once."], "mode": "none"}},
+
 {"name": "sentence_with_end_word_in_command_mode", "why": "the same sentence with the end word in the same breath",
  "steps": [{"say": "{command} please tell me how the long build is going today {end}"}, {"wait": {"posted": 1}}],
  "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"}},
@@ -96,8 +100,7 @@
 {"name": "drop_and_reconnect_reads_once", "why": "a message that came during a lost connection is read once after it",
  "seed": [{"as": "one", "text": "Apples are red.", "unread": false}],
  "steps": [{"pause": 1500}, {"net": false}, {"pause": 3000}, {"post": {"as": "two", "text": "Plums are blue."}}, {"net": true}, {"wait": {"reading": "two"}}],
- "expect": {"heard": ["two: Plums are blue."], "unread": []},
- "known_failing": {"nvim": "read once, but marked read up to a minute late: the retries of the drop use up the background half of the call cap"}},
+ "expect": {"heard": ["two: Plums are blue."], "unread": []}},
 
 {"name": "reply_while_offline_is_sent_once", "why": "a reply typed without a connection is posted once when it is back", "autoplay": false,
  "seed": [{"as": "one", "text": "Apples are red.", "unread": false}],
@@ -115,8 +118,7 @@
 
 {"name": "page_reload_during_input", "only": "web", "why": "a reload in the middle of a spoken reply keeps its words in the box", "autoplay": false,
  "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"reload": true}, {"pause": 1500}],
- "expect": {"draft": "fix the build", "posted": []},
- "known_failing": {"web": "the words of a spoken reply not yet sent are gone after a reload"}},
+ "expect": {"draft": "fix the build", "posted": []}},
 
 {"name": "two_tabs_read_once", "only": "web", "why": "with the app open in two tabs a message is heard once, not twice at the same time",
  "steps": [{"second_tab": true}, {"post": {"as": "one", "text": "Apples are red."}}, {"pause": 2000}],
