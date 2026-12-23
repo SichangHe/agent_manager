@@ -1193,6 +1193,11 @@ impl Store {
             .collect())
     }
 
+    /// The task files and addresses that some undelivered message waits for.
+    pub fn awaited(&self) -> Result<std::collections::BTreeSet<String>, String> {
+        self.database()?.map_or_else(|| Ok(Default::default()), |database| database.awaited())
+    }
+
     /// Give up delivering stored human messages and typed/guest blocks queued for a task.
     pub fn drop_queued_mail(&self, name: &str) -> Result<(), String> {
         let queued = self.queued_mail(name)?;

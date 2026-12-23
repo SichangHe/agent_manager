@@ -1590,6 +1590,14 @@ impl Database {
             .map_err(error)
     }
 
+    /// The targets of all undelivered messages: task files (`messages`) and addresses (`outbox`, which only amhd or the watcher creates).
+    pub fn awaited(&self) -> Result<std::collections::BTreeSet<String>, String> {
+        let read = |sql: &str| -> Result<Vec<String>, rusqlite::Error> { self.0.prepare(sql)?.query_map([], |row| row.get(0))?.collect() };
+        let mut all = read("SELECT DISTINCT target FROM messages WHERE state = 'pending'").map_err(error)?;
+        all.extend(read("SELECT DISTINCT recipient FROM outbox WHERE state NOT IN ('delivered', 'dead')").unwrap_or_default());
+        Ok(all.into_iter().collect())
+    }
+
     /// Record a failed delivery and when to try again: after 1 min, doubling each attempt, at most 6 h.
     // The main manager: notices to retired tasks were "retried about every 1.2 s with no end, each storing a 'message failed' event: 1.93 M events today"
     pub fn defer_message(&self, id: i64, failure: &str, now_s: i64) -> Result<(), String> {

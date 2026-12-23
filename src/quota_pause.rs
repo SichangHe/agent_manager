@@ -57,18 +57,28 @@ impl Burn {
     }
 }
 
-/// How many of `n` workers may run next, highest priority first, given how many may now (`None` = all). Pure.
+/// How many workers may run next, highest priority first, given how many may now (`None` = all). Pure.
 ///
+/// `busy`: for each worker in that order, whether it has something to do; only those count, as the others burn nothing.
 /// `recent`: burn of the last hour; `since`: burn since the last change. Both clearly over the ceiling: cut in proportion. Else `back` more may run.
-fn next_keep(keep: Option<usize>, n: usize, recent: Burn, since: Burn, age_s: i64, back: usize) -> Option<usize> {
+fn next_keep(keep: Option<usize>, busy: &[bool], recent: Burn, since: Burn, age_s: i64, back: usize) -> Option<usize> {
+    let n = busy.len();
     let now = keep.unwrap_or(n).min(n);
+    // Where the first `count` busy ones after `from` end.
+    let past = |from: usize, count: usize| (from..n).filter(|i| busy[*i]).nth(count - 1).map(|i| i + 1);
     if recent.over() && since.over() && age_s >= STEP_S {
-        let fit = (now as f64 * (recent.ceiling / recent.rate).clamp(0.0, 1.0)).floor() as usize;
-        return Some(fit.min(now.saturating_sub(1)));
+        let running = busy[..now].iter().filter(|b| **b).count();
+        let fit = (running as f64 * (recent.ceiling / recent.rate).clamp(0.0, 1.0)).floor() as usize;
+        return Some(match fit.min(running.saturating_sub(1)) {
+            0 => 0,
+            fit => past(0, fit).unwrap_or(now),
+        });
     }
-    let more = keep?.min(n) + back;
-    // Nobody waits any more only by letting somebody back.
-    (back == 0 || more < n).then_some(if back == 0 { keep? } else { more })
+    let keep = keep?;
+    if back == 0 {
+        return Some(keep);
+    }
+    past(now, back).filter(|more| *more < n)
 }
 
 /// Workers let back together, and which of them have worked since.
@@ -134,6 +144,13 @@ pub fn waiting(address: &str) -> Option<String> {
     waiting_in(&read(&settings::state_dir()), address, chrono::Utc::now().timestamp())
 }
 
+/// The addresses of all agents that wait for quota now.
+pub fn all_waiting(state_dir: &Path) -> BTreeSet<String> {
+    let (file, now) = (read(state_dir), chrono::Utc::now().timestamp());
+    let all = file["waiting"].as_object().into_iter().flatten().map(|(address, _)| address);
+    all.filter(|address| waiting_in(&file, address, now).is_some()).cloned().collect()
+}
+
 /// Whether task `name` never waits: a guest's agent, or listed in `hold.never` (task files, `prefix*` allowed).
 fn never(settings: &Settings, name: &str) -> bool {
     // Topic agents are named after the guest (`guest::topic_task`).
@@ -145,14 +162,23 @@ fn never(settings: &Settings, name: &str) -> bool {
         .any(|rule| rule.strip_suffix('*').map_or(rule == name, |prefix| name.starts_with(prefix)))
 }
 
-/// Each provider's workers as (tag, address), highest priority first, in the order of `amh task priorities`.
+/// A task that may have to wait.
+struct Worker {
+    tag: String,
+    address: String,
+    /// It works, or has a ready item or an undelivered message; without any, letting it back starts nothing.
+    busy: bool,
+}
+
+/// Each provider's workers, highest priority first, in the order of `amh task priorities`.
 /// Codex workers on a model that an account of the pool `codex-other` serves are left out too.
 /// Managers, the tasks of `hold.never` (intake, watchers), guests and other machines' tasks never wait, so they are not listed.
-fn workers(settings: &Settings, store: &Store, buckets: &[core::Bucket]) -> Result<BTreeMap<String, Vec<(String, String)>>, String> {
+fn workers(settings: &Settings, store: &Store, buckets: &[core::Bucket]) -> Result<BTreeMap<String, Vec<Worker>>, String> {
     let active = store.active()?;
     let main = omnigent::launch_default(settings, "codex", false).map(|(model, _)| model).unwrap_or_default();
     let other = buckets.iter().any(|b| b.pool == core::CODEX_OTHER && b.status == core::Status::Available);
-    let mut able: BTreeMap<String, (String, String)> = active
+    let awaited = store.awaited()?;
+    let mut able: BTreeMap<String, (String, Worker)> = active
         .iter()
         .filter(|task| {
             work::expects_agent(task)
@@ -170,15 +196,17 @@ fn workers(settings: &Settings, store: &Store, buckets: &[core::Bucket]) -> Resu
             if pool == "codex" && other && omnigent::live(task.address()).and_then(|l| l.model).is_some_and(|m| m != main) {
                 return None;
             }
-            Some((task.tag().to_owned(), (pool.to_owned(), task.address().to_owned())))
+            let (tag, address) = (task.tag().to_owned(), task.address().to_owned());
+            let busy = works(&address) || awaited.contains(&task.name) || awaited.contains(&address) || !crate::requests::ready_items(task).is_empty();
+            Some((tag.clone(), (pool.to_owned(), Worker { tag, address, busy })))
         })
         .collect();
     let pinned: Vec<String> = settings::priority_tasks(settings).map(str::to_owned).collect();
     let pinned: Vec<&str> = pinned.iter().map(String::as_str).collect();
-    let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut out: BTreeMap<String, Vec<Worker>> = BTreeMap::new();
     for (tag, _) in tasks::by_priority(active, &crate::urgent::tags(store), &pinned) {
-        if let Some((pool, address)) = able.remove(&tag) {
-            out.entry(pool).or_default().push((tag, address));
+        if let Some((pool, worker)) = able.remove(&tag) {
+            out.entry(pool).or_default().push(worker);
         }
     }
     Ok(out)
@@ -233,7 +261,8 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
             None => None,
         };
         if let Some((recent, since, (back, new_step))) = judged {
-            let next = next_keep(keep, ranked.len(), recent, since, age, back);
+            let busy: Vec<bool> = ranked.iter().map(|w| w.busy).collect();
+            let next = next_keep(keep, &busy, recent, since, age, back);
             // Kept current also without a change: it is what `amh quota status` and refused senders are told.
             let why = format!(
                 "{pool} burns {:.2} ± {:.2} %/h and runs dry before a refill above {:.2}",
@@ -257,7 +286,11 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
                     step = Step { at: now, ..Step::default() };
                 }
                 step.topped_at = now;
-                step.released.extend(ranked.iter().take(kept(next)).skip(kept(keep)).map(|(_, address)| address.clone()));
+                let back: Vec<&str> = ranked.iter().take(kept(next)).skip(kept(keep)).filter(|w| w.busy).map(|w| w.tag.as_str()).collect();
+                if !back.is_empty() {
+                    lines.push(format!("quota pause {pool}: let back, with something to do: {}", back.join(", ")));
+                }
+                step.released.extend(ranked.iter().take(kept(next)).skip(kept(keep)).filter(|w| w.busy).map(|w| w.address.clone()));
                 entry["keep"] = json!(next);
                 entry["changed_at"] = json!(now);
             }
@@ -280,8 +313,8 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
         }
         if let Some(keep) = entry["keep"].as_u64() {
             let why = entry["why"].as_str().unwrap_or("quota is short").to_owned();
-            for (_, address) in ranked.iter().skip(keep as usize) {
-                waiting.insert(address.clone(), json!(why));
+            for worker in ranked.iter().skip(keep as usize) {
+                waiting.insert(worker.address.clone(), json!(why));
             }
         }
         state.insert(pool, entry);
@@ -313,7 +346,7 @@ mod tests {
     }
 
     fn next(keep: Option<usize>, n: usize, b: Burn) -> Option<usize> {
-        next_keep(keep, n, b, b, STEP_S, if b.under() { BACK_N } else { 0 })
+        next_keep(keep, &vec![true; n], b, b, STEP_S, if b.under() { BACK_N } else { 0 })
     }
 
     #[test]
@@ -333,11 +366,21 @@ mod tests {
     #[test]
     fn a_busy_hour_long_ago_holds_nobody_and_a_burst_cuts_nobody() {
         let (busy, quiet) = (burn(1.26, 0.2, 0.8), burn(0.33, 0.05, 0.8));
-        assert_eq!(next_keep(Some(5), 86, quiet, busy, 16_000, BACK_N), Some(8));
-        assert_eq!(next_keep(Some(5), 86, quiet, busy, 100, 0), Some(5), "none is due");
-        assert_eq!(next_keep(Some(30), 86, busy, quiet, 16_000, 0), Some(30));
-        assert_eq!(next_keep(Some(30), 86, busy, busy, STEP_S - 1, 0), Some(30));
-        assert_eq!(next_keep(Some(30), 86, busy, busy, STEP_S, 0), Some(19));
+        assert_eq!(next_keep(Some(5), &[true; 86], quiet, busy, 16_000, BACK_N), Some(8));
+        assert_eq!(next_keep(Some(5), &[true; 86], quiet, busy, 100, 0), Some(5), "none is due");
+        assert_eq!(next_keep(Some(30), &[true; 86], busy, quiet, 16_000, 0), Some(30));
+        assert_eq!(next_keep(Some(30), &[true; 86], busy, busy, STEP_S - 1, 0), Some(30));
+        assert_eq!(next_keep(Some(30), &[true; 86], busy, busy, STEP_S, 0), Some(19));
+    }
+
+    #[test]
+    fn only_workers_with_something_to_do_count() {
+        let (quiet, over) = (burn(0.1, 0.0, 1.0), burn(2.0, 0.1, 1.0));
+        let busy = [true, false, false, true, false, true, true, false];
+        assert_eq!(next_keep(Some(1), &busy, quiet, quiet, 0, 2), Some(6));
+        assert_eq!(next_keep(Some(1), &busy, quiet, quiet, 0, 5), None, "no more busy ones than that wait");
+        assert_eq!(next_keep(None, &busy, over, over, STEP_S, 0), Some(4), "two of four busy ones");
+        assert_eq!(next_keep(Some(3), &[false; 8], over, over, STEP_S, 0), Some(0));
     }
 
     #[test]
@@ -399,7 +442,7 @@ mod tests {
             ("launch.priority_tasks".to_owned(), "pinned.md".to_owned()),
         ]);
         let ranked = workers(&settings, &store, &[]).unwrap();
-        let tags: Vec<&str> = ranked["codex"].iter().map(|(tag, _)| tag.as_str()).collect();
+        let tags: Vec<&str> = ranked["codex"].iter().map(|w| w.tag.as_str()).collect();
         assert_eq!(tags, ["pinned", "high", "low", "unset"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

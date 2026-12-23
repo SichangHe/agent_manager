@@ -34,7 +34,8 @@ observer (`amh quota serve`, `--live` to act)
     - ceiling: the most a provider can burn without running dry before a refill
     - more wait: burn minus its uncertainty is above the ceiling, in the last hour and since the last change (up to 6 h); in proportion to the excess, at most once an hour
     - fewer wait: burn of the last hour, and of the last 20 min, plus its uncertainty is under the ceiling; 3 workers every 20 min, highest priority first; for Claude 5 every 10 min while the last hour is under 0.6 of the ceiling
-        - one let back that has not worked within 3 min (no turn, no background command) has nothing to do: the next one gets its place
+        - only workers with something to do count: a turn or background command, a ready item, or an undelivered message; the others in between are let back for free
+        - one let back is reminded of its ready items at once, whatever `remind.*_idle_s` says; if it has not worked within 3 min (no turn, no background command), the next one gets its place
     - the main manager is told once when workers wait while burn of the last hour stays under half of the ceiling for 30 min more, or is unknown for 1 h
     - order: `amh task priorities` (`launch.priority_tasks`, unread urgent, numbers lower first, unset last)
     - never wait: managers, guests, `hold.never`, held agents, other machines' tasks

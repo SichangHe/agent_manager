@@ -186,8 +186,18 @@ impl Scanner {
         let found = agents::problems(settings, store)?;
         // The quota observer, its notices' owner (quota_support.md) and the human's manager live on the main machine only (nslm1 logged a failure each pass).
         if crate::remote::is_main(settings) {
+            let waited = crate::quota_pause::all_waiting(&store.state_dir);
             for line in crate::quota_observer::watcher_pass(settings, store) {
                 log(&line);
+            }
+            // One just let back is reminded of its ready items at once: `remind.claude_idle_s` is hours, and until then it would sit idle in a running worker's place.
+            let still = crate::quota_pause::all_waiting(&store.state_dir);
+            if waited.iter().any(|address| !still.contains(address)) {
+                for task in store.active()? {
+                    if waited.contains(task.address()) && !still.contains(task.address()) {
+                        self.reminded_s.remove(&task.name);
+                    }
+                }
             }
         }
         let wall_s = chrono::Utc::now().timestamp();

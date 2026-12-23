@@ -117,7 +117,8 @@ impl Log {
         if pct < LEARN_PCT || units <= 0.0 {
             return None;
         }
-        let rate = self.units(&accounts, now - window_s, now) * pct / units / (window_s as f64 / 3600.0);
+        // `+ 0.0`: an empty sum is -0.0.
+        let rate = self.units(&accounts, now - window_s, now) * pct / units / (window_s as f64 / 3600.0) + 0.0;
         Some((rate, rate * REL_UNCERTAINTY.max(1.0 / pct)))
     }
 }
