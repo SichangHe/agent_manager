@@ -16,7 +16,8 @@ pub const ANSWER_S: u64 = 900;
 pub const REMINDER_S: u64 = 1800;
 // 🧑 "I think amh should say to add TODO and attach, if any, additional ack" ... "let agents answer quick questions directly immediately instead of adding to TODO"
 // 🧑 "Instructions should say anything that agents do not respond immediately should be registered as pending items. Or rather, any task."
-pub const ACCEPT: &str = "from the human: anything you do not answer in this reply, i.e. any task, is an open item: add it at once with `amh tell human --add 'ITEM'`; a standing rule goes into the suitable instructions";
+// 🧑 (Dec 23 2026, on one-moment remarks saved as rules) "Of course, these are all garbage. We also must prevent agents from adding these temporary comments as permanent instructions"; their words go into instructions "only when human asked for persistent instructions to change"
+pub const ACCEPT: &str = "from the human: anything you do not answer in this reply, i.e. any task, is an open item: add it at once with `amh tell human --add 'ITEM'`; change instructions only when the human asks for a lasting change to them: a remark about the moment is followed now, never saved as a rule";
 pub const ADD_REMINDER: &str =
     "\nAdd every still-open request to your open items; answer a quick question directly instead.";
 
@@ -987,7 +988,7 @@ fn remind_text(ready: &[&str], open: usize, old: &[(String, String, i64)]) -> St
             .map(|(id, item, days)| format!("{id} ({days} d): {item}"))
             .collect();
         text += &format!(
-            "\nYou have {open} open items, {} of them ready for over {} days. For each, oldest first: finish it (`amh todo done`), make it wait on what it waits for (`amh todo wait ID --on WHAT` or `--for ID`), or, if it is a standing rule, write it into the suitable instructions and resolve it.",
+            "\nYou have {open} open items, {} of them ready for over {} days. For each, oldest first: finish it (`amh todo done`), make it wait on what it waits for (`amh todo wait ID --on WHAT` or `--for ID`), or, if it is only a remark about the moment, resolve it. Write it into instructions only if the human asked for a lasting change to them.",
             old.len(),
             crate::requests::OLD_S / 86400
         );
