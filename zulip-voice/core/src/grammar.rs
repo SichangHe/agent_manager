@@ -240,7 +240,8 @@ pub fn han_filler(t: &str) -> bool {
 }
 
 // ---- Chinese commands -> the English grammar ----
-const ZH_CMD: [(&str, &str); 43] = [
+const ZH_CMD: [(&str, &str); 48] = [
+    ("恢复播放", " play "), ("恢复上一条", " restore "), ("撤销取消", " restore "), ("恢复", " restore "), ("撤销", " restore "),
     ("发送日志", " send log "), ("上传日志", " send log "), ("发日志", " send log "),
     ("下一个智能体", " next agent "), ("下一个代理", " next agent "), ("下一个未读", " next agent "), ("下一个线程", " next agent "), ("下一个对话", " next agent "),
     ("切回去", " switch back "), ("切换回去", " switch back "), ("返回上一个智能体", " switch back "), ("回到上一个智能体", " switch back "),
@@ -296,7 +297,7 @@ pub fn zh_to_en(text: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nav { pub dir: i32, pub whole: bool, pub count: u32, pub unread: bool, pub restart: bool, pub end: bool }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Cmd { SendLog, NextAgent, SwitchBack, SwitchTo(String), Cancel, Nav(Nav), Pause, Stop, Play, Help(Option<Group>), Unknown(String) }
+pub enum Cmd { SendLog, NextAgent, SwitchBack, SwitchTo(String), Cancel, Restore, Nav(Nav), Pause, Stop, Play, Help(Option<Group>), Unknown(String) }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Group { Reading, Agents, Replies }
@@ -310,12 +311,12 @@ impl Group {
 pub struct Doc { pub group: Group, pub en: &'static str, pub zh: &'static str, pub brief: bool }
 const fn doc(group: Group, en: &'static str, zh: &'static str, brief: bool) -> Doc { Doc { group, en, zh, brief } }
 /// Every command the grammar parses, defined once: help is generated from it, "did you mean" matches against it, and a test parses each phrase so it cannot drift from `parse_commands`.
-pub const COMMANDS: [Doc; 16] = [
+pub const COMMANDS: [Doc; 17] = [
     doc(Group::Reading, "play", "继续", true), doc(Group::Reading, "stop", "暂停", true), doc(Group::Reading, "pause", "暂停", false), doc(Group::Reading, "next", "下一个", true), doc(Group::Reading, "back", "上一个", true),
     doc(Group::Reading, "latest message", "最新消息", true), doc(Group::Reading, "next message", "下一条消息", false), doc(Group::Reading, "previous message", "上一条消息", false),
     doc(Group::Reading, "first unread", "第一条未读", false), doc(Group::Reading, "restart", "从头开始", false), doc(Group::Reading, "again", "重复", false),
     doc(Group::Agents, "next agent", "下一个智能体", true), doc(Group::Agents, "switch to NAME", "切换到NAME", true), doc(Group::Agents, "switch back", "切回去", true), doc(Group::Agents, "send log", "发送日志", false),
-    doc(Group::Replies, "cancel", "取消", false),
+    doc(Group::Replies, "cancel", "取消", false), doc(Group::Replies, "restore", "恢复", false),
 ];
 impl Doc {
     pub fn phrase(&self, zh: bool) -> &'static str { if zh { self.zh } else { self.en } }
@@ -342,10 +343,10 @@ pub fn help_text(group: Option<Group>, zh: bool, words: [&str; 3]) -> String {
         ps.join(if zh { "、" } else { ", " })
     };
     let replies = |long: bool| match (zh, long) {
-        (false, false) => format!("say {start} to dictate, {end} to send, {cancel} to cancel"),
-        (false, true) => format!("say {start}, then your reply. Say {end} to send it, or {cancel} to throw it away. Inside command mode, say cancel to leave"),
-        (true, false) => format!("说{start}开始口述，{end}发送，{cancel}取消"),
-        (true, true) => format!("说{start}，然后说出回复。说{end}发送，说{cancel}丢弃。在命令模式里说取消退出"),
+        (false, false) => format!("say {start} to dictate, {end} to send, {cancel} to cancel. The command restore brings a cancelled reply back"),
+        (false, true) => format!("say {start}, then your reply. Say {end} to send it, or {cancel} to throw it away. The command restore brings back what you threw away. Inside command mode, say cancel to leave"),
+        (true, false) => format!("说{start}开始口述，{end}发送，{cancel}取消。命令恢复可以找回取消的回复"),
+        (true, true) => format!("说{start}，然后说出回复。说{end}发送，说{cancel}丢弃。命令恢复可以找回丢弃的内容。在命令模式里说取消退出"),
     };
     let more = if zh { "。说帮助阅读、帮助智能体或帮助回复了解更多。" } else { ". Say help reading, help agents or help replies for more." };
     let one = |g: Group, long: bool| { let body = match (g, long) { (Group::Replies, l) => replies(l), (g, l) => list(g, l) }; format!("{}{}{}", if zh { g.name(zh).to_string() } else { g.name(zh).replace("reading", "Reading").replace("agents", "Agents").replace("replies", "Replies") }, if zh { "：" } else { ": " }, body) };
@@ -449,6 +450,28 @@ fn send_log(ws: &[&str]) -> usize {
     }
 }
 
+/// "restore", "restore my previous input", "undo", "undo the cancel": the reply a cancel discarded comes back.
+const RESTORE_TAIL: [&str; 17] = ["the", "my", "that", "it", "last", "previous", "input", "inputs", "reply", "message", "text", "cancel", "cancelled", "canceled", "cancellation", "please", "back"];
+fn restore(ws: &[&str]) -> usize {
+    let n = match ws { ["restore" | "restored" | "restores" | "undo", ..] => 1, ["re", "store", ..] | ["un", "do", ..] => 2, _ => return 0 };
+    n + ws[n..].iter().take_while(|w| RESTORE_TAIL.contains(w)).count()
+}
+/// `t`, transcribed in the utterance that said "restore", without the words of that phrase at its start.
+pub fn after_restore(t: &str) -> String {
+    let ws = words(t);
+    let norm: Vec<String> = ws.iter().map(|w| normalize(w)).collect();
+    let i = norm.iter().take_while(|w| RESTORE_TAIL.contains(&w.as_str())).count();
+    ws[i..].join(" ")
+}
+/// The text said before the cancel word, or before the cancel phrase it ends with ("Some reply. Cancel.").
+pub fn before_cancel(t: &str, cancel: &str) -> String {
+    let ws = words(t);
+    if let Some(i) = ws.iter().position(|w| has_cancel_word(w, cancel)) { return ws[..i].join(" "); }
+    if !ends_with_cancel(t, cancel) { return t.to_string(); }
+    let body = t.trim_end_matches(|c: char| !c.is_alphanumeric());
+    body.rfind(['.', '!', '?']).map_or(String::new(), |i| body[..=i].trim().to_string())
+}
+
 /// Words after the command word, parsed in order: "next three back one switch to human manager". Names after "switch to" take the rest of the utterance.
 pub fn parse_commands(text: &str, command: &str, cancel: &str) -> Vec<Cmd> {
     let all = normalize(text);
@@ -456,6 +479,8 @@ pub fn parse_commands(text: &str, command: &str, cancel: &str) -> Vec<Cmd> {
     let mut ts: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
     let mut out = vec![];
     while !ts.is_empty() {
+        let n = restore(&ts);
+        if n > 0 { ts.drain(..n); out.push(Cmd::Restore); break; }
         let n = send_log(&ts);
         if n > 0 { ts.drain(..n); out.push(Cmd::SendLog); continue; }
         let n = next_agent(&ts);

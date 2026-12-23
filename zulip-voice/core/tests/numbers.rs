@@ -105,7 +105,7 @@ fn help_commands() {
 fn help_text_summary_and_group() {
     use voice_core::grammar::{help_text, Group};
     let w = ["attention", "tomato", "tornado"];
-    assert_eq!(help_text(None, false, w), "Reading: play, stop, next, back, latest message. Agents: next agent, switch to a name, switch back. Replies: say attention to dictate, tomato to send, tornado to cancel. Say help reading, help agents or help replies for more.");
+    assert_eq!(help_text(None, false, w), "Reading: play, stop, next, back, latest message. Agents: next agent, switch to a name, switch back. Replies: say attention to dictate, tomato to send, tornado to cancel. The command restore brings a cancelled reply back. Say help reading, help agents or help replies for more.");
     let r = help_text(Some(Group::Reading), false, w);
     assert!(r.starts_with("Reading: play, stop, pause, next, back, latest message, next message, previous message, first unread, restart, again."), "{r}");
     assert!(help_text(None, true, w).starts_with("阅读：继续、暂停、下一个、上一个、最新消息。"));

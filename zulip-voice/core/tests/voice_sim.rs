@@ -182,6 +182,8 @@ impl Env {
             Act::StopSound => { if let Some((id, end)) = self.sound { if end >= u64::MAX / 4 { self.sound = None; self.later.push((self.now + 1, Ev::SoundDone(id))); } else { self.sound = Some((id, self.now)); } } }
             // the reply a false cancel word discarded comes back: the session reopens without a new start word (it had one)
             Act::Log(ref m) if m.starts_with("false cancel word") => self.start_seen = true,
+            // so does one the human asked back
+            Act::Log(ref m) if m.starts_with("restore: the cancelled reply is open") => self.start_seen = true,
             // speech that began in a reply sent by hand comes as a new reply (its start word was the one before the send)
             Act::Log(ref m) if m.starts_with("words said before the draft was sent by hand") => self.start_seen = true,
             Act::Log(ref m) if m == "empty session timed out" => {
@@ -616,7 +618,7 @@ impl Rng {
     fn below(&mut self, n: u64) -> u64 { self.next() % n }
     fn pick<'a>(&mut self, xs: &[&'a str]) -> &'a str { xs[self.below(xs.len() as u64) as usize] }
 }
-const WORDS: [&str; 30] = ["hello", "world", "attention", "Attention.", "tomato", "Tomato.", "potato", "Potato,", "tornado", "cancel", "next", "back", "two", "switch", "switchback", "to", "terminal", "viz", "草莓头。", "二天神。", "pause", "resume", "stop", "the", "send", "log", "yes", "number", "one", "this is a sentence"];
+const WORDS: [&str; 31] = ["restore", "hello", "world", "attention", "Attention.", "tomato", "Tomato.", "potato", "Potato,", "tornado", "cancel", "next", "back", "two", "switch", "switchback", "to", "terminal", "viz", "草莓头。", "二天神。", "pause", "resume", "stop", "the", "send", "log", "yes", "number", "one", "this is a sentence"];
 
 fn fuzz(seed: u64) { fuzz_run(seed, false); }
 /// One fuzz run; its actions as text. With `swap` the core is restored from its own snapshot all the time.
@@ -1934,4 +1936,68 @@ fn a_partial_with_the_word_inside_a_sentence_waits_for_the_final() {
     e.ev(Ev::Onset { utt: u });
     e.ev(Ev::Partial { utt: u, text: "I said potato salad.".into() });
     assert!(!e.core.session_open(), "{}", e.acts()); e.ok();
+}
+
+/// 🧑 2026-12-23 "if I say the cancel word. By mistake, I want to save what I just said earlier. So we need a command to restore previous input."
+#[test]
+fn restore_brings_a_cancelled_reply_back() {
+    for (how, command) in [("spotted", "Restore."), ("spotted", "Restore my previous input."), ("spotted", "Undo."), ("text", "Restore previous input."), ("one utterance", "Restore."), ("phrase", "Undo the cancel.")] {
+        let mut e = env(); e.start();
+        e.kw(Kw::Attention); e.speak("Fix the build first");
+        match how {
+            "spotted" => { e.kw(Kw::Tornado); e.speak("Tornado."); }
+            "text" => e.speak("Tornado."),
+            "phrase" => e.speak("Never mind."),
+            _ => { e.say(&["Then run the"], "Then run the tests. Tornado.", 2000); }
+        }
+        e.after(1500); assert!(!e.core.session_open() && e.sent.is_empty());
+        e.after(20_000);
+        e.kw(Kw::Potato); e.speak(command); e.after(500);
+        let want = if how == "one utterance" { "Fix the build first Then run the tests." } else { "Fix the build first" };
+        assert_eq!(e.draft, want, "{how} {command}\n{}", e.acts());
+        assert!(e.core.session_open() && !e.core.in_command());
+        e.speak("and tell me"); e.kw(Kw::Tomato); e.speak("Tomato."); e.after(5000);
+        assert_eq!(e.sent, [format!("{want} and tell me")], "{how} {command}\n{}", e.acts());
+        // it was sent: nothing is left to restore
+        e.kw(Kw::Potato); e.speak("Restore."); e.after(8000);
+        assert!(!e.core.session_open()); assert_eq!(e.sent.len(), 1); e.ok();
+    }
+}
+/// The words still being transcribed when the cancel word came (the web sends pieces of up to 20 s) are part of what comes back, whether their transcript arrives before "restore" or after it.
+#[test]
+fn restore_keeps_words_transcribed_after_the_cancel() {
+    for late in [false, true] {
+        let mut e = env(); e.start();
+        e.kw(Kw::Attention); e.speak("Fix the build first");
+        e.utt += 1; let slow = e.utt; e.ev(Ev::Onset { utt: slow }); e.after(3000);
+        let last = |e: &mut Env| e.ev(Ev::Final { utt: slow, text: "Then run the tests. Tornado.".into(), speech_ms: 3000, no_speech: 0.0, logprob: -0.1 });
+        e.kw(Kw::Tornado); e.after(1000);
+        if !late { last(&mut e); }
+        e.after(3000); assert!(!e.core.session_open());
+        e.kw(Kw::Potato); e.speak("Restore."); e.after(300);
+        if late { last(&mut e); }
+        e.after(300);
+        assert_eq!(e.draft, "Fix the build first Then run the tests.", "late {late}\n{}", e.acts());
+        e.kw(Kw::Tomato); e.speak("Tomato."); e.after(5000);
+        assert_eq!(e.sent, ["Fix the build first Then run the tests."]); e.ok();
+    }
+}
+/// Cancelled again, it can come back again; an empty input cancelled in between does not take its place; it survives a page or plugin reload.
+#[test]
+fn restore_after_a_second_cancel_and_a_reload() {
+    let mut e = env(); e.swap = true; e.start();
+    e.kw(Kw::Attention); e.speak("Fix the build first"); e.kw(Kw::Tornado); e.speak("Tornado."); e.after(1000);
+    e.kw(Kw::Potato); e.speak("Restore."); e.after(300);
+    e.speak("and tell me"); e.kw(Kw::Tornado); e.speak("Tornado."); e.after(1000);
+    e.kw(Kw::Attention); e.after(500); e.kw(Kw::Tornado); e.speak("Tornado."); e.after(1000);
+    e.ev(Ev::VoiceOn(false)); e.ev(Ev::VoiceOn(true)); e.after(1000);
+    e.kw(Kw::Potato); e.speak("Restore."); e.after(300);
+    assert_eq!(e.draft, "Fix the build first and tell me", "{}", e.acts()); e.ok();
+}
+#[test]
+fn restore_with_nothing_cancelled_says_so() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.speak("Restore."); e.after(200);
+    assert!(e.acts().contains("Nothing to restore."), "{}", e.acts());
+    e.after(8000); assert!(!e.core.session_open() && e.playing, "{}", e.acts()); e.ok();
 }

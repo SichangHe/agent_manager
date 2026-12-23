@@ -3,6 +3,12 @@
 
 Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 
+## A cancelled reply could not come back (🧑 2026-12-23)
+- wish: 🧑 "if I say the cancel word. By mistake, I want to save what I just said earlier. So we need a command to restore previous input."
+- the command "restore" (or "undo") opens the last cancelled reply again (`Lost`, `restore` in voice.rs), with the words still being transcribed when the cancel came
+- found on the way (nvim): a reply that opened out of command mode in one step had no box and was dropped, also a sentence said in command mode; e2e `sentence_in_command_mode_is_posted`
+- kept working by: core `restore_*`, "restore" among the fuzz words, web scenario `restoreBringsACancelledReplyBack`, nvim e2e `restore_brings_a_cancelled_reply_back`
+
 ## Reading starts when an input ends, although autoplay is off (🧑 2026-12-23)
 - symptom: 🧑 "if I have auto play off and voice control on, it still plays. Okay. When I exit input mode, automatically." (web log 05:10:04-05:11:14: nothing was being read when the input opened)
 - cause 1: a touch on a message during the input queued it silently (only the play button was refused then); it is what the log's 05:10:25 fits, though touches were not logged

@@ -1521,6 +1521,29 @@ scenarios.inputStartsNoReadingWithAutoplayOff = async ctx => {
   }
 };
 
+// 🧑 2026-12-23 "if I say the cancel word. By mistake, I want to save what I just said earlier. So we need a command to restore previous input."
+scenarios.restoreBringsACancelledReplyBack = async ctx => {
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
+  await app.unlock();
+  const hear = (what, arg) => app.page.evaluate(([w, a]) => window.__voice.vctl.hear[w](a), [what, arg]);
+  const draft = () => app.page.evaluate(() => document.getElementById('draft').value);
+  await hear('on'); await hear('keyword', 'ATTENTION');
+  await app.waitFor('input open', () => window.__voice.vctl.sessionOpen());
+  await hear('commands', 'Fix the build first.');
+  await hear('keyword', 'TORNADO');
+  await app.waitFor('cancelled', () => !window.__voice.vctl.sessionOpen());
+  assert.equal(await draft(), '', 'the cancelled reply left the box');
+  await sleep(1700);
+  await inCommand(app, 'Restore.');
+  await app.waitFor('the reply is back in the box', () => /Fix the build first/.test(document.getElementById('draft').value));
+  await hear('commands', 'And tell me. Tomato.');
+  await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 15000);
+  await sleep(1000);
+  const mine = fake.messages.filter(m => m.sender_id === HUMAN && m.subject === 'alpha').map(m => m.content);   // (not the relay's requests)
+  assert.equal(mine.length, 1, 'posted once: ' + JSON.stringify(mine));
+  assert.match(mine[0], /Fix the build first\. And tell me\./);
+};
+
 // The keywords are for the human only: a guest's relay answers an empty list, and the page shows no button and no help.
 scenarios.keywordsHiddenForGuest = async ctx => {
   const {app} = await world(ctx, {fakeOpts: {keywords: []}});
