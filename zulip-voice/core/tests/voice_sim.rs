@@ -524,6 +524,17 @@ fn end_word_by_device_needs_the_transcript() {
     assert_eq!(e.sent, ["A false alarm so far"], "{}", e.acts());
     assert!(!e.core.session_open());
 }
+/// Playtest 2026-12-23: with the on-device words off, "resume" after "pause" did nothing (its text was thrown away while paused).
+#[test]
+fn resume_without_a_spotter_acts_while_paused() {
+    let mut e = env(); e.start();
+    e.speak("Potato pause."); e.after(5000);
+    assert!(e.core.suspended() && !e.playing, "{}", e.acts());
+    e.speak("I would like to resume my work."); e.speak("Potato next."); e.after(5000);
+    assert!(e.core.suspended() && !e.playing && e.sent.is_empty(), "{}", e.acts());
+    e.speak("Potato resume."); e.after(5000);
+    assert!(!e.core.suspended() && e.playing, "{}", e.acts()); e.ok();
+}
 #[test]
 fn suspended_by_pause_until_resume() {
     let mut e = env(); e.start();
@@ -2153,6 +2164,16 @@ fn a_second_command_right_after_the_first_runs() {
         e.ev(Ev::Final { utt, text: "potato resume".into(), speech_ms: 600, no_speech: 0.0, logprob: -0.1 }); e.after(6000);
         assert!(!e.core.suspended() && e.acts[n..].iter().any(|(_, a)| matches!(a, Act::Play | Act::ReadFrom { .. })), "{gap}\n{}", e.acts()); e.ok();
     }
+}
+/// Playtest 2026-12-23: words that repeat the end of the last reply were dropped, or the whole reply was.
+#[test]
+fn words_of_the_last_reply_said_again_are_kept() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("attention measure it twice"); e.kw(Kw::Tomato); e.after(5000);
+    e.kw(Kw::Attention); e.speak("attention fix the build"); e.after(1000); e.speak("measure it twice"); e.kw(Kw::Tomato); e.after(5000);
+    e.kw(Kw::Attention); e.speak("attention measure it twice"); e.kw(Kw::Tomato); e.after(8000);
+    let sent: Vec<String> = e.sent.iter().map(|s| s.to_lowercase()).collect();
+    assert_eq!(sent, ["measure it twice", "fix the build measure it twice", "measure it twice"], "{}", e.acts()); e.ok();
 }
 /// 🧑 2026-12-23 "Send voice to server" became a reply: it sends the log, with which the recent voice goes.
 #[test]

@@ -51,6 +51,9 @@ fn message_counts() {
 fn go_back_alone_still_switches_back() {
     use voice_core::grammar::{parse_commands, Cmd};
     assert_eq!(parse_commands("go back", "tomato", "cancel"), vec![Cmd::SwitchBack]);
+    // playtest 2026-12-23: the name took every word after it ("No agent called beta back one message")
+    assert!(matches!(parse_commands("Potato, switch to beta. Potato, back one message.", "potato", "tornado").as_slice(), [Cmd::SwitchTo(n), Cmd::Nav(_)] if n == "beta"));
+    assert_eq!(parse_commands("switch to potato beta two potato", "potato", "tornado"), vec![Cmd::SwitchTo("beta two".into())]);
     assert!(matches!(parse_commands("go back 3 messages", "tomato", "cancel").as_slice(), [Cmd::Nav(_)]));
     assert!(matches!(parse_commands("next message 15", "tomato", "cancel").as_slice(), [Cmd::Nav(n)] if n.count == 15 && n.whole));
 }

@@ -1047,7 +1047,8 @@ impl Core {
             }
             if self.s.is_some() && self.mode == Mode::Input { let r = rest.join(" "); self.add_text(utt, &r, true); return; }
         }
-        if self.suspended && self.s.is_none() { return; }
+        // paused: only "{command} resume" acts. The spotter opens command mode for it; without one (start word heard in the text only) the words themselves do (playtest 2026-12-23)
+        if self.suspended && self.s.is_none() && !(fin && self.says_resume(&text)) { return; }
         let mut heard = self.zh_fix(&text);
         if has_han(&heard) {
             // a closed session's leftover words (skip > 0) were handled, Han dropped, when first delivered: a repeated final must not turn their Chinese tail (二天神) into a start word (fuzz seed 1125)
@@ -1201,7 +1202,9 @@ impl Core {
     }
     /// Words at the start of `t` that are the end of the last sent reply (3 or more of them, within a minute of that send) are the stream's window, not new speech.
     fn without_sent_tail(&self, t: &str) -> String {
-        if self.now.saturating_sub(self.last_reply.1) > 60_000 { return t.to_string(); }
+        // 🧑 "never lose dictated words" (playtest 2026-12-23: "measure it twice" said again was missing from the reply, "try it again" said again was never sent): an utterance that began
+        // after the one the last reply came from is new speech; the stream repeats old words only before a start word (`from_start`) or in an utterance it had already begun
+        if self.cur_utt > self.last_reply_utt || self.now.saturating_sub(self.last_reply.1) > 60_000 { return t.to_string(); }
         let last: Vec<&str> = self.last_reply.0.split(' ').filter(|w| !w.is_empty()).collect();
         let ws: Vec<&str> = t.split_whitespace().collect();
         let norm: Vec<String> = ws.iter().map(|w| normalize(w)).collect();
@@ -1322,6 +1325,12 @@ impl Core {
         if self.in_command() { self.end_command(); } else if self.s.is_some() && self.mode == Mode::Input { self.send(Why::EndWord); }
     }
 
+    /// `text` begins with the command word and holds "resume" or "play".
+    fn says_resume(&self, text: &str) -> bool {
+        let t = zh_to_en(&self.zh_fix(text));
+        normalize(&t).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command)) && parse_commands(&t, &self.cfg.command, &self.cfg.cancel).contains(&Cmd::Play)
+    }
+
     /// Words after the command word, executed in order. Unknown words are ignored; nothing here becomes reply text.
     fn run(&mut self, text: &str, raw: &str) {
         let mut cmds = parse_commands(text, &self.cfg.command, &self.cfg.cancel);
@@ -1332,7 +1341,8 @@ impl Core {
         let (mut said, mut navs, mut ignored, mut done, mut pausing, mut forced, mut wait_ms) = (vec![], vec![], vec![], 0, false, false, COMMAND_MS);
         let mut left = false;
         let mut once: Vec<Cmd> = vec![];
-        for c in cmds {
+        let mut it = cmds.into_iter();
+        while let Some(c) = it.next() {
             // 🧑 2026-12-05 19:33:40 "Send log to server. ... Send log to server." uploaded twice: a command with a side effect runs once per session
             if matches!(c, Cmd::SendLog | Cmd::NextAgent | Cmd::SwitchBack | Cmd::SwitchTo(_)) { if once.contains(&c) { continue; } once.push(c.clone()); }
             match c {
@@ -1350,7 +1360,10 @@ impl Core {
                 Cmd::Help(g) => { let t = help_text(g, self.cfg.chinese_ui, [&self.shown(&self.cfg.start), &self.shown(&self.cfg.end), &self.shown(&self.cfg.cancel)]); wait_ms += t.len() as u64 * SPEECH_MS_PER_CHAR; self.hinted = true; said.push(Prompt::Help(t)); }
                 Cmd::Unknown(w) => ignored.push(w),
             }
-            if left { break; }
+            if left {   // what was said after a switch is for a thread not yet loaded: it is not done, and the log says so
+                if it.next().is_some() { self.log(&format!("only the switch of {raw:?} is done")); }
+                break;
+            }
         }
         if done == 0 && !ignored.is_empty() && !self.suspended && !left { if self.unknown(&ignored, raw) { return; } }
         if !said.is_empty() && !left { self.say(Prompt::Many(said)); }
