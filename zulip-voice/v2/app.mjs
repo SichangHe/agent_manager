@@ -398,7 +398,7 @@ function onTaskMessage(m) {
   const stick = atBottom();
   if (m.subject === current) {
     appendMessage(m);
-    if (stick || model.isMine(m)) feed.scrollTop = feed.scrollHeight;
+    if (stick) feed.scrollTop = feed.scrollHeight;   // not for the human's own message higher up: a typed one scrolled there when it was sent (`enqueue`), a spoken one stays put
     if (model.isAgent(m)) onNewAgentMessage(m);
   }
   renderUnread();
@@ -863,9 +863,11 @@ function enqueue(local) {
   locals.set(local.topic, [...(locals.get(local.topic) ?? []), local]);
   saveOutbox();
   if (local.topic === current) {   // a voice reply bound to the thread it was dictated in may go to a thread no longer shown
+    // 🧑 2026-12-23 "After input mode finishes on the web app, it scrolls to the bottom. Don't do that. Just stay where you are. Because I may do input in the middle of reading"
+    const stick = atBottom() || !local.items;
     feed.querySelector('#empty')?.remove();
     feed.append(localEl(local));
-    feed.scrollTop = feed.scrollHeight;
+    if (stick) feed.scrollTop = feed.scrollHeight;
   }
   sendStep(0, [local.localId, local.topic, local.text], local.items ? 1 : 0, Number(zulip.isOnline()));
   return local;
