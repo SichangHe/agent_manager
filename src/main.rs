@@ -51,6 +51,7 @@ mod sessions;
 mod store;
 mod taskfile;
 mod tasks;
+mod unclaimed;
 mod urgent;
 mod view;
 mod wake;

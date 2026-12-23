@@ -2280,6 +2280,13 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
     let own = crate::remote::me(settings)?;
     for post in crate::zulip::channel_posts(settings, stream, cursor)? {
         let id = post["id"].as_u64().ok_or("Zulip post has no ID")?;
+        if cursor.is_some() && unknown_task_post(settings, store, &post)? {
+            let topic = post["subject"].as_str().unwrap_or_default();
+            log(&format!("Zulip agent post {id} for {topic}: no such task here (yet)"));
+            crate::unclaimed::remember(store, id, topic, post["timestamp"].as_i64().unwrap_or_else(crate::replies::now_s))?;
+            store.set_record(CURSOR, &id.to_string())?;
+            continue;
+        }
         // This machine's own posts are for agents elsewhere.
         if cursor.is_some() && post["sender_email"].as_str() != Some(&own) {
             let topic = post["subject"].as_str().unwrap_or_default();
@@ -2341,27 +2348,7 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
             };
             match target {
                 Some(to) => {
-                    let text = post["content"].as_str().unwrap_or_default();
-                    // Files another machine's amh sent (`amh tell agent --attach`) are saved here and the message names the local copies;
-                    // only from a machine bot, so a person's post in the channel never makes this machine download.
-                    let from_machine = post["sender_email"].as_str().is_some_and(|email| email.contains("-bot@"));
-                    let text = match from_machine && text.contains(crate::agent_files::MARK) {
-                        true => crate::agent_files::take_in(
-                            text,
-                            &|| crate::agent_files::received_dir(&settings::state_dir(), &id.to_string()),
-                            &mut |path, limit| crate::zulip::fetch_upload(settings, path, limit),
-                        ),
-                        false => text.to_owned(),
-                    };
-                    let text = text.as_str();
-                    // amh's own posts already say who sent them; anything else is wrapped as from its Zulip sender.
-                    let text = match text.starts_with("<agent_message") {
-                        true => text.to_owned(),
-                        false => {
-                            let sender = post["sender_full_name"].as_str().unwrap_or("someone");
-                            crate::work::envelope(&format!("{sender} in Zulip #{stream} > {topic}"), text)
-                        }
-                    };
+                    let text = agent_post_text(settings, stream, &post);
                     let sent = match blocked.contains(&to) {
                         true => Err("earlier posts to it are still waiting".to_owned()),
                         false => omnigent::send(settings, &to, &text),
@@ -2381,10 +2368,53 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
                 }
                 None => log(&format!("Zulip agent post {id} for {topic}: not on this machine")),
             }
+            // Tells the other machines that this one has it.
+            if human.is_none() && crate::unclaimed::names_a_task(topic) && crate::remote::here(settings, store, &format!("{topic}.md"))? {
+                crate::handoff::mark_picked(settings, id);
+            }
         }
         store.set_record(CURSOR, &id.to_string())?;
     }
-    Ok(())
+    crate::unclaimed::check(settings, store, crate::replies::now_s(), &|post| agent_post_text(settings, stream, post))
+}
+
+/// Whether `post` is an agent's message, from this machine or another, to a task that neither this machine nor the work logs know.
+fn unknown_task_post(settings: &Settings, store: &Store, post: &serde_json::Value) -> Result<bool, String> {
+    let topic = post["subject"].as_str().unwrap_or_default();
+    let text = post["content"].as_str().unwrap_or_default();
+    let machine = post["sender_email"].as_str().and_then(|email| email.split_once('@')).map(|(user, _)| user.strip_suffix("-bot").unwrap_or(user));
+    Ok(text.starts_with("<agent_message")
+        && crate::unclaimed::names_a_task(topic)
+        && !machine.is_some_and(|name| crate::remote::retired(settings, name))
+        && !store.contains(&format!("{topic}.md"))?
+        && !file_elsewhere(settings, &store.root, topic))
+}
+
+/// What the agent gets for `post`: its text with any attached files saved here.
+fn agent_post_text(settings: &Settings, stream: &str, post: &serde_json::Value) -> String {
+    let id = post["id"].as_u64().unwrap_or_default();
+    let topic = post["subject"].as_str().unwrap_or_default();
+    let text = post["content"].as_str().unwrap_or_default();
+    // Files another machine's amh sent (`amh tell agent --attach`) are saved here and the message names the local copies;
+    // only from a machine bot, so a person's post in the channel never makes this machine download.
+    let from_machine = post["sender_email"].as_str().is_some_and(|email| email.contains("-bot@"));
+    let text = match from_machine && text.contains(crate::agent_files::MARK) {
+        true => crate::agent_files::take_in(
+            text,
+            &|| crate::agent_files::received_dir(&settings::state_dir(), &id.to_string()),
+            &mut |path, limit| crate::zulip::fetch_upload(settings, path, limit),
+        ),
+        false => text.to_owned(),
+    };
+    let text = text.as_str();
+    // amh's own posts already say who sent them; anything else is wrapped as from its Zulip sender.
+    match text.starts_with("<agent_message") {
+        true => text.to_owned(),
+        false => {
+            let sender = post["sender_full_name"].as_str().unwrap_or("someone");
+            crate::work::envelope(&format!("{sender} in Zulip #{stream} > {topic}"), text)
+        }
+    }
 }
 
 /// Whether the task file `topic`.md in the work logs names another, live machine.
