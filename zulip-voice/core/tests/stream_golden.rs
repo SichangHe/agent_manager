@@ -64,3 +64,24 @@ fn the_first_segment_brings_nothing_back() {
     let mut t = Tracker::new(0); t.seed("attention first answer tomato", 5, 0); t.commit(0, "attention first answer tomato");
     assert_eq!(said(t.partial("attention first answer tomato hello there", 500)).unwrap(), "hello there");
 }
+/// 🧑 2026-12-23 "it pauses for a long time after input mode": the recognizer invented "Okay." over our reading, and wrote the end word in its place when it was said.
+#[test]
+fn a_control_word_in_the_place_of_a_used_word_is_heard() {
+    use voice_core::stream::{Out, Tracker};
+    let said = |o: Vec<Out>| o.into_iter().filter_map(|x| match x { Out::Utterance { text, .. } => Some(text), _ => None }).last();
+    for word in ["Tomato.", "Potato.", "Attention!"] {
+        let mut t = Tracker::new(0); t.commit(0, "Where is the queue?"); let take = |x: &str| format!("Where is the queue? {x}");
+        for (x, at) in [("Okay.", 1000), ("Okay.", 2000)] { t.partial(&take(x), at); }
+        assert_eq!(said(t.partial(&take(word), 3000)).as_deref(), Some(word));
+        assert_eq!(said(t.partial(&take(word), 4000)).as_deref(), Some(word));                        // said twice: over
+        assert_eq!(said(t.partial(&take("Okay."), 5000)), None);                                      // it wavers
+        assert_eq!(said(t.partial(&take(word), 6000)), None, "the same word is not said again");
+        assert_eq!(said(t.partial(&take(&format!("{word} And more.")), 7000)).as_deref(), Some("And more."));
+        assert_eq!(said(t.partial(&take("Okay. And more."), 7500)).as_deref(), Some("And more."));
+    }
+    // any other rewording of a used word stays used, and so does one with settled words after it
+    let mut t = Tracker::new(0); t.commit(0, "Where"); t.partial("Where okay", 1); t.partial("Where okay", 2);
+    assert_eq!(said(t.partial("Where person", 3)), None);
+    assert_eq!(said(t.partial("Where person is it", 4)).as_deref(), Some("is it"));
+    assert_eq!(said(t.partial("Where tomato is it", 5)).as_deref(), Some("is it"));
+}

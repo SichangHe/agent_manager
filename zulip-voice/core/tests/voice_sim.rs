@@ -2077,3 +2077,39 @@ fn parts_heard_again_as_one() {
     let mut e = env(); e.start(); e.kw(Kw::Attention); let first = e.utt + 1; e.speak("Fix the build please."); let last = e.utt + 1; e.speak("It is red. Tomato."); e.after(6000);
     let n = e.sent.len(); e.ev(Ev::Joined { first, last, text: "Fix the build please, it is red.".into() }); e.after(6000); assert_eq!(e.sent.len(), n); assert!(!e.core.session_open());
 }
+/// 🧑 2026-12-23 "When I attach the number to a command, it ignores the number": the words of a move arrive one by one ("back." -> "back three." -> "back three messages."): it runs once, whole.
+#[test]
+fn a_number_after_a_move_counts() {
+    for (parts, count, whole) in [(vec!["back."], 1, false), (vec!["back.", "back three."], 3, false), (vec!["Next.", "Next 2.", "Next 2 messages."], 2, true), (vec!["skip", "skip forward", "skip forward twenty", "skip forward twenty five"], 25, false),
+                                  (vec!["back.", "back three.", "back three. Okay."], 3, false)] {
+        let mut e = env(); e.start(); e.kw(Kw::Potato); e.after(100); e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt });
+        for p in &parts { e.after(900); e.ev(Ev::Partial { utt, text: p.to_string() }); }
+        e.after(900); e.ev(Ev::Final { utt, text: parts.last().unwrap().to_string(), speech_ms: 1500, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
+        let navs: Vec<_> = e.acts.iter().filter_map(|(_, a)| if let Act::Navigate(n) = a { Some((n.count, n.whole)) } else { None }).collect();
+        assert_eq!(navs, [(count, whole)], "{parts:?}\n{}", e.acts());
+    }
+}
+/// 🧑 2026-12-23 "It was ignoring my command after the command start word": words invented over our reading, used up when the command word was spotted, were rewritten into the command itself.
+#[test]
+fn a_command_in_the_place_of_invented_words_runs() {
+    for texts in [["Back three.", "Back three. Okay."], ["Potato. Back three.", "Potato. Back three. Okay."], ["Potato.", "Potato. Back three."]] {
+        let mut e = env(); e.start(); e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt });
+        e.ev(Ev::Partial { utt, text: "not a man.".into() }); e.after(900); e.ev(Ev::Partial { utt, text: "not so sure.".into() }); e.after(1100);
+        e.kw(Kw::Potato); e.after(1000);
+        for t in texts { e.ev(Ev::Partial { utt, text: t.into() }); e.after(1000); }
+        e.ev(Ev::Final { utt, text: texts[1].into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
+        assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::Navigate(n) if n.count == 3)).count(), 1, "{texts:?}\n{}", e.acts()); e.ok();
+    }
+    // the invented words themselves, still there or only reworded, are no command
+    let mut e = env(); e.start(); e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.ev(Ev::Partial { utt, text: "Oh, go back.".into() }); e.after(1200);
+    e.kw(Kw::Potato); e.after(500); e.ev(Ev::Partial { utt, text: "Oh, go back.".into() }); e.ev(Ev::Final { utt, text: "Oh, go back.".into(), speech_ms: 900, no_speech: 0.0, logprob: -0.1 }); e.after(500);
+    assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::SwitchBack | Act::Navigate(_))), "{}", e.acts());
+}
+/// 🧑 2026-12-23 "Send voice to server" became a reply: it sends the log, with which the recent voice goes.
+#[test]
+fn send_voice_sends_the_log() {
+    for t in ["Send voice to server.", "send the recording", "Send my voice.", "Send log to server."] {
+        let mut e = env(); e.start(); e.kw(Kw::Potato); e.speak(t); e.after(1000);
+        assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::UploadLog)).count(), 1, "{t}\n{}", e.acts()); assert!(e.sent.is_empty());
+    }
+}
