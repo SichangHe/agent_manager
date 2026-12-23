@@ -1645,6 +1645,71 @@ scenarios.keywordsHiddenForGuest = async ctx => {
   assert.ok(await app.page.evaluate(() => document.getElementById('kw-open').hidden && document.getElementById('kw-help').hidden && !document.querySelector('.kw-btn')), 'a guest sees no keywords');
 };
 
+// A saved retired end word shows and works as the current default, and the interface names no retired word.
+scenarios.retiredEndWordIsNeverShown = async ctx => {
+  const {app} = await world(ctx, {prefs: {'voice2-resume-phrase': 'rule'}});
+  assert.equal(await app.page.evaluate(() => window.__voice.vctl.shownWord('end')), 'tomato', 'a saved retired end word is still the end word');
+  await app.page.evaluate(() => document.getElementById('settings').click());
+  const text = await app.page.evaluate(() => document.getElementById('settings-sheet').innerText + ' ' + document.getElementById('mode-hint').textContent);
+  for (const word of ['rule', 'roo', 'kangaroo']) assert.ok(!new RegExp(`\\b${word}\\b`, 'i').test(text), `the interface names the retired word "${word}"`);
+};
+
+// Phone: the thread picker never scrolls sideways; the search row is at its bottom, the first thread right above it, later ones further up; it sits on the bottom edge.
+scenarios.pickerScrollsOnlyUpDownAndGrowsUp = async ctx => {
+  const long = 'a_thread_name_without_any_space_that_is_far_wider_than_a_phone_screen_' + 'x'.repeat(80);
+  const {app} = await world(ctx, {topic: 'alpha', phone: true, seed: fake => { for (const topic of ['alpha', 'beta', 'gamma', long]) fake.post({topic, content: report('T ' + topic.slice(0, 8)), unread: false}); }});
+  await app.waitFor('threads listed', () => window.__voice.model.topics().length >= 4);
+  await app.page.click('#agent');
+  await app.waitFor('picker listed', () => document.querySelectorAll('#picker #topics li').length >= 4);
+  const s = await app.page.evaluate(() => {
+    const els = ['#picker', '#picker .sheet', '#picker #topics'].map(q => document.querySelector(q));
+    for (const e of els) e.scrollLeft = 200;   // a sideways swipe
+    const rows = [...document.querySelectorAll('#picker #topics li')].map(li => li.getBoundingClientRect());
+    return {
+      wide: els.map(e => e.scrollWidth - e.clientWidth), left: els.map(e => e.scrollLeft), page: document.scrollingElement.scrollWidth - innerWidth,
+      rowsBottomUp: rows.every((r, i) => i === 0 || r.bottom <= rows[i - 1].top + 1), searchBelow: document.getElementById('search').getBoundingClientRect().top >= rows[0].bottom - 1,
+      gapBelow: innerHeight - document.getElementById('picker').getBoundingClientRect().bottom,
+    };
+  });
+  assert.deepEqual(s.left, [0, 0, 0], 'the picker scrolled sideways: ' + JSON.stringify(s));
+  assert.ok(s.wide.every(w => w <= 0) && s.page <= 0, 'something in the picker is wider than the screen: ' + JSON.stringify(s));
+  assert.ok(s.searchBelow && s.rowsBottomUp, 'the list does not grow from the search row at the bottom upward: ' + JSON.stringify(s));
+  assert.ok(s.gapBelow < 40, 'the picker does not sit on the bottom edge: ' + JSON.stringify(s));
+};
+
+// At no moment does a sent message show twice in the feed.
+scenarios.sentMessageNeverShowsTwice = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.page.evaluate(() => {
+    window.__maxCopies = 0;
+    const count = () => { window.__maxCopies = Math.max(window.__maxCopies, [...document.querySelectorAll('#feed .msg')].filter(n => n.textContent.includes('purple kettle')).length); };
+    new MutationObserver(count).observe(document.getElementById('feed'), {childList: true, subtree: true, characterData: true});
+  });
+  for (let i = 0; i < 3; i++) {
+    await app.page.locator('#draft').fill(`purple kettle ${i}`);
+    await app.submit();
+    await app.waitFor('posted and shown', i => [...document.querySelectorAll('#feed .msg:not(.sending)')].some(n => n.textContent.includes(`purple kettle ${i}`)) && !document.querySelector('#feed .msg.sending'), i);
+  }
+  await sleep(1500);   // a late event or refresh of the thread would add the copy now
+  assert.equal(fake.messages.filter(m => m.content.startsWith('purple kettle')).length, 3, 'not one post per send');
+  assert.equal(await app.page.evaluate(() => [...document.querySelectorAll('#feed .msg')].filter(n => n.textContent.includes('purple kettle')).length), 3, 'the feed does not show each send once');
+  assert.equal(await app.page.evaluate(() => window.__maxCopies), 1, 'a sent message showed twice for a moment');
+};
+
+// A voice reply waits on the relay with its state on its bubble; the send button spins only for a typed post.
+scenarios.voiceReplyNeverSpinsTheSendButton = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.unlock();
+  fake.holdRelay(true);   // the relay takes the reply and does not answer yet
+  await app.page.evaluate(() => { window.__spun = false; new MutationObserver(() => { if (document.getElementById('send').classList.contains('busy')) window.__spun = true; }).observe(document.getElementById('send'), {attributes: true}); });
+  await app.page.evaluate(() => window.__voice.sendLocal('hello', [{text: 'seven quiet lanterns'}]));
+  await app.waitFor('the reply is on its way', () => document.querySelectorAll('.msg.mine.sending').length === 1);
+  await sleep(3000);
+  assert.equal(await app.page.evaluate(() => window.__spun || document.getElementById('send').classList.contains('busy')), false, 'the send button spins while a voice reply waits on the relay');
+  fake.holdRelay(false);
+  await app.waitFor('the reply is posted', () => document.querySelectorAll('.msg.mine.sending, .msg.mine.failed').length === 0, undefined, 15000);
+};
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const dist = process.env.DIST ?? (() => { const d = mkdtempSync(tmpdir() + '/zv-scn-'); process.on('exit', () => rmSync(d, {recursive: true, force: true})); execFileSync('node', [new URL('../build.mjs', import.meta.url).pathname, d], {stdio: 'ignore'}); return d; })();
   const failures = await runAll(dist, process.argv.slice(2));
