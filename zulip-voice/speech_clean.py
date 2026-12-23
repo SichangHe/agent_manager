@@ -1,4 +1,4 @@
-"""Text cleanup before speech: calls the Rust library `speech-clean/`, the one copy of the rules, which wtts (Neovim) links too.
+"""Text cleanup before speech, what the engine is asked to speak, and how its audio is joined: calls the Rust library `speech-clean/`, the one copy of the rules, which wtts (Neovim) links too.
 On import the library is built if it is missing or older than its sources (`cargo`, a moment when nothing changed), so a pull and a restart are enough.
 Without cargo, or when the build fails, the library already there is used.
 Config: `wtts-config.default.toml` (built in) overlaid with `~/.config/wtts/config.toml` (or `$WTTS_CONFIG`), re-read when that file's modification time changes."""
@@ -8,11 +8,16 @@ import pathlib
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 CRATE = pathlib.Path(__file__).resolve().with_name("speech-clean")
 LIBRARY = CRATE / "target/release" / ("libspeech_clean.dylib" if sys.platform == "darwin" else "libspeech_clean.so")
 BUILD_TIMEOUT_S = 300
-SPLIT = "\x1e"  # between the pieces `sc_split_questions` returns
+STEP_END, PAUSE_END = "\x1e", "\x1f"  # in what `sc_steps` returns
 
 
 def build() -> None:
@@ -39,8 +44,12 @@ for _name, _args, _result in [
     ("sc_free", (ctypes.c_void_p,), None),
     ("sc_free_text", (ctypes.c_void_p,), None),
     ("sc_clean", (ctypes.c_void_p, *_text), ctypes.c_void_p),
-    ("sc_split_questions", (ctypes.c_void_p, *_text), ctypes.c_void_p),
-    ("sc_ends_with_question", _text, ctypes.c_bool),
+    ("sc_steps", (ctypes.c_void_p, *_text), ctypes.c_void_p),
+    ("sc_join_new", (ctypes.c_void_p, ctypes.c_uint32), ctypes.c_void_p),
+    ("sc_join_sentence", (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, *_text), None),
+    ("sc_join_end_part", (ctypes.c_void_p, ctypes.c_uint32), None),
+    ("sc_join_finish", (ctypes.c_void_p, ctypes.c_bool, ctypes.POINTER(ctypes.c_size_t)), ctypes.c_void_p),
+    ("sc_free_audio", (ctypes.c_void_p, ctypes.c_size_t), None),
     ("sc_before_paragraph_mark", _text, ctypes.c_ssize_t),
     ("sc_question_ms", (ctypes.c_void_p,), ctypes.c_uint32),
     ("sc_paragraph_ms", (ctypes.c_void_p,), ctypes.c_uint32),
@@ -77,9 +86,25 @@ class Cleaner:
     def clean(self, text: str) -> str:
         return _take(_lib.sc_clean(self._handle, *_bytes(text)))
 
-    def split_questions(self, text: str) -> list[str]:
-        """`text` cut after each question that something follows, so each question can get its own pause."""
-        return [p for p in _take(_lib.sc_split_questions(self._handle, *_bytes(text))).split(SPLIT) if p]
+    def speak(self, text: str, paragraph: bool, rate: int, say: Callable[[bool, str], Iterable[tuple["np.ndarray", str]]]) -> "np.ndarray":
+        """The audio of `text` (float32, `rate` samples a second), empty when nothing was spoken. `say(is_chinese, text)` is the engine: its audio, with the text of each piece."""
+        import numpy as np  # here: the rules alone are used without it
+
+        joiner = _lib.sc_join_new(self._handle, rate)
+        n = ctypes.c_size_t()
+        try:
+            for step in filter(None, _take(_lib.sc_steps(self._handle, *_bytes(self.clean(text)))).split(STEP_END)):
+                head, part = step.split(PAUSE_END, 1)
+                for audio, said in say(head[0] == "z", part):
+                    audio = np.ascontiguousarray(audio, dtype=np.float32)
+                    _lib.sc_join_sentence(joiner, audio.ctypes.data, audio.size, *_bytes(said))
+                if head[1:] != "-":
+                    _lib.sc_join_end_part(joiner, int(head[1:]))
+        finally:
+            joined = _lib.sc_join_finish(joiner, paragraph, ctypes.byref(n))
+            audio = np.ctypeslib.as_array(ctypes.cast(joined, ctypes.POINTER(ctypes.c_float)), (n.value,)).copy() if n.value else np.zeros(0, dtype=np.float32)
+            _lib.sc_free_audio(joined, n)
+        return audio
 
 
 def split_paragraph_mark(text: str) -> tuple[str, bool]:
@@ -87,11 +112,6 @@ def split_paragraph_mark(text: str) -> tuple[str, bool]:
     data, size = _bytes(text)
     kept = _lib.sc_before_paragraph_mark(data, size)
     return (text, False) if kept < 0 else (data[:kept].decode(), True)
-
-
-def ends_with_question(text: str) -> bool:
-    """Whether the sentence `text` ends with a question mark (closing brackets and quotes may follow)."""
-    return _lib.sc_ends_with_question(*_bytes(text))
 
 
 _cache: tuple[object, Cleaner | None] = (None, None)

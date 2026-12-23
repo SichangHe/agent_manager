@@ -36,8 +36,7 @@ def load_speech(threads):
     from kokoro import KPipeline
     s.tts = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M", device="cpu")
     s.tts_zh = KPipeline(lang_code="z", repo_id="hexgrad/Kokoro-82M", device="cpu", model=s.tts.model)
-    if mod.ZH_G2P == "fix":
-        mod.zh_g2p.load(); s.tts_zh.g2p = mod.zh_g2p.g2p
+    mod.zh_g2p.load(); s.tts_zh.g2p = mod.zh_g2p.g2p
     return s, mod
 
 def worker(args):
