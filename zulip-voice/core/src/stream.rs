@@ -98,7 +98,11 @@ pub struct Tracker {
     /// Words consumed by closed utterances (segmented mode).
     pos: usize,
     words: Vec<Tok>,
+    /// The control word the last closed utterance ended with, and its place: a wording that comes back to it is not that word said again.
+    ended_with: Option<(usize, String)>,
 }
+/// The built-in control words, as the recognizer writes them.
+const CONTROL: [&str; 4] = ["attention", "tomato", "potato", "tornado"];
 
 impl Tracker {
     pub fn new(now: u64) -> Self { Tracker { id: 1, changed_ms: now, ..Default::default() } }
@@ -133,12 +137,27 @@ impl Tracker {
         Some(self.head.iter().cloned().chain(all.into_iter().skip(self.head.len())).collect())
     }
 
+    /// 🧑 2026-12-23 "ignoring what I just say, right after the command keyword", "it pauses for a long time after input mode": while the laptop speaks the recognizer invents a word
+    /// ("Okay."), which ends an utterance of its own, and then writes the control word the human says in its place ("Tomato."). By position that word was used up, so nobody heard it.
+    /// The last word used up, rewritten into a control word before anything after it was settled, is new speech.
+    fn give_back(&mut self, old: &[Tok], out: &mut Vec<Out>) {
+        let Some(i) = self.pos.checked_sub(1) else { return };
+        let (Some(was), Some(now)) = (old.get(i), self.words.get(i)) else { return };
+        let settled = old.get(self.pos).is_some_and(|w| self.words.get(self.pos).is_some_and(|n| n.norm == w.norm));
+        if settled || was.norm == now.norm || !CONTROL.contains(&now.norm.as_str()) || self.ended_with.as_ref().is_some_and(|e| *e == (i, now.norm.clone())) { return; }
+        out.push(Out::Log(format!("{:?}, already used, is now {:?}: new speech", was.raw, now.raw)));
+        self.pos = i;
+    }
+
     fn is_quiet(&self, now: u64) -> bool { !self.utt.is_empty() && (self.same >= 1 || now.saturating_sub(self.changed_ms) >= STALL_MS) }
 
     /// Close the utterance: what the take says now is the base of the next one (by position when the recognizer reports segments).
     fn close(&mut self, now: u64) -> (String, u64) {
         let (utt, id) = (std::mem::take(&mut self.utt), self.id);
-        if self.segmented { self.pos = self.words.len(); }
+        if self.segmented {
+            self.pos = self.words.len();
+            self.ended_with = self.words.last().filter(|w| !utt.is_empty() && CONTROL.contains(&w.norm.as_str())).map(|w| (self.pos - 1, w.norm.clone()));
+        }
         self.base = tail(&tokens(&self.text), WINDOW).to_vec();
         self.id += 1;
         self.same = 0;
@@ -156,7 +175,7 @@ impl Tracker {
     pub fn partial(&mut self, text: &str, now: u64) -> Vec<Out> {
         let mut out = vec![];
         let utt = if self.segmented {
-            if let Some(w) = self.take_words(text) { self.words = w; }
+            if let Some(w) = self.take_words(text) { let old = std::mem::replace(&mut self.words, w); self.give_back(&old, &mut out); }
             join(&self.words[self.pos.min(self.words.len())..])
         } else { utterance(&self.base, text) };
         self.text = text.to_string();

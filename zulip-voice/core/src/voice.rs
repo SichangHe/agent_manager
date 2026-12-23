@@ -254,7 +254,7 @@ pub struct Core {
     /// The last command-mode partial that changed (utt, text, when): a streaming recognizer only ends an utterance after a silence, so a command still being transcribed holds the 8 s window.
     cmd_heard: (u64, String, u64),
     /// The utterance and word count closed off at a spotted start word: a recognizer that rewrites those words ("Oh, yeah." -> "Attention. What ...") is cut after the start word instead.
-    pre_kw: Option<(u64, usize)>,
+    pre_kw: Option<(u64, usize)>, pre_words: Vec<String>, cur_words: Vec<String>,
     /// When the running utterance's transcript reached each word count (time, count after the words already used): a spotted start or command word closes off only
     /// the words transcribed at least `SPOT_LAG_MS` before the hit; newer ones may have been said after the word (🧑 2026-12-22 "You should not cut it off").
     ntok_at: Vec<(u64, usize)>,
@@ -684,6 +684,7 @@ impl Core {
             if before > 0 {
                 self.log(&format!("{before} words heard before the {word} word are not part of the session"));
                 self.close_utt(before);
+                self.pre_words = self.cur_words.iter().take(before).cloned().collect();
                 self.pre_kw = Some((self.cur_utt, before));
             }
         }
@@ -1055,6 +1056,9 @@ impl Core {
                 // 🧑 2026-12-21 nvim 22:14:46 "it also cut off the front of one of my responses": the start word is cut here already; a sound-alike later in the
                 // dictation ("An agent on") is the reply, not another start word for the cut below
                 self.start_utt = None;
+            } else if let Some(n) = self.rewritten_command(utt, skip, &heard) {
+                self.closed = Some((utt, n)); self.pre_kw = None;
+                heard = heard.split_whitespace().skip(n).collect::<Vec<_>>().join(" ");
             } else {
             let ws: Vec<&str> = heard.split_whitespace().collect();
             if ws.len() <= skip { if fin { self.note_transcript_end(); } return; }
@@ -1063,6 +1067,7 @@ impl Core {
         }
         if utt != self.cur_utt { self.ntok_at.clear(); }
         (self.cur_utt, self.cur_ntok) = (utt, heard.split_whitespace().count());
+        self.cur_words = heard.split_whitespace().map(normalize).collect();
         if self.ntok_at.last().is_none_or(|x| x.1 != self.cur_ntok) { self.ntok_at.push((self.now, self.cur_ntok)); }
         // only the newest count older than `SPOT_LAG_MS` is ever looked at
         while self.ntok_at.len() > 1 && self.now.saturating_sub(self.ntok_at[1].0) >= SPOT_LAG_MS { self.ntok_at.remove(0); }
@@ -1116,6 +1121,17 @@ impl Core {
             return;
         }
         self.add_text(utt, &heard, fin);
+    }
+
+    /// Command mode: the words closed off when the command word was spotted (inventions of the recognizer over our own reading) were rewritten into the command itself: how many words of the new
+    /// wording come before the command. 🧑 2026-12-23 "It was ignoring my command after the command start word": "not gonna lie." became "Back three. Okay.", as long, so nothing was left of it.
+    fn rewritten_command(&self, utt: u64, skip: usize, heard: &str) -> Option<usize> {
+        if self.mode != Mode::Command || self.pre_kw.as_ref().is_none_or(|p| p.0 != utt || p.1 != skip) { return None; }
+        let ws: Vec<String> = heard.split_whitespace().map(normalize).collect();
+        if let Some(i) = ws.iter().take(skip).rposition(|w| is_command_word(w, &self.cfg.command)) { return Some(i + 1); }
+        let gone = !ws.iter().take(skip).any(|w| self.pre_words.contains(w));
+        let command = !matches!(parse_commands(heard, &self.cfg.command, &self.cfg.cancel).first(), None | Some(Cmd::Unknown(_)));
+        (gone && command).then_some(0)
     }
 
     /// Text in input mode (a growing piece's partial or final transcript).
@@ -1257,6 +1273,9 @@ impl Core {
         let body = ws.join(" ");
         let cmds = parse_commands(&body, &self.cfg.command, &self.cfg.cancel);
         if cmds.len() != 1 || matches!(cmds[0], Cmd::Unknown(_) | Cmd::SwitchTo(_)) { return false; }
+        // 🧑 2026-12-23 "When I attach the number to a command, it ignores the number": "back." ran at once and the "three" of the next partial was ignored. Moves by sentence can go on
+        // ("back" -> "back three" -> "back three messages"): they run when the words stay the same
+        if matches!(&cmds[0], Cmd::Nav(n) if n.dir != 0 && !n.whole && !n.unread && !n.restart && !n.end) { return false; }
         let prefix = format!("{body} ");
         !crate::grammar::COMMANDS.iter().any(|d| d.en.starts_with(&prefix))
     }

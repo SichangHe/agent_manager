@@ -1456,13 +1456,13 @@ mod tests {
             agent_started_s: Some(1000 - 7500),
             last_active_s: Some(1000 - 720),
             tool: Some("claude"),
-            model: Some("claude-opus-5-5"),
+            model: Some("claude-opus-5-6"),
             now_s: 1000,
         };
         let en = super::status_text(&facts, false);
-        assert_eq!(en, "t_foo's agent is idle, waiting for a message, for 12 min.\nLast activity 12 min ago; this agent started 2 h 5 min ago.\nTool: claude, model: claude-opus-5-5.\nManager: m1_terminal_viz.\nTask running, 2 open items.\n(amh answered this; the agent did not see your message.)");
+        assert_eq!(en, "t_foo's agent is idle, waiting for a message, for 12 min.\nLast activity 12 min ago; this agent started 2 h 5 min ago.\nTool: claude, model: claude-opus-5-6.\nManager: m1_terminal_viz.\nTask running, 2 open items.\n(amh answered this; the agent did not see your message.)");
         let zh = super::status_text(&facts, true);
-        assert_eq!(zh, "t_foo 的智能体空闲，等待消息，已有 12 分钟。\n最近一次活动在 12 分钟前，这个智能体启动于 2 小时 5 分钟前。\n工具：claude，模型：claude-opus-5-5。\n经理：m1_terminal_viz。\n任务进行中，2 个待办。\n（这是系统的回复，智能体没有看到你的消息。）");
+        assert_eq!(zh, "t_foo 的智能体空闲，等待消息，已有 12 分钟。\n最近一次活动在 12 分钟前，这个智能体启动于 2 小时 5 分钟前。\n工具：claude，模型：claude-opus-5-6。\n经理：m1_terminal_viz。\n任务进行中，2 个待办。\n（这是系统的回复，智能体没有看到你的消息。）");
         let stuck = super::StatusFacts { state: "stuck", evidence: "waiting_on=Allow edit?", last_active_s: None, agent_started_s: None, manager: None, open: 1, tool: None, model: None, ..facts };
         assert_eq!(super::status_text(&stuck, false), "t_foo's agent is stuck on a prompt.\nWhy: waiting_on=Allow edit?\nTool: unknown, model: unknown.\nManager: none.\nTask running, 1 open item.\n(amh answered this; the agent did not see your message.)");
         assert!(super::unknown_tool_text("gemini", "t_foo", true).contains("不是已知的工具"));

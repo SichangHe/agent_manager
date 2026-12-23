@@ -446,6 +446,9 @@ fn send_log(ws: &[&str]) -> usize {
         [a, "the", "log" | "logs", ..] if v(a) => 3,
         [a, "debug", "log", ..] if v(a) => 3,
         [a, "log" | "logs", ..] if v(a) => 2,
+        // 🧑 2026-12-23 "Send voice to server" was taken for a reply: the log goes with the recent voice
+        [a, "the" | "my" | "recent", "voice" | "recording", ..] if v(a) => 3,
+        [a, "voice" | "recording", ..] if v(a) => 2,
         [a] if v(&a.trim_end_matches("log")) && a.ends_with("log") && a.len() > 3 => 1,   // "satlog"
         _ => 0,
     }
