@@ -524,6 +524,25 @@ fn end_word_by_device_needs_the_transcript() {
     assert_eq!(e.sent, ["A false alarm so far"], "{}", e.acts());
     assert!(!e.core.session_open());
 }
+/// Playtest 2026-12-23: with the on-device words off, a Chinese reply said in one breath was thrown away.
+#[test]
+fn chinese_reply_in_one_transcript_without_a_spotter() {
+    let mut e = env(); e.start();
+    e.speak("Attention, 好的，谢谢 tomato."); e.after(8000);
+    assert_eq!(e.sent.len(), 1, "{}", e.acts()); assert!(e.sent[0].contains("好的") && e.sent[0].contains("谢谢"), "{:?}", e.sent); e.ok();
+}
+/// Playtest 2026-12-23: the web page numbers utterances from 1 again after a live update; the open reply's parts were mixed up ("right now fix the build") or lost.
+#[test]
+fn an_open_reply_keeps_its_parts_when_the_numbers_start_again() {
+    for (first, then, sent) in [("fix the build", "right now", "fix the build right now"), ("check the old door", "check the new door", "check the old door check the new door")] {
+        let mut e = env(); e.start();
+        e.speak("Attention no tomato"); e.after(3000); e.speak("Attention. Hello there. Tomato."); e.after(3000);
+        e.speak(&format!("Attention {first}")); e.after(300);
+        e.reload(); e.ev(Ev::VoiceOn(true)); e.utt = 0;
+        e.speak(&format!("{then} tomato")); e.after(3000);
+        assert_eq!(voice_core::grammar::normalize(e.sent.last().unwrap()), sent, "{:?}", e.sent); e.ok();
+    }
+}
 /// Playtest 2026-12-23: with the on-device words off, "resume" after "pause" did nothing (its text was thrown away while paused).
 #[test]
 fn resume_without_a_spotter_acts_while_paused() {
@@ -1500,6 +1519,7 @@ impl Dict {
                     Handover::Old => {}
                 }
                 self.e.reload();
+                if self.handover == Handover::EndUtterance && u % 2 == 0 { self.e.ev(Ev::VoiceOn(true)); self.e.utt = 0; }   // the web page: numbers start again
                 self.e.utt += 1; u = self.e.utt;
                 self.e.ev(Ev::Onset { utt: u });
                 if self.handover == Handover::Old { from = 0; }

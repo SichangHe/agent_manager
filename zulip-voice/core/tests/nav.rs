@@ -252,3 +252,15 @@ fn autoplay_marks_an_unread_message_with_nothing_to_say_read() {
     assert_eq!(o.play, Some((vec![(1, 0)], 0)));
     assert_eq!(o.mark_heard, vec![2], "the footer-only message after it is read with it");
 }
+
+#[test]
+fn more_steps_back_than_there_are_go_to_the_first() {
+    // playtest 2026-12-23: "back twenty" said "back 20" and went on where it was
+    let mut n = nav();
+    hear(&mut n, &[(1, 0), (1, 1)]);
+    n.event(K, Ev::Started((1, 2)));
+    let back = |count| Ask::Nav { whole: false, dir: -1, count, restart: false, anchor: None, defer: false };
+    assert_eq!(n.ask(K, back(20), 10_000).play.map(|p| p.0[0]), Some((1, 0)));
+    n.event(K, Ev::Started((1, 0)));
+    assert!(n.ask(K, back(20), 20_000).no_earlier, "at the first already");
+}
