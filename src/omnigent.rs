@@ -1254,14 +1254,14 @@ pub fn own_address() -> Result<String, String> {
 }
 
 /// The model and effort a tool starts with: `launch.TOOL` in `config.toml`, else the built-in default.
-// 🧑 "Default should be opus 5.5 low" ... "gpt-6-luna high for managers and gpt-6.1-sol low for workers" ... "Cursor should use the latest Grok with high by default and not enable fast, Antigravity should use the latest Gemini"
+// 🧑 (Dec 2026) "Are we using Opus 5.6 everywhere?" ... "Can we? Do if can"; before: "Default should be opus 5.5 low" ... "gpt-6-luna high for managers and gpt-6.1-sol low for workers" ... "Cursor should use the latest Grok with high by default and not enable fast, Antigravity should use the latest Gemini"
 pub fn launch_default(
     settings: &Settings,
     tool: &str,
     as_manager: bool,
 ) -> Result<(String, String), String> {
     let (model, effort) = match (tool, as_manager) {
-        ("claude", _) => ("claude-opus-5-5", "low"),
+        ("claude", _) => ("claude-opus-5-6", "low"),
         ("codex", false) => ("gpt-6.1-sol", "low"),
         ("codex", true) => ("gpt-6-luna", "high"),
         ("cursor", _) => ("grok-4.7", "high"),

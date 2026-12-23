@@ -930,10 +930,10 @@ pub mod tests {
 
     #[test]
     fn a_replaced_manager_hands_over_its_tool_and_its_reports() {
-        let mut session = serde_json::json!({"harness": "claude-native", "model_override": "claude-opus-5-5", "reasoning_effort": "low", "workspace": "/w"});
+        let mut session = serde_json::json!({"harness": "claude-native", "model_override": "claude-opus-5-6", "reasoning_effort": "low", "workspace": "/w"});
         assert_eq!(
             relaunch(&session, None, None, Some("high")).unwrap(),
-            ["claude", "claude-opus-5-5", "high", "/w"]
+            ["claude", "claude-opus-5-6", "high", "/w"]
         );
         assert_eq!(
             relaunch(&session, Some("codex"), Some("m"), Some("")).unwrap(),
