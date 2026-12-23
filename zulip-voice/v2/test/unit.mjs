@@ -608,7 +608,7 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
     assert.equal(read('请修复这个问题 发布指令').text, '请修复这个问题', `the command word, page with ${command}`);
     assert.equal(read('请修复这个问题 全部作废').discard, true, `the cancel word, page with ${command}`);
   }
-  assert.equal(assembleReply(['Some reply. Potato.']).discard, true, 'the real cancel word still cancels');
+  assert.equal(assembleReply(['Some reply. Tornado.']).discard, true, 'the real cancel word still cancels');
 }
 
 

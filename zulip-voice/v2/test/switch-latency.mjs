@@ -14,7 +14,7 @@ export async function measure(dist, kind, browserName) {
     await r.ev(() => [...document.querySelectorAll('#topics li')].find(li => /alpha/.test(li.textContent)).click());
     await r.until(/reading: playing/);
     await sleep(kind === 'warm' ? 2500 : 300);   // the warm renders are in memory by now
-    await r.hear.kw('TORNADO'); await sleep(600);
+    await r.hear.kw('POTATO'); await sleep(600);
     await r.hear.say('switch to beta');
     const T = (await r.tl()).filter(e => /HUMAN says "switch/.test(e.what)).pop().t;
     await r.until(/thread beta/); await sleep(7000);

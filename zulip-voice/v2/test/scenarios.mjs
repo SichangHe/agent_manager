@@ -214,14 +214,14 @@ scenarios.commandModeDoesNotRebuildTheSpotter = async ctx => {
   await app.page.evaluate(() => window.__voice.vctl.hear.on());
   const builds = () => app.page.evaluate(() => (window.__voice.log.text().match(/command spotter: \d+ phrases/g) ?? []).length);
   for (let i = 0; i < 3; i++) {
-    await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TORNADO'));
+    await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
     await sleep(600);
     await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
     await sleep(1700);   // past the repeat window
   }
   fake.post({topic: 'delta', content: report('A new agent appears'), unread: false});   // the agent list changes: the on-device phrases must not
   await sleep(1500);
-  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TORNADO'));
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
   await sleep(800);
   assert.ok(await builds() <= 1, `the command spotter was rebuilt ${await builds()} times for 3 mode changes`);
   const text = await app.page.evaluate(() => window.__voice.log.text());
@@ -239,7 +239,7 @@ const commandWorld = async (ctx, extra = {}) => {
   return w;
 };
 const inCommand = async (app, said) => {   // the command word, then the command (as the transcript delivers it), nothing in between
-  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TORNADO'));
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
   await app.page.evaluate(t => window.__voice.vctl.hear.commands(t), said);
 };
 scenarios.commandSendLog = async ctx => {
@@ -656,7 +656,7 @@ scenarios.pauseSuspendsEverythingUntilCommandResume = async ctx => {
   const v = (fn, arg) => app.page.evaluate(fn, arg);
   const id = fake.post({topic: 'alpha', content: report('First')});
   await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing');
-  await v(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('TORNADO'); });
+  await v(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('POTATO'); });
   await app.waitFor('command session', () => window.__voice.vctl.sessionOpen());
   await v(() => { window.__voice.vctl.hear.commands('pause'); });
   await app.waitFor('suspended', () => window.__voice.vctl.suspended());
@@ -672,7 +672,7 @@ scenarios.pauseSuspendsEverythingUntilCommandResume = async ctx => {
   assert.equal(await v(() => window.__sounds), 0, 'a sound was played while suspended');
   assert.equal(await v(() => document.getElementById('listen').dataset.state), 'paused');
   // the command word opens a session, but only resume works in it
-  await v(() => { window.__voice.vctl.hear.keyword('TORNADO'); });
+  await v(() => { window.__voice.vctl.hear.keyword('POTATO'); });
   await app.waitFor('quiet command session', () => window.__voice.vctl.sessionOpen());
   await v(() => { window.__voice.vctl.hear.commands('next three'); });
   assert.equal(await v(() => window.__voice.vctl.suspended()), true, 'a command other than resume ended the suspension');
@@ -775,21 +775,21 @@ scenarios.handSendMidUtteranceKeepsTheWords = async ctx => {
 // 🧑 2026-12-02 STANDING RULE "input mode and command mode must never switch into each other mid-session": "POTATO said during dictation must not enter command mode, and must not appear in the sent text either".
 // (Reverses 43e1093, which made an on-device POTATO inside dictation enter command mode.)
 scenarios.potatoDuringDictationNeverSwitchesMode = async ctx => {
-  const {fake, app} = await endWordWorld(ctx, 'please fix the tornado build tomato');
-  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TORNADO'));
+  const {fake, app} = await endWordWorld(ctx, 'please fix the potato build tomato');
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
   await sleep(1200);
-  assert.ok(!/command mode/.test(await app.page.evaluate(() => window.__voice.log.text())), 'TORNADO in dictation entered command mode');
+  assert.ok(!/command mode/.test(await app.page.evaluate(() => window.__voice.log.text())), 'POTATO in dictation entered command mode');
   assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), true);
   await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
   await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 6000);
   await sleep(500);
   const m = fake.messages.find(m => m.sender_id === HUMAN && m.subject === 'alpha');
-  assert.ok(m && /fix the build/.test(m.content) && !/tornado/i.test(m.content), 'TORNADO reached the sent text: ' + m?.content);
+  assert.ok(m && /fix the build/.test(m.content) && !/potato/i.test(m.content), 'POTATO reached the sent text: ' + m?.content);
 };
 // 🧑 2026-12-02 "Whatever I tried to say earlier was lost" (log 05:44:01): "tomato" ended the reply, the next words ("potato, switch next") began at once, and the confirmed end word dropped that audio.
 scenarios.speechRightAfterEndWordIsKept = async ctx => {
   const {app} = await endWordWorld(ctx, 'please fix the build tomato');
-  await app.page.evaluate(() => { const r = window.__voice.vctl.recorder, d = r.drop; window.__drops = 0; r.drop = (...a) => { window.__drops++; return d.apply(r, a); }; const c = window.__voice.vctl.hear; c.keyword('TOMATO'); setTimeout(() => c.keyword('TORNADO'), 300); });
+  await app.page.evaluate(() => { const r = window.__voice.vctl.recorder, d = r.drop; window.__drops = 0; r.drop = (...a) => { window.__drops++; return d.apply(r, a); }; const c = window.__voice.vctl.hear; c.keyword('TOMATO'); setTimeout(() => c.keyword('POTATO'), 300); });
   await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 6000);
   assert.equal(await app.page.evaluate(() => window.__drops), 0, 'the audio spoken after the end word was thrown away');
 };
@@ -841,7 +841,7 @@ scenarios.commandModeBareAgentNameSwitches = async ctx => {
     fake.post({topic: 'terminal_viz', content: report('There'), unread: false});
   }});
   await app.waitFor('threads listed', () => window.__voice.model.topics().length >= 2);
-  await app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('TORNADO'); });
+  await app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('POTATO'); });
   await app.waitFor('command session', () => window.__voice.vctl.sessionOpen());
   await app.page.evaluate(() => window.__voice.vctl.hear.commands('to a terminal vis'));
   await app.waitFor('switched', () => document.getElementById('agent-name').textContent === 'terminal_viz');
@@ -994,7 +994,7 @@ scenarios.urgentNoticeWaitsForInputSession = async ctx => {
   await app.waitFor('urgent pop-up', () => !document.getElementById('urgent').hidden, undefined, 10000);
   await sleep(2500);
   assert.equal(await urgentSaid(app), 0, 'the urgent notice was spoken during an input session');
-  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TORNADO'));
   await app.waitFor('session closed', () => !window.__voice.vctl.sessionOpen());
   await app.waitFor('the notice after the session', () => window.__urgentSaid === 1, undefined, 8000);
 };
@@ -1037,7 +1037,7 @@ scenarios.parityCommands = async ctx => {
     const {fake, app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, seed: fake => { for (const n of names) for (let i = 0; i < 3; i++) fake.post({topic: n, content: report('Msg ' + i), unread: i > 0}); }});
     await app.unlock();
     await sleep(600);
-    await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('TORNADO'); });
+    await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('POTATO'); });
     await sleep(300);
     await app.page.evaluate(p => window.__voice.vctl.hear.commands(p), phrase);
     await sleep(Number(process.env.PARITY_WAIT) || 1800);
@@ -1513,7 +1513,7 @@ scenarios.inputStartsNoReadingWithAutoplayOff = async ctx => {
     await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
     await app.waitFor('input open', () => window.__voice.vctl.sessionOpen());
     if (touch) await app.page.evaluate(() => document.querySelector('.msg.agent .s').click());
-    await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
+    await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TORNADO'));
     await app.waitFor('input closed', () => !window.__voice.vctl.sessionOpen());
     await sleep(4000);   // the quiet the page waits for before it reads, and more
     const log = await app.log();
@@ -1530,7 +1530,7 @@ scenarios.restoreBringsACancelledReplyBack = async ctx => {
   await hear('on'); await hear('keyword', 'ATTENTION');
   await app.waitFor('input open', () => window.__voice.vctl.sessionOpen());
   await hear('commands', 'Fix the build first.');
-  await hear('keyword', 'POTATO');
+  await hear('keyword', 'TORNADO');
   await app.waitFor('cancelled', () => !window.__voice.vctl.sessionOpen());
   assert.equal(await draft(), '', 'the cancelled reply left the box');
   await sleep(1700);
@@ -1551,10 +1551,10 @@ scenarios.stateOfAnOlderVersionTakesTheWordsOfThisOne = async ctx => {
   await app.page.evaluate(() => {
     const v = window.__voice.vctl; v.hear.on();
     const s = v.snapshot(), f = s.core.split('\x1f');
-    if (f[2] !== 'tornado' || f[4] !== 'potato') throw new Error('the state does not start with the words: ' + f.slice(0, 5));
-    [f[2], f[4]] = ['potato', 'tornado'];
+    if (f[2] !== 'potato' || f[4] !== 'tornado') throw new Error('the state does not start with the words: ' + f.slice(0, 5));
+    [f[2], f[4]] = ['tornado', 'potato'];
     v.resume({...s, core: f.join('\x1f')});
-    v.hear.keyword('TORNADO');
+    v.hear.keyword('POTATO');
   });
   await app.waitFor('command mode by the word of this version', () => /earcon command|command mode/.test(window.__voice.log.text()) && window.__voice.vctl.sessionOpen());
 };

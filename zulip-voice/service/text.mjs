@@ -252,7 +252,7 @@ export function assembleReply(texts, {cancelWord = ROLE_TOKEN.cancel, commandWor
 // 🧑 "switching to 中文 uses the Chinese defaults (启动口令/发布指令/发射完毕/全部作废)". In Chinese, a control word is matched by sound (toneless pinyin, any reading of a
 // polyphone), then replaced by its role's internal token, so the rest of the voice logic (written for "attention"/"potato"/"tomato"/"tornado") works unchanged.
 // 🧑 2026-12-23 "I guess it makes sense to swap" the command and cancel words: the spotter misses "potato" 4 times in 10 and "tornado" 1 in 8, and the command word is said far more often.
-export const ROLE_TOKEN = {start: 'attention', command: 'tornado', end: 'tomato', cancel: 'potato'};
+export const ROLE_TOKEN = {start: 'attention', command: 'potato', end: 'tomato', cancel: 'tornado'};
 export const ZH_DEFAULTS = {start: '启动口令', command: '发布指令', end: '发射完毕', cancel: '全部作废'};
 export const hasHan = t => /[\u3400-\u9fff]/.test(t ?? '');
 const ZH_MAIN = new Map(), ZH_ALL = new Map();
