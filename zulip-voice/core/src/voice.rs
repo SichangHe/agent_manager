@@ -396,7 +396,7 @@ impl Core {
             Ev::Topics(t) => { self.topics = t; self.all_threads.clear(); }
             Ev::Threads(t) => { self.all_threads = t; self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
-            Ev::VoiceOn(on) => { self.lost_new_ids(); self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.word_done_utt = 0; self.spotted_ms = None; self.done_cmd.clear(); self.closed = None; self.ntok_at.clear(); self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
+            Ev::VoiceOn(on) => { self.lost_new_ids(); self.open_new_ids(); self.last_final = None; self.last_reply_utt = 0; self.start_utt = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.word_done_utt = 0; self.spotted_ms = None; self.done_cmd.clear(); self.closed = None; self.ntok_at.clear(); self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
             Ev::Dictating(d) => self.dictating = d,
             Ev::Keyword { word, end_ms } => { self.out.push(Act::Heard(format!("[{word:?}]").to_uppercase())); self.last_final = None; if let Some(role) = self.role_of(word) { self.on_keyword(role, end_ms) } }
             Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }
@@ -883,6 +883,11 @@ impl Core {
         l.s.fixed = Self::compose(&l.s); l.s.stash.clear(); l.s.pieces.clear(); l.wait.clear();
         self.lost = Some(l);
     }
+    /// The same for the reply open now: its words so far come before every utterance of the new numbers
+    /// (playtest 2026-12-23: after a live update "fix the build" + "right now" was posted as "right now fix the build", or the first part was lost).
+    fn open_new_ids(&mut self) {
+        if let Some(s) = &mut self.s { s.fixed = Self::compose(s); s.stash.clear(); s.pieces.clear(); s.after.clear(); }
+    }
     /// An utterance of a restored reply (older than the floor) whose transcript is still to come.
     fn owed(&self, utt: u64) -> bool { self.lost.as_ref().is_some_and(|l| l.back == Some(self.n_opened) && l.wait.iter().any(|w| w.0 == utt)) }
     /// The final transcript of an utterance of the kept (or already restored) reply: its words before the cancel word join it.
@@ -1054,8 +1059,17 @@ impl Core {
             // a closed session's leftover words (skip > 0) were handled, Han dropped, when first delivered: a repeated final must not turn their Chinese tail (二天神) into a start word (fuzz seed 1125)
             let in_reply = self.mode == Mode::Input || (skip > 0 && self.s.is_some());
             // an utterance that opens the reply itself and ends with a Chinese end word ends the reply, as when it is delivered a second time inside the session (fuzz seed 396)
-            if !in_reply && self.s.is_none() && after_start(&heard, &self.cfg.start).is_some() { heard = zh_end_to_en(&heard, &self.cfg.end); }
-            if !self.cfg.chinese_ui && !in_reply { heard = drop_han(&heard); } else if han_filler(&heard) { heard.clear(); }
+            // and its Chinese words are the reply ("{start} 好的，谢谢 {end}" was never posted with the on-device words off, playtest 2026-12-23)
+            let opens = !in_reply && self.s.is_none() && after_start(&heard, &self.cfg.start).is_some();
+            if opens { heard = zh_end_to_en(&heard, &self.cfg.end); }
+            // (a start word heard as Chinese, "二天神", opens nothing with an English interface)
+            if opens && skip == 0 && !self.cfg.chinese_ui && after_start(&drop_han(&text), &self.cfg.start).is_some() {
+                // up to the end word; what follows it is noise as before
+                let ws: Vec<&str> = heard.split_whitespace().collect();
+                let n = ws.iter().position(|w| normalize(w) == self.cfg.end).map_or(ws.len(), |i| i + 1);
+                let (reply, tail) = (ws[..n].join(" "), drop_han(&ws[n..].join(" ")));
+                heard = format!("{} {tail}", if has_han(&reply) { reply } else { drop_han(&reply) }).trim_end().to_string();
+            } else if !self.cfg.chinese_ui && !in_reply { heard = drop_han(&heard); } else if han_filler(&heard) { heard.clear(); }
         }
         let cmd_ctx = self.in_command() || self.choice.is_some() || normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
         if cmd_ctx && has_han(&heard) { heard = zh_to_en(&heard); }

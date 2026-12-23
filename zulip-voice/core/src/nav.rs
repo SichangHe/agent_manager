@@ -221,11 +221,14 @@ impl Nav {
                 let mut from = in_burst.map(|b| b.target).or(playing);
                 let mut burst = in_burst.is_some();
                 let mut r = Jump::Nothing;
+                let mut moved = None;
                 for _ in 0..count.max(1) {
                     let s = Skip { whole, dir, played_ms: self.play_ms, from: from.map(|(a, b)| (a, b as i64)), burst, no_restart: !restart, heard: self.spots[k].last.map(|(a, b)| (a, b as i64)), anchor };
                     r = plan::jump(&msgs, &s);
-                    match r { Jump::To(id, idx) => { from = Some((id, idx)); burst = true; } _ => break }
+                    match r { Jump::To(id, idx) => { from = Some((id, idx)); moved = from; burst = true; } _ => break }
                 }
+                // "back twenty" with fewer before it goes to the first, instead of nowhere (playtest 2026-12-23)
+                if let (Jump::NoEarlier, Some((id, idx))) = (&r, moved) { r = Jump::To(id, idx); }
                 match r {
                     Jump::To(id, idx) => {
                         let pending = in_burst.is_some() || defer;
