@@ -29,6 +29,8 @@ transitions
     - agent: requests resolution, retains the item, queues a message to its creator
 - `todo approve ID` resolves a request created by the caller
     - also before the owner asked for resolution: that withdraws the request, so a creator whose worker is gone can still close
+    - the main manager may do it for a creator that is gone: task closed, machine retired, session not running, or blocked on another machine; the record and `events` name who did it
+        - a successor first takes the request over: `amh todo creator ID --to TASK.md`
 - `todo reject ID --reason REASON` returns it to added
 - resolution requested freezes rewording, dependencies, transfer and repeated completion
 - `task move` offers ownership; `todo take ID` performs the transfer

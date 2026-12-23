@@ -16,7 +16,7 @@ pub const HELD_PRIORITY: i64 = -1;
 /// Burn is measured over this long.
 const BURN_H: i64 = 6;
 
-/// USD per million tokens `(model, input, output, cache read)`, from the `claude-api` skill's model tables (`shared/models.md`, `shared/prompt-caching.md`), checked 2026-11-26. Cache writes cost `CACHE_WRITE_5M`/`CACHE_WRITE_1H` times the input price. Read prices of Fable 5 / Mythos 5 (a quarter of the 5.1 price), Opus 5 and earlier, Sonnet 5 / 4.6 and Haiku are the skill's ~0.1x input rule, not a listed price.
+/// USD per million tokens `(model, input, output, cache read)`, checked 2026-12-23 against https://platform.claude.com/docs/en/about-claude/pricing. Cache writes cost `CACHE_WRITE_5M`/`CACHE_WRITE_1H` times the input price.
 const PRICES: &[(&str, f64, f64, f64)] = &[
     ("claude-fable-5-2", 8.0, 40.0, 0.2),
     ("claude-mythos-5-2", 8.0, 40.0, 0.2),
@@ -24,11 +24,13 @@ const PRICES: &[(&str, f64, f64, f64)] = &[
     ("claude-mythos-5-1", 10.0, 50.0, 0.25),
     ("claude-fable-5", 10.0, 50.0, 1.0),
     ("claude-mythos-5", 10.0, 50.0, 1.0),
+    ("claude-opus-5-6", 4.0, 20.0, 0.2),
     ("claude-opus-5-5", 4.0, 20.0, 0.2),
     ("claude-opus-5", 5.0, 25.0, 0.5),
     ("claude-opus-4-8", 5.0, 25.0, 0.5),
     ("claude-opus-4-7", 5.0, 25.0, 0.5),
     ("claude-opus-4-6", 5.0, 25.0, 0.5),
+    ("claude-sonnet-5-6", 2.0, 10.0, 0.1),
     ("claude-sonnet-5-5", 2.0, 10.0, 0.1),
     ("claude-sonnet-5", 2.0, 10.0, 0.2),
     ("claude-sonnet-4-6", 3.0, 15.0, 0.3),
@@ -90,6 +92,8 @@ pub struct KeyUse {
     pub usd: bool,
     /// Models seen this month that `PRICES` lacks, with request counts; their spend is missing from `used`.
     pub unpriced: Vec<String>,
+    /// Days of this month on which the store recorded nothing, so `used` is a lower bound.
+    pub unrecorded_days: i64,
     pub burn_per_h: f64,
     /// The monthly limit, from `quota.apikey.<name>.monthly_usd` (preferred) or `.monthly_tokens`: neither the proxy nor the Anthropic API exposes it.
     pub limit: Option<f64>,
@@ -148,7 +152,7 @@ impl KeyUse {
 
     pub fn to_json(&self) -> Value {
         json!({"name": self.name, "index": self.index, "auth_index": self.auth_index, "priority": self.priority,
-            "used": self.used, "usd": self.usd, "unpriced": self.unpriced, "burn_per_h": self.burn_per_h, "limit": self.limit, "resets_at": self.resets_at, "failing_since": self.failing_since})
+            "used": self.used, "usd": self.usd, "unpriced": self.unpriced, "unrecorded_days": self.unrecorded_days, "burn_per_h": self.burn_per_h, "limit": self.limit, "resets_at": self.resets_at, "failing_since": self.failing_since})
     }
 
     pub fn from_json(v: &Value) -> Option<Self> {
@@ -167,6 +171,7 @@ impl KeyUse {
                         .collect()
                 })
                 .unwrap_or_default(),
+            unrecorded_days: v["unrecorded_days"].as_i64().unwrap_or_default(),
             burn_per_h: v["burn_per_h"].as_f64().unwrap_or_default(),
             limit: v["limit"].as_f64(),
             resets_at: v["resets_at"].as_i64()?,
@@ -175,12 +180,26 @@ impl KeyUse {
     }
 }
 
+/// The store the charts read too, unless `quota.usage_db` names another.
 fn usage_db_path(settings: &Settings) -> PathBuf {
     match settings::get(settings, "quota.usage_db") {
-        "" => PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-            .join(".local/state/proxy-usage/usage.sqlite"),
+        "" => crate::agent_history::usage_db(settings),
         path => PathBuf::from(path),
     }
+}
+
+/// Whole UTC days of `[since, now]` with no request at all: the collector was off, so spend is counted too low.
+fn days_unrecorded(db: &Connection, since: i64, now: i64) -> Result<i64, String> {
+    let fail = |e| format!("proxy usage store: {e}");
+    let recorded: i64 = db
+        .query_row(
+            "SELECT COUNT(DISTINCT CAST(strftime('%s', ts) AS INTEGER) / 86400) FROM req
+             WHERE ts >= date(?1, 'unixepoch', '-1 day') AND CAST(strftime('%s', ts) AS INTEGER) >= ?1 AND CAST(strftime('%s', ts) AS INTEGER) < ?2",
+            params![since, now - now.rem_euclid(86400)],
+            |row| row.get(0),
+        )
+        .map_err(fail)?;
+    Ok((now.div_euclid(86400) - since.div_euclid(86400) - recorded).max(0))
 }
 
 /// What `auth_index` used in `[since, now]`: USD if `usd` (requests of models missing from `PRICES` count as 0 and are listed in the second value), else tokens. The store holds RFC 3339 `ts` with a local offset, so the index on `ts` narrows by day and `strftime` decides.
@@ -290,6 +309,7 @@ pub fn read(
     let path = usage_db_path(settings);
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("cannot open the proxy usage store {}: {e}", path.display()))?;
+    let unrecorded_days = days_unrecorded(&db, month_start(now), now)?;
     names
         .iter()
         .zip(listed)
@@ -311,6 +331,7 @@ pub fn read(
                 used,
                 usd,
                 unpriced,
+                unrecorded_days,
                 burn_per_h: usage_since(&db, auth_index, now - BURN_H * 3600, usd)?.0
                     / BURN_H as f64,
                 limit: usd_limit.or_else(|| get("monthly_tokens")),
@@ -376,11 +397,15 @@ pub fn lines(keys: &[KeyUse], now: i64) -> String {
             } else {
                 format!("; UNPRICED, missing from spend: {}", k.unpriced.join(", "))
             };
+            let unrecorded = match k.unrecorded_days {
+                0 => String::new(),
+                days => format!("; at least this much: use was not recorded on {days} days this month"),
+            };
             let failing = k.failing_since.map_or(String::new(), |at| {
                 format!("; FAILING: its last request was refused {} ago, so it is held back", span_h((now - at) as f64 / 3600.0))
             });
             format!(
-                "api key {}: {quota}; monthly, resets in {}; priority {}{unpriced}{failing}\n",
+                "api key {}: {quota}; monthly, resets in {}; priority {}{unpriced}{unrecorded}{failing}\n",
                 k.name,
                 span_h(k.hours_left(now)),
                 k.priority
@@ -402,6 +427,7 @@ mod tests {
             used,
             usd: false,
             unpriced: Vec::new(),
+            unrecorded_days: 0,
             burn_per_h: 0.0,
             limit,
             failing_since: None,
@@ -411,6 +437,19 @@ mod tests {
                     .timestamp(),
             ),
         }
+    }
+
+    #[test]
+    fn days_without_any_request_are_counted() -> Result<(), Box<dyn std::error::Error>> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE req(ts TEXT)")?;
+        for ts in ["2026-12-01T00:00:02.4-08:00", "2026-12-02T09:00:00Z", "2026-12-04T10:00:00.123456789Z"] {
+            db.execute("INSERT INTO req VALUES (?1)", params![ts])?;
+        }
+        let at = |day, hour| Utc.with_ymd_and_hms(2026, 12, day, hour, 0, 0).unwrap().timestamp();
+        assert_eq!(days_unrecorded(&db, at(1, 0), at(5, 6))?, 1, "only Dec 3");
+        assert_eq!(days_unrecorded(&db, at(1, 0), at(1, 6))?, 0, "today is not over");
+        Ok(())
     }
 
     #[test]

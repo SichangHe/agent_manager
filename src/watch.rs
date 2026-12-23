@@ -1362,6 +1362,10 @@ impl MailIntake {
                 };
             }
         }
+        // A machine without email settings has no mailbox to log in to.
+        if settings::get(settings, "mail.agent_address").is_empty() {
+            return;
+        }
         if let Link::Down { retry_at } = self.link
             && Instant::now() >= retry_at
         {

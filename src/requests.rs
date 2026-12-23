@@ -239,15 +239,18 @@ pub fn decide(
     creator: &str,
     approve: bool,
     reason: &str,
+    // Whether `creator` decides for a creator that is gone; the caller checked it.
+    in_place: bool,
 ) -> Result<Request, String> {
     let mut records = sync(task)?;
     let request = records
         .iter_mut()
         .find(|r| r.id == id)
         .ok_or("amh: no such request")?;
-    if request.creator != creator {
+    let in_place = in_place && approve && request.creator != creator;
+    if request.creator != creator && !in_place {
         return Err(format!(
-            "amh: only {} may decide this request",
+            "amh: only {} may decide this request; the main manager may withdraw it once that agent is gone, and `amh todo creator ID --to TASK.md` hands it to a successor",
             request.creator
         ));
     }
@@ -255,9 +258,13 @@ pub fn decide(
     if request.stage == Stage::Resolved || (!approve && request.stage != Stage::Requested) {
         return Err("amh: request is not awaiting a resolution decision".to_owned());
     }
-    if request.stage == Stage::Added {
-        request.evidence = "withdrawn by its creator".to_owned();
-    }
+    let withdrawn = request.stage == Stage::Added;
+    request.evidence = match (withdrawn, in_place) {
+        (true, true) => format!("withdrawn by {creator}, because its creator {} is gone", request.creator),
+        (true, false) => "withdrawn by its creator".to_owned(),
+        (false, true) => format!("{}; approved by {creator}, because its creator {} is gone", request.evidence, request.creator),
+        (false, false) => request.evidence.clone(),
+    };
     if !approve && reason.trim().is_empty() {
         return Err("amh: rejection needs --reason".to_owned());
     }
@@ -918,17 +925,21 @@ mod tests {
         let request = finish(&mut worker, &text, "implementation delivered")?;
         assert_eq!(request.stage, Stage::Requested);
         assert_eq!(worker.items, vec![text.clone()]);
-        assert!(decide(&mut worker, &request.id, "other.md", true, "").is_err());
+        assert!(decide(&mut worker, &request.id, "other.md", true, "", false).is_err());
+        let withdrawn = decide(&mut worker.clone(), &request.id, "main_manager.md", true, "", true)?;
+        assert_eq!((withdrawn.stage, withdrawn.evidence.as_str()), (Stage::Resolved, "implementation delivered; approved by main_manager.md, because its creator creator.md is gone"));
+        assert!(decide(&mut worker.clone(), &request.id, "main_manager.md", false, "no", true).is_err(), "in place of a gone creator it can only be withdrawn");
         decide(
             &mut worker,
             &request.id,
             "creator.md",
             false,
             "missing requested behavior",
+            false,
         )?;
         assert_eq!(read(&worker)?[0].stage, Stage::Added);
         finish(&mut worker, &request.id, "missing behavior delivered")?;
-        decide(&mut worker, &request.id, "creator.md", true, "")?;
+        decide(&mut worker, &request.id, "creator.md", true, "", false)?;
         assert!(worker.items.is_empty());
         assert_eq!(
             read(&Task::parse(&worker.name, &worker.render())?)?[0].stage,
@@ -1089,7 +1100,7 @@ mod tests {
         assert!(finish(&mut dependent, &dependent_id, "finished").is_err());
         finish(&mut blocker, &blocker_id, "delivered")?;
         assert!(!unblock(&mut dependent, &[])?);
-        decide(&mut blocker, &blocker_id, "creator.md", true, "")?;
+        decide(&mut blocker, &blocker_id, "creator.md", true, "", false)?;
         assert!(unblock(&mut dependent, std::slice::from_ref(&blocker_id))?);
         assert_eq!(notifications(&dependent)?.len(), 1);
         assert!(!unblock(&mut dependent, std::slice::from_ref(&blocker_id))?);

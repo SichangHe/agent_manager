@@ -79,16 +79,20 @@ pub struct Tree {
     pub memory: u64,
 }
 
+/// The session of each process seen under its agent, by PID and start time.
+type Seen = BTreeMap<(i32, String), String>;
+
 /// Which session each process belongs to, `None` when nothing proves one. Its own environment decides, else its nearest ancestor's (Apple's programs hide theirs).
 /// `homes` remembers which session each Codex home folder serves: Codex's app server, which runs the commands, does not name the session, but the terminal client using the same folder does.
-fn owners(table: &[Proc], homes: &mut BTreeMap<String, String>) -> Vec<Option<String>> {
+/// `seen` remembers what was found: macOS hides the environment of its own shells, so one that is cut loose from its agent can be known only from an earlier look.
+fn owners(table: &[Proc], homes: &mut BTreeMap<String, String>, seen: &mut Seen) -> Vec<Option<String>> {
     for proc in table {
         if let (Some(session), Some(home)) = (&proc.session, &proc.codex_home) {
             homes.insert(home.clone(), session.clone());
         }
     }
     let at: BTreeMap<i32, usize> = table.iter().enumerate().map(|(i, p)| (p.pid, i)).collect();
-    table
+    let owners: Vec<Option<String>> = table
         .iter()
         .map(|proc| {
             let mut proc = proc;
@@ -99,11 +103,16 @@ fn owners(table: &[Proc], homes: &mut BTreeMap<String, String>) -> Vec<Option<St
                 if let Some(home) = &proc.codex_home {
                     return homes.get(home).cloned();
                 }
+                if let Some(session) = seen.get(&(proc.pid, proc.start.clone())).filter(|_| !at.contains_key(&proc.ppid) || proc.ppid == 1) {
+                    return Some(session.clone());
+                }
                 proc = &table[*at.get(&proc.ppid)?];
             }
             None
         })
-        .collect()
+        .collect();
+    *seen = table.iter().zip(&owners).filter_map(|(p, owner)| Some(((p.pid, p.start.clone()), owner.clone()?))).collect();
+    owners
 }
 
 /// Every agent's commands. `rate` gives a process's CPU use in cores since the last look.
@@ -231,6 +240,7 @@ pub struct Watch {
     last: BTreeMap<(i32, String), f64>,
     last_at: Option<std::time::Instant>,
     homes: BTreeMap<String, String>,
+    seen: Seen,
     over_since: BTreeMap<(String, Over), i64>,
     paused: Vec<Paused>,
     slowed: BTreeSet<(i32, String)>,
@@ -245,7 +255,7 @@ impl Watch {
             return Ok(());
         };
         let exempt: Vec<&str> = EXEMPT.into_iter().chain(settings::get(settings, "limits.exempt").split(',').map(str::trim).filter(|n| !n.is_empty())).collect();
-        let owners = owners(table, &mut self.homes);
+        let owners = owners(table, &mut self.homes, &mut self.seen);
         let gap_s = self.last_at.map(|at| at.elapsed().as_secs_f64());
         let last = std::mem::take(&mut self.last);
         let rate = |proc: &Proc| {
@@ -521,7 +531,7 @@ mod tests {
     #[test]
     fn only_commands_proven_to_be_an_agents_are_counted() {
         let table = table();
-        let owners = owners(&table, &mut BTreeMap::new());
+        let owners = owners(&table, &mut BTreeMap::new(), &mut Seen::new());
         let found = commands(&table, &owners, &EXEMPT, |_| 0.5);
         let pids = |session: &str| found[session].iter().map(|tree| tree.all.iter().map(|&i| table[i].pid).collect::<Vec<_>>()).collect::<Vec<_>>();
         assert_eq!(found.len(), 2);
@@ -531,7 +541,29 @@ mod tests {
         assert_eq!(shown(&table[7].command), "python3 loop.py", "arguments are never written down");
         // Codex's app server with no client known: nothing proves the owner.
         let alone: Vec<Proc> = table.iter().filter(|p| p.pid != 32).cloned().collect();
-        assert_eq!(super::owners(&alone, &mut BTreeMap::new())[11], None);
+        assert_eq!(super::owners(&alone, &mut BTreeMap::new(), &mut Seen::new())[11], None);
+    }
+
+    #[test]
+    fn a_shell_that_hides_its_session_is_remembered_after_it_detaches() {
+        let line = |pid: i32, ppid: i32, start: &str, command: &str| parse(&format!("{pid} {ppid} R 1000 0:01.00 Tue Dec 22 16:00:{start} 2026 {command}")).unwrap();
+        let mut agent = line(20, 1, "01", "claude");
+        agent.session = Some(A.into());
+        let mut seen = Seen::new();
+        let mut look = |table: &[Proc]| owners(table, &mut BTreeMap::new(), &mut seen);
+        let mine = || Some(A.to_owned());
+        assert_eq!(look(&[agent.clone(), line(21, 20, "02", "/bin/sh loop"), line(22, 1, "03", "/bin/sh other")]), [mine(), mine(), None]);
+        // Cut loose, with a new child.
+        assert_eq!(look(&[agent.clone(), line(21, 1, "02", "/bin/sh loop"), line(23, 21, "04", "/usr/bin/yes")]), [mine(), mine(), mine()]);
+        assert_eq!(look(&[line(21, 1, "09", "/bin/sh loop")]), [None], "the PID again, but another process");
+    }
+
+    /// Not a check: the busy command of the next test. A shell would not do: macOS hides its environment.
+    #[test]
+    fn busy_when_asked() {
+        while std::env::var_os("AMH_TEST_BUSY").is_some() {
+            std::hint::spin_loop();
+        }
     }
 
     #[test]
@@ -565,7 +597,7 @@ mod tests {
         let store = Store { root: root.clone(), state_dir: root.clone() };
         // A session this machine's Omnigent does not know, on a port nothing listens on: the notice fails, the pause must not.
         let session = format!("{:032x}", std::process::id());
-        let mut child = Command::new("sh").args(["-c", "while :; do :; done"]).env("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", &session).spawn().unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap()).args(["--exact", "limits::tests::busy_when_asked"]).env("AMH_TEST_BUSY", "1").stdout(std::process::Stdio::null()).env("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", &session).spawn().unwrap();
         let pid = i32::try_from(child.id()).unwrap();
         let mine = || processes().unwrap().into_iter().filter(|p| p.pid == pid).collect::<Vec<_>>();
         let mut settings: Settings = [("limits.mode", "log"), ("limits.cpu_cores", "0.05"), ("limits.for_s", "0"), ("omnigent.url", "http://127.0.0.1:9")].map(|(k, v)| (k.into(), v.into())).into();

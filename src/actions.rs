@@ -224,6 +224,26 @@ fn ask_human(store: &Store, asker: &str, what: &str) -> Result<String, String> {
     Ok(id)
 }
 
+/// Whether the agent that created a request can no longer decide it: its task is gone or closed, its machine is retired, or its session does not run. A task blocked on another machine counts too: nothing runs there for it.
+// The main manager: "let the main manager or a successor task withdraw questions left by retired tasks, with a log line saying who did it"
+fn creator_gone(settings: &std::collections::BTreeMap<String, String>, store: &Store, creator: &str) -> Result<bool, String> {
+    if creator.is_empty() || !creator.ends_with(".md") {
+        return Ok(false);
+    }
+    if !store.contains(creator)? {
+        return Ok(true);
+    }
+    let task = store.load(creator)?;
+    if task.field("status") == Some("done") || crate::remote::task_retired(settings, &task) {
+        return Ok(true);
+    }
+    if crate::remote::task_elsewhere(settings, &task) {
+        return Ok(task.field("status") == Some("blocked"));
+    }
+    let state = omnigent::fetched_status(settings, task.address()).0;
+    Ok(task.address().is_empty() || !matches!(state, "ready" | "running" | "paused"))
+}
+
 /// Release tasks blocked on a task that closed, remind about other blocks and outside waits with backoff, and date undated requests; the watcher calls this every few minutes under the store lock.
 // 🧑 "What are the waiting on? Previously I asked for the task blocked on to block on other tasks, was that ever implemented?"
 // 🧑 "Blocked tasks that are not blocked on other tasks should have long reminders with exponential backoff. Maybe 1hr, base 1.5?"
@@ -1618,13 +1638,24 @@ pub fn run(values: &Value) -> Result<u8, String> {
             let id = need("id");
             let owner = find_owner(&store, id)?.ok_or("amh: no such request ID")?;
             let mut owner = owner;
+            let creator = requests::read(&owner)?.into_iter().find(|r| r.id == id).map(|r| r.creator).unwrap_or_default();
+            let in_place = creator != caller.name && {
+                let settings = settings::load().map_err(|message| format!("amh: {message}"))?;
+                let main = settings::get(&settings, "main_manager");
+                let is_main = caller.name == settings::get(&settings, "main_manager_task") || (!main.is_empty() && caller.address() == main);
+                is_main && creator_gone(&settings, &store, &creator)?
+            };
             let request = requests::decide(
                 &mut owner,
                 id,
                 &caller.name,
                 action.1 == "approve",
                 need("reason"),
+                in_place,
             )?;
+            if in_place {
+                crate::log::event(&store.state_dir, "request withdrawn for a gone task", &request.id, serde_json::json!({"by": caller.name, "creator": creator}))?;
+            }
             let recipient = owner.name.clone();
             requests::queue(
                 &mut owner,
