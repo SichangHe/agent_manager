@@ -207,6 +207,10 @@ impl Scanner {
         for line in crate::claude_first::pass(settings, store, wall_s) {
             log(&line);
         }
+        match crate::busy::pass(settings, store, wall_s) {
+            Ok(lines) => lines.iter().for_each(|line| log(line)),
+            Err(error) => log(&format!("busy agents: {error}")),
+        }
         for line in crate::revive::pass(settings, store, &found, wall_s) {
             log(&line);
         }

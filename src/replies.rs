@@ -68,16 +68,38 @@ pub fn expect(state_dir: &Path, address: &str, asked_s: i64) -> Result<(), Strin
         .map_err(|error| format!("cannot record the reply owed by {address}: {error}"))
 }
 
-/// Whether a tool call ran `amh tell human`, which already gave the human this turn's answer.
+/// Whether a tool call ran `amh tell human` or `amh tell nobody`, so that this turn's final text goes to nobody.
+// 2026-12-23: a turn whose calls only searched the code for "tell nobody" counted, and the human got no answer to a question.
 fn told_human(item: &Value) -> bool {
-    let call = [&item["arguments"], &item["args"], &item["input"]]
-        .iter()
-        .map(|field| match field {
-            Value::String(text) => text.clone(),
-            other => other.to_string(),
-        })
-        .collect::<String>();
-    call.contains("amh") && (call.contains("tell human") || call.contains("tell nobody"))
+    [&item["arguments"], &item["args"], &item["input"]].into_iter().any(|field| match field {
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(inner @ (Value::Object(_) | Value::Array(_))) => runs_tell(&inner),
+            _ => runs_tell(field),
+        },
+        other => runs_tell(other),
+    })
+}
+
+/// Whether any command in `call` is such a call: `amh` where a shell expects a command, not in a pattern, a quoted text or a file being written.
+fn runs_tell(call: &Value) -> bool {
+    let tells = |words: &[&str]| {
+        let wrapper = |word: &&&str| ["command", "exec", "env", "time", "timeout"].contains(*word) || word.contains('=') || word.starts_with(|c: char| c.is_ascii_digit());
+        let at = words.iter().take_while(wrapper).count();
+        let Some((program, mut rest)) = words[at..].split_first() else { return false };
+        if *program != "amh" && !program.ends_with("/amh") {
+            return false;
+        }
+        if rest.first() == Some(&"--task-file") {
+            rest = rest.get(2..).unwrap_or_default();
+        }
+        matches!(rest, ["tell", "human" | "nobody", ..]) && !rest.contains(&"--help")
+    };
+    match call {
+        Value::String(text) => text.split(['\n', ';', '&', '|', '(', '{']).any(|part| tells(&part.split_whitespace().collect::<Vec<_>>())),
+        Value::Array(parts) => tells(&parts.iter().filter_map(Value::as_str).collect::<Vec<_>>()) || parts.iter().any(runs_tell),
+        Value::Object(fields) => fields.values().any(runs_tell),
+        _ => false,
+    }
 }
 
 /// Move what the agent at `old` owes the human to its replacement at `new`, so a reply owed when a task's agent is replaced comes from the new one.
@@ -380,6 +402,23 @@ mod tests {
         assert_eq!(super::parse(&row), vec![100]);
         let call = serde_json::json!({"type": "function_call", "arguments": "{\"command\": \"amh tell nobody\"}"});
         assert!(super::told_human(&call));
+        let ran = |command: &str| super::told_human(&serde_json::json!({"arguments": serde_json::json!({"command": command}).to_string()}));
+        for command in [
+            "cd /tmp && amh tell human --file /tmp/h.txt | tail -3",
+            "cat > /tmp/h <<'E'\nhello\nE\namh --task-file x.md tell human < /tmp/h",
+            "A=1 timeout 30 ~/.cargo/bin/amh tell nobody",
+        ] {
+            assert!(ran(command), "{command}");
+        }
+        assert!(super::told_human(&serde_json::json!({"input": {"command": ["bash", "-lc", "amh tell human hi"]}})));
+        for command in [
+            r#"cd ~/src/amh; grep -n "tell nobody\|\"nobody\"" -r src"#,
+            "python3 - <<'E'\ns.replace('need no `amh tell nobody`', '')\nE",
+            "amh tell human --help",
+            "amh tell manager 'I will tell human later'",
+        ] {
+            assert!(!ran(command), "{command}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
