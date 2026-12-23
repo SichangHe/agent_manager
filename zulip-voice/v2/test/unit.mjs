@@ -247,6 +247,22 @@ assert.ok(ms > 2900 && ms < 3100, 'wav duration ' + ms);
   assert.ok(!mc(att.body).chunks.some(c => //.test(c.speech) || c.block === 1));
 }
 
+{
+  // one tab speaks at a time; a spec-like lock manager: a grant and the AbortError of a stolen lock arrive as separate tasks
+  const {createTurn} = await import('../turn.mjs');
+  const mgr = () => { let held = null; return {request(_, how, cb) { return new Promise((res, rej) => setTimeout(async () => {
+    if (how.steal && held) { const h = held; held = null; setTimeout(() => h.rej(Object.assign(Error('stolen'), {name: 'AbortError'}))); }
+    if (held) { res(await cb(null)); return; }
+    const me = held = {rej}; const v = await cb({}); if (held === me) held = null; res(v); })); }}; };
+  const sleep = ms => new Promise(r => setTimeout(r, ms)), locks = mgr(); let t = 0; const now = () => t;
+  const mk = n => { const x = createTurn({log() {}, locks, now}); x.lost = 0; x.onLost = () => x.lost++; return x; };
+  const a = mk(), b = mk(), A = (c, m) => { if (!c) throw Error(m); };
+  await Promise.all([a.take(), a.take(), a.ask()]); await sleep(20); A(a.mine() && a.lost === 0, 'double take');
+  A(!(await b.ask()), 'b asks'); await b.take(); await sleep(20); A(b.mine() && !a.mine() && a.lost === 1 && b.lost === 0, 'b takes');
+  b.free(); t = 1500; b.free(); await sleep(20); A(!b.mine(), 'freed'); A(await a.ask(), 'a asks'); await sleep(20); A(a.mine() && a.lost === 1, 'a has it');
+  a.free(); t = 3000; a.free(); const p = a.ask(); a.take(); await p; await sleep(20); A(a.mine() && a.lost === 1, 'ask then take');
+  console.log('ok one tab speaks at a time');
+}
 { // shared rate-limit gate: one 429 closes every path until the reset; waiters leave one stagger apart; repeated 429s back off
   const {createGate} = await import('../gate.mjs');
   const FAST = 1000, slept = [], now = () => Date.now() * FAST;   // time runs 1000x faster than real time

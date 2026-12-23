@@ -19,7 +19,8 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
   const routing = {priorities: {}, closed: []};
   let sttText = 'hello';   // what every speech-to-text request answers (`setStt`)
   const held = [];   // relay answers kept back while `holdRelay(true)`
-  let holding = false, nextMsgId = 100, nextEventId = 1, queueSeq = 0, queueId = null, fault = null, faultTimer = null;
+  const queues = new Set();   // one per tab or page load
+  let holding = false, nextMsgId = 100, nextEventId = 1, queueSeq = 0, fault = null, faultTimer = null;
 
   const push = event => {
     const e = {id: nextEventId++, ...event};
@@ -74,7 +75,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
     return {streams: [...by.values()], count: 0};   // no sender_ids, as in real Zulip
   }
   function longPoll(p) {
-    if (p.queue_id !== queueId) return err(400, 'BAD_EVENT_QUEUE_ID', 'Bad event queue id: ' + p.queue_id);
+    if (!queues.has(p.queue_id)) return err(400, 'BAD_EVENT_QUEUE_ID', 'Bad event queue id: ' + p.queue_id);
     const ready = () => events.filter(e => e.id > p.last_event_id);
     if (ready().length || p.dont_block === true) return ok({events: ready()});
     return new Promise(resolve => {
@@ -96,7 +97,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
     if (fault?.kind === 'down') return {abort: true};
     if (fault?.kind === 'limit') return err(429, 'RATE_LIMIT_HIT', 'API usage exceeded rate limit', {'retry-after': Math.max(1, Math.ceil((fault.until - Date.now()) / 1000))});
     const one = /^messages\/(\d+)$/.exec(path), topicsOf = /^users\/me\/(\d+)\/topics$/.exec(path);
-    if (method === 'POST' && path === 'register') { queueId = 'q' + ++queueSeq; return ok({queue_id: queueId, last_event_id: nextEventId - 1, unread_msgs: unreadMsgs()}); }
+    if (method === 'POST' && path === 'register') { const id = 'q' + ++queueSeq; queues.add(id); return ok({queue_id: id, last_event_id: nextEventId - 1, unread_msgs: unreadMsgs()}); }
     if (method === 'GET' && path === 'events') return longPoll(p);
     if (method === 'GET' && path === 'messages') {
       const list = select(p.narrow, p), all = select(p.narrow, {num_before: 1e9});
@@ -151,7 +152,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
     /** While held, the relay answers no request (a slow or dead relay); `holdRelay(req => bool)` holds only the requests it picks; `holdRelay(false)` delivers the kept answers. */
     setStt: text => { sttText = text; },
     holdRelay: on => { holding = on; if (!on) for (const req of held.splice(0)) relayAnswer(req); },
-    expireQueue: () => { queueId = null; },
+    expireQueue: () => { queues.clear(); },
     setPriorities: (priorities, closed = []) => { routing.priorities = priorities; routing.closed = closed; },
     isRead: id => byId(id).flags.includes('read'),
     /** Greatest number of non-event calls started within any 60 s window. */

@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {createFake, IDS} from './fake-zulip.mjs';
@@ -24,6 +24,7 @@ export async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, pr
   if (live) {   // its own copy of the build, so `publish()` can put a newer build (all module URLs and the version changed) on the same site
     const dir = mkdtempSync(tmpdir() + '/zv-live-');
     cpSync(ctx.dist, dir, {recursive: true});
+    ctx.closers.push(async () => rmSync(dir, {recursive: true, force: true}));
     srv = await serve(dir); ctx.closers.push(srv.close);
     publish = (edit = text => text) => {   // `edit` changes the new app.mjs (to break it)
       const old = readFileSync(dir + '/version.txt', 'utf8').trim(), next = createHash('sha1').update(old + Date.now()).digest('hex').slice(0, 10);
@@ -73,7 +74,8 @@ scenarios.switchNextTakesTopUnread = async ctx => {
     fake.setPriorities({gamma: 1, alpha: 2, beta: 3});
   }});
   await app.waitFor('threads listed', () => window.__voice.model.topics().length === 3);
-  const top = await app.page.evaluate(() => window.__voice.model.topics().find(t => t.unread > 0 && t.name !== 'alpha').name);   // the first unread thread as listed (urgent ones come first)
+  const top = 'gamma';   // the first unread thread as listed, once the priorities have arrived
+  await app.waitFor('priorities', () => window.__voice.model.topics().find(t => t.unread > 0 && t.name !== 'alpha')?.name === 'gamma');
   await app.page.click('#next-unread', {force: true});
   await app.waitFor('switched', () => document.getElementById('agent-name').textContent !== 'alpha');
   assert.equal(await app.page.evaluate(() => document.getElementById('agent-name').textContent), top);
@@ -545,12 +547,12 @@ scenarios.rateLimitClosesGate = async ctx => {
   await app.waitFor('calls resume after the rate limit', async () => (await window.__voice.zulip.call('GET', 'users/me')).ok, undefined, 15000);
 };
 
-// (f) 2026-11-28 170fe2c: offline, server-only buttons answer a tap with ✕ and do nothing; sending keeps the draft.
+// (f) 2026-11-28 170fe2c: offline, server-only buttons answer a tap with ✕ and do nothing; a typed message waits in the thread and goes once by itself (2026-12-23, as in Neovim).
 scenarios.offlineButtonsRefuse = async ctx => {
   const {fake, app} = await world(ctx);
   fake.setFault('down');
   await app.waitFor('offline', () => document.body.classList.contains('offline'), undefined, 20000);
-  for (const id of ['attach', 'mic', 'send']) assert.equal(await app.page.evaluate(id => document.getElementById(id).hasAttribute('data-needs-server'), id), true, `${id} is not marked server-only`);
+  for (const id of ['attach', 'mic']) assert.equal(await app.page.evaluate(id => document.getElementById(id).hasAttribute('data-needs-server'), id), true, `${id} is not marked server-only`);
   const flashText = () => app.page.evaluate(() => document.getElementById('tap-flash').textContent);
   for (const id of ['attach', 'mic']) {
     await app.page.evaluate(() => { document.getElementById('tap-flash').textContent = ''; });
@@ -560,9 +562,14 @@ scenarios.offlineButtonsRefuse = async ctx => {
   }
   await app.page.locator('#draft').fill('typed while offline');
   await app.submit();
-  await app.waitLog(/send while offline: not sent/, 3000);
-  assert.equal(fake.messages.filter(m => m.content === 'typed while offline').length, 0, 'an offline send reached the server');
-  assert.equal(await app.page.locator('#draft').inputValue(), 'typed while offline', 'the draft was lost');
+  await app.waitLog(/send while offline: waits/, 3000);
+  const posted = () => fake.messages.filter(m => m.content === 'typed while offline').length;
+  assert.equal(posted(), 0, 'an offline send reached the server');
+  assert.equal(await app.page.locator('#draft').inputValue(), '', 'the text is in the box and in the thread');
+  assert.match(await app.page.locator('.msg.mine').last().innerText(), /typed while offline[\s\S]*Waiting for connection/);
+  fake.setFault(null);
+  for (let i = 0; i < 200 && !posted(); i++) await sleep(100);
+  await sleep(1500); assert.equal(posted(), 1, 'sent when the connection is back, once');
 };
 
 // 2026-11-30 🧑 "The web app should not refresh itself. It should live reload the script it's running." and "when the browser page reloads. The pad loses its ability to. Get voice ... The user has to click something. And in voice control, the user does not click":
@@ -764,6 +771,31 @@ scenarios.spokenReplyLeavesThePageWhereItIs = async ctx => {
   for (let i = 0; i < 80 && mine() === n; i++) await sleep(100);
   await sleep(800); assert.ok(await toEnd() < 5, 'a typed message does not show');
 };
+/** Two tabs of one browser: play pressed in the second takes over, the first pauses and stops listening; a message is read by one tab only, and the tab left alone reads again. */
+scenarios.oneTabSpeaksAtATime = async ctx => {
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true}}), first = app.page;
+  await app.unlock(); await first.waitForFunction(() => window.__voice.vctl.enabled());
+  const second = await first.context().newPage(), errors = []; second.on('pageerror', e => errors.push(e.message));
+  await second.goto(first.url()); await second.waitForFunction(() => window.__voice?.events.info().state === 'live'); await second.locator('#feed').click();
+  const starts = async p => p.isClosed() ? [] : p.evaluate(() => [...window.__voice.log.text().matchAll(/audio\s+start (\d+):0/g)].map(m => +m[1]));
+  const wait = async (what, cond, ms = 9000) => { for (const t = Date.now(); !await cond(); await sleep(50)) if (Date.now() - t > ms) throw Error(`timed out: ${what}; first ${await starts(first)}, second ${await starts(second)}\n${(await first.evaluate(() => window.__voice.log.text())).split('\n').slice(-60).join('\n')}`); };
+  const on = p => p.evaluate(() => window.__voice.vctl.enabled()), status = p => p.evaluate(() => window.__voice.player.snapshot().status);
+  assert.equal(await on(second), false, 'both tabs listen');
+  fake.post({topic: 'alpha', content: '[Alpha] Report\n\nThe first report has a few words to read aloud, so that it lasts a while. ' + 'And some more words. '.repeat(30)});
+  await wait('the first tab reads', async () => (await starts(first)).length > 0);
+  await sleep(3500); assert.deepEqual(await starts(second), [], 'the second tab reads too');
+  await second.locator('#play').click();
+  await wait('the second tab reads after play', async () => (await status(second)) === 'playing');
+  await wait('the first tab is quiet', async () => !['playing', 'loading'].includes(await status(first)) && !await on(first));
+  await sleep(2500); assert.ok(!['playing', 'loading'].includes(await status(first)), 'the first tab took the turn back by itself');
+  assert.equal(await second.evaluate(() => window.__voice.log.text().includes('another tab of this browser speaks now')), false, 'the second tab lost the turn');
+  assert.equal(await first.evaluate(() => JSON.parse(localStorage.getItem('voice2-vc'))), true, 'the saved listening setting was changed');
+  await second.close();
+  const n = (await starts(first)).length;
+  await first.locator('#play').click(); await wait('the first tab reads again', async () => (await status(first)) === 'playing' || (await starts(first)).length > n);
+  assert.equal(await first.evaluate(() => window.__voice.log.text().split('another tab of this browser speaks now').length), 2, 'the first tab lost the turn more than once (to itself?)');
+  assert.deepEqual(errors, []);
+};
 // 🧑 2026-12-22 "I am seeing very large lag after I finish input mode ... the text appears in the input box for perhaps five seconds": at the end word the box closes and the
 // reply shows as being sent, however slow its last transcript is; what is typed meanwhile stays in the box and is not part of the reply
 scenarios.endWordClosesTheBoxAtOnce = async ctx => {
@@ -906,7 +938,7 @@ scenarios.messageWaitsForAppSpeech = async ctx => {
   await app.page.evaluate(() => { window.__voice.player.say('Now on alpha'); });   // the prompt is being made while the message arrives
   await app.waitFor('the message plays', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
   await sleep(1500);
-  assert.ok(await app.page.evaluate(() => window.__spoke) > 3, 'the prompt was never sampled\n' + (await app.page.evaluate(() => window.__voice.log.text())).split('\n').slice(-25).join('\n'));
+  assert.ok(await app.page.evaluate(() => window.__spoke) > 3, 'the prompt was never sampled\n' + (await app.page.evaluate(() => window.__voice.log.text())).split('\n').slice(-60).join('\n'));
   assert.equal(await app.page.evaluate(() => window.__overlap), 0, 'a message played while the app was speaking');
 };
 
@@ -1614,7 +1646,7 @@ scenarios.keywordsHiddenForGuest = async ctx => {
 };
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const dist = process.env.DIST ?? (() => { const d = mkdtempSync(tmpdir() + '/zv-scn-'); execFileSync('node', [new URL('../build.mjs', import.meta.url).pathname, d], {stdio: 'ignore'}); return d; })();
+  const dist = process.env.DIST ?? (() => { const d = mkdtempSync(tmpdir() + '/zv-scn-'); process.on('exit', () => rmSync(d, {recursive: true, force: true})); execFileSync('node', [new URL('../build.mjs', import.meta.url).pathname, d], {stdio: 'ignore'}); return d; })();
   const failures = await runAll(dist, process.argv.slice(2));
   for (const {name, error} of failures) console.error(`FAIL ${name}: ${error.stack ?? error}`);
   process.exit(failures.length ? 1 : 0);

@@ -391,8 +391,9 @@ export function createVoiceControl(ctx) {
     if (!r.ok && retry && voiceControl && kwsEnabled()) { setTimeout(() => { if (voiceControl && kwsEnabled() && !kwsSpotter.ready()) loadKws(false); }, 8000); }
     if (!r.ok && voiceControl) { toast(tr('vc.kwsFailed')); setTimeout(() => $('set-kws').checked = kwsEnabled(), 0); }
   }
-  async function setVoiceControl(on) {
-    voiceControl = on; voiceListening = on; store.set('voice2-vc', on); vs(TAG.voiceOn, '', on ? 1 : 0);
+  async function setVoiceControl(on, save = true) {
+    if (on) ctx.turn.take();
+    voiceControl = on; voiceListening = on; if (save) store.set('voice2-vc', on); vs(TAG.voiceOn, '', on ? 1 : 0);
     $('set-voice').checked = on; vcUi();
     if (!on) { recorder.listen(false); kwsSpotter.unload(); return; }
     if (kwsEnabled()) loadKws(); else log('kws', 'on-device start word is OFF in Settings: start words take the server path (slower)');
@@ -441,7 +442,7 @@ export function createVoiceControl(ctx) {
     enabled: () => voiceControl,
     suspended,
     /** For tests and the debug page: what the device or the transcript would deliver. */
-    hear: {clip: onCommandClip, keyword: onKwsHit, commands: text => finalText(++utteranceCount, text, 800, 0, 0), on: () => { if (voiceControl) return; voiceControl = true; vs(TAG.voiceOn, '', 1); }, onset: utt => vs(TAG.onset, '', utt), failed: utt => vs(TAG.failed, '', utt)},
+    hear: {clip: onCommandClip, keyword: onKwsHit, commands: text => finalText(++utteranceCount, text, 800, 0, 0), on: () => { if (voiceControl) return; ctx.turn.take(); voiceControl = true; vs(TAG.voiceOn, '', 1); }, onset: utt => vs(TAG.onset, '', utt), failed: utt => vs(TAG.failed, '', utt)},
     sessionOpen,
     /** 🧑 2026-12-06 "the core owns every sound": the app asks for an earcon (`updated`, `interrupted`, `disconnected`, `limited`, `nothing`, `error`, `tick`, ...) and the core queues, drops or plays it. */
     cue: kind => vs(TAG.cue, kind),   // spoken by the core: `upload_failed`, `transcribe_failed`, `no_previous`, `no_other`, `nothing`, `updated`, `limited`, ...; `interrupted` throttled by the core; `error` plays nothing
@@ -478,7 +479,13 @@ export function createVoiceControl(ctx) {
     micQuietMs: () => recorder.quietMs(),
     /** A saved "on" re-arms after reload: try at once, else on the first tap anywhere. */
     relocalize() { setVcState(...vcShown); },
-    start() { if (voiceControl) { $('set-voice').checked = true; setVcState('waiting', 'tap'); setVoiceControl(true); } },
+    async start() {
+      if (!voiceControl) return;
+      $('set-voice').checked = true; setVcState('waiting', 'tap');
+      if (await ctx.turn.ask()) setVoiceControl(true); else setVoiceControl(false, false);   // another tab listens or reads: this one waits until it is asked to
+    },
+    /** Another tab took the turn: this one stops listening; the saved setting stays. */
+    yield() { if (voiceControl) setVoiceControl(false, false); },
     onGesture() { if (voiceControl && !recorder.active() && !voiceListening) setVoiceControl(true); },
     soundLeftMs: () => recorder.earconLeftMs(),
     /** The draft was sent by hand: a later timer must not send it again. */
