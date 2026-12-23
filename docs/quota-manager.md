@@ -29,10 +29,13 @@ observer (`amh quota serve`, `--live` to act)
 - the watcher's minute pass (`quota_observer::watcher_pass`) clears Claude's session limit evidence on `quota_appeared` and tells about a dead observer
 - priority pausing (`src/quota_pause.rs`, main machine, in the watcher's pass): 🧑 "Of course we need priority pausing"
     - burn comes from the proxy's token log (`src/quota_tokens.rs`): the account shows whole percents only, a tick every hour or two when burn is low; the ticks of the last 48 h teach how many tokens (input 1, cache read 0.1, cache write 1.25, output 5) make 1 %, and the tokens of the last hour then give the burn now
-        - no use of the log when it is silent for 20 min, has a hole, saw under 3 % of ticks, or shows two credentials with one email: then burn is fitted to the percentages (`quota_pace`), one change per hour
+        - a silent log is no burn as long as the collector shows that it runs (table `up` of the usage store: since when, until when it lost nothing); an idle account gets no fresh reading, so waiting for one would hold everybody for good
+        - no use of the log when the collector has not shown itself for 20 min (without `up`: when the log is silent that long), when it has a hole, saw under 3 % of ticks, or shows two credentials with one email: then burn is fitted to the percentages (`quota_pace`), one change per hour
     - ceiling: the most a provider can burn without running dry before a refill
     - more wait: burn minus its uncertainty is above the ceiling, in the last hour and since the last change (up to 6 h); in proportion to the excess, at most once an hour
-    - fewer wait: burn of the last hour plus its uncertainty is under the ceiling; 3 workers every 20 min, highest priority first
+    - fewer wait: burn of the last hour, and of the last 20 min, plus its uncertainty is under the ceiling; 3 workers every 20 min, highest priority first; for Claude 5 every 10 min while the last hour is under 0.6 of the ceiling
+        - one let back that has not worked within 3 min (no turn, no background command) has nothing to do: the next one gets its place
+    - the main manager is told once when workers wait while burn of the last hour stays under half of the ceiling for 30 min more, or is unknown for 1 h
     - order: `amh task priorities` (`launch.priority_tasks`, unread urgent, numbers lower first, unset last)
     - never wait: managers, guests, `hold.never`, held agents, other machines' tasks
     - waiting: `omnigent::send` refuses all but the human's messages (queued ones are retried), no reminders or revival; a turn already running goes on

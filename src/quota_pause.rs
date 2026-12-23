@@ -24,6 +24,19 @@ const BACK_S: i64 = 1200;
 const BACK_N: usize = 3;
 /// Burn now is measured over this long.
 const NOW_S: i64 = 3600;
+/// Nobody is let back either while burn over this long is too high: those let back last show here first.
+const LATEST_S: i64 = 1200;
+/// While Claude burns less than this share of its ceiling, `QUICK_N` workers come back every `QUICK_S`.
+// oak_main_manager.md, 2026-12-23: "Release faster while use is far below the affordable rate: e.g. 5 workers every 10 minutes while the last hour is under 0.5 %/h, then back to 3 per 20 minutes" (affordable was 0.82); "Codex ... stays slow"
+const QUICK_SHARE: f64 = 0.6;
+const QUICK_N: usize = 5;
+const QUICK_S: i64 = 600;
+/// A worker let back that has not worked this long after has nothing to do: the next one gets its place.
+const SETTLE_S: i64 = 180;
+/// The main manager is told when burn stays under this share of the ceiling, or unknown, while workers wait: for `NOW_S`, as the rate covers it, and `LOW_S` on.
+// oak_main_manager.md, 2026-12-23: "Alert me if use stays under half of the affordable rate for 1 hour while workers wait."
+const LOW_SHARE: f64 = 0.5;
+const LOW_S: i64 = 1800;
 
 /// One provider's burn, all in % of one account per hour.
 #[derive(Clone, Copy, Debug)]
@@ -46,19 +59,51 @@ impl Burn {
 
 /// How many of `n` workers may run next, highest priority first, given how many may now (`None` = all). Pure.
 ///
-/// `recent`: burn of the last hour; `since`: burn since the last change. Both clearly over the ceiling: cut in proportion. Recent burn clearly under it: let a few back. In between, no change.
-fn next_keep(keep: Option<usize>, n: usize, recent: Burn, since: Burn, age_s: i64, back_s: i64) -> Option<usize> {
+/// `recent`: burn of the last hour; `since`: burn since the last change. Both clearly over the ceiling: cut in proportion. Else `back` more may run.
+fn next_keep(keep: Option<usize>, n: usize, recent: Burn, since: Burn, age_s: i64, back: usize) -> Option<usize> {
     let now = keep.unwrap_or(n).min(n);
     if recent.over() && since.over() && age_s >= STEP_S {
         let fit = (now as f64 * (recent.ceiling / recent.rate).clamp(0.0, 1.0)).floor() as usize;
         return Some(fit.min(now.saturating_sub(1)));
     }
-    let keep = keep?;
-    if !recent.under() || age_s < back_s {
-        return Some(keep);
+    let more = keep?.min(n) + back;
+    // Nobody waits any more only by letting somebody back.
+    (back == 0 || more < n).then_some(if back == 0 { keep? } else { more })
+}
+
+/// Workers let back together, and which of them have worked since.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Step {
+    at: i64,
+    /// When the last of them were let back.
+    topped_at: i64,
+    released: BTreeSet<String>,
+    worked: BTreeSet<String>,
+}
+
+impl Step {
+    fn from_json(v: &Value) -> Self {
+        let set = |key: &str| v[key].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
+        Self { at: v["at"].as_i64().unwrap_or(0), topped_at: v["topped_at"].as_i64().unwrap_or(0), released: set("released"), worked: set("worked") }
     }
-    let more = now + BACK_N;
-    (more < n).then_some(more)
+
+    fn to_json(&self) -> Value {
+        json!({"at": self.at, "topped_at": self.topped_at, "released": self.released, "worked": self.worked})
+    }
+
+    /// How many to let back now, at `size` working ones per `every_s`, and whether they begin a new step. Pure.
+    fn due(&self, now: i64, size: usize, every_s: i64) -> (usize, bool) {
+        if now - self.at >= every_s {
+            return (size, true);
+        }
+        let settled = !self.released.is_empty() && now - self.topped_at >= SETTLE_S;
+        (if settled { size.saturating_sub(self.worked.len()) } else { 0 }, false)
+    }
+}
+
+/// Whether the agent at `address` works now, a turn or a background command, as last read.
+fn works(address: &str) -> bool {
+    omnigent::live(address).is_some_and(|live| live.online && (!live.ended || !live.jobs.is_empty()))
 }
 
 /// The burn of `pool` in a pace report, when it is known.
@@ -161,7 +206,7 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
         let keep = before["keep"].as_u64().map(|k| k as usize);
         let changed_at = before["changed_at"].as_i64();
         let age = changed_at.map_or(i64::MAX, |at| now - at);
-        let mut entry = json!({"keep": keep, "changed_at": changed_at, "why": before["why"]});
+        let mut entry = json!({"keep": keep, "changed_at": changed_at, "why": before["why"], "step": before["step"], "low_since": before["low_since"], "low_told": before["low_told"]});
         let window_h = (age as f64 / 3600.0).clamp(1.0, quota_pace::WINDOW_H);
         let report = quota_pace::report(&store.state_dir, buckets, now, window_h)?;
         let mine: Vec<&core::Bucket> = buckets.iter().filter(|b| b.pool == pool).collect();
@@ -171,15 +216,24 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
             let (rate, uncertainty) = log.as_ref()?.burn(&mine, now, window_s, readings)?;
             Some(Burn { rate, uncertainty, ceiling: ceiling? })
         };
+        let mut step = Step::from_json(&before["step"]);
+        let at_work: Vec<String> = step.released.iter().filter(|a| works(a)).cloned().collect();
+        step.worked.extend(at_work);
         let fast = by_tokens(NOW_S);
         // Without the token log: the account's own percentages, which need the whole time since the last change to show anything.
         let judged = match fast {
-            Some(recent) => Some((recent, by_tokens((window_h * 3600.0) as i64).unwrap_or(recent), BACK_S)),
-            None if age >= STEP_S => burn_of(&report, &pool).map(|burn| (burn, burn, STEP_S)),
+            Some(recent) => {
+                let latest = by_tokens(LATEST_S).unwrap_or(recent);
+                let quick = pool == "claude" && recent.rate < QUICK_SHARE * recent.ceiling;
+                let (size, every_s) = if quick { (QUICK_N, QUICK_S) } else { (BACK_N, BACK_S) };
+                let due = if recent.under() && latest.under() { step.due(now, size, every_s) } else { (0, false) };
+                Some((recent, by_tokens((window_h * 3600.0) as i64).unwrap_or(recent), due))
+            }
+            None if age >= STEP_S => burn_of(&report, &pool).map(|burn| (burn, burn, (if burn.under() { BACK_N } else { 0 }, true))),
             None => None,
         };
-        if let Some((recent, since, back_s)) = judged {
-            let next = next_keep(keep, ranked.len(), recent, since, age, back_s);
+        if let Some((recent, since, (back, new_step))) = judged {
+            let next = next_keep(keep, ranked.len(), recent, since, age, back);
             // Kept current also without a change: it is what `amh quota status` and refused senders are told.
             let why = format!(
                 "{pool} burns {:.2} ± {:.2} %/h and runs dry before a refill above {:.2}",
@@ -187,8 +241,9 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
             );
             entry["why"] = json!(why);
             if next != keep {
-                let count = |k: Option<usize>| ranked.len() - k.unwrap_or(ranked.len()).min(ranked.len());
-                lines.push(format!("quota pause {pool}: {} -> {} of {} workers wait ({why})", count(keep), count(next), ranked.len()));
+                let kept = |k: Option<usize>| k.unwrap_or(ranked.len()).min(ranked.len());
+                let count = |k: Option<usize>| ranked.len() - kept(k);
+                lines.push(format!("quota pause {pool}: {} -> {} of {} workers wait ({why}); {} of the {} let back last have worked", count(keep), count(next), ranked.len(), step.worked.len(), step.released.len()));
                 if keep.is_none() || next.is_none() {
                     let text = match next {
                         Some(_) => format!("amh quota: {why}. {} of {} {pool} workers now wait, lowest `amh task priorities` first; the human's messages still reach them. See `amh quota status`; to change who waits: `amh task priority TASK N` (lower first).", count(next), ranked.len()),
@@ -198,7 +253,29 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
                         lines.push(format!("quota pause notice failed: {error}"));
                     }
                 }
-                entry = json!({"keep": next, "changed_at": now, "why": why});
+                if new_step || kept(next) < kept(keep) {
+                    step = Step { at: now, ..Step::default() };
+                }
+                step.topped_at = now;
+                step.released.extend(ranked.iter().take(kept(next)).skip(kept(keep)).map(|(_, address)| address.clone()));
+                entry["keep"] = json!(next);
+                entry["changed_at"] = json!(now);
+            }
+        }
+        entry["step"] = step.to_json();
+        let waits = entry["keep"].as_u64().map_or(0, |k| ranked.len().saturating_sub(k as usize));
+        let low = waits > 0 && fast.is_none_or(|b| b.rate < LOW_SHARE * b.ceiling);
+        let since = before["low_since"].as_i64().filter(|_| low).or(low.then_some(now));
+        entry["low_since"] = json!(since);
+        entry["low_told"] = json!(low && before["low_told"] == true);
+        // An unknown rate covers no hour itself.
+        let long = if fast.is_some() { LOW_S } else { NOW_S };
+        if since.is_some_and(|at| now - at >= long) && entry["low_told"] != true {
+            let burn = fast.map_or("burn is unknown (no usable token log)".to_owned(), |b| format!("only {:.2} %/h was used in the last hour, of {:.2} affordable", b.rate, b.ceiling));
+            let text = format!("amh quota: {pool} quota may expire unused: {burn}, while {waits} of {} {pool} workers wait. Of the {} let back last, {} have worked. See `amh quota status`. Told once until use rises.", ranked.len(), step.released.len(), step.worked.len());
+            match omnigent::send(settings, settings::get(settings, "main_manager"), &text) {
+                Ok(_) => entry["low_told"] = json!(true),
+                Err(error) => lines.push(format!("quota pause notice failed: {error}")),
             }
         }
         if let Some(keep) = entry["keep"].as_u64() {
@@ -236,7 +313,7 @@ mod tests {
     }
 
     fn next(keep: Option<usize>, n: usize, b: Burn) -> Option<usize> {
-        next_keep(keep, n, b, b, STEP_S, BACK_S)
+        next_keep(keep, n, b, b, STEP_S, if b.under() { BACK_N } else { 0 })
     }
 
     #[test]
@@ -256,11 +333,24 @@ mod tests {
     #[test]
     fn a_busy_hour_long_ago_holds_nobody_and_a_burst_cuts_nobody() {
         let (busy, quiet) = (burn(1.26, 0.2, 0.8), burn(0.33, 0.05, 0.8));
-        assert_eq!(next_keep(Some(5), 86, quiet, busy, 16_000, BACK_S), Some(8));
-        assert_eq!(next_keep(Some(5), 86, quiet, busy, BACK_S - 1, BACK_S), Some(5), "one step every 20 min");
-        assert_eq!(next_keep(Some(30), 86, busy, quiet, 16_000, BACK_S), Some(30));
-        assert_eq!(next_keep(Some(30), 86, busy, busy, STEP_S - 1, BACK_S), Some(30));
-        assert_eq!(next_keep(Some(30), 86, busy, busy, STEP_S, BACK_S), Some(19));
+        assert_eq!(next_keep(Some(5), 86, quiet, busy, 16_000, BACK_N), Some(8));
+        assert_eq!(next_keep(Some(5), 86, quiet, busy, 100, 0), Some(5), "none is due");
+        assert_eq!(next_keep(Some(30), 86, busy, quiet, 16_000, 0), Some(30));
+        assert_eq!(next_keep(Some(30), 86, busy, busy, STEP_S - 1, 0), Some(30));
+        assert_eq!(next_keep(Some(30), 86, busy, busy, STEP_S, 0), Some(19));
+    }
+
+    #[test]
+    fn workers_with_nothing_to_do_give_their_place_to_the_next() {
+        let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<BTreeSet<_>>();
+        let mut step = Step { at: 1000, topped_at: 1000, released: set(&["a", "b", "c", "d", "e"]), worked: set(&["a", "b"]) };
+        assert_eq!(step.due(1000 + SETTLE_S - 1, 5, QUICK_S), (0, false), "they get time to begin");
+        assert_eq!(step.due(1000 + SETTLE_S, 5, QUICK_S), (3, false));
+        step.worked = step.released.clone();
+        assert_eq!(step.due(1000 + SETTLE_S, 5, QUICK_S), (0, false), "all work: wait for the next step");
+        assert_eq!(step.due(1000 + QUICK_S, 5, QUICK_S), (5, true));
+        assert_eq!(Step::default().due(1_798_000_000, 3, BACK_S), (3, true), "a file of an older amh");
+        assert_eq!(Step::from_json(&step.to_json()), step);
     }
 
     /// Workers burning equally: the pause settles with burn under the ceiling, and ends once the ceiling rises.

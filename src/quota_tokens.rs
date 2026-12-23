@@ -13,7 +13,7 @@ const LEARN_S: i64 = 48 * 3600;
 const GAP_S: i64 = 3600;
 /// Least rise, in percent, to learn from.
 const LEARN_PCT: f64 = 3.0;
-/// With no request logged for this long the log says nothing: all may be idle, or the collector is dead.
+/// Without a sign of life of the collector for this long the log says nothing: all may be idle, or the collector is dead.
 const SILENT_S: i64 = 1200;
 /// The rate is never surer than this share of itself: token kinds do not weigh exactly as the provider counts them.
 const REL_UNCERTAINTY: f64 = 0.15;
@@ -24,8 +24,14 @@ struct Row {
     units: f64,
 }
 
-/// The successful requests of the last `LEARN_S`, by time.
-pub struct Log(Vec<Row>);
+/// The log of the proxy's requests.
+pub struct Log {
+    /// The successful ones of the last `LEARN_S`, by time.
+    rows: Vec<Row>,
+    /// Since when, and until when, the collector lost nothing (its table `up`). A silence in it is an idle account.
+    // oak_main_manager.md, 2026-12-23: with nobody calling, a silent log counted as a dead one, so the pause let nobody back: it locked itself.
+    up: Option<(i64, i64)>,
+}
 
 impl Log {
     pub fn read(usage_db: &Path, now: i64) -> Result<Self, String> {
@@ -46,30 +52,35 @@ impl Log {
             .map_err(error)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(error)?;
-        Ok(Self(rows))
+        // An older collector does not keep it.
+        let up = db.query_row("SELECT since, until FROM up ORDER BY until DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+        Ok(Self { rows, up })
     }
 
     /// Units that `of` used after `from` and up to `to`.
     fn units(&self, of: &[&str], from: i64, to: i64) -> f64 {
-        self.0.iter().filter(|r| r.t > from && r.t <= to && of.contains(&r.account.as_str())).map(|r| r.units).sum()
+        self.rows.iter().filter(|r| r.t > from && r.t <= to && of.contains(&r.account.as_str())).map(|r| r.units).sum()
     }
 
     /// When the stretch without a silence began.
     fn whole_since(&self) -> Option<i64> {
-        let first = self.0.first()?.t;
-        Some(self.0.windows(2).filter(|w| w[1].t - w[0].t > GAP_S).map(|w| w[1].t).next_back().unwrap_or(first))
+        let first = self.rows.first()?.t;
+        if let Some((since, _)) = self.up {
+            return Some(since.max(first));
+        }
+        Some(self.rows.windows(2).filter(|w| w[1].t - w[0].t > GAP_S).map(|w| w[1].t).next_back().unwrap_or(first))
     }
 
     /// The account of the log that `bucket`'s credential belongs to.
     fn account(&self, bucket: &Bucket) -> Option<&str> {
         let name = |r: &&Row| !r.account.is_empty() && bucket.creds.iter().any(|c| c.contains(&r.account));
-        self.0.iter().find(name).map(|r| r.account.as_str())
+        self.rows.iter().find(name).map(|r| r.account.as_str())
     }
 
     /// Burn of these buckets (one provider's) over the last `window_s`, with its uncertainty, in % of one account per hour.
     /// `samples` gives a bucket's (time, used %) readings since a time, oldest first. `None` when the log cannot tell.
     pub fn burn(&self, buckets: &[&Bucket], now: i64, window_s: i64, samples: impl Fn(&Bucket, i64) -> Vec<(i64, f64)>) -> Option<(f64, f64)> {
-        if self.0.last()?.t < now - SILENT_S {
+        if self.up.map_or(self.rows.last()?.t, |up| up.1) < now - SILENT_S {
             return None;
         }
         let whole = self.whole_since()?;
@@ -135,7 +146,8 @@ mod tests {
 
     /// One request a minute for `hours` before `NOW`: 1 unit each, but `last` in the last hour.
     fn log(hours: i64, last: f64) -> Log {
-        Log((0..hours * 60).rev().map(|m| Row { t: NOW - m * 60, account: "a@x.org".into(), units: if m < 60 { last } else { 1.0 } }).collect())
+        let rows = (0..hours * 60).rev().map(|m| Row { t: NOW - m * 60, account: "a@x.org".into(), units: if m < 60 { last } else { 1.0 } });
+        Log { rows: rows.collect(), up: None }
     }
 
     /// 1 % per 60 units, read every 5 min in whole percents.
@@ -159,11 +171,27 @@ mod tests {
         assert!(log(8, 1.0).burn(&[&b, &bucket("claude-2-a@x.org.json")], NOW, 3600, ticks).is_none(), "one email, two quotas");
         assert!(log(8, 1.0).burn(&[&bucket("claude-3-b@x.org.json")], NOW, 3600, ticks).is_none(), "an account not in the log");
         let mut dead = log(8, 1.0);
-        dead.0.retain(|r| r.t < NOW - SILENT_S);
+        dead.rows.retain(|r| r.t < NOW - SILENT_S);
         assert!(dead.burn(&[&b], NOW, 3600, ticks).is_none(), "a dead collector is not an idle account");
         let mut gap = log(8, 1.0);
-        gap.0.retain(|r| r.t < NOW - 6000 || r.t > NOW - 2000);
+        gap.rows.retain(|r| r.t < NOW - 6000 || r.t > NOW - 2000);
         assert!(gap.burn(&[&b], NOW, 3600, ticks).is_none(), "a hole in the log inside the window");
+    }
+
+    #[test]
+    fn silence_while_the_collector_runs_is_no_burn() {
+        let b = bucket("claude-1-a@x.org.json");
+        let mut idle = log(12, 1.0);
+        idle.rows.retain(|r| r.t < NOW - 2 * 3600);
+        idle.up = Some((NOW - 12 * 3600, NOW - 60));
+        assert_eq!(idle.burn(&[&b], NOW, 3600, ticks).unwrap().0, 0.0);
+        idle.rows.push(Row { t: NOW, account: "a@x.org".into(), units: 6.0 });
+        let (rate, _) = idle.burn(&[&b], NOW, 3600, ticks).unwrap();
+        assert!(rate > 0.0 && rate < 0.2, "work after a long silence is measured at once: {rate}");
+        idle.up = Some((NOW - 12 * 3600, NOW - SILENT_S - 1));
+        assert!(idle.burn(&[&b], NOW, 3600, ticks).is_none(), "the collector died");
+        idle.up = Some((NOW - 1800, NOW));
+        assert!(idle.burn(&[&b], NOW, 3600, ticks).is_none(), "it lost requests half an hour ago");
     }
 
     /// Reads this machine's real log: `cargo test live_burn -- --ignored --nocapture`.
