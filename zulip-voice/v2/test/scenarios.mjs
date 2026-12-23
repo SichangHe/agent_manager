@@ -1489,6 +1489,21 @@ scenarios.keywordPanelSends = async ctx => {
   await sent('替换此智能体 用 opus');
 };
 
+// 2026-12-23 (seen while recording the app at 390x780): the line of what the microphone heard sat at a fixed height and was drawn over the agent button.
+scenarios.heardLineCoversNoControl = async ctx => {
+  const {app} = await world(ctx, {});
+  for (const [width, height] of [[390, 780], [320, 568], [1280, 800]]) {
+    await app.page.setViewportSize({width, height});
+    const covered = await app.page.evaluate(() => {
+      const heard = document.getElementById('heard'); heard.textContent = '[ATTENTION]';
+      const a = heard.getBoundingClientRect();
+      if (!a.height || a.top < 0) return ['the line is not visible'];
+      return [...document.querySelectorAll('button, textarea')].filter(e => { const b = e.getBoundingClientRect(); return b.width && b.height && !e.closest('dialog, #feed') && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; }).map(e => e.id);
+    });
+    assert.deepEqual(covered, [], `at ${width}x${height} the line covers controls`);
+  }
+};
+
 // The keywords are for the human only: a guest's relay answers an empty list, and the page shows no button and no help.
 scenarios.keywordsHiddenForGuest = async ctx => {
   const {app} = await world(ctx, {fakeOpts: {keywords: []}});

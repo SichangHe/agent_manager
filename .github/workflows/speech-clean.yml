@@ -1,4 +1,4 @@
-# The shared text cleanup before speech (zulip-voice/speech-clean): the shared vectors on the systems it runs on, and a comparison with speech_clean.py while that copy exists.
+# The shared text cleanup before speech (zulip-voice/speech-clean): the shared vectors on the systems it runs on, and through speech_clean.py, as the speech server calls it.
 name: speech-clean
 on:
   push:
@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: cargo test --release --locked && cargo build --release --locked
+      - run: cargo test --release --locked
         working-directory: zulip-voice/speech-clean
-      - run: python3 zulip-voice/speech-clean/tests/compare.py zulip-voice/speech-clean/target/release/$(ls zulip-voice/speech-clean/target/release/ | grep -E "^libspeech_clean\.(so|dylib)$")
+      - run: python3 speech-clean-test.py
+        working-directory: zulip-voice

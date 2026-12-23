@@ -95,16 +95,16 @@ class Speech:
         """Return a mono WAV or an error, without retaining conversation text."""
         chunks, last_speech = [], False
         text, paragraph = speech_clean.split_paragraph_mark(text)
-        pauses = speech_clean.load_config()
-        question_samples = SAMPLE_RATE_HZ * pauses["question_ms"] // 1000  # extra silence after a sentence that is a question
+        rules = speech_clean.current()
+        question_samples = SAMPLE_RATE_HZ * rules.question_ms // 1000  # extra silence after a sentence that is a question
         tail_extra = 0  # ... of the last sentence of the previous run
-        for chinese, run in split_chinese(speech_clean.clean(text)):
+        for chinese, run in split_chinese(rules.clean(text)):
             pipeline, voice = (self.tts_zh, ZH_VOICE) if chinese else (self.tts, "af_heart")
             # "fix": one Kokoro call per clause so 。！？；：，、 each get their own pause (Kokoro itself cuts only at ASCII .!?)
             parts = zh_g2p.clauses(run) if chinese and ZH_G2P == "fix" else [(run, 0)]
             for part, pause_ms in parts:
                 asked = False
-                for result in (r for seg in speech_clean.split_questions(part) for r in pipeline(seg, voice=voice)):  # one call per question: it gets its own pause
+                for result in (r for seg in rules.split_questions(part) for r in pipeline(seg, voice=voice)):  # one call per question: it gets its own pause
                     if result.audio is not None:
                         if last_speech:  # 🧑 "no gap between chunks of audio ... squashed": Kokoro yields one result per sentence; trimmed, they need a sentence pause back
                             chunks.append(np.zeros(max(SENTENCE_PAUSE_SAMPLES, question_samples if asked else 0), dtype=np.float32))
@@ -118,7 +118,7 @@ class Speech:
         if chunks:
             chunks.pop()
             # 🧑 "give me some room to think after each question": a question gets question_ms of silence, the end of a paragraph or bullet paragraph_ms (the longer one when both)
-            tail = max(CHUNK_TAIL_SAMPLES, tail_extra, SAMPLE_RATE_HZ * pauses["paragraph_ms"] // 1000 if paragraph else 0)
+            tail = max(CHUNK_TAIL_SAMPLES, tail_extra, SAMPLE_RATE_HZ * rules.paragraph_ms // 1000 if paragraph else 0)
             chunks.append(np.zeros(tail, dtype=np.float32))  # the relay joins chunks back to back: this is the gap between them
         if not any(c.size for c in chunks):
             return "No speech produced for this text."

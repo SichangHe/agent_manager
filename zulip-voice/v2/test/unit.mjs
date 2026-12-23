@@ -44,7 +44,7 @@ assert.deepEqual(said('> - item one\n> # Head'), ['quote: item one', 'Head unquo
 assert.deepEqual(said('> Para one.\n> More.\n>\n> Para two.\n> \n> - bullet\nAfter.'), ['quote: Para one. More.', 'Para two.', 'bullet unquote', 'After.'], 'a multi-paragraph quote with blank quoted lines is one quote');
 assert.deepEqual(said('> One.\n\nMid.\n\n> Two.'), ['quote: One. unquote', 'Mid.', 'quote: Two. unquote'], 'separate quotes are separate');
 assert.ok(!said('> a\n>> b\n> > ```\n> > x\n> > ```').some(x => x.includes('>')), 'no > reaches speech');
-// the shared cleanup vectors (works-tts tests/clean-vectors.json, with "63.7 vs 68.4 FPS" and the units/versions cases) through the speech engine's speech_clean.py; throws with the failures
+// the shared cleanup vectors (speech-clean-vectors.json, with "63.7 vs 68.4 FPS" and the units/versions cases) through the speech engine's speech_clean.py; throws with the failures
 execFileSync('python3', ['speech-clean-test.py'], {cwd: new URL('../../', import.meta.url).pathname, stdio: ['ignore', 'pipe', 'pipe']});
 
 const long = Array.from({length: 400}, (_, i) => `Sentence number ${i} is here.`).join(' ');

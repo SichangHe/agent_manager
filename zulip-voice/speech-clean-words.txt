@@ -1,4 +1,4 @@
-# Words the text cleanup treats as known (Clean.swift and the server's speech_clean.py; a copy is agent_managers zulip-voice/speech-clean-words.txt; scripts/gen-default embeds it).
+# Words the text cleanup treats as known (built into zulip-voice/speech-clean).
 # The ASCII words of the Kokoro English lexicon (misaki 0.9.4 data/us_gold.json): all-caps entries as they are (said as words: NASA, RAM), others lowercased;
 # then tech words the engine says well enough that must not be split or spelled.
 lua

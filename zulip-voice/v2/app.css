@@ -71,7 +71,7 @@ button:disabled { opacity: .35; }
 #banner.err { background: color-mix(in srgb, var(--danger) 20%, var(--bg)); }
 #banner.tap { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
 
-#dock { border-top: 1px solid var(--line); background: var(--bg); padding-bottom: var(--safe-b); }
+#dock { position: relative; border-top: 1px solid var(--line); background: var(--bg); padding-bottom: var(--safe-b); }
 #transport { display: flex; align-items: center; gap: 2px; padding: 4px 8px 0; height: 60px; overflow: hidden; transition: height .2s, opacity .2s, padding .2s; }
 #dock.min #transport { height: 0; opacity: 0; padding-top: 0; }
 #rate { font-variant-numeric: tabular-nums; font-size: 14px; min-width: 34px; text-align: center; }
@@ -232,7 +232,7 @@ html.side #picker #topics { flex-direction: column; overflow-y: auto; flex: 1; m
 html.side #picker #topics li[aria-current] { background: var(--bg); box-shadow: inset 3px 0 0 var(--accent); }
 
 /* 🧑 2026-12-14 live preview of what the microphone heard (core `heard` action) */
-#heard { position: absolute; left: 8px; right: 8px; bottom: calc(130px + var(--safe-b)); font-size: 12px; opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; pointer-events: none; z-index: 8; }
+#heard { position: absolute; left: 8px; right: 8px; bottom: 100%; font-size: 12px; opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; pointer-events: none; z-index: 8; }
 
 /* agent keywords panel (keywords.mjs) */
 .kw-list { display: flex; flex-direction: column; gap: 8px; }

@@ -1,7 +1,7 @@
 # wtts text cleanup defaults: the built-in rules, also used when ~/.config/wtts/config.toml is missing.
 # Your ~/.config/wtts/config.toml is read on top of this file: a key you set replaces the default,
 # [clean.symbols] entries add to or replace the default ones, [[clean.replace]] rules are added.
-# The server's speech_clean.py reads the same files (a copy of this one is zulip-voice/wtts-config.default.toml).
+# Built into the shared cleanup (zulip-voice/speech-clean), which the web's speech server and wtts use.
 # Format reference: README.md, "Text cleanup config".
 
 [clean]

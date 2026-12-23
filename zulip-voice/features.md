@@ -221,7 +221,7 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
 (2026-12-23, replaces the old "Gaps"; owner voice_shared_core.md. "read": seen in the code by the owner. "told": from m1_terminal_viz.md, voice_m1.md or oak_max_stt.md, not checked by the owner. The statuses above date from 2026-11-23 and may be outdated.)
 
 Speech out
-- text cleanup rules exist twice (`speech_clean.py`, works-tts `Clean.swift`): dollar amounts are fixed for the web only (read). Fix: `speech-clean/`, one Rust copy
+- text cleanup rules: one Rust copy, `speech-clean/`, used by the web's speech server; Neovim gets it with the next wtts release, until then dollar amounts and "=" are right on the web only
 - engine: web uses Kokoro in PyTorch on the M1, Neovim `wtts` (Kokoro in MLX) on the laptop, with the web's service as fallback (told)
 - Mandarin pronunciation exists twice (`zh_g2p.py`, works-tts `Mandarin.swift`) (read)
 - "ask for the awaited chunk alone" exists twice: `player.mjs` `rush`, `player.lua` `get_bundle` (Neovim side read)

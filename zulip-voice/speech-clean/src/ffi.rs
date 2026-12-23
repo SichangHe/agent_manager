@@ -1,5 +1,5 @@
 //! C interface, for the speech server (Python `ctypes`) and wtts (Swift). Text goes in as pointer and length, comes out as a C string to give back to `sc_free_text`.
-use crate::Cleaner;
+use crate::{ends_with_question, split_paragraph_mark, Cleaner};
 use std::ffi::{c_char, CString};
 
 /// # Safety
@@ -36,6 +36,31 @@ pub unsafe extern "C" fn sc_free(c: *mut Cleaner) {
 #[no_mangle]
 pub unsafe extern "C" fn sc_clean(c: *const Cleaner, ptr: *const u8, len: usize) -> *mut c_char {
     give((*c).clean(&text(ptr, len)))
+}
+
+/// The pieces of `Cleaner::split_questions`, with U+001E between them.
+/// # Safety
+/// `c` came from `sc_new`; `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sc_split_questions(c: *const Cleaner, ptr: *const u8, len: usize) -> *mut c_char {
+    give((*c).split_questions(&text(ptr, len)).join("\u{1e}"))
+}
+
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sc_ends_with_question(ptr: *const u8, len: usize) -> bool {
+    ends_with_question(&text(ptr, len))
+}
+
+/// How many bytes of the text come before its trailing paragraph marks, or -1 when it ends with none. The text must be valid UTF-8.
+/// # Safety
+/// `ptr` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sc_before_paragraph_mark(ptr: *const u8, len: usize) -> isize {
+    let whole = text(ptr, len);
+    let (kept, marked) = split_paragraph_mark(&whole);
+    if marked { kept.len() as isize } else { -1 }
 }
 
 /// # Safety

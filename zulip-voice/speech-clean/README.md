@@ -3,14 +3,20 @@
 
 One copy of the rules for both apps. 🧑 2026-12-23 "I think we've been having problems of the TTS. Behaving differently in the web app and Neovim plugin."
 
-- why: the rules exist twice
-    - web: `speech_clean.py` + `spoken_numbers.py`; Neovim: works-tts `Clean.swift`
-    - a fix must be made in both; dollar amounts ("$63.05" is "sixty-three point zero five dollars") reached only Python
-- status: written and checked, called by neither app yet
-- next: `speech_clean.py` calls it through `ctypes`, wtts links it, then both old copies go
-- input: `wtts-config.default.toml` and `speech-clean-words.txt` (built in), over them the user's config text
-    - rules in order: docstring of `speech_clean.py`; config format: works-tts README
+- why: until 2026-12-23 the rules existed twice (Python for the web, Swift for Neovim); a fix for dollar amounts reached only the web
+- web: the speech server's `speech_clean.py` calls it through `ctypes`, and builds it at start when it is missing or older than its sources
+- Neovim: wtts links it (branch `shared-clean`, in no release yet: releases up to v0.4.8 have their own Swift copy), built from a pinned commit (works-tts `scripts/speech-clean`): a new rule reaches Neovim with the next wtts release that moves the pin
+- input: `wtts-config.default.toml` and `speech-clean-words.txt` (built in), over them the user's config text; config format: works-tts README
+- rules, in this order:
+    - the user's `[[clean.replace]]` rules, on the raw text.
+    - `drop` characters are removed; `space` characters (Unicode spaces, bullets, dingbats, `·`, CJK brackets) become spaces.
+    - fullwidth digits, letters, `％`, `．` become ASCII; the Chinese pause marks `，。！？；：、` stay (see `zh_g2p.clauses`).
+    - `‐‑‒` become `-`; a dash between digits is `range` (` to `); other dashes (`—–―`) become `dash` (`dash_han` beside Han).
+    - ellipses (`…`, `⋯`, 2+ dots outside words, numbers, paths): dropped beside other punctuation ("Really…?" is "Really?"); `ellipsis_han` after Han; `ellipsis_end` at the end; else `ellipsis`.
+    - `[clean.symbols]`: arrows `→` `->` `=>` are ` to `, `←` is ` from `, `↔` is ` and `.
+    - slash: beside Han it is `、`; alone it is `, `; inside a word or path each `/` is ` slash ` and `\` is ` backslash `, a URL scheme is dropped, and `.` inside a path is ` dot ` (not between digits, not a final period).
+    - numbers (`src/numbers.rs`): a decimal ("63.7" is "sixty-three point seven"), a percent and a number with a `[clean.units]` unit after it ("68.4 FPS") are spelled as words; plain integers stay digits.
+    - identifiers and codes (`spell_codes`): in-word `-` and `_` are spaces, camelCase and letter-digit runs are split; a word the engine's lexicon lacks is split into known words or spelled letter by letter with pauses.
+    - `quotes` are dropped (apostrophes inside words stay) and whitespace is collapsed.
 - C interface: `src/ffi.rs`
-- tests (CI, Linux and Mac): `cargo test --release` runs the shared vectors; `tests/compare.py LIBRARY` compares with `speech_clean.py`
-- compared with `speech_clean.py` on 2026-12-23: 25000 lines of real messages and work logs and 80000 random texts, all equal
-    - only known difference: the control characters U+001C to U+001F, which Python counts as blanks
+- tests (CI, Linux and Mac): `cargo test --release` runs the shared vectors, `../speech-clean-test.py` runs them the way the speech server calls it
