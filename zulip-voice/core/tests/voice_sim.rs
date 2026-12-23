@@ -2024,3 +2024,39 @@ fn the_settings_say_what_a_spotted_word_does() {
     let mut e = Env::new(c, &["terminal_viz"]); e.start();
     e.kw(Kw::Potato); e.after(500); assert!(!e.core.session_open()); e.ok();
 }
+
+/// 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away", also in one breath with the command word (playtest 2026-12-23), whether the spotter
+/// caught the words or not; with the end word it goes.
+#[test]
+fn a_sentence_in_one_breath_with_the_command_word_is_a_reply() {
+    for spotted in [true, false] { for end in [true, false] {
+        let mut e = env(); e.start();
+        if spotted { e.kw(Kw::Potato); }
+        e.utt += 1; let u = e.utt; e.ev(Ev::Onset { utt: u }); e.after(1500);
+        if spotted && end { e.kw(Kw::Tomato); e.after(200); }
+        e.ev(Ev::Final { utt: u, text: format!("Potato, please tell me how the build is going{}", if end { ". Tomato." } else { "." }), speech_ms: 3000, no_speech: 0.0, logprob: -0.1 });
+        e.after(300);
+        if !end { assert!(e.core.session_open() && !e.core.in_command(), "{}", e.acts()); e.kw(Kw::Tomato); e.speak("Tomato."); }
+        e.after(6000);
+        assert_eq!(e.sent, ["please tell me how the build is going."], "spotted {spotted}, end {end}\n{}", e.acts()); e.ok();
+    } }
+    // a command before the end word still runs
+    let mut e = env(); e.start(); e.kw(Kw::Potato); e.speak("Potato. Pause. Tomato."); e.after(2000);
+    assert!(e.core.suspended() && !e.core.session_open(), "{}", e.acts());
+}
+/// The pause key of a shell whose own player pauses (Neovim): the core hears of it and starts nothing until the human resumes (playtest 2026-12-23: undone within 0.1 s).
+#[test]
+fn a_pause_told_by_the_shell_holds() {
+    for in_sound in [false, true] {
+        let mut e = env(); e.start(); e.after(1000); assert!(e.playing);
+        if in_sound { e.ev(Ev::Announce("terminal_viz".into())); e.after(50); }
+        let before = e.acts.len();
+        e.playing = false; e.ev(Ev::Tap(Tap::Hold(true))); e.ev(Ev::ChunkEnded { more: true });
+        e.ev(Ev::MessageArrived { here: true, own: false, id: 9, sender: 2 }); e.after(60_000);
+        assert!(!e.playing && !e.acts[before..].iter().any(|(_, a)| matches!(a, Act::Play | Act::ReadFrom { .. })), "{}", e.acts());
+        // an input in between does not undo it either
+        e.kw(Kw::Attention); e.speak("Go on please. Tomato."); e.after(10_000); assert!(!e.playing, "{}", e.acts());
+        e.ev(Ev::Tap(Tap::Hold(false))); e.playing = true; e.ev(Ev::ChunkStarted); e.after(1000); assert!(e.playing);
+        e.kw(Kw::Potato); e.speak("pause"); e.after(2000); e.kw(Kw::Potato); e.speak("resume"); e.after(3000); assert!(e.playing, "{}", e.acts()); e.ok();
+    }
+}

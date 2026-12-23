@@ -56,7 +56,9 @@ pub enum Sound {
     Waiting,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tap { SendDraft, TogglePause }
+pub enum Tap { SendDraft, TogglePause,
+    /// The shell's own player was paused (`true`) or resumed by the human: told, so that nothing here starts it again (Neovim, whose player decides the pause key itself).
+    Hold(bool) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ConnState { #[default] Live, Retrying, Offline }
 
@@ -1218,7 +1220,7 @@ impl Core {
         self.disarm(Timer::End); self.disarm(Timer::Empty);
         self.earcon(Earcon::Command);
         self.arm(Timer::Command, COMMAND_MS);
-        if !rest.trim().is_empty() { self.run(rest, ""); }
+        if !rest.trim().is_empty() { self.run_line(rest, rest); }
     }
     /// A command session ends; it never turns into input mode.
     fn end_command(&mut self) {
@@ -1254,9 +1256,16 @@ impl Core {
             if positive(&body) { self.run(&cmd, ""); self.close_utt(self.cur_ntok); return; }
             if matches!(body.as_str(), "no" | "nope" | "negative") { self.arm(Timer::Command, COMMAND_MS); self.close_utt(self.cur_ntok); return; }
         }
-        if strip_end(&body, &self.cfg.end).is_some() && !has_cancel_word(&body, &self.cfg.cancel) { self.end_command(); return; }
-        self.run(&body, heard);
+        self.run_line(&body, heard);
         self.close_utt(self.cur_ntok);
+    }
+    /// What was said in command mode, perhaps with the end word: that word ends command mode after what came before it has run; a sentence before it is a reply (`unknown`) and goes
+    /// (playtest 2026-12-23 `sentence_with_end_word_in_command_mode`: the end word threw the sentence away).
+    fn run_line(&mut self, body: &str, raw: &str) {
+        let before = strip_end(body, &self.cfg.end).filter(|_| !has_cancel_word(body, &self.cfg.cancel));
+        let Some(before) = before else { return self.run(body, raw) };
+        if normalize(&before).split(' ').any(|w| !w.is_empty() && !is_command_word(w, &self.cfg.command)) { self.run(&before, &strip_end(raw, &self.cfg.end).unwrap_or_else(|| raw.to_string())); }
+        if self.in_command() { self.end_command(); } else if self.s.is_some() && self.mode == Mode::Input { self.send(Why::EndWord); }
     }
 
     /// Words after the command word, executed in order. Unknown words are ignored; nothing here becomes reply text.
@@ -1307,7 +1316,9 @@ impl Core {
         let ranked = if name.is_empty() { vec![] } else { rank_topics(&self.topics, &name) };
         if clear_winner(&ranked) { self.close_session(); let n = ranked[0].0.name.clone(); self.switch_to(&n); return true; }
         // 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away": at least 3 words (or 6 Han characters) join the reply
-        let kept0 = clean(&after_start(raw, &self.cfg.start).unwrap_or_else(|| raw.to_string()), &self.cfg);
+        // the command word it was said after, in one breath, is no part of it (`clean` cuts a reply at the command word: the whole sentence was dropped, playtest 2026-12-23)
+        let said = raw.split_whitespace().skip_while(|w| is_command_word(w, &self.cfg.command)).collect::<Vec<_>>().join(" ");
+        let kept0 = clean(&after_start(&said, &self.cfg.start).unwrap_or(said), &self.cfg);
         let sentence = |t: &str| t.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() >= 3 || t.chars().filter(|c| is_han(*c)).count() >= 6;
         if sentence(&kept0) && self.cur_utt > self.floor_utt && self.closed.is_none_or(|c| c.0 != self.cur_utt) {
             // 🧑 2026-12-05 (matrix) "Kept in your reply" must be true: a sentence heard in command mode becomes the start of a reply (command mode ends, input mode opens through Standby)
@@ -1415,6 +1426,8 @@ impl Core {
             // a reply bound to another thread (the end word was heard there) is not in the box sent by hand here: it goes on to its own thread
             Tap::SendDraft => { if self.s.as_ref().is_some_and(|s| !(s.verifying && !s.to.is_empty() && s.to != self.cur_thread)) { self.hand_sent(); } }
             // 🧑 a pause tap is a hold that outlives any sound or session: nothing resumes by itself after it; a second tap lifts it
+            Tap::Hold(true) => { self.user_held = true; self.resume_pending = false; self.want_play = false; self.midway = false; self.playing = false; self.disarm(Timer::PlayAck); self.jobs.retain(|j| !matches!(j, Job::Chunk)); }
+            Tap::Hold(false) => { self.user_held = false; if self.s.is_some() { self.resume_pending = true; } }
             Tap::TogglePause => {
                 let intent = !self.user_held && (self.playing || self.resume_pending || self.jobs.iter().any(|j| matches!(j, Job::Chunk)) || (self.cfg.autoplay && self.content));
                 if intent {

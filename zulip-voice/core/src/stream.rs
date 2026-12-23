@@ -111,7 +111,13 @@ impl Tracker {
     /// A segment was committed (`seg: INDEX START TEXT`): its text can no longer change. What was consumed stays consumed:
     /// a position inside the unfinished tail moves with that tail into the committed segment.
     pub fn commit(&mut self, index: u64, text: &str) {
-        self.segmented = true;
+        if !self.segmented {
+            // positions start here: every word of the take before the running utterance was used by an earlier one (at 0, the first segment brought back everything said before
+            // it: words of a sent reply came again in the next one; playtest 2026-12-23 `first_segment_during_second_reply`)
+            self.segmented = true;
+            self.words = tokens(&self.text);
+            self.pos = self.words.len().saturating_sub(tokens(&self.utt).len());
+        }
         if self.segs.contains_key(&index) { return; }
         let (before, k) = (self.head.len(), self.head_n);
         self.segs.insert(index, text.to_string());

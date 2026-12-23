@@ -65,6 +65,12 @@ jobs:
           BROWSER: ${{ matrix.browser }}
           DIST: ${{ runner.temp }}/build
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright/index.js
+      - if: matrix.browser == 'chromium'   # the scenarios shared with nvim_zulip (zulip-voice/shared-tests); not tried in the other two
+        run: node "$PWD/test/shared.mjs"
+        working-directory: zulip-voice/v2
+        env:
+          DIST: ${{ runner.temp }}/build
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright/index.js
       - if: failure()
         uses: actions/upload-artifact@v4
         with: {name: "scenarios-${{ matrix.browser }}-log", path: "${{ runner.temp }}/scenarios-${{ matrix.browser }}.log", retention-days: 7}

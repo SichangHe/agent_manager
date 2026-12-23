@@ -20,3 +20,11 @@ Setup (facts): generated Kokoro voices (7), words said alone, noise = white / pi
 
 4. The server path (production speech-to-text, then the app's grammar), measured in `voice-control-stress.md`: katana 100 in every condition including noise; "attention", "macaroni" 100
 - cost: an upload and a transcript per clip (a Zulip call each, about 1.5-2 s)
+
+5. Real speakers in real places, 2026-12-23 (`trig/noise_eval.py`, `trig/noise_score.py`): the same answer, no denoiser helps
+- setup: 30 clips a word from MSWC (Common Voice speakers; attention, potato, tomato, tornado) in 8 DEMAND recordings (kitchen, living room, office, cafeteria, restaurant, traffic, bus, car) at 0, 5, 10 dB SNR, normal and quiet speech; the app's spotter; false commands on 2 h of LibriSpeech clean and at 5 dB
+- hit % without / gtcrn / dpdfnet2 / dpdfnet8 / rnnoise: noise 50 / 48 / 40 / 44 / 31; quiet speech in noise 47 / 42 / 30 / 37 / 31; no noise 67 / 63 / 34 / 29 / 56
+- false commands in 4 h of speech: 14 / 16 / 11 / - / 15; in 24 min of noise alone 0 / 1 / 0 / - / 2 (dpdfnet8 was not run on these)
+- work on one core of a server per second of audio: gtcrn 0.06 s, rnnoise 0.07 s, dpdfnet2 0.29 s, dpdfnet8 0.69 s (8 at once on a busy machine)
+- decision: none goes live; not measured: the speech-start detector and speech-to-text behind a denoiser
+- by word, no denoiser, normal level, no noise / noise: attention 87 / 72, tomato 69 / 49, potato 63 / 51, tornado 49 / 27. The clips are words cut out of sentences, so the levels are lower than for a word said on purpose; the order of the words is what counts

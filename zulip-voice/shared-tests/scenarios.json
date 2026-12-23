@@ -39,13 +39,11 @@
 
 {"name": "sentence_in_command_mode_is_posted", "why": "2026-11-26 the human: \"a sentence heard in command mode that isn't a command must not be thrown away\"; 2026-12-23 Neovim dropped it",
  "steps": [{"say": "{command} please tell me how the long build is going today"}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "{end}"}, {"wait": {"posted": 1}}],
- "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"},
- "known_failing": {"web": "core: `clean` cuts the text at the command word, so a sentence in the same utterance as the command word is empty and is dropped as not a command", "nvim": "the same, in the core"}},
+ "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"}},
 
 {"name": "sentence_with_end_word_in_command_mode", "why": "the same sentence with the end word in the same breath",
  "steps": [{"say": "{command} please tell me how the long build is going today {end}"}, {"wait": {"posted": 1}}],
- "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"},
- "known_failing": {"web": "core: `command_final` ends command mode at the end word and drops the sentence before it, or `clean` empties it", "nvim": "the same, in the core"}},
+ "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"}},
 
 {"name": "short_reply_heard_whole", "why": "one step opens and ends a reply: the spotter misses every word and the recognizer first prints the whole utterance", "spotter_misses": true, "one_partial": true,
  "steps": [{"say": "{start} yes please {end}"}, {"wait": {"posted": 1}}],
@@ -53,8 +51,7 @@
 
 {"name": "short_reply_from_command_mode_heard_whole", "why": "one step ends command mode, opens a reply and ends it", "spotter_misses": true, "one_partial": true,
  "steps": [{"say": "{command}"}, {"wait": {"mode": "command"}}, {"say": "{start} yes please {end}"}, {"wait": {"posted": 1}}],
- "expect": {"posted": ["alpha: yes please"], "mode": "none"},
- "known_failing": {"nvim": "`act.send` in handsfree.lua returns without a word when the reply has no box yet: opened and ended in one step"}},
+ "expect": {"posted": ["alpha: yes please"], "mode": "none"}},
 
 {"name": "command_during_reply", "why": "one step ends a mode and another opens: the command word inside a reply",
  "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
@@ -63,8 +60,7 @@
 
 {"name": "start_after_command", "why": "one step ends a mode and another opens: the start word inside command mode",
  "steps": [{"say": "{command}"}, {"wait": {"mode": "command"}}, {"say": "{start} fix the build {end}"}, {"wait": {"posted": 1}}],
- "expect": {"posted": ["alpha: fix the build"], "mode": "none"},
- "known_failing": {"nvim": "the same silent return of `act.send`"}},
+ "expect": {"posted": ["alpha: fix the build"], "mode": "none"}},
 
 {"name": "two_replies_in_a_row", "why": "a second reply right after the first is its own message",
  "steps": [{"say": "{start} first answer {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"say": "{start} second answer {end}"}, {"wait": {"posted": 2}}],
@@ -72,8 +68,7 @@
 
 {"name": "first_segment_during_second_reply", "why": "the words of a sent reply do not come back in the next one when the recognizer commits its first segment",
  "steps": [{"say": "{start} first answer {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"say": "{start} second"}, {"wait": {"mode": "input"}}, {"segment": true}, {"say": "answer {end}"}, {"wait": {"posted": 2}}],
- "expect": {"posted": ["alpha: first answer", "alpha: second answer"], "mode": "none"},
- "known_failing": {"nvim": "core stream.rs: `commit` turns on positions with `pos` 0, so the first segment brings back everything said before it"}},
+ "expect": {"posted": ["alpha: first answer", "alpha: second answer"], "mode": "none"}},
 
 {"name": "replies_around_segments", "why": "the same with a segment before the first reply and between the two",
  "steps": [{"segment": true}, {"say": "{start} first answer {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"segment": true}, {"say": "{start} second answer {end}"}, {"wait": {"posted": 2}}, {"segment": true}],
@@ -82,8 +77,7 @@
 {"name": "tap_during_input", "why": "a tap on a message during an input starts no reading, also not after it", "autoplay": false,
  "seed": [{"as": "one", "text": "Apples are red."}],
  "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"tap": "one"}, {"pause": 1000}, {"say": "now {end}"}, {"wait": {"posted": 1}}],
- "expect": {"heard": [], "posted": ["alpha: fix the build now"], "unread": ["one"]},
- "known_failing": {"nvim": "the read key during an input queues a reading that plays after it, autoplay off or not; the web refuses it"}},
+ "expect": {"heard": [], "posted": ["alpha: fix the build now"], "unread": ["one"]}},
 
 {"name": "update_during_input", "why": "a live update in the middle of a reply loses none of its words",
  "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"update": true}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "and tell me {end}"}, {"wait": {"posted": 1}}],
@@ -113,8 +107,7 @@
 
 {"name": "pause_while_the_app_speaks_holds", "why": "the reading starts as voice control comes on (tone, \"Now on ...\"); a pause pressed then holds",
  "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green."}}, {"wait": {"started": "one"}}, {"key": "play"}, {"wait": {"paused": true}}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],
- "expect": {"heard": ["one: Apples are red."], "unread": ["one", "two"]},
- "known_failing": {"nvim": "one `paused` flag for the human and for the app's own sounds: when the sound ends the core's play undoes the human's pause"}},
+ "expect": {"heard": ["one: Apples are red."], "unread": ["one", "two"]}},
 
 {"name": "page_reload_during_reading", "only": "web", "why": "a reload in the middle of a message goes on with it and loses nothing",
  "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green.\n\nPlums are blue."}}, {"wait": {"started": "one"}}, {"pause": 1200}, {"reload": true}],
@@ -132,8 +125,7 @@
 
 {"name": "pause_in_the_middle_of_a_part_holds", "why": "after a pause nothing is read, also not what arrives, until play",
  "steps": [{"post": {"as": "one", "text": "The first paragraph is long enough that a pause half a second after its start falls well inside it.\n\nThe second paragraph is just as long, so that there is something left to read after the pause was pressed."}}, {"wait": {"reading": "one"}}, {"pause": 500}, {"key": "play"}, {"wait": {"paused": true}}, {"pause": 500}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],
- "expect": {"unread": ["one", "two"]},
- "known_failing": {"nvim": "`watch` in handsfree.lua reports the pause as a chunk that ended, the core answers Play, and `player.continue` undoes the human's pause within 0.1 s"}},
+ "expect": {"unread": ["one", "two"]}},
 
 {"name": "edited_before_reading", "why": "a message changed before it is read is read as it is now", "autoplay": false,
  "steps": [{"post": {"as": "one", "text": "Apples are red."}}, {"pause": 800}, {"edit": {"as": "one", "text": "Apples are yellow."}}, {"pause": 800}, {"tap": "one"}],
@@ -167,8 +159,7 @@
 
 {"name": "same_words_in_two_replies", "why": "2026-12-18: the same short answer to two questions is posted twice",
  "steps": [{"say": "{start} yes please {end}"}, {"wait": {"posted": 1}}, {"post": {"as": "one", "text": "Shall I delete it?"}}, {"wait": {"quiet": true}}, {"say": "{start} yes please {end}"}, {"wait": {"posted": 2}}],
- "expect": {"posted": ["alpha: yes please", "alpha: yes please"]},
- "known_failing": {"nvim": "the outbox takes the same text within two minutes for a repeat: the second reply is reported as sent and never posted"}},
+ "expect": {"posted": ["alpha: yes please", "alpha: yes please"]}},
 
 {"name": "lost_connection_is_said", "why": "2026-12-12 the human: a lost connection sounded like loading",
  "autoplay": false,

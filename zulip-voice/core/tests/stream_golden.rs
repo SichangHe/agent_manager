@@ -45,3 +45,22 @@ fn stream_goldens() {
     }
     assert!(n >= 10, "only {n} stream traces");
 }
+
+/// The first committed segment (the first pause after 8 s of a take) brings back nothing said before the running utterance (playtest 2026-12-23: words of a sent reply came in the next one).
+#[test]
+fn the_first_segment_brings_nothing_back() {
+    use voice_core::stream::{Out, Tracker};
+    let said = |o: Vec<Out>| o.into_iter().filter_map(|x| match x { Out::Utterance { text, .. } => Some(text), _ => None }).last();
+    for running in [true, false] {
+        let mut t = Tracker::new(0);
+        t.partial("attention first answer tomato", 100); t.partial("attention first answer tomato", 1600);   // said twice: over
+        let mut take = "attention first answer tomato".to_string();
+        if running { take += " attention second"; assert_eq!(said(t.partial(&take, 3000)).unwrap(), "attention second"); }
+        t.commit(0, &take);
+        let o = said(t.partial(&format!("{take} answer tomato"), 4500)).unwrap();
+        assert_eq!(o, if running { "attention second answer tomato" } else { "answer tomato" });
+    }
+    // after a reload in the middle of a take, too
+    let mut t = Tracker::new(0); t.seed("attention first answer tomato", 5, 0); t.commit(0, "attention first answer tomato");
+    assert_eq!(said(t.partial("attention first answer tomato hello there", 500)).unwrap(), "hello there");
+}

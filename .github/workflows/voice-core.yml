@@ -47,6 +47,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {repository: SichangHe/nvim_zulip, path: nvim_zulip}
+      - uses: actions/checkout@v4   # for zulip-voice/shared-tests
+        with: {path: agent_manager}
       - uses: actions/download-artifact@v4
         with:
           name: x86_64-unknown-linux-gnu
@@ -58,7 +60,8 @@ jobs:
         working-directory: nvim_zulip
         env:
           ZULIP_VOICE_CORE_LIB: ${{ github.workspace }}/core-lib/x86_64-unknown-linux-gnu-libvoice_core.so
-        run: tests/all.sh && tests/e2e/all.sh
+          SHARED_TESTS: ${{ github.workspace }}/agent_manager/zulip-voice/shared-tests
+        run: tests/all.sh && tests/e2e/all.sh && tests/e2e/shared.sh
       - if: failure()
         uses: actions/upload-artifact@v4
         with: {name: e2e-nvim-timelines, path: "/tmp/nvim.*/**/timeline.jsonl", retention-days: 7}
