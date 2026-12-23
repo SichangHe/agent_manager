@@ -11,6 +11,6 @@ One copy of the rules for both apps. 🧑 2026-12-23 "I think we've been having 
 - input: `wtts-config.default.toml` and `speech-clean-words.txt` (built in), over them the user's config text
     - rules in order: docstring of `speech_clean.py`; config format: works-tts README
 - C interface: `src/ffi.rs`
-- tests: `cargo test --release` runs the shared vectors
+- tests (CI, Linux and Mac): `cargo test --release` runs the shared vectors; `tests/compare.py LIBRARY` compares with `speech_clean.py`
 - compared with `speech_clean.py` on 2026-12-23: 25000 lines of real messages and work logs and 80000 random texts, all equal
     - only known difference: the control characters U+001C to U+001F, which Python counts as blanks
