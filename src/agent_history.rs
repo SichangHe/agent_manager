@@ -181,10 +181,16 @@ fn step(most: f64) -> f64 {
     }
 }
 
-/// One bar chart: a bar per slot, named by `(axis label, hover label)`; slots without a value stay empty.
-#[allow(clippy::cast_precision_loss)]
+/// One bar chart, drawn for wide screens and for phones; `STYLE` shows the one that fits.
+// A play test on Dec 23 2026: one drawing scaled down to a phone had axis labels 5 px high.
 fn bars(title: &str, note: &str, dates: &[(String, String)], values: &[Option<f64>]) -> String {
-    const W: f64 = 960.0;
+    let [wide, phone] = [("wide", 960.0), ("phone", 360.0)].map(|(class, width)| drawing(class, width, title, dates, values));
+    format!("<h2>{title}</h2><p>{note}</p>{wide}{phone}")
+}
+
+/// One drawing of a bar chart, `w` wide: a bar per slot, named by `(axis label, hover label)`; slots without a value stay empty.
+#[allow(clippy::cast_precision_loss)]
+fn drawing(class: &str, w: f64, title: &str, dates: &[(String, String)], values: &[Option<f64>]) -> String {
     const H: f64 = 260.0;
     const LEFT: f64 = 48.0;
     const TOP: f64 = 20.0;
@@ -193,25 +199,30 @@ fn bars(title: &str, note: &str, dates: &[(String, String)], values: &[Option<f6
     let step = step(most);
     let top = (most / step).ceil() * step;
     let y = |v: f64| TOP + (H - TOP - BOTTOM) * (1.0 - v / top);
-    let slot = (W - LEFT) / dates.len().max(1) as f64;
+    let slot = (w - LEFT) / dates.len().max(1) as f64;
     let bar = (slot - 2.0).max(slot * 0.7).min(24.0);
     let mut svg = String::new();
     let mut line = 0.0;
     while line <= top {
-        svg += &format!("<line class=\"{}\" x1=\"{LEFT}\" x2=\"{W}\" y1=\"{1:.1}\" y2=\"{1:.1}\"/><text x=\"{2}\" y=\"{3:.1}\" text-anchor=\"end\">{4}</text>\n", if line == 0.0 { "base" } else { "grid" }, y(line), LEFT - 6.0, y(line) + 4.0, short(line));
+        svg += &format!("<line class=\"{}\" x1=\"{LEFT}\" x2=\"{w}\" y1=\"{1:.1}\" y2=\"{1:.1}\"/><text x=\"{2}\" y=\"{3:.1}\" text-anchor=\"end\">{4}</text>\n", if line == 0.0 { "base" } else { "grid" }, y(line), LEFT - 6.0, y(line) + 4.0, short(line));
         line += step;
     }
     let peak = values.iter().flatten().copied().fold(f64::MIN, f64::max);
     let mut labelled = false;
     // Labels with a time of day are wider: fewer of them, and none cut off at the right edge.
     let wide = dates.iter().any(|(axis, _)| axis.len() > 7);
-    let every = dates.len().div_ceil(if wide { 7 } else { 11 }).max(1);
+    let every = dates.len().div_ceil(match (wide, w < 600.0) {
+        (true, false) => 7,
+        (false, false) => 11,
+        (true, true) => 3,
+        (false, true) => 5,
+    }).max(1);
     for (i, ((axis, hover), value)) in dates.iter().zip(values).enumerate() {
         let x = LEFT + slot * i as f64 + (slot - bar) / 2.0;
-        if i % every == 0 && !(wide && x > W - 50.0) {
+        if i % every == 0 && !(wide && x > w - 50.0) {
             // A label centred on the last bars would be cut off at the edge.
-            let at_end = x + bar / 2.0 > W - 24.0;
-            svg += &format!("<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"{}\">{axis}</text>\n", if at_end { W } else { x + bar / 2.0 }, H - 8.0, if at_end { "end" } else { "middle" });
+            let at_end = x + bar / 2.0 > w - 24.0;
+            svg += &format!("<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"{}\">{axis}</text>\n", if at_end { w } else { x + bar / 2.0 }, H - 8.0, if at_end { "end" } else { "middle" });
         }
         let Some(value) = value.filter(|v| *v > 0.0) else { continue };
         let (high, r) = (y(value), (bar / 2.0).min(4.0).min(y(0.0) - y(value)));
@@ -222,13 +233,14 @@ fn bars(title: &str, note: &str, dates: &[(String, String)], values: &[Option<f6
         );
         if value >= peak && !labelled {
             labelled = true;
-            svg += &format!("<text class=\"peak\" x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{shown}</text>\n", x + bar / 2.0, high - 4.0);
+            let at_end = x + bar / 2.0 > w - 4.0 * shown.len() as f64;
+            svg += &format!("<text class=\"peak\" x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"{}\">{shown}</text>\n", if at_end { w } else { x + bar / 2.0 }, high - 4.0, if at_end { "end" } else { "middle" });
         }
     }
-    format!("<h2>{title}</h2><p>{note}</p><svg viewBox=\"0 0 {W} {H}\" role=\"img\" aria-label=\"{title}\">{svg}</svg>\n")
+    format!("<svg class=\"{class}\" viewBox=\"0 0 {w} {H}\" role=\"img\" aria-label=\"{title}\">{svg}</svg>\n")
 }
 
-const STYLE: &str = ":root{color-scheme:light dark;--bg:#fcfcfb;--ink:#0b0b0b;--soft:#52514e;--grid:#e1e0d9;--base:#c3c2b7;--bar:#2a78d6}@media(prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#fff;--soft:#c3c2b7;--grid:#2c2c2a;--base:#383835;--bar:#3987e5}}body{background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px}h1{font-size:22px;margin:0}h2{font-size:16px;margin:28px 0 0}p{color:var(--soft);margin:2px 0 8px}svg{width:100%;height:auto}svg text{font-size:12px;fill:var(--soft)}svg .peak{fill:var(--ink);font-weight:600}.grid{stroke:var(--grid)}.base{stroke:var(--base)}.day path{fill:var(--bar)}.hit{fill:transparent}.day:hover path{opacity:.7}pre{overflow-x:auto;font-size:12px}";
+const STYLE: &str = ":root{color-scheme:light dark;--bg:#fcfcfb;--ink:#0b0b0b;--soft:#52514e;--grid:#e1e0d9;--base:#c3c2b7;--bar:#2a78d6}@media(prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#fff;--soft:#c3c2b7;--grid:#2c2c2a;--base:#383835;--bar:#3987e5}}body{background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px}h1{font-size:22px;margin:0}h2{font-size:16px;margin:28px 0 0}p{color:var(--soft);margin:2px 0 8px}svg{width:100%;height:auto}.phone{display:none}@media(max-width:600px){.wide{display:none}.phone{display:block}}svg text{font-size:12px;fill:var(--soft)}svg .peak{fill:var(--ink);font-weight:600}.grid{stroke:var(--grid)}.base{stroke:var(--base)}.day path{fill:var(--bar)}.hit{fill:transparent}.day:hover path{opacity:.7}pre{overflow-x:auto;font-size:12px}";
 
 /// A page with the charts and the table, needing no network.
 pub fn page(days: &BTreeMap<NaiveDate, Day>, tokens: Option<&Tokens>) -> String {
@@ -283,6 +295,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_peak_on_the_last_day_is_not_cut_and_phones_get_their_own_drawing() {
+        let names: Vec<(String, String)> = (1..=40).map(|d| (format!("D {d}"), format!("Day {d}"))).collect();
+        let values: Vec<Option<f64>> = (1..=40).map(|d| Some(f64::from(d))).collect();
+        let html = bars("T", "n", &names, &values);
+        for (class, width) in [("wide", 960), ("phone", 360)] {
+            let svg = html.split("<svg ").find(|part| part.starts_with(&format!("class=\"{class}\""))).unwrap();
+            assert!(svg.contains(&format!("viewBox=\"0 0 {width} 260\"")));
+            let peak = svg.lines().find(|line| line.contains("class=\"peak\"")).unwrap();
+            let x: f64 = peak.split("x=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+            let right = if peak.contains("\"end\"") { x } else { x + 4.0 * 2.0 };
+            assert!(right <= f64::from(width), "{peak}");
+        }
+        let long = bars("T", "n", &names, &values.iter().map(|v| v.map(|v| v * 1.234e6)).collect::<Vec<_>>());
+        for peak in long.lines().filter(|line| line.contains("class=\"peak\"")) {
+            assert!(peak.contains("text-anchor=\"end\""), "{peak}");
+        }
+    }
+
+    #[test]
     fn counts_agents_per_day_and_keeps_samples() {
         let root = std::env::temp_dir().join(format!("amh-agent-history-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -319,8 +350,8 @@ mod tests {
         let used = tokens(&file, "2026-11-01".parse().unwrap(), 1_793_590_200).unwrap().unwrap();
         assert_eq!(used.days, BTreeMap::from([("2026-11-02".parse().unwrap(), (6060.0, 1_500_000.0))]), "17:30 in California is the next UTC day");
         assert_eq!(used.hours, BTreeMap::from([(1_793_581_200, 25100.0), (1_793_584_800, 0.0)]));
-        assert_eq!(page(&days, None).matches("<path").count(), 4);
-        assert_eq!(page(&days, Some(&used)).matches("<path").count(), 7);
+        assert_eq!(page(&days, None).matches("<path").count(), 2 * 4);
+        assert_eq!(page(&days, Some(&used)).matches("<path").count(), 2 * 7);
         assert!(table(&days, Some(&used)).contains("6.1 k    1.5 M"));
         assert!(page(&BTreeMap::new(), None).contains("No events"));
         fs::remove_dir_all(&root).unwrap();
