@@ -628,6 +628,8 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   const {resampleToWav, clipSeconds} = await import('../recorder.mjs');
   const clip = async s => { const blob = resampleToWav([new Float32Array(48000 * s)], 48000); return {blob, bytes: Buffer.from(await blob.arrayBuffer())}; };
   const [two, twenty] = [await clip(2), await clip(20)];
+  const {joinWavs} = await import('../recorder.mjs'), joined = await joinWavs([two.blob, twenty.blob]);   // parts of a reply heard again as one
+  assert.equal(clipSeconds(joined), 22); assert.equal(wavDurationMs(Buffer.from(await joined.arrayBuffer())), 22000);
   assert.equal(clipSeconds(two.blob), 2); assert.equal(wavDurationMs(twenty.bytes), 20000);
 }
 { // the relay asks the speech service again after a dropped connection, never after a timeout

@@ -20,6 +20,12 @@ export function pieceSchedule(msPerAudioS = 100, tight = false) {
 }
 /** Whether the open piece ends now. Web log 2026-12-22 17:28, 23:21: with a slow recognizer (`maxS` 6) pieces were cut at 6016 ms mid-sentence, and the recognizer ends each piece
  * with a full stop ("closed when the post?" "Starts"). Only a pause ends a piece; speech without one is cut at the cap. */
+/** Clips made by `resampleToWav` (a 46-byte header, then one byte per sample) as one recording. */
+export async function joinWavs(blobs) {
+  const bufs = await Promise.all(blobs.map(b => b.arrayBuffer())), size = bufs.reduce((n, b) => n + b.byteLength - 46, 0);
+  const head = new DataView(bufs[0].slice(0, 46)); head.setUint32(4, 38 + size, true); head.setUint32(42, size, true);
+  return new Blob([head, ...bufs.map(b => b.slice(46))], {type: 'audio/wav'});
+}
 export const pieceEnds = (sched, clipMs, silentMs) => clipMs >= PIECE_MAX_CAP_S * 1000 || (clipMs >= sched.softS * 1000 && silentMs >= PIECE_PAUSE_MS);
 const MIN_SPEECH_MS = 250;
 const PREROLL_MS = 300;

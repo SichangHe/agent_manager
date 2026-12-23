@@ -717,6 +717,21 @@ scenarios.endSoundEndsTheSessionForGood = async ctx => {
   assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /weather is nice/.test(m.content)), 'the reply was not posted');
 };
 
+// Full stops in the middle of dictated sentences: with `voice2-join` on, parts cut at pauses are transcribed again as one recording and the draft takes that text; off, nothing is asked again.
+for (const on of [true, false]) scenarios[on ? 'partsHeardAgainAsOne' : 'partsHeardOnceWhenJoiningIsOff'] = async ctx => {
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false, 'voice2-join': on}});
+  const answers = ['we are using the ghost.', 'Stuff works for today.', 'We are using the ghost stuff works for today.'];
+  let asked = 0; fake.setStt(() => answers[Math.min(asked++, 2)]);
+  await app.unlock();
+  await app.page.evaluate(async () => {
+    const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION');
+    for (const id of [901, 902]) await c.hear.clip(new Blob([new Uint8Array(46 + 32000)], {type: 'audio/wav'}), {ms: 2000, speechMs: 1800, piece: {id, seq: 1}, final: true});
+  });
+  const want = on ? answers[2] : `${answers[0]} ${answers[1]}`;
+  await app.waitFor('the draft', w => document.getElementById('draft').value === w, want, 8000);
+  await sleep(500);
+  assert.equal(asked, on ? 3 : 2);
+};
 // 🧑 2026-12-22 "I am seeing very large lag after I finish input mode ... the text appears in the input box for perhaps five seconds": at the end word the box closes and the
 // reply shows as being sent, however slow its last transcript is; what is typed meanwhile stays in the box and is not part of the reply
 scenarios.endWordClosesTheBoxAtOnce = async ctx => {
