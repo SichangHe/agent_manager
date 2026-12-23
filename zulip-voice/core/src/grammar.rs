@@ -188,15 +188,16 @@ const START_ALIASES: [(&str, &[&str]); 1] = [("pause", &["paws", "pose", "pours"
 const COMMAND_ALIASES: [(&str, &[&str]); 1] = [("potato", &["tato", "potatoes", "potatos", "potado", "patato", "podado", "pertato"])];
 const COMMAND_ALIASES_ALONE: [(&str, &[&str]); 1] = [("potato", &["poor", "pour"])];
 fn aliased(table: &[(&str, &[&str])], word: &str, n: &str) -> bool { table.iter().any(|(w, a)| *w == word && a.contains(&n)) }
-pub fn is_command_word(w: &str, command: &str) -> bool { let n = normalize(w); !n.is_empty() && (n == command || sounds_like_word(command, &[&n]) || aliased(&COMMAND_ALIASES, command, &n)) }
+pub fn is_command_word(w: &str, command: &str) -> bool { let n = normalize(w); is_rare_word(&n, command) || aliased(&COMMAND_ALIASES, command, &n) }
 /// The whole utterance is one mishearing that is also an ordinary word: "potato" said alone came out as "Poor." (nvim log 2026-11-28 10:25:43).
 pub fn is_command_alone(text: &str, command: &str) -> bool { aliased(&COMMAND_ALIASES_ALONE, command, &normalize(text)) }
-/// A hearing of the cancel word: the same sound within one edit, and as many syllables (🧑 2026-12-13 web log: "turned" (`tarnad`) cancelled two replies as "tornado" (`tarnada`)).
-pub fn is_cancel_word(w: &str, cancel: &str) -> bool {
-    let n = normalize(w);
+/// `n` (normalized) is a hearing of the command or cancel word `word`: the same sound within one edit, and as many syllables (🧑 2026-12-13 web log: "turned" (`tarnad`) cancelled two
+/// replies as "tornado" (`tarnada`); as the command word it would cut the reply off there).
+fn is_rare_word(n: &str, word: &str) -> bool {
     let syllables = |x: &str| sound_key(x).matches('a').count();
-    !n.is_empty() && (n == cancel || (sounds_like_word(cancel, &[&n]) && syllables(&n) == syllables(cancel)))
+    !n.is_empty() && (n == word || (sounds_like_word(word, &[n]) && syllables(n) == syllables(word)))
 }
+pub fn is_cancel_word(w: &str, cancel: &str) -> bool { is_rare_word(&normalize(w), cancel) }
 /// A whole utterance that cancels: "cancel", "never mind", or only the rare cancel word.
 pub fn is_cancel(t: &str, cancel: &str) -> bool {
     matches!(t, "cancel" | "cancel that" | "never mind" | "scratch that" | "forget it") || (!t.is_empty() && t.split(' ').all(|x| is_cancel_word(x, cancel)))

@@ -11,17 +11,17 @@ const SESSIONS = {
   // 1. cooking: reading goes on, the human cannot touch the phone, says pause, stirs, says play, then asks for the next agent
   async cooking(r, note) {
     await r.until(/reading: playing/); await sleep(2500);
-    await r.hear.kw('POTATO'); await sleep(500); await r.hear.say('pause');
+    await r.hear.kw('TORNADO'); await sleep(500); await r.hear.say('pause');
     await sleep(6000); await stamp(r, 'human stirs the pot for 6 s'); 
-    await r.hear.kw('POTATO'); await sleep(500); await r.hear.say('play');
-    await sleep(5000); await r.hear.kw('POTATO'); await sleep(500); await r.hear.say('next agent');
+    await r.hear.kw('TORNADO'); await sleep(500); await r.hear.say('play');
+    await sleep(5000); await r.hear.kw('TORNADO'); await sleep(500); await r.hear.say('next agent');
     await sleep(9000);
   },
   // 2. quick replies to two agents: reply to alpha, switch, reply to beta; a new message comes while the second reply is dictated
   async twoReplies(r, note) {
     await r.until(/reading: playing/); await sleep(1500);
     await r.hear.kw('ATTENTION'); await sleep(1200); await r.hear.reply('looks good ship it'); await sleep(2500);
-    await r.hear.kw('POTATO'); await sleep(500); await r.hear.say('switch to beta'); await sleep(3500);
+    await r.hear.kw('TORNADO'); await sleep(500); await r.hear.say('switch to beta'); await sleep(3500);
     await r.hear.kw('ATTENTION'); await sleep(1200); r.fake.post({topic: 'alpha', content: '[alpha] Another\n\nA later message in alpha.'}); await stamp(r, 'AGENT alpha posts while the reply to beta is dictated');
     await r.hear.reply('no hold off until monday', 2500); await sleep(6000);
     await sleep(2500); note.sent = r.fake.messages.filter(m => m.sender_id === 1 && !m.content.startsWith('{')).map(m => `${m.subject}: ${m.content}`);
@@ -39,13 +39,13 @@ const SESSIONS = {
     await r.until(/reading: playing/);
     for (let i = 0; i < 3; i++) { await sleep(1800); await r.hear.talk(['can you pass the salt', 'is the game on', 'turn that down'][i], 1200); }
     await stamp(r, 'human says the command word');
-    await r.hear.kw('POTATO'); await sleep(500); await r.hear.say('pause'); await sleep(5000);
+    await r.hear.kw('TORNADO'); await sleep(500); await r.hear.say('pause'); await sleep(5000);
   },
   // 5. switching and going back: read alpha, switch to beta (it has messages), listen a while, switch back; is the position kept?
   async switchBack(r, note) {
     await r.until(/reading: playing/); await sleep(5000);
-    await r.hear.kw('POTATO'); await sleep(500); await r.hear.say('switch to beta'); await sleep(8000);
-    await r.hear.kw('POTATO'); await sleep(500); await r.hear.say('switch back'); await sleep(9000);
+    await r.hear.kw('TORNADO'); await sleep(500); await r.hear.say('switch to beta'); await sleep(8000);
+    await r.hear.kw('TORNADO'); await sleep(500); await r.hear.say('switch back'); await sleep(9000);
   },
 };
 const OPTS = {noisy: {mic: 'noise'}};

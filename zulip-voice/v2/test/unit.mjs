@@ -600,9 +600,9 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   const r = assembleReply(said);
   assert.equal(r.discard, false, 'a reply with "turned" in it is not cancelled');
   assert.ok(r.text.startsWith("I'm very confused.") && r.text.includes('we turned a bit'), r.text);
-  for (const w of ['turned', 'turn', 'turning']) assert.equal(isCancelWord(w, 'tornado'), false, w);
+  for (const w of ['turned', 'turn', 'turning']) { assert.equal(isCancelWord(w, 'tornado'), false, w); assert.equal(assembleReply([`Then we ${w} it off, please.`]).text, `Then we ${w} it off, please.`, 'as the command word it cuts nothing off'); }
   for (const w of ['tornado', 'tornadoes', 'turnado']) assert.equal(isCancelWord(w, 'tornado'), true, w);
-  assert.equal(assembleReply(['Some reply. Tornado.']).discard, true, 'the real cancel word still cancels');
+  assert.equal(assembleReply(['Some reply. Potato.']).discard, true, 'the real cancel word still cancels');
 }
 
 

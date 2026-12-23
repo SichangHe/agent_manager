@@ -38,20 +38,21 @@ export async function deleteModels(lang = null) {
     return true;
   } catch { return false; }
 }
-const ROLE_TAG = {start: 'ATTENTION', end: 'TOMATO', command: 'POTATO', cancel: 'TORNADO'};
+/** The tuned lines of the words the spotter knows; a hit is reported as the word heard, and the core says what the word does (`role_of`). */
+const BUILT_IN = {attention: '▁AT T ENT ION', tomato: '▁TO MA T O', potato: '▁PO T AT O #0.15 :2.0', tornado: '▁TO R N AD O'};
+const ROLES = ['start', 'end', 'command', 'cancel'], roleTag = role => ROLE_TOKEN[role].toUpperCase();
 /** Keyword lines for `words` (role -> word): English uses the tuned built-in lines for the default words; Chinese words become pinyin tokens
  * (research-kws/zh/candidates.md: threshold 0.15, boost 2.0, zero false hits in 5.3 h). Words the model cannot spell go the server path. */
 function keywordLines(lang, words, bpe) {
   if (lang === 'en') {
-    const builtIn = {start: '▁AT T ENT ION', end: '▁TO MA T O', command: '▁PO T AT O #0.15 :2.0', cancel: '▁TO R N AD O'};
-    return Object.entries(ROLE_TAG).map(([role, tag]) => {
+    return ROLES.map(role => {
       const w = (words?.[role] ?? ROLE_TOKEN[role]).toLowerCase();
-      if (w === ROLE_TOKEN[role]) return `${builtIn[role]} @${tag}`;
+      if (BUILT_IN[w]) return `${BUILT_IN[w]} @${w.toUpperCase()}`;
       if (hasHan(w) || !bpe) return null;
-      const t = encodeBpe(bpe, w); return t.length ? `${t.join(' ')} @${tag}` : null;
+      const t = encodeBpe(bpe, w); return t.length ? `${t.join(' ')} @${roleTag(role)}` : null;
     }).filter(Boolean).join('\n');
   }
-  return Object.entries(ROLE_TAG).map(([role, tag]) => { const t = hasHan(words?.[role]) ? zhKwsTokens(words[role]) : null; return t ? `${t.join(' ')} #0.15 :2.0 @${tag}` : null; }).filter(Boolean).join('\n');
+  return ROLES.map(role => { const t = hasHan(words?.[role]) ? zhKwsTokens(words[role]) : null; return t ? `${t.join(' ')} #0.15 :2.0 @${roleTag(role)}` : null; }).filter(Boolean).join('\n');
 }
 const RING_SAMPLES = 16000;
 

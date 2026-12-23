@@ -69,8 +69,8 @@
 <tr><th>Say</th><th>What happens</th></tr>
 <tr><td><code>attention</code></td><td>Input mode: reading pauses, a rising chime plays, and everything you say is typed as your reply.</td></tr>
 <tr><td><code>tomato</code></td><td>Ends and sends your reply (a long silence also sends it). Reading resumes.</td></tr>
-<tr><td><code>tornado</code></td><td>Cancels and discards the reply or command, anywhere.</td></tr>
-<tr><td><code>potato</code></td><td>Command mode (from standby; not while you are dictating).</td></tr>
+<tr><td><code>potato</code></td><td>Cancels and discards the reply or command, anywhere.</td></tr>
+<tr><td><code>tornado</code></td><td>Command mode (from standby; not while you are dictating).</td></tr>
 </table></div>
 <p class="muted">The four words can be changed in Settings. Anything you say outside a session is ignored. You can speak your reply in Chinese, but the keywords and commands must be said in English.</p>
 <p><b>Commands</b> (in command mode; the app says what it did):</p>
@@ -82,7 +82,7 @@
   <li><code>next agent</code> (next agent with unread messages), <code>switch back</code></li>
   <li><code>restore</code> (or <code>undo</code>): the last reply you cancelled is open again; go on speaking, send it, or cancel it</li>
   <li><code>send log</code> (sends the debug log to the server)</li>
-  <li><code>tomato</code> leaves command mode; <code>tornado</code> cancels</li>
+  <li><code>tomato</code> leaves command mode; <code>potato</code> cancels</li>
 </ul>
 <p><b>Forgot a command?</b> Say <code>help</code> (or <code>what can I say</code>, <code>commands</code>) in command mode: the app speaks the commands in three groups. <code>help reading</code>, <code>help agents</code> and <code>help replies</code> give one group in full. The list comes from the same table the app parses, so it is always current.</p>
 <p>If none of your words is a command, the app shows what it heard (never speaks it). If something is close, it asks "Did you mean next?": say <code>yes</code> (or <code>yeah</code>, <code>do it</code>) to run it; anything else continues as usual. If nothing is close, you hear a short beep, and the first time only, "Say help for commands". Command mode ends after 8 seconds of silence.</p>
@@ -149,8 +149,8 @@
 <tr><th>说</th><th>效果</th></tr>
 <tr><td><code>attention</code></td><td>输入模式：朗读暂停，响起一声上升的提示音，你说的一切都会被输入为回复。</td></tr>
 <tr><td><code>tomato</code></td><td>结束并发送回复（长时间安静也会发送）。朗读继续。</td></tr>
-<tr><td><code>tornado</code></td><td>在任何位置取消并丢弃回复或命令。</td></tr>
-<tr><td><code>potato</code></td><td>命令模式（从待机状态；听写期间无效）。</td></tr>
+<tr><td><code>potato</code></td><td>在任何位置取消并丢弃回复或命令。</td></tr>
+<tr><td><code>tornado</code></td><td>命令模式（从待机状态；听写期间无效）。</td></tr>
 </table></div>
 <p class="muted">这四个词可以在设置中更改。会话之外你说的话都会被忽略。你可以用中文说回复，但这些关键词和命令必须说英文。</p>
 <p><b>命令</b>（在命令模式中；应用会说出它做了什么）：</p>
@@ -162,7 +162,7 @@
   <li><code>next agent</code>（下一个有未读消息的智能体）、<code>switch back</code></li>
   <li><code>restore</code>（或 <code>undo</code>、<code>恢复</code>）：找回上一次被取消的回复，可以接着说、发送或再次取消</li>
   <li><code>send log</code>（把调试日志发送到服务器）</li>
-  <li><code>tomato</code> 退出命令模式；<code>tornado</code> 取消</li>
+  <li><code>tomato</code> 退出命令模式；<code>potato</code> 取消</li>
 </ul>
 <p><b>忘了命令？</b>在命令模式中说 <code>帮助</code>（或 <code>我能说什么</code>）：应用会分三组念出命令。<code>帮助阅读</code>、<code>帮助智能体</code>、<code>帮助回复</code> 会完整念出某一组。列表与应用解析命令用的是同一张表，不会过时。</p>
 <p>如果你说的词都不是命令，应用只在提示中显示听到的内容，不会念出来。如果有接近的命令，会问“你是想说 next 吗？”：说 <code>是</code>、<code>对</code> 或 <code>yes</code> 就执行；说别的则照常继续。如果没有接近的，会发出一声短促的提示音，仅第一次还会说“说帮助查看命令”。命令模式在安静 8 秒后结束。</p>

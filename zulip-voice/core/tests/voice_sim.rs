@@ -2001,3 +2001,26 @@ fn restore_with_nothing_cancelled_says_so() {
     assert!(e.acts().contains("Nothing to restore."), "{}", e.acts());
     e.after(8000); assert!(!e.core.session_open() && e.playing, "{}", e.acts()); e.ok();
 }
+
+/// 🧑 2026-12-23 "I guess it makes sense to swap": which word is the command word and which cancels is a setting; the spotter only names the word it heard.
+#[test]
+fn the_settings_say_what_a_spotted_word_does() {
+    let swapped = || { let mut c = Cfg::default(); (c.command, c.cancel) = ("tornado".into(), "potato".into()); Env::new(c, &["terminal_viz", "human_mgr"]) };
+    let mut e = swapped(); e.start();
+    e.kw(Kw::Tornado); assert!(e.core.in_command(), "{}", e.acts()); e.speak("Tornado. Pause."); e.after(2000);
+    assert!(e.core.suspended(), "{}", e.acts());
+    e.kw(Kw::Tornado); e.speak("resume"); e.after(3000);
+    // the cancel word discards the reply, "restore" brings it back
+    e.kw(Kw::Attention); e.speak("We turned it off and turned it on"); e.kw(Kw::Potato); e.speak("Potato."); e.after(2000);
+    assert!(!e.core.session_open() && e.sent.is_empty(), "{}", e.acts());
+    e.kw(Kw::Tornado); e.speak("Restore."); e.after(300);
+    e.speak("and it turned out fine. Tomato."); e.after(5000);
+    // a word that only sounds a bit like the command word cuts nothing off
+    assert_eq!(e.sent, ["We turned it off and turned it on and it turned out fine."], "{}", e.acts());
+    // the cancel word in standby does nothing
+    e.kw(Kw::Potato); e.speak("Potato."); e.after(2000); assert!(!e.core.session_open());
+    // a word with no role does nothing
+    let mut c = Cfg::default(); c.command = "banana".into();
+    let mut e = Env::new(c, &["terminal_viz"]); e.start();
+    e.kw(Kw::Potato); e.after(500); assert!(!e.core.session_open()); e.ok();
+}

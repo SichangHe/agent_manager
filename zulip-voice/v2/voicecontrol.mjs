@@ -41,7 +41,9 @@ export function createVoiceControl(ctx) {
   const OLD_DEFAULTS = {start: ['pause'], command: ['katana'], end: ['over', 'kangaroo', 'rule'], cancel: ['bamboo', 'macaroni']};
   const roleDefault = role => getLang() === 'zh' ? ZH_DEFAULTS[role] : ROLE_TOKEN[role];
   const savedWord = role => { const v = String(store.get(ROLE_KEY[role], '') ?? '').trim(), low = v.toLowerCase(); return !v || low === ROLE_TOKEN[role] || v === ZH_DEFAULTS[role] || OLD_DEFAULTS[role].includes(low) ? '' : v; };
-  const shownWord = role => savedWord(role) || roleDefault(role);
+  const chosenWord = role => savedWord(role) || roleDefault(role);
+  // one word cannot be both (a saved "potato" from before the swap of 2026-12-23, or only one of the two changed back yet): the defaults then
+  const shownWord = role => ['command', 'cancel'].includes(role) && chosenWord('command').toLowerCase() === chosenWord('cancel').toLowerCase() ? roleDefault(role) : chosenWord(role);
   const internalWord = role => { const w = shownWord(role); return hasHan(w) ? ROLE_TOKEN[role] : normalize(w) || ROLE_TOKEN[role]; };
   const zhWords = () => Object.fromEntries(Object.keys(ROLE_KEY).map(r => [r, shownWord(r)]).filter(([, w]) => hasHan(w)));
   const commandWord = () => internalWord('command');
@@ -445,7 +447,7 @@ export function createVoiceControl(ctx) {
     resume(s) {
       if (!s) return;
       const before = bits(), acts = s.core ? vcore.load(s.core) : null;
-      if (!acts) { if (voiceControl && (s.session || s.command)) { vs(TAG.voiceOn, '', 1); vs(TAG.keyword, '', s.session ? KW.ATTENTION : KW.POTATO, Date.now()); } return; }   // a snapshot of another version or none: the open mode is opened again by its word
+      if (!acts) { if (voiceControl && (s.session || s.command)) { vs(TAG.voiceOn, '', 1); vs(TAG.keyword, '', s.session ? KW.ATTENTION : KW[commandWord().toUpperCase()] ?? KW.TORNADO, Date.now()); } return; }   // a snapshot of another version or none: the open mode is opened again by its word
       ({base = '', lastText = ''} = {base: s.base, lastText: s.lastText});
       for (const act of acts) perform(act);   // the timers that were pending go on with what remained of them
       syncAfter(before);

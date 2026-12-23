@@ -392,7 +392,7 @@ impl Core {
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
             Ev::VoiceOn(on) => { self.lost_new_ids(); self.last_final = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.word_done_utt = 0; self.spotted_ms = None; self.done_cmd.clear(); self.closed = None; self.ntok_at.clear(); self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
             Ev::Dictating(d) => self.dictating = d,
-            Ev::Keyword { word, end_ms } => { self.out.push(Act::Heard(format!("[{word:?}]").to_uppercase())); self.last_final = None; self.on_keyword(word, end_ms) }
+            Ev::Keyword { word, end_ms } => { self.out.push(Act::Heard(format!("[{word:?}]").to_uppercase())); self.last_final = None; if let Some(role) = self.role_of(word) { self.on_keyword(role, end_ms) } }
             Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }
             // 🧑 2026-12-06 "the pause before reading resumes after the end word is too long": noise clips each held reading until their transcript came back (~1.5 s each, ~15 s in all). Speech ends at the clip's end, so reading is held no longer than the speech.
             Ev::MicLost { reason } => { if !std::mem::replace(&mut self.mic_lost, true) { self.log(&format!("microphone lost: {reason}")); self.say(Prompt::MicLost(reason)); } }
@@ -624,6 +624,12 @@ impl Core {
     fn close_all(&mut self) { self.close_session(); self.choice = None; self.disarm_all(); self.interrupt(); }
 
     // ---- keywords ----
+    /// What the word the device spotted does. 🧑 2026-12-23 "I guess it makes sense to swap": the spotter names the word it heard ("potato" is `Kw::Potato`), the settings say which word
+    /// is the command word and which cancels; past this point `Kw::Potato` is the command word and `Kw::Tornado` the cancel word, whatever they sound like. A word with neither role does nothing.
+    fn role_of(&self, k: Kw) -> Option<Kw> {
+        let word = match k { Kw::Potato => "potato", Kw::Tornado => "tornado", _ => return Some(k) };
+        if self.word_is(&self.cfg.command, word) { Some(Kw::Potato) } else if self.word_is(&self.cfg.cancel, word) { Some(Kw::Tornado) } else { None }
+    }
     fn on_keyword(&mut self, k: Kw, end_ms: u64) {
         let i = k as usize;
         if !self.on || self.dictating { return; }
@@ -646,7 +652,7 @@ impl Core {
         let acted = match (k, mode) {
             (Kw::Attention, None) if self.choice.is_none() && self.word_is(&self.cfg.start, "attention") => { self.open(Mode::Input); true }
             (Kw::Tomato, None) if self.choice.is_some() => { self.cancel_choice(); false }   // nothing to end: the open question is dropped
-            (Kw::Tornado, _) if self.word_is(&self.cfg.cancel, "tornado") => {
+            (Kw::Tornado, _) => {
                 if let (Some(s), Mode::Input) = (&self.s, self.mode) {
                     let undo = (s.clone(), self.mode, self.floor_utt);
                     self.cancel_session();
@@ -654,7 +660,7 @@ impl Core {
                     false
                 } else { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } false }
             }
-            (Kw::Potato, None) if self.choice.is_none() && self.word_is(&self.cfg.command, "potato") => { self.open(Mode::Command); self.out.push(Act::CaptureFrom(end_ms)); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); true }
+            (Kw::Potato, None) if self.choice.is_none() => { self.open(Mode::Command); self.out.push(Act::CaptureFrom(end_ms)); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); true }
             (Kw::Tomato, Some((Mode::Command, _))) => { self.end_command(); false }
             (Kw::Tomato, Some((Mode::Input, false))) if self.word_is(&self.cfg.end, "tomato") => { if let Some(s) = &mut self.s { s.cut = Some(end_ms.saturating_sub(END_WORD_MS)); } self.start_end_check(); true }
             _ => false,
