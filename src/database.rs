@@ -1476,6 +1476,12 @@ impl Database {
     }
 
     /// The subjects of events of `kind` after event `after`.
+    /// Who acted in the later events.
+    pub fn actors_since(&self, after: i64) -> Result<std::collections::BTreeSet<String>, String> {
+        let mut query = self.0.prepare_cached("SELECT DISTINCT actor FROM events NOT INDEXED WHERE id > ?1").map_err(error)?;
+        query.query_map([after], |row| row.get(0)).map_err(error)?.collect::<Result<_, _>>().map_err(error)
+    }
+
     /// The subjects of the later events of this kind, each with the address that acted.
     pub fn subjects_since(&self, after: i64, kind: &str) -> Result<Vec<(String, String)>, String> {
         let mut query = self
