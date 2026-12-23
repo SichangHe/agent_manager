@@ -1,6 +1,7 @@
 /** Client of the voice service (`service/protocol.md`): STT, TTS, ping through the relay channel. Results arrive via `onMessage`. */
 
 import {t} from './i18n.mjs';
+import {clipSeconds} from './recorder.mjs';
 const LOG_ENCODED_MAX = 8500;   // the encoded text of one part: the request message around it must stay under Zulip's 10000 characters
 const LOG_PART_CHARS = 9000, LOG_MAX_CHARS = 18000;   // the newest two parts: a whole log was 6 posts, and the voice command "send log" can be said several times
 const URL_TTL_MS = 50000;
@@ -174,7 +175,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     if (!up.ok) return {ok: false, error: up.error};
     for (let attempt = 0; attempt < 3; attempt++) {
       const r = await request('stt', {uri: up.data.uri, attachment: `[audio](${up.data.uri})`, ...(prompt ? {prompt} : {}), ...(kws ? {kws: true} : {}), ...(lang ? {lang} : {}), ...(noise ? {noise: true} : {})}, 60000, undefined, patient);
-      if (r.ok) { sttTimes.push({at: Date.now(), roundTrip: r.totalMs, work: r.result.timings?.workMs ?? 0, audioS: (blob.size - 44) / 32000}); if (sttTimes.length > 30) sttTimes.shift(); }
+      if (r.ok) { sttTimes.push({at: Date.now(), roundTrip: r.totalMs, work: r.result.timings?.workMs ?? 0, audioS: clipSeconds(blob)}); if (sttTimes.length > 30) sttTimes.shift(); }
       if (r.ok) return {ok: true, text: r.result.text.trim(), timings: {...r.result.timings, roundTripMs: r.totalMs}, noSpeechProb: r.result.noSpeechProb, avgLogprob: r.result.avgLogprob, kws: r.result.kws};
       if (attempt === 2) return r;
     }

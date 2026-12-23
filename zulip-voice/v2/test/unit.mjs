@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {parseAgentMessage, messageChunks, speechPieces, speechText, useCore, assembleReply, isCancelWord} from '../text.mjs';
 import {loadCore as loadWasmCore} from '../zulip.mjs';
-import {parseRequest, wavDurationMs} from '../../service/relay.mjs';
+import {parseRequest, sttTimeoutMs, wavDurationMs} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
 import {packParts} from '../voice.mjs';
 import {spelling, compose, ready, does, valid} from '../keywords.mjs';
@@ -604,8 +604,6 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   for (const w of ['tornado', 'tornadoes', 'turnado']) assert.equal(isCancelWord(w, 'tornado'), true, w);
   assert.equal(assembleReply(['Some reply. Tornado.']).discard, true, 'the real cancel word still cancels');
 }
-console.log('unit ok');
-process.exit(0);   // the player under test keeps timers
 
 
 
@@ -620,3 +618,14 @@ process.exit(0);   // the player under test keeps timers
   assert.deepEqual(rs.reload(null, [5, 8], 5), {vanished: [], arrived: []});
   assert.deepEqual(rs.reload([5], [8], null), {vanished: [], arrived: [8]});
 }
+{   // a clip's length, as the page sizes its pieces by and as the relay's transcription limit grows with (the page took 8-bit clips for 16-bit: half as long)
+  const {resampleToWav, clipSeconds} = await import('../recorder.mjs');
+  const clip = async s => { const blob = resampleToWav([new Float32Array(48000 * s)], 48000); return {blob, bytes: Buffer.from(await blob.arrayBuffer())}; };
+  const [two, twenty] = [await clip(2), await clip(20)];
+  assert.equal(clipSeconds(two.blob), 2); assert.equal(wavDurationMs(twenty.bytes), 20000);
+  assert.equal(sttTimeoutMs(two.bytes), 16000); assert.equal(sttTimeoutMs(twenty.bytes), 25000);
+  assert.equal(sttTimeoutMs(Buffer.from('not a wav')), 15000);
+  assert.ok(2 * sttTimeoutMs((await clip(120)).bytes) < 60000, 'both tries end before the page gives up');
+}
+console.log('unit ok');
+process.exit(0);   // the player under test keeps timers
