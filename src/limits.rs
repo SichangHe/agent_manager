@@ -55,7 +55,7 @@ fn names(command: &str) -> Vec<&str> {
     let mut out: Vec<&str> = words.next().map(|w| &w[base(w)..]).into_iter().collect();
     // Interpreters: "python -P -m omnigent.runner", "node /x/relay.mjs".
     if out.first().is_some_and(|name| ["python", "Python", "node", "bun", "deno", "uv"].iter().any(|i| name.starts_with(i))) {
-        out.extend(words.take(6).filter(|w| !w.starts_with('-')).take(1).map(|w| &w[base(w)..]));
+        out.extend(words.take(6).take_while(|w| !["-c", "-e", "-p", "--eval", "--print"].contains(w)).filter(|w| !w.starts_with('-')).take(1).map(|w| &w[base(w)..]));
     }
     out
 }
@@ -66,7 +66,12 @@ fn is_one_of(command: &str, list: &[&str]) -> bool {
 
 /// A command as it may be written down: the names only, never arguments, which can hold secrets.
 fn shown(command: &str) -> String {
-    names(command).join(" ")
+    let script = |name: &str| {
+        let ends = name.rsplit_once('.').is_some_and(|(_, end)| ["py", "js", "mjs", "cjs", "ts"].contains(&end));
+        ends || name.starts_with("omnigent") || EXEMPT.contains(&name) || HARNESS.contains(&name)
+    };
+    // The second word may be an option's value, so it is shown only when it is plainly a program.
+    names(command).into_iter().enumerate().filter(|(i, name)| *i == 0 || script(name)).map(|(_, name)| name).collect::<Vec<_>>().join(" ")
 }
 
 /// One command of an agent: the topmost process under the agent's program (or cut loose from it), with everything below.
@@ -75,6 +80,8 @@ pub struct Tree {
     pub root: usize,
     /// Indices into the table, parents before children.
     pub all: Vec<usize>,
+    /// The process in it that uses the most CPU: the root is often only the shell around it.
+    pub busiest: usize,
     pub cores: f64,
     pub memory: u64,
 }
@@ -156,6 +163,7 @@ fn commands(table: &[Proc], owners: &[Option<String>], exempt: &[&str], rate: im
         }
         let tree = Tree {
             root: i,
+            busiest: all.iter().copied().max_by(|&a, &b| rate(&table[a]).total_cmp(&rate(&table[b]))).unwrap_or(i),
             cores: all.iter().map(|&i| rate(&table[i])).sum(),
             memory: all.iter().map(|&i| table[i].memory).sum(),
             all,
@@ -317,8 +325,12 @@ impl Watch {
             Over::Cpu => format!("{total:.1} CPU cores (limit {})", limits.cores),
             Over::Memory => format!("{:.1} GiB of memory (limit {})", total / GIB, limits.memory / GIB),
         };
+        let biggest = |tree: &Tree| match over {
+            Over::Cpu => tree.busiest,
+            Over::Memory => tree.all.iter().copied().max_by_key(|&i| table[i].memory).unwrap_or(tree.root),
+        };
         let line = json!({"t": now, "session": session, "over": used, "for_s": limits.for_s, "paused": limits.enforce,
-            "commands": stopped.iter().map(|tree| json!({"pid": table[tree.root].pid, "name": shown(&table[tree.root].command), "processes": tree.all.len(),
+            "commands": stopped.iter().map(|tree| json!({"pid": table[tree.root].pid, "name": shown(&table[tree.root].command), "biggest": shown(&table[biggest(tree)].command), "biggest_pid": table[biggest(tree)].pid, "processes": tree.all.len(),
                 "cores": (tree.cores * 10.0).round() / 10.0, "mib": tree.memory >> 20, "detached": table[tree.root].ppid == 1})).collect::<Vec<_>>()});
         let written = std::fs::OpenOptions::new().create(true).append(true).open(store.state_dir.join("amh-limits.jsonl")).and_then(|mut file| writeln!(file, "{line}"));
         if let Err(error) = written {
@@ -328,7 +340,7 @@ impl Watch {
         if !limits.enforce {
             return;
         }
-        let list: Vec<String> = stopped.iter().take(5).map(|tree| format!("- PID {} ({}, {} processes)", table[tree.root].pid, shown(&table[tree.root].command), tree.all.len())).collect();
+        let list: Vec<String> = stopped.iter().take(5).map(|tree| format!("- PID {} ({}, {} processes, the biggest: {})", table[tree.root].pid, shown(&table[tree.root].command), tree.all.len(), shown(&table[biggest(tree)].command))).collect();
         let more = if stopped.len() > 5 { format!("\n- and {} more: see {}", stopped.len() - 5, store.state_dir.join("amh-limits.jsonl").display()) } else { String::new() };
         let pids: Vec<String> = stopped.iter().take(5).flat_map(|tree| tree.all.iter().map(|&i| table[i].pid.to_string())).take(40).collect();
         let end = match (over, limits.end_paused_s) {
@@ -538,7 +550,12 @@ mod tests {
         assert_eq!(pids(A), vec![vec![23, 24], vec![25]]);
         assert_eq!(pids(B), vec![vec![31]]);
         assert!((found[A][0].cores - 1.0).abs() < 1e-9);
+        let uneven = commands(&table, &owners, &EXEMPT, |p| if p.pid == 24 { 1.0 } else { 0.1 });
+        assert_eq!(table[uneven[A][0].busiest].pid, 24, "the child that works, not the shell around it");
         assert_eq!(shown(&table[7].command), "python3 loop.py", "arguments are never written down");
+        for hidden in ["python3 -c s3cret=1", "node --token s3cret x.js", "node -e s3cret", "curl -H s3cret"] {
+            assert!(!shown(hidden).contains("s3cret"), "{hidden}");
+        }
         // Codex's app server with no client known: nothing proves the owner.
         let alone: Vec<Proc> = table.iter().filter(|p| p.pid != 32).cloned().collect();
         assert_eq!(super::owners(&alone, &mut BTreeMap::new(), &mut Seen::new())[11], None);
@@ -568,7 +585,7 @@ mod tests {
 
     #[test]
     fn the_biggest_commands_go_first_and_only_as_many_as_needed() {
-        let tree = |root: usize, cores: f64| Tree { root, all: vec![root], cores, memory: 0 };
+        let tree = |root: usize, cores: f64| Tree { root, all: vec![root], busiest: root, cores, memory: 0 };
         let roots = |trees: &[Tree], limit| pick(trees, limit, |t| t.cores).iter().map(|t| t.root).collect::<Vec<_>>();
         assert_eq!(roots(&[tree(0, 0.5), tree(1, 3.0), tree(2, 1.0)], 2.0), [1]);
         // Many tiny loops of one agent count together.
