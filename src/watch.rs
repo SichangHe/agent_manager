@@ -1790,6 +1790,27 @@ fn chase_answers(settings: &Settings, store: &Store) -> Result<(), String> {
     store.set_record(AWAITING, &rows)
 }
 
+/// Every 10 s, where `limits.mode` is set: hold each agent's commands to its CPU and memory limits.
+fn watch_limits() {
+    let mut watch = crate::limits::Watch::default();
+    let mut said = String::new();
+    loop {
+        let looked = settings::load().and_then(|settings| {
+            // Off costs nothing: no process list.
+            if matches!(settings::get(&settings, "limits.mode"), "" | "off") {
+                return Ok(());
+            }
+            watch.look(&settings, &Store::new(&settings), &crate::limits::processes()?, crate::replies::now_s())
+        });
+        let error = looked.err().unwrap_or_default();
+        if error != said && !error.is_empty() {
+            log(&format!("limits: {error}"));
+        }
+        said = error;
+        std::thread::sleep(crate::limits::EVERY);
+    }
+}
+
 /// Every minute: answer permission prompts, nudge idle or failed agents, chase awaited answers.
 fn scan_agents() {
     let mut scanner = Scanner {
@@ -2342,6 +2363,15 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
     Ok(())
 }
 
+/// Whether the task file `topic`.md in the work logs names another, live machine.
+fn file_elsewhere(settings: &Settings, root: &std::path::Path, topic: &str) -> bool {
+    !topic.contains('/')
+        && std::fs::read_to_string(root.join(format!("{topic}.md")))
+            .ok()
+            .and_then(|text| crate::history::machine_of(&text).map(str::to_owned))
+            .is_some_and(|name| crate::remote::machine(settings).is_some_and(|me| me != name) && !crate::remote::retired(settings, &name))
+}
+
 /// The agent here that gets a post with `topic`: an open task's agent by tag, or an agent address this machine's Omnigent knows;
 /// on the main machine, else the main manager; elsewhere, else nobody.
 fn agent_post_target(settings: &Settings, store: &Store, topic: &str) -> Result<Option<String>, String> {
@@ -2351,6 +2381,10 @@ fn agent_post_target(settings: &Settings, store: &Store, topic: &str) -> Result<
     };
     // A task that runs on another machine is that machine's to deliver, even though the shared work logs hold it here too.
     if task.as_ref().is_some_and(|task| crate::remote::task_elsewhere(settings, task)) {
+        return Ok(None);
+    }
+    // The work-log folder also holds files of other machines' tasks that this machine's store does not know (nslm1_setup.md, Dec 23: the main manager got its mail).
+    if task.is_none() && !topic.starts_with(omnigent::PREFIX) && file_elsewhere(settings, &store.root, topic) {
         return Ok(None);
     }
     let task = task.filter(|task| task.status() != "done" && task.address().starts_with(omnigent::PREFIX));
@@ -2541,6 +2575,7 @@ pub fn run() -> u8 {
     log("watcher started");
     std::thread::spawn(tell_reboot);
     std::thread::spawn(scan_agents);
+    std::thread::spawn(watch_limits);
     std::thread::spawn(poll_mail);
     let (zulip_wake, zulip_woken) = std::sync::mpsc::channel();
     std::thread::spawn(move || crate::zulip::push_wakeups(settings::load, zulip_wake, log));

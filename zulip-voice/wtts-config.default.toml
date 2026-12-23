@@ -54,6 +54,16 @@ ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
 "⟵" = " from "
 "↔" = " and "
 "⇔" = " and "
+# 🧑 2026-12-22 "TTS is pronouncing equal signs as X": the engine has no word for these.
+"=" = " equals "
+"==" = " equals "
+"!=" = " not equal to "
+"≠" = " not equal to "
+"<=" = " at most "
+"≤" = " at most "
+">=" = " at least "
+"≥" = " at least "
+"≈" = " about "
 
 # Units written right after a number (a space may separate them, except the one-letter units): "68.4 FPS" is read
 # "sixty-eight point four frames per second". Words after "|" are the plural; the singular is used for exactly 1.
@@ -110,6 +120,17 @@ with = " to the "
 [[clean.replace]]
 regex = '(?<=\d)[eE][-−](?=\d+\b)'
 with = " times ten to the minus "
+
+# "=" beside Chinese is "等于"; a ruler line of equal signs ("=====") is silent. Elsewhere "=" is " equals " ([clean.symbols]).
+[[clean.replace]]
+regex = '={4,}'
+with = " "
+[[clean.replace]]
+regex = '(?<=[一-鿿])\s*={1,2}(?![=>])\s*'
+with = "等于"
+[[clean.replace]]
+regex = '\s*(?<![=<>!])={1,2}\s*(?=[一-鿿])'
+with = "等于"
 
 # The color difference ΔE00 (CIEDE2000) is "delta E 2000"; other Greek letters are read by name ([clean.symbols]).
 [[clean.replace]]

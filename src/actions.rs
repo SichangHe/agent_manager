@@ -2075,6 +2075,14 @@ pub fn run(values: &Value) -> Result<u8, String> {
             }
             return Ok(if found.is_empty() { 0 } else { 3 });
         }
+        ("agent", "history") => {
+            let days = match values["days"].as_str() {
+                Some(n) => Some(n.parse().map_err(|_| format!("amh: --days {n}: give a number"))?),
+                None => None,
+            };
+            say(&crate::agent_history::report(&store.root, &store.state_dir, &crate::agent_history::usage_db(&settings), days, values["html"].as_str().map(std::path::Path::new))?);
+            return Ok(0);
+        }
         ("agent", "list") => {
             say(&saved_scan_note(&store));
             for task in store.active()? {

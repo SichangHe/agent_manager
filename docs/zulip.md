@@ -3,10 +3,12 @@
 
 - 🧑 “Maybe we should be able. To both spawn both agent and chat section sessions through messaging.”
     - start a message in the main AMH channel with `New chat. Why does TCP back off?` or `New agent. Check disk space on Oak.`
+        - choose the chatbot, model and thinking effort right after `new chat`, ended by a colon, comma or full stop: `New chat, pro: why ...`, `New chat with Sol, extra high: ...`, `New chat, Gemini.`; in the open chat, `use pro` (alone, or `use pro: question`) changes it
+            - chatbots: chatgpt (default, at Instant), gemini, perplexity; ChatGPT efforts: instant, medium, high, extra high, pro; models: astra, sol, terra, luna
     - voice and typed messages use the same commands, ignoring case
     - only the configured human can open a session
     - the main watcher creates a topic from the command and Zulip message ID and sends a switch directive in the original topic
-    - chat replies use `pb-ai-search ask` with ChatGPT Instant
+    - chat replies use `pb-ai-search ask` with the chosen chatbot (ChatGPT Instant unless chosen)
         - AMH saves turns in local SQLite and includes that topic’s history with each follow-up
         - exit 75 resumes the pending answer
     - agents start in the main machine’s home directory with the normal launch limits and receive follow-ups through task routing

@@ -28,6 +28,145 @@ fn opening(text: &str) -> Option<(&'static str, &str)> {
     Some((kind, prompt.trim_start_matches(delimiter).trim_end()))
 }
 
+/// Which chatbot, model and thinking effort a `new chat` topic uses; empty `model` or `effort`: the site's default.
+// 🧑 "When I use the new chat command, how do I choose which? Chatbot and thinking effort."
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Choice {
+    tool: String,
+    model: String,
+    effort: String,
+}
+
+const EFFORTS: [&str; 5] = ["Instant", "Medium", "High", "Extra High", "Pro"];
+const MODELS: [&str; 4] = ["Astra", "Sol", "Terra", "Luna"];
+const HOW_TO_CHOOSE: &str = "To change it, write or say one of these, alone or before a question and a colon: `use pro`, `use sol, high`, `use gemini`, `use perplexity`. Efforts (ChatGPT): instant, medium, high, extra high, pro. Models: astra, sol, terra, luna.";
+
+impl Choice {
+    /// The words of `text` as a choice, or `None` when any word is something else (then the text is a question).
+    fn parse(text: &str) -> Option<Self> {
+        let text = text.to_lowercase();
+        let words: Vec<&str> = text
+            .split(|c: char| c.is_whitespace() || c == '-')
+            .filter(|w| !w.is_empty())
+            .collect();
+        let mut found = Self::default();
+        let mut i = 0;
+        while i < words.len() {
+            match words[i] {
+                "extra" | "very" if words.get(i + 1) == Some(&"high") => {
+                    found.effort = "Extra High".into();
+                    i += 1;
+                }
+                "chat" if words.get(i + 1) == Some(&"gpt") => {
+                    found.tool = "chatgpt".into();
+                    i += 1;
+                }
+                w @ ("chatgpt" | "gemini" | "perplexity") => found.tool = w.into(),
+                "soul" | "sole" => found.model = "Sol".into(),
+                "with" | "use" | "using" | "on" | "and" | "gpt" | "effort" | "thinking" | "model" => {}
+                w if w.starts_with(|c: char| c.is_ascii_digit()) && w.chars().all(|c| c.is_ascii_digit() || c == '.') => {}
+                w => {
+                    if let Some(effort) = EFFORTS.iter().find(|e| e.eq_ignore_ascii_case(w)) {
+                        found.effort = (*effort).into();
+                    } else {
+                        found.model = (*MODELS.iter().find(|m| m.eq_ignore_ascii_case(w))?).into();
+                    }
+                }
+            }
+            i += 1;
+        }
+        (found != Self::default()).then_some(found)
+    }
+
+    /// Split a choice off the start of `text`: every leading part, up to a `:`, `,`, full stop or line end, that holds only choice words.
+    fn split(text: &str) -> (Option<Self>, &str) {
+        let (mut rest, mut choice) = (text.trim(), None::<Self>);
+        while !rest.is_empty() {
+            // The dot in "6.3" ends nothing.
+            let end = rest.char_indices().find(|&(i, c)| {
+                ":,，。：\n".contains(c) || (c == '.' && rest[i + 1..].chars().next().is_none_or(char::is_whitespace))
+            });
+            let (head, tail) = end.map_or((rest, ""), |(i, c)| (&rest[..i], &rest[i + c.len_utf8()..]));
+            let Some(found) = Self::parse(head) else { break };
+            choice = Some(choice.unwrap_or_default().with(&found));
+            rest = tail.trim_start();
+        }
+        (choice, rest)
+    }
+
+    /// This choice with what `new` names changed; naming another chatbot drops the model and effort of the old one.
+    fn with(&self, new: &Self) -> Self {
+        let mut out = if new.tool.is_empty() || new.tool == self.tool {
+            self.clone()
+        } else {
+            Self { tool: new.tool.clone(), ..Self::default() }
+        };
+        if !new.model.is_empty() {
+            out.model.clone_from(&new.model);
+        }
+        if !new.effort.is_empty() {
+            out.effort.clone_from(&new.effort);
+        }
+        out
+    }
+
+    /// The choice as asked: ChatGPT unless named, at Instant unless named; Perplexity has no model or effort.
+    fn settled(mut self) -> Self {
+        if self.tool.is_empty() {
+            self.tool = "chatgpt".into();
+        }
+        if self.tool == "perplexity" {
+            self.model.clear();
+            self.effort.clear();
+        }
+        if self.tool == "chatgpt" && self.effort.is_empty() {
+            self.effort = "Instant".into();
+        }
+        self
+    }
+
+    fn name(&self) -> &'static str {
+        match self.tool.as_str() {
+            "gemini" => "Gemini",
+            "perplexity" => "Perplexity",
+            _ => "ChatGPT",
+        }
+    }
+
+    /// "ChatGPT (Sol, High)".
+    fn label(&self) -> String {
+        let parts: Vec<&str> = [self.model.as_str(), self.effort.as_str()].into_iter().filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() { self.name().to_owned() } else { format!("{} ({})", self.name(), parts.join(", ")) }
+    }
+
+    fn json(&self) -> Value {
+        json!({"tool": self.tool, "model": self.model, "effort": self.effort})
+    }
+
+    fn from_json(value: &Value) -> Self {
+        let text = |key: &str| value[key].as_str().unwrap_or("").to_owned();
+        Self { tool: text("tool"), model: text("model"), effort: text("effort") }
+    }
+
+    /// The choice stored for `topic`.
+    fn load(store: &Store, topic: &str) -> Result<Self, String> {
+        Ok(Self::from_json(&serde_json::from_str(&store.record(&format!("choice-{topic}"))?).unwrap_or_default()).settled())
+    }
+}
+
+/// In an open chat, a message that starts with "use" or "switch to" and names a choice changes it.
+fn change(text: &str) -> (Option<Choice>, &str) {
+    let text = text.trim();
+    let lower = text.to_ascii_lowercase();
+    match ["use ", "switch to "].iter().find(|p| lower.starts_with(**p)) {
+        Some(prefix) => match Choice::split(&text[prefix.len()..]) {
+            (None, _) => (None, text),
+            found => found,
+        },
+        None => (None, text),
+    }
+}
+
 fn jobs(store: &Store) -> Result<BTreeMap<u64, Value>, String> {
     let raw = store.record(PENDING)?;
     if raw.is_empty() {
@@ -63,8 +202,9 @@ pub fn accept(
     if !main {
         return Ok(opening(&text).is_some());
     }
-    let (topic, prompt, new) = if let Some((kind, prompt)) = opening(&text) {
-        (format!("{kind}_{id}"), prompt, true)
+    let (topic, (choice, prompt), new) = if let Some((kind, prompt)) = opening(&text) {
+        let split = if kind == "chat" { Choice::split(prompt) } else { (None, prompt) };
+        (format!("{kind}_{id}"), split, true)
     } else if source
         .strip_prefix("chat_")
         .is_some_and(|s| s.parse::<u64>().is_ok())
@@ -75,14 +215,14 @@ pub fn accept(
             send(settings, store, source, &chat_status(store, source, replies::now_s())?)?;
             return Ok(true);
         }
-        (source.to_owned(), text.trim(), false)
+        (source.to_owned(), change(&text), false)
     } else {
         return Ok(false);
     };
     let mut pending = jobs(store)?;
     pending
         .entry(id)
-        .or_insert_with(|| json!({"source":source,"topic":topic,"prompt":prompt,"new":new}));
+        .or_insert_with(|| json!({"source":source,"topic":topic,"prompt":prompt,"new":new,"choice":choice.map(|c| c.json())}));
     save(store, &pending)?;
     Ok(true)
 }
@@ -170,7 +310,7 @@ fn status_line(state: &str, now: i64) -> String {
     let (kind, at, rest) = (parts.next().unwrap_or(""), parts.next().and_then(|at| at.parse::<i64>().ok()), parts.next().unwrap_or(""));
     let ago = at.map(|at| crate::decide::ago(at, now, false)).unwrap_or_default();
     match kind {
-        "running" => format!("Running: asking ChatGPT in Oak's browser, started {ago} ago."),
+        "running" => format!("Running: asking {} in Oak's browser, started {ago} ago.", if rest.is_empty() { "ChatGPT" } else { rest }),
         "answered" => format!("Idle: the last answer was posted {ago} ago."),
         "failed" => format!("Failed {ago} ago: {rest}"),
         _ => "Idle: no question asked yet.".to_owned(),
@@ -244,9 +384,17 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
             &format!("Agent started.\n\n[switch: {topic}]"),
         );
     }
+    if !job["choice"].is_null() {
+        let choice = Choice::load(store, topic)?.with(&Choice::from_json(&job["choice"])).settled();
+        store.set_record(&format!("choice-{topic}"), &choice.json().to_string())?;
+        if job["new"] != true {
+            send(settings, store, topic, &format!("Now using {}.", choice.label()))?;
+        }
+    }
+    let choice = Choice::load(store, topic)?;
     if job["new"] == true {
         store.set_record(&format!("open-{topic}"), "yes")?;
-        send(settings, store, topic, "Reply here to chat with ChatGPT.")?;
+        send(settings, store, topic, &format!("Reply here to chat with {}. {HOW_TO_CHOOSE}", choice.label()))?;
         send(
             settings,
             store,
@@ -258,8 +406,8 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
         return Ok(());
     }
     let history = format!("history-{topic}");
-    set_state(store, topic, &format!("running {}", replies::now_s()))?;
-    let (answer, failure) = match ask(store, id, &store.record(&history)?, prompt) {
+    set_state(store, topic, &format!("running {} {}", replies::now_s(), choice.label()))?;
+    let (answer, failure) = match ask(store, id, &choice, &store.record(&history)?, prompt) {
         Ok(found) => found,
         Err(error) => {
             set_state(store, topic, &format!("failed {} {error}", replies::now_s()))?;
@@ -294,8 +442,8 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
     Ok(())
 }
 
-/// Ask ChatGPT through the personal browser; returns the answer and, when Codex gave it because ChatGPT failed in the browser, ChatGPT's failure code.
-fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<(String, Option<String>), String> {
+/// Ask the chosen chatbot through the personal browser; returns the answer and, when Codex gave it because ChatGPT failed in the browser, ChatGPT's failure code.
+fn ask(store: &Store, id: u64, choice: &Choice, history: &str, prompt: &str) -> Result<(String, Option<String>), String> {
     let dir = store.state_dir.join(format!("pb-turn-{id}"));
     fs::DirBuilder::new()
         .mode(0o700)
@@ -316,12 +464,17 @@ fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<(String, O
     loop {
         let mut command = Command::new("pb-ai-search");
         command
-            .args(["ask", "--tool", "chatgpt", "--output"])
+            .args(["ask", "--tool", &choice.tool, "--output"])
             .arg(&output);
         if let Some(handle) = &resume {
             command.arg("--resume").arg(handle);
         } else {
-            command.args(["--effort", "Instant"]).arg(&input);
+            for (flag, value) in [("--model", &choice.model), ("--effort", &choice.effort)] {
+                if !value.is_empty() {
+                    command.arg(flag).arg(value);
+                }
+            }
+            command.arg(&input);
         }
         let result = command.output().map_err(|e| e.to_string())?;
         let stderr = String::from_utf8_lossy(&result.stderr);
@@ -331,6 +484,7 @@ fn ask(store: &Store, id: u64, history: &str, prompt: &str) -> Result<(String, O
         if result.status.success() {
             break;
         }
+        // Still running: ChatGPT exits 75 and gives a handle.
         if result.status.code() != Some(75) {
             return Err(format!("pb-ai-search {} for turn {id}", result.status));
         }
@@ -439,15 +593,53 @@ mod tests {
     }
 
     #[test]
+    fn a_new_chat_names_its_chatbot_model_and_effort() {
+        let label = |text: &str| {
+            let (choice, rest) = Choice::split(text);
+            (choice.map(|c| c.settled().label()), rest.to_owned())
+        };
+        let is = |text: &str, want: &str, rest: &str| assert_eq!(label(text), (Some(want.to_owned()), rest.to_owned()), "{text}");
+        is("with pro: What is TCP?", "ChatGPT (Pro)", "What is TCP?");
+        is("Sol, extra high. What is TCP?", "ChatGPT (Sol, Extra High)", "What is TCP?");
+        is("GPT-6.3 Astra high: hi", "ChatGPT (Astra, High)", "hi");
+        is("Gemini", "Gemini", "");
+        is("perplexity high: news?", "Perplexity", "news?");
+        for text in ["High blood pressure, what causes it?", "What is TCP?", "Pro tips: how do I cook rice?", "Gemini?", "with", "6.5: what is that", ""] {
+            assert_eq!(Choice::split(text), (None, text), "{text}");
+        }
+        assert_eq!(change("Use pro"), (Choice::parse("pro"), ""));
+        assert_eq!(change("switch to gemini: why?"), (Choice::parse("gemini"), "why?"));
+        for text in ["use the pro version of what?", "pro", "why use pro?"] {
+            assert_eq!(change(text), (None, text));
+        }
+        let sol = Choice::parse("sol high").unwrap().settled();
+        assert_eq!(sol.with(&Choice::parse("pro").unwrap()).label(), "ChatGPT (Sol, Pro)");
+        assert_eq!(sol.with(&Choice::parse("gemini").unwrap()).settled().label(), "Gemini");
+        assert_eq!(Choice::from_json(&sol.json()), sol);
+    }
+
+    #[test]
+    #[ignore = "uses the configured personal browser for one question per named choice (AMH_CHOICES, `;` between)"]
+    fn live_choices() -> Result<(), String> {
+        let store = isolated()?;
+        for (id, text) in (10..).zip(std::env::var("AMH_CHOICES").unwrap_or_default().split(';')) {
+            let choice = Choice::split(text).0.ok_or("no choice")?.settled();
+            let began = std::time::Instant::now();
+            println!("{}: {:?} in {:?}", choice.label(), ask(&store, id, &choice, "", "What is 17 * 23? Answer with the number only."), began.elapsed());
+        }
+        fs::remove_dir_all(store.root).map_err(|e| e.to_string())
+    }
+
+    #[test]
     #[ignore = "uses the configured personal browser for three synthetic ChatGPT turns"]
     fn live_chat_context() -> Result<(), String> {
         let store = isolated()?;
         let prompt = "My test marker is cobalt-78193. Answer only OK.";
-        let answer = ask(&store, 1, "", prompt)?.0;
+        let answer = ask(&store, 1, &Choice::default().settled(), "", prompt)?.0;
         let history = json!({"user":prompt,"assistant":answer}).to_string();
         let follow = "What is my test marker? If not given, answer only unknown.";
-        assert!(ask(&store, 2, &history, follow)?.0.contains("cobalt-78193"));
-        assert!(!ask(&store, 3, "", follow)?.0.contains("cobalt-78193"));
+        assert!(ask(&store, 2, &Choice::default().settled(), &history, follow)?.0.contains("cobalt-78193"));
+        assert!(!ask(&store, 3, &Choice::default().settled(), "", follow)?.0.contains("cobalt-78193"));
         fs::remove_dir_all(store.root).map_err(|e| e.to_string())
     }
 }

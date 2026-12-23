@@ -40,7 +40,7 @@ fn foreign(name: &str) -> bool {
 }
 
 /// The `machine:` of a task file's frontmatter, if any.
-fn machine_of(text: &str) -> Option<&str> {
+pub fn machine_of(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("---\n")?;
     let front = &rest[..rest.find("\n---\n").unwrap_or(rest.len())];
     front.lines().find_map(|line| line.strip_prefix("machine: ")).map(str::trim).filter(|name| !name.is_empty())

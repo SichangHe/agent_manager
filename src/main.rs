@@ -10,6 +10,8 @@ macro_rules! eprintln {
 
 mod actions;
 mod agent_files;
+mod agent_history;
+mod limits;
 mod agents;
 mod flagged;
 mod handoff;
@@ -117,8 +119,8 @@ fn through_daemon(values: &Value) -> Option<ExitCode> {
     };
     let cwd = std::env::current_dir().unwrap_or_default();
     // Paths are the caller's: make them absolute, since the daemon has its own working directory.
-    const PATH_FLAGS: [&str; 6] = [
-        "--file", "--attach", "--prompt", "--dir", "--image", "--repo",
+    const PATH_FLAGS: [&str; 7] = [
+        "--file", "--attach", "--prompt", "--dir", "--image", "--repo", "--html",
     ];
     let absolute = |path: &str| match path {
         "-" => path.to_owned(),

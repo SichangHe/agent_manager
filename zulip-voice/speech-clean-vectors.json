@@ -79,7 +79,7 @@
   },
   {
    "in": "https://example.com/a/b?x=1",
-   "out": "example dot com slash a slash b?x=1"
+   "out": "example dot com slash a slash b?x equals 1"
   },
   {
    "in": "C:\\Users\\me\\file.txt",
@@ -355,7 +355,7 @@
   },
   {
    "in": "2^10 = 1024",
-   "out": "2 to the 10 = 1024"
+   "out": "2 to the 10 equals 1024"
   },
   {
    "in": "10^-5",
@@ -507,7 +507,7 @@
   },
   {
    "in": "MAX_RETRIES = 1_000_000",
-   "out": "max retries = 1_000_000"
+   "out": "max retries equals 1_000_000"
   },
   {
    "in": "RKLB 28 sh @ $63.05 avg (now $61.35)",
@@ -524,6 +524,26 @@
   {
    "in": "价格是$5.5。",
    "out": "价格是五点五美元。"
+  },
+  {
+   "in": "ID 11 also lives in slot 3, because 11 = 8 + 3.",
+   "out": "ID 11 also lives in slot 3, because 11 equals 8 + 3."
+  },
+  {
+   "in": "x == y != z",
+   "out": "x equals y not equal to z"
+  },
+  {
+   "in": "needs >= 3, m ≤ 4, takes ≈ 3.5 ms",
+   "out": "needs at least 3, m at most 4, takes about three point five milliseconds"
+  },
+  {
+   "in": "总数 = 12，a = 数",
+   "out": "总数等于十二，a等于数"
+  },
+  {
+   "in": "done\n=====\nnext",
+   "out": "done next"
   }
  ]
 }

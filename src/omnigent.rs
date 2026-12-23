@@ -749,6 +749,8 @@ pub fn save_scan(state_dir: &std::path::Path) -> Result<(), String> {
     let statuses = SCAN.with_borrow(|scan| scan.clone()).unwrap_or_default();
     let now_s = chrono::Utc::now().timestamp();
     let text = json!({"at": now_s, "statuses": statuses}).to_string();
+    crate::agent_history::sample(state_dir, statuses.values().map(|(state, _)| *state), now_s)
+        .map_err(|error| format!("cannot sample the agent count: {error}"))?;
     let temp = scan_file(state_dir).with_extension("tmp");
     std::fs::write(&temp, text)
         .and_then(|()| std::fs::rename(&temp, scan_file(state_dir)))
