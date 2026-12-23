@@ -28,11 +28,14 @@ observer (`amh quota serve`, `--live` to act)
     - `quota-notices.json`, `amh-quota-appeared.txt`: amh side
 - the watcher's minute pass (`quota_observer::watcher_pass`) clears Claude's session limit evidence on `quota_appeared` and tells about a dead observer
 - priority pausing (`src/quota_pause.rs`, main machine, in the watcher's pass): 🧑 "Of course we need priority pausing"
-    - predicted from `quota_pace`: a provider whose burn minus its uncertainty is above its ceiling (the most it can burn without running dry before a refill) pauses its lowest-priority workers, in proportion to the excess
+    - burn comes from the proxy's token log (`src/quota_tokens.rs`): the account shows whole percents only, a tick every hour or two when burn is low; the ticks of the last 48 h teach how many tokens (input 1, cache read 0.1, cache write 1.25, output 5) make 1 %, and the tokens of the last hour then give the burn now
+        - no use of the log when it is silent for 20 min, has a hole, saw under 3 % of ticks, or shows two credentials with one email: then burn is fitted to the percentages (`quota_pace`), one change per hour
+    - ceiling: the most a provider can burn without running dry before a refill
+    - more wait: burn minus its uncertainty is above the ceiling, in the last hour and since the last change (up to 6 h); in proportion to the excess, at most once an hour
+    - fewer wait: burn of the last hour plus its uncertainty is under the ceiling; 3 workers every 20 min, highest priority first
     - order: `amh task priorities` (`launch.priority_tasks`, unread urgent, numbers lower first, unset last)
     - never wait: managers, guests, `hold.never`, held agents, other machines' tasks
     - waiting: `omnigent::send` refuses all but the human's messages (queued ones are retried), no reminders or revival; a turn already running goes on
-    - one change per provider per hour, judged on burn since the last change (up to 6 h); workers return once burn plus uncertainty is under the ceiling
     - `quota-pause.json` in the state folder; older than 15 min (dead watcher or observer) pauses nobody
     - the main manager is told when a pause starts and ends; `amh quota status` shows it; `quota.priority_pause = "false"` turns it off
 - a session's own limit pause: `docs/session-quota-pauses.md`

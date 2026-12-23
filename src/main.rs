@@ -39,6 +39,7 @@ mod quota_core;
 mod quota_observer;
 mod quota_pace;
 mod quota_pause;
+mod quota_tokens;
 mod remote;
 mod release;
 mod replies;

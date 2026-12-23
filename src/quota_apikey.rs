@@ -181,7 +181,7 @@ impl KeyUse {
 }
 
 /// The store the charts read too, unless `quota.usage_db` names another.
-fn usage_db_path(settings: &Settings) -> PathBuf {
+pub fn usage_db_path(settings: &Settings) -> PathBuf {
     match settings::get(settings, "quota.usage_db") {
         "" => crate::agent_history::usage_db(settings),
         path => PathBuf::from(path),

@@ -108,6 +108,17 @@ pub fn record(state_dir: &Path, buckets: &[Bucket]) -> Result<(), String> {
     tx.commit().map_err(|e| format!("amh: {e}"))
 }
 
+/// The account's 7-day readings since `since`: (time, used %), oldest first.
+pub fn readings(state_dir: &Path, principal: &str, since: i64) -> Vec<(i64, f64)> {
+    let read = || -> Result<Vec<(i64, f64)>, rusqlite::Error> {
+        let db = Connection::open(state_dir.join("quota-usage.sqlite3"))?;
+        db.busy_timeout(std::time::Duration::from_secs(10))?;
+        let mut query = db.prepare("SELECT t, d7 FROM samples WHERE principal = ?1 AND t >= ?2 AND d7 IS NOT NULL ORDER BY t")?;
+        query.query_map(params![principal, since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    };
+    read().unwrap_or_default()
+}
+
 struct Sample {
     t: i64,
     used: f64,

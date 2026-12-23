@@ -15,8 +15,15 @@ type Settings = BTreeMap<String, String>;
 const FILE: &str = "quota-pause.json";
 /// The watcher rewrites the file every pass while the quota snapshot is fresh; an older file (dead watcher or observer) pauses nobody.
 const PAUSE_TTL_S: i64 = 900;
-/// Least time between two changes for one provider, so each is judged on burn measured since the last.
+/// Least time before more workers are paused, so each cut is judged on burn measured since the last change.
 const STEP_S: i64 = 3600;
+/// Least time before more workers are let back, when the token log shows burn at once (else `STEP_S`).
+const BACK_S: i64 = 1200;
+/// Workers let back at a time: each start costs memory and a burst of tokens.
+// oak_main_manager.md, 2026-12-23: "let workers go a few at a time, lowest priority number first, so that they do not all start at once (memory, disk, and burn)"
+const BACK_N: usize = 3;
+/// Burn now is measured over this long.
+const NOW_S: i64 = 3600;
 
 /// One provider's burn, all in % of one account per hour.
 #[derive(Clone, Copy, Debug)]
@@ -27,21 +34,30 @@ struct Burn {
     ceiling: f64,
 }
 
+impl Burn {
+    fn over(&self) -> bool {
+        self.rate - self.uncertainty > self.ceiling
+    }
+
+    fn under(&self) -> bool {
+        self.rate + self.uncertainty <= self.ceiling
+    }
+}
+
 /// How many of `n` workers may run next, highest priority first, given how many may now (`None` = all). Pure.
 ///
-/// Clearly over the ceiling: cut in proportion. Clearly under it: let more back. In between, no change.
-fn next_keep(keep: Option<usize>, n: usize, burn: Burn) -> Option<usize> {
+/// `recent`: burn of the last hour; `since`: burn since the last change. Both clearly over the ceiling: cut in proportion. Recent burn clearly under it: let a few back. In between, no change.
+fn next_keep(keep: Option<usize>, n: usize, recent: Burn, since: Burn, age_s: i64, back_s: i64) -> Option<usize> {
     let now = keep.unwrap_or(n).min(n);
-    if burn.rate - burn.uncertainty > burn.ceiling {
-        let fit = (now as f64 * (burn.ceiling / burn.rate).clamp(0.0, 1.0)).floor() as usize;
+    if recent.over() && since.over() && age_s >= STEP_S {
+        let fit = (now as f64 * (recent.ceiling / recent.rate).clamp(0.0, 1.0)).floor() as usize;
         return Some(fit.min(now.saturating_sub(1)));
     }
     let keep = keep?;
-    if burn.rate + burn.uncertainty > burn.ceiling {
+    if !recent.under() || age_s < back_s {
         return Some(keep);
     }
-    let room = (burn.ceiling / (burn.rate + burn.uncertainty).max(0.01)).clamp(1.25, 3.0);
-    let more = ((now as f64 * room).ceil() as usize).max(now + 1);
+    let more = now + BACK_N;
     (more < n).then_some(more)
 }
 
@@ -136,35 +152,53 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
     let mut state = serde_json::Map::new();
     let mut waiting = serde_json::Map::new();
     let off = settings::get(settings, "quota.priority_pause") == "false";
+    let log = match crate::quota_tokens::Log::read(&crate::quota_apikey::usage_db_path(settings), now) {
+        Ok(log) => Some(log),
+        Err(_) => None,
+    };
     for (pool, ranked) in if off { BTreeMap::new() } else { workers(settings, store, buckets)? } {
         let before = &old["pools"][&pool];
         let keep = before["keep"].as_u64().map(|k| k as usize);
         let changed_at = before["changed_at"].as_i64();
         let age = changed_at.map_or(i64::MAX, |at| now - at);
         let mut entry = json!({"keep": keep, "changed_at": changed_at, "why": before["why"]});
-        if age >= STEP_S {
-            let window_h = (age as f64 / 3600.0).min(quota_pace::WINDOW_H);
-            let report = quota_pace::report(&store.state_dir, buckets, now, window_h)?;
-            if let Some(burn) = burn_of(&report, &pool) {
-                let next = next_keep(keep, ranked.len(), burn);
-                if next != keep {
-                    let why = format!(
-                        "{pool} burns {:.2} ± {:.2} %/h and runs dry before a refill above {:.2}",
-                        burn.rate, burn.uncertainty, burn.ceiling
-                    );
-                    let count = |k: Option<usize>| ranked.len() - k.unwrap_or(ranked.len()).min(ranked.len());
-                    lines.push(format!("quota pause {pool}: {} -> {} of {} workers wait ({why})", count(keep), count(next), ranked.len()));
-                    if keep.is_none() || next.is_none() {
-                        let text = match next {
-                            Some(_) => format!("amh quota: {why}. {} of {} {pool} workers now wait, lowest `amh task priorities` first; the human's messages still reach them. See `amh quota status`; to change who waits: `amh task priority TASK N` (lower first).", count(next), ranked.len()),
-                            None => format!("amh quota: {pool} no longer runs dry before a refill; nobody waits for it now."),
-                        };
-                        if let Err(error) = omnigent::send(settings, settings::get(settings, "main_manager"), &text) {
-                            lines.push(format!("quota pause notice failed: {error}"));
-                        }
+        let window_h = (age as f64 / 3600.0).clamp(1.0, quota_pace::WINDOW_H);
+        let report = quota_pace::report(&store.state_dir, buckets, now, window_h)?;
+        let mine: Vec<&core::Bucket> = buckets.iter().filter(|b| b.pool == pool).collect();
+        let ceiling = report["providers"][&pool]["ceiling_pct_per_h"].as_f64();
+        let by_tokens = |window_s: i64| {
+            let readings = |b: &core::Bucket, since: i64| quota_pace::readings(&store.state_dir, &b.principal, since);
+            let (rate, uncertainty) = log.as_ref()?.burn(&mine, now, window_s, readings)?;
+            Some(Burn { rate, uncertainty, ceiling: ceiling? })
+        };
+        let fast = by_tokens(NOW_S);
+        // Without the token log: the account's own percentages, which need the whole time since the last change to show anything.
+        let judged = match fast {
+            Some(recent) => Some((recent, by_tokens((window_h * 3600.0) as i64).unwrap_or(recent), BACK_S)),
+            None if age >= STEP_S => burn_of(&report, &pool).map(|burn| (burn, burn, STEP_S)),
+            None => None,
+        };
+        if let Some((recent, since, back_s)) = judged {
+            let next = next_keep(keep, ranked.len(), recent, since, age, back_s);
+            // Kept current also without a change: it is what `amh quota status` and refused senders are told.
+            let why = format!(
+                "{pool} burns {:.2} ± {:.2} %/h and runs dry before a refill above {:.2}",
+                recent.rate, recent.uncertainty, recent.ceiling
+            );
+            entry["why"] = json!(why);
+            if next != keep {
+                let count = |k: Option<usize>| ranked.len() - k.unwrap_or(ranked.len()).min(ranked.len());
+                lines.push(format!("quota pause {pool}: {} -> {} of {} workers wait ({why})", count(keep), count(next), ranked.len()));
+                if keep.is_none() || next.is_none() {
+                    let text = match next {
+                        Some(_) => format!("amh quota: {why}. {} of {} {pool} workers now wait, lowest `amh task priorities` first; the human's messages still reach them. See `amh quota status`; to change who waits: `amh task priority TASK N` (lower first).", count(next), ranked.len()),
+                        None => format!("amh quota: {pool} no longer runs dry before a refill; nobody waits for it now."),
+                    };
+                    if let Err(error) = omnigent::send(settings, settings::get(settings, "main_manager"), &text) {
+                        lines.push(format!("quota pause notice failed: {error}"));
                     }
-                    entry = json!({"keep": next, "changed_at": now, "why": why});
                 }
+                entry = json!({"keep": next, "changed_at": now, "why": why});
             }
         }
         if let Some(keep) = entry["keep"].as_u64() {
@@ -201,17 +235,32 @@ mod tests {
         Burn { rate, uncertainty, ceiling }
     }
 
+    fn next(keep: Option<usize>, n: usize, b: Burn) -> Option<usize> {
+        next_keep(keep, n, b, b, STEP_S, BACK_S)
+    }
+
     #[test]
     fn workers_wait_only_when_burn_is_clearly_over_the_ceiling() {
-        assert_eq!(next_keep(None, 10, burn(0.6, 0.2, 1.1)), None);
-        assert_eq!(next_keep(None, 10, burn(1.2, 0.2, 1.1)), None, "within the uncertainty");
-        assert_eq!(next_keep(None, 10, burn(2.0, 0.2, 1.0)), Some(5));
-        assert_eq!(next_keep(None, 10, burn(1.05, 0.01, 1.0)), Some(9), "at least one waits");
-        assert_eq!(next_keep(Some(5), 10, burn(1.0, 0.2, 1.1)), Some(5), "unclear: no change");
-        assert_eq!(next_keep(Some(5), 10, burn(0.4, 0.1, 1.0)), None, "room for twice as many: all are back");
-        assert_eq!(next_keep(Some(0), 10, burn(0.0, 0.1, 1.0)), Some(1));
-        assert_eq!(next_keep(None, 10, burn(1.0, 0.1, 0.0)), Some(0), "nothing left");
-        assert_eq!(next_keep(Some(0), 0, burn(0.0, 0.0, 1.0)), None);
+        assert_eq!(next(None, 10, burn(0.6, 0.2, 1.1)), None);
+        assert_eq!(next(None, 10, burn(1.2, 0.2, 1.1)), None, "within the uncertainty");
+        assert_eq!(next(None, 10, burn(2.0, 0.2, 1.0)), Some(5));
+        assert_eq!(next(None, 10, burn(1.05, 0.01, 1.0)), Some(9), "at least one waits");
+        assert_eq!(next(Some(5), 10, burn(1.0, 0.2, 1.1)), Some(5), "unclear: no change");
+        assert_eq!(next(Some(5), 80, burn(0.2, 0.1, 1.0)), Some(5 + BACK_N), "a few at a time, however much room");
+        assert_eq!(next(Some(8), 10, burn(0.4, 0.1, 1.0)), None, "all are back");
+        assert_eq!(next(Some(0), 10, burn(0.0, 0.1, 1.0)), Some(BACK_N));
+        assert_eq!(next(None, 10, burn(1.0, 0.1, 0.0)), Some(0), "nothing left");
+        assert_eq!(next(Some(0), 0, burn(0.0, 0.0, 1.0)), None);
+    }
+
+    #[test]
+    fn a_busy_hour_long_ago_holds_nobody_and_a_burst_cuts_nobody() {
+        let (busy, quiet) = (burn(1.26, 0.2, 0.8), burn(0.33, 0.05, 0.8));
+        assert_eq!(next_keep(Some(5), 86, quiet, busy, 16_000, BACK_S), Some(8));
+        assert_eq!(next_keep(Some(5), 86, quiet, busy, BACK_S - 1, BACK_S), Some(5), "one step every 20 min");
+        assert_eq!(next_keep(Some(30), 86, busy, quiet, 16_000, BACK_S), Some(30));
+        assert_eq!(next_keep(Some(30), 86, busy, busy, STEP_S - 1, BACK_S), Some(30));
+        assert_eq!(next_keep(Some(30), 86, busy, busy, STEP_S, BACK_S), Some(19));
     }
 
     /// Workers burning equally: the pause settles with burn under the ceiling, and ends once the ceiling rises.
@@ -220,11 +269,11 @@ mod tests {
         let mut keep = None;
         let rate = |keep: Option<usize>| 0.1 * keep.unwrap_or(40) as f64;
         for _ in 0..10 {
-            keep = next_keep(keep, 40, burn(rate(keep), 0.1, 1.5));
+            keep = next(keep, 40, burn(rate(keep), 0.1, 1.5));
         }
         assert!(rate(keep) <= 1.6 && rate(keep) >= 1.0, "{keep:?}");
         for _ in 0..10 {
-            keep = next_keep(keep, 40, burn(rate(keep), 0.1, 9.0));
+            keep = next(keep, 40, burn(rate(keep), 0.1, 9.0));
         }
         assert_eq!(keep, None);
     }
