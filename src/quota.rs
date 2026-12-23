@@ -95,7 +95,7 @@ pub fn paused(
             records[id] = json!({"error": error, "failed_s": failed_s, "reset_s": reset(error, failed_at.unwrap_or(now)).map(|at| at.timestamp()), "attempted": false});
             // A session's quota error says the pool may have run out: ask the observer to read the proxy now.
             if let Some(parent) = path.parent() {
-                let _ = std::fs::write(parent.join("quota-poll-now"), "");
+                let _ = std::fs::write(parent.join(crate::quota_observer::POLL_NOW), "");
             }
         }
         if matches!(attempt, Attempt::Release)
