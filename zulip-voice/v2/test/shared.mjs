@@ -58,7 +58,7 @@ async function play(ctx, s) {
     segment() {},   // Neovim only: here every clip is transcribed on its own
     pause: ms => sleep(ms),
     async wait(c) {
-      if (c.reading) await until(`${c.reading} to be read`, async () => alias((await heard()).at(-1)?.id) === c.reading && await status() === 'playing');
+      for (const as of [c.started, c.reading]) if (as) await until(`${as} to be read`, async () => alias((await heard()).at(-1)?.id) === as && await status() === 'playing');
       if (c.paused) await until('the reading is paused', async () => await status() === 'paused', 3000);
       if (c.posted) await until(`${c.posted} posts`, () => posted().length >= c.posted);
       if (c.mode) await until(`mode ${c.mode}`, async () => await mode() === c.mode);

@@ -16,7 +16,7 @@ A scenario
     - `post`, `edit` (`{as, topic, text}`; `as` names the message), `delete`
     - `say`: one utterance; control words by role: `{start}` `{command}` `{end}` `{cancel}`
     - `segment` (Neovim): the recognizer commits what it heard, as it does at the first pause after 8 s
-    - `wait` for `reading`, `posted`, `mode`, `thread`, `paused`, `quiet`; `pause` ms
+    - `wait` for `reading` (steady, no sound of the app on), `started` (at once), `posted`, `mode`, `thread`, `paused`, `quiet`; `pause` ms
     - `tap` a message (Neovim: the read key on it), `key` `play`, `open` a thread, `type` a reply and send it
     - `net` false or true, `update` (live update of the app), `reload` and `second_tab` (web)
 - `expect`, checked after 2.5 s of silence: `heard` (a jump or repeat starts a new line), `said` (among the prompts), `posted`, `unread`, `thread`, `mode`, `draft`

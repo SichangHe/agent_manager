@@ -111,13 +111,13 @@
  "expect": {"posted": ["alpha: hello from the train"]},
  "known_failing": {"web": "by its design the web keeps the text in the box and posts nothing; Neovim queues it and posts it. Which one is right is not decided"}},
 
-{"name": "pause_holds_until_play", "why": "after a pause nothing is read, also not what arrives, until play",
- "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green."}}, {"wait": {"reading": "one"}}, {"key": "play"}, {"wait": {"paused": true}}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],
+{"name": "pause_while_the_app_speaks_holds", "why": "the reading starts as voice control comes on (tone, \"Now on ...\"); a pause pressed then holds",
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green."}}, {"wait": {"started": "one"}}, {"key": "play"}, {"wait": {"paused": true}}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],
  "expect": {"heard": ["one: Apples are red."], "unread": ["one", "two"]},
- "known_failing": {"nvim": "a pause while a tone or prompt of the app is on is undone: the core plays the reading it had stopped for the sound"}},
+ "known_failing": {"nvim": "one `paused` flag for the human and for the app's own sounds: when the sound ends the core's play undoes the human's pause"}},
 
 {"name": "page_reload_during_reading", "only": "web", "why": "a reload in the middle of a message goes on with it and loses nothing",
- "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green.\n\nPlums are blue."}}, {"wait": {"reading": "one"}}, {"pause": 1200}, {"reload": true}],
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green.\n\nPlums are blue."}}, {"wait": {"started": "one"}}, {"pause": 1200}, {"reload": true}],
  "expect": {"heard": ["one: Apples are red. Pears are green.", "one: Pears are green. Plums are blue."], "unread": []}},
 
 {"name": "page_reload_during_input", "only": "web", "why": "a reload in the middle of a spoken reply keeps its words in the box", "autoplay": false,
@@ -130,9 +130,10 @@
  "expect": {"heard": ["one: Apples are red."], "heard_in_second_tab": []},
  "known_failing": {"web": "every open tab reads the message aloud"}},
 
-{"name": "pause_in_a_long_reading_holds", "why": "the same well after every tone",
- "steps": [{"post": {"as": "one", "text": "Line one is here.\n\nLine two is here.\n\nLine three is here.\n\nLine four is here.\n\nLine five is here.\n\nLine six is here.\n\nLine seven is here.\n\nLine eight is here."}}, {"wait": {"reading": "one"}}, {"pause": 2500}, {"key": "play"}, {"wait": {"paused": true}}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 6000}],
- "expect": {"unread": ["one", "two"]}},
+{"name": "pause_in_the_middle_of_a_part_holds", "why": "after a pause nothing is read, also not what arrives, until play",
+ "steps": [{"post": {"as": "one", "text": "The first paragraph is long enough that a pause half a second after its start falls well inside it.\n\nThe second paragraph is just as long, so that there is something left to read after the pause was pressed."}}, {"wait": {"reading": "one"}}, {"pause": 500}, {"key": "play"}, {"wait": {"paused": true}}, {"pause": 500}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],
+ "expect": {"unread": ["one", "two"]},
+ "known_failing": {"nvim": "`watch` in handsfree.lua reports the pause as a chunk that ended, the core answers Play, and `player.continue` undoes the human's pause within 0.1 s"}},
 
 {"name": "edited_before_reading", "why": "a message changed before it is read is read as it is now", "autoplay": false,
  "steps": [{"post": {"as": "one", "text": "Apples are red."}}, {"pause": 800}, {"edit": {"as": "one", "text": "Apples are yellow."}}, {"pause": 800}, {"tap": "one"}],
