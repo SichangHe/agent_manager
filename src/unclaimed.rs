@@ -174,13 +174,13 @@ pub fn check(settings: &Settings, store: &Store, now: i64, text_of: &dyn Fn(&Val
             Some(from) => (
                 from.to_owned(),
                 format!(
-                    "No machine has confirmed your message of {sent_at} to {name} (zulip:{}): perhaps the task has not started, or the name is wrong. If a task of that name starts by this time tomorrow, it gets the message then, so do not send it again; if it needs the message sooner, ask whoever starts it.",
+                    "No machine has confirmed your message of {sent_at} to {name} (zulip:{}): it may still have arrived, because a machine with an older amh cannot confirm. If you know that the agent runs, or it has answered, ignore this. Otherwise the task may not have started, or the name is wrong: if a task of that name starts by this time tomorrow, it gets the message then, so do not send it again; if it needs the message sooner, ask whoever starts it.",
                     post.id
                 ),
             ),
             None => (
                 settings::get(settings, "main_manager").to_owned(),
-                format!("No machine has a task {name} for this post of {sent_at} (zulip:{}), whose sender is no agent:\n{body}", post.id),
+                format!("No machine has confirmed this post of {sent_at} to {name} (zulip:{}), whose sender is no agent; a machine with an older amh cannot confirm, so it may have arrived:\n{body}", post.id),
             ),
         };
         match omnigent::send(settings, &to, &crate::work::envelope("amh", &text)) {

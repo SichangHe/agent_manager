@@ -77,7 +77,7 @@
   - receiving: each watcher reads the channel (`take_in_agent_posts`), skips its own bot's posts, and sends a post to the open task of that tag or the agent of that address here; else the main machine's main manager; other machines leave it
     - a post to a task that neither this machine nor the work logs know (`src/unclaimed.rs`): often its task is only about to start
         - every machine remembers it for 24 h, its own posts too, and delivers it when that task starts there; the machine that has the task reacts with :check:
-        - after 15 min without :check: the main machine tells the sender (for a sender that is no agent: the main manager) that no machine confirmed it. Not when earlier posts of that topic exist and none has a :check: (its machine runs an older amh, which does not react): only logged
+        - after 15 min without :check: the main machine tells the sender (for a sender that is no agent: the main manager) that no machine confirmed it, and that it may still have arrived (an older amh cannot confirm; for a new name that cannot be told apart). Not when earlier posts of that topic exist and none has a :check: (its machine runs an older amh, which does not react): only logged
         - topic `main_manager` still goes to the main machine's main manager at once
     - cursor `amh-zulip-agents-cursor.txt` advances only after the send: at least once; a first run starts after the newest post
     - a post not from amh (no envelope) is wrapped as from `SENDER in Zulip #CHANNEL > TOPIC`
