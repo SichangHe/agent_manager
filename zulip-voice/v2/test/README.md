@@ -23,3 +23,7 @@
 5. Prove it fails before the fix: `test/scenarios-at.sh <fix commit>^ <bugName>` must print `FAIL <bugName>`; the same on `HEAD` must pass.
     - a guard for behavior without an earlier bug (e.g. the 429 gate): break the code in a copy of the build and check it fails there
 6. Keep it fast: waits only on conditions (`waitFor`), no fixed sleeps longer than the thing being waited out.
+
+## Scenarios shared with Neovim
+
+`shared.mjs` runs `../../shared-tests/scenarios.json` (its README describes it) on the page. A bug that could be in both apps goes there, not in `scenarios.mjs`.
