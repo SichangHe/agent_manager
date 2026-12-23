@@ -1,0 +1,12 @@
+# Once a command ran, command mode is over: no beat follows, and a sentence said after it is no draft and is not sent.
+cfg autoplay=0
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+800 final 1 Switch to beta.
+2500 onset 2
+4500 final 2 The kettle looks rather green this morning.
+expect act SwitchThread("beta")
+expect noact PulseCommand
+expect noact Draft("The kettle
+expect nosend

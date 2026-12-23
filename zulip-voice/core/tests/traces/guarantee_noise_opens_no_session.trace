@@ -1,0 +1,10 @@
+# Speech without the start word never opens input mode, never becomes a draft and is never sent.
+topics human_mgr|terminal_viz
+0 onset 1
+1500 final 1 Maybe the blue boat has seven sails.
+3000 onset 2
+4000 final 2 Fold those towels please.
+expect nosend
+expect noact Earcon(Ready)
+expect noact Draft("Maybe
+expect noact Draft("Fold

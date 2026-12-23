@@ -1,0 +1,9 @@
+# The spoken name "human manager" finds the thread human_mgr: it switches, and the words are neither sent nor drafted.
+topics terminal_viz|human_mgr|paper_writeup
+0 thread terminal_viz
+500 kw POTATO
+600 onset 1
+1800 final 1 Switch to Human Manager.
+expect act SwitchThread("human_mgr")
+expect nosend
+expect noact Draft("Switch

@@ -1,0 +1,11 @@
+# English interface: a Han phrase heard in command mode is noise: no "not a command", no guess, and the command said next runs.
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+700 final 1 哦哦，是的。
+1500 onset 2
+2500 final 2 Switch to beta.
+expect noact NotCommand
+expect noact Unrecognized
+expect noact DidYouMean
+expect act SwitchThread("beta")

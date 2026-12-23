@@ -2203,3 +2203,11 @@ fn send_voice_sends_the_log() {
         assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::UploadLog)).count(), 1, "{t}\n{}", e.acts()); assert!(e.sent.is_empty());
     }
 }
+
+/// A command whose transcription fails is answered (no connection), never silence.
+#[test]
+fn command_lost_to_no_connection_is_answered() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.ev(Ev::Onset { utt: 1 }); e.after(800); e.ev(Ev::Failed { utt: 1 }); e.after(3000);
+    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Sound { sound: Sound::Say(voice_core::voice::Prompt::NoConn), .. })), "{}", e.acts()); e.ok();
+}

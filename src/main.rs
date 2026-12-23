@@ -16,6 +16,7 @@ mod agents;
 mod flagged;
 mod handoff;
 mod archive;
+mod busy;
 mod claude_first;
 mod cli;
 mod daemon;

@@ -1,0 +1,7 @@
+# The cancel word in command mode closes it, with a sound.
+topics alpha|beta
+0 kw POTATO
+1500 kw TORNADO
+expect actafter 1500 Sound
+expect noactafter 1500 PulseCommand
+expect idle
