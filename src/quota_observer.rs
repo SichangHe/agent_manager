@@ -998,13 +998,12 @@ pub fn cycle(
     }
     // An account reset just now is no longer out: published as exhausted, it would send the main manager to Codex until the next observation.
     let reset_now: BTreeMap<String, i64> = core::redeemed_at(&files.journal()?).into_iter().filter(|(_, at)| *at == now).collect();
-    let (buckets, pools) = if reset_now.is_empty() {
-        (buckets, pools)
-    } else {
-        let left = core::forget_pre_redemption_buckets(&buckets, &reset_now);
-        let pools = core::pools(&left, now);
-        (left, pools)
-    };
+    let buckets: Vec<Bucket> = buckets
+        .into_iter()
+        // Unknown until traffic reads it. Not left out: a pool without accounts counts as exhausted (Dec 23 2026: the main manager went to Codex 18 s after the reset).
+        .map(|b| if b.creds.iter().any(|c| reset_now.contains_key(c)) { Bucket { status: Status::Unknown, since: now, streak: 0, ..b } } else { b })
+        .collect();
+    let pools = if reset_now.is_empty() { pools } else { core::pools(&buckets, now) };
     let snapshot = Snapshot {
         generated_at: now,
         live,
@@ -1372,7 +1371,7 @@ mod tests {
                 assert!(calls[0].starts_with("POST https://api.anthropic.com/api/organizations/org-1/reset_rate_limits"));
                 assert!(calls[0].contains("\"grant_id\":\"full-reset\"") && calls[0].contains("\"program\":\"cedar_ember\""));
                 assert_eq!(steps_of(&files), ["intent", "called", "confirmed"], "{case}");
-                assert!(snapshot.buckets.iter().all(|b| b.status != Status::Exhausted), "{case}: no longer published as out");
+                assert_eq!(snapshot.pools["claude"].state, Status::Unknown, "{case}: no longer published as out");
             }
             fs::remove_dir_all(&dir).expect("cleanup");
         }

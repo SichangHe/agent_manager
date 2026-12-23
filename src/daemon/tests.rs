@@ -204,6 +204,22 @@ fn versions(connection: &Connection) -> rusqlite::Result<Vec<i64>> {
 }
 
 #[test]
+fn the_watcher_creates_the_outbox_where_amhd_never_ran() -> Result {
+    let dir = folder("migrate-watcher")?;
+    migrate::migrate_store(&dir)?;
+    assert!(!dir.join("amh.sqlite3").exists(), "no store is made");
+    drop(Database::open(&dir.join("amh.sqlite3"))?);
+    for _ in 0..2 {
+        migrate::migrate_store(&dir)?;
+    }
+    let mut connection = Connection::open(dir.join("amh.sqlite3"))?;
+    connection.prepare("SELECT 1 FROM outbox WHERE state = 'pending'")?;
+    migrate::migrate(&mut connection)?;
+    assert_eq!(versions(&connection)?, vec![1, 2, 3, 4, 5], "amhd later finds nothing left to do");
+    Ok(())
+}
+
+#[test]
 fn migration_is_atomic_idempotent_and_keeps_old_tables() -> Result {
     let dir = folder("migrate")?;
     let path = dir.join("amh.sqlite3");
