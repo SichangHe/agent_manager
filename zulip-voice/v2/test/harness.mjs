@@ -59,6 +59,7 @@ async function answer(fake, route) {
 export const FIREFOX_PREFS = {'media.autoplay.default': 0, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true};
 
 export async function openApp({srv, fake, prefs = {}, fakeMic = false, phone = false, trackTimers = false, browserName = process.env.BROWSER || 'chromium'}) {
+  fake.setOrigin?.(srv.url);
   const browser = await pw[browserName].launch({headless: true, args: browserName === 'chromium' ? ['--autoplay-policy=no-user-gesture-required'] : [], ...(browserName === 'firefox' ? {firefoxUserPrefs: FIREFOX_PREFS} : {})});
   const context = await browser.newContext(browserName === 'webkit' ? pw.devices['iPhone 14'] : browserName === 'firefox' ? {viewport: phone ? {width: 390, height: 844} : {width: 1280, height: 800}} : {viewport: {width: 390, height: 844}});
   await context.route(SITE + '/**', route => answer(fake, route).catch(() => {}));   // a page closed mid-request makes fulfil throw

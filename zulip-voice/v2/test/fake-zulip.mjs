@@ -20,7 +20,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
   const messages = [], events = [], calls = [], polls = [];   // polls: every `events` request {at, queue}   // calls: every API call except events: {at, method, path}
   const pollers = new Set();
   const routing = {priorities: {}, closed: []};
-  const links = 'w' + ++worlds; let minted = 0;
+  const links = 'w' + ++worlds; let minted = 0, origin = 'http://127.0.0.1/';
   audioUrl ??= ms => `/_audio/${ms}.wav?world=${links}&n=${++minted}`;
   let sttText = 'hello';   // what every speech-to-text request answers (`setStt`)
   const held = [];   // relay answers kept back while `holdRelay(true)`
@@ -126,7 +126,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
     if (method === 'GET' && topicsOf) { const newest = new Map(); for (const x of messages) if (x.stream_id === Number(topicsOf[1])) newest.set(x.subject, x.id); return ok({topics: [...newest].map(([name, max_id]) => ({name, max_id}))}); }
     if (method === 'POST' && (path === 'user_topics' || path === 'users/me/subscriptions/properties')) return ok({});
     const clip = /^user_uploads\/fake\/tts-(\d+)\.wav$/.exec(path);   // a new link to a clip: links live `linkMs`, about a minute on the real server
-    if (method === 'GET' && clip) return ok({url: audioUrl(Number(clip[1]))});
+    if (method === 'GET' && clip) return ok({url: new URL(audioUrl(Number(clip[1])), origin).href});
     if (method === 'POST' && path === 'user_uploads') return ok({uri: '/user_uploads/fake/upload.bin'});
     return err(404, 'BAD_REQUEST', `fake zulip: unhandled ${method} ${path}`);
   }
@@ -159,6 +159,8 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
     /** While held, the relay answers no request (a slow or dead relay); `holdRelay(req => bool)` holds only the requests it picks; `holdRelay(false)` delivers the kept answers. */
     setStt: text => { sttText = text; },
     holdRelay: on => { holding = on; if (!on) for (const req of held.splice(0)) relayAnswer(req); },
+    /** Where the clips are served (`serve`): a renewed link is resolved against Zulip's address by the page, so it must be whole. */
+    setOrigin: url => { origin = url; },
     /** Every link to a clip given so far is dead (the real server's live about a minute); a new one can be asked for. */
     expireLinks: () => { deadLinks.set(links, minted); },
     expireQueue: () => { queues.clear(); },
