@@ -4,13 +4,14 @@
 - 🧑 “Maybe we should be able. To both spawn both agent and chat section sessions through messaging.”
     - start a message in the main AMH channel with `New chat. Why does TCP back off?` or `New agent. Check disk space on Oak.`
         - choose the chatbot, model and thinking effort right after `new chat`, ended by a colon, comma or full stop: `New chat, pro: why ...`, `New chat with Sol, extra high: ...`, `New chat, Gemini.`; in the open chat, `use pro` (alone, or `use pro: question`) changes it
-            - chatbots: chatgpt (default, at Instant), gemini, perplexity; ChatGPT efforts: instant, medium, high, extra high, pro; models: astra, sol, terra, luna
+            - chatbots: gemini, chatgpt (at Instant unless named), perplexity; efforts: instant, medium, high, extra high, pro; models: astra, sol, terra, luna; a model or effort without a chatbot means ChatGPT
+            - default: the setting `PB_AI_DEFAULT_TOOL` of `pb-ai-search` (`pb-ai-search default-tool`), read when a chat opens; open chats keep theirs
     - voice and typed messages use the same commands, ignoring case
     - only the configured human can open a session
     - the main watcher creates a topic from the command and Zulip message ID and sends a switch directive in the original topic
-    - chat replies use `pb-ai-search ask` with the chosen chatbot (ChatGPT Instant unless chosen)
+    - chat replies use `pb-ai-search ask` with the chosen chatbot; when Gemini is paused (exit 5: Google blocks it or its queue is over 15 min), ChatGPT Instant answers and the reply says so
         - AMH saves turns in local SQLite and includes that topic’s history with each follow-up
-        - exit 75 resumes the pending answer
+        - exit 75 (ChatGPT) or 4 (Gemini, Perplexity) resumes the pending answer
     - agents start in the main machine’s home directory with the normal launch limits and receive follow-ups through task routing
     - the watcher queues commands before moving the cursor and runs at most one turn per topic at once
         - after a restart it reports interrupted turns without submitting them again
