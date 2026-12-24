@@ -1503,8 +1503,21 @@ impl Watcher {
                 vec![decide::mail_line(mail)]
             };
             let file = Path::new(mail).file_name().unwrap_or_default();
-            let stored =
-                fs::read_to_string(store.root.join("manager_mail").join(file)).unwrap_or_default();
+            let read = fs::read_to_string(store.root.join("manager_mail").join(file));
+            // A message whose text cannot be read is tried again later by itself: the task's other messages go on.
+            if message["channel"] == "human"
+                && let Err(error) = &read
+            {
+                if self.failed_at.get(mail).is_none_or(|failed| failed.elapsed() >= retry) {
+                    log(&format!("{name}: the human's message {mail} cannot be read, so it waits: {error}"));
+                    database.finish_message(id, false, "its text cannot be read")?;
+                    self.failed_at.insert(mail.to_owned(), Instant::now());
+                    let text = format!("A message of yours to {} was not delivered: its text ({mail}) cannot be read here ({error}). Please send it again.", task.tag());
+                    tell_human_once(settings, store, task, &format!("unreadable {mail}"), &text);
+                }
+                continue;
+            }
+            let stored = read.unwrap_or_default();
             let (_, own) = stored.split_once("\n\n").unwrap_or_default();
             let own = if mail.starts_with("zulip-") {
                 crate::zulip::own_text(own)
@@ -1571,7 +1584,7 @@ impl Watcher {
                 // Dropping the open work also marks this message sent, so a failed close is reported, never retried.
                 let why = format!("the human ordered it terminated ({mail})");
                 let closed = crate::actions::drop_open_work(store, name, &why).and_then(|()| {
-                    crate::agents::close_task(settings, store, name, true, false, false)
+                    crate::agents::close_task(settings, store, name, false, false, false)
                 });
                 let said = match &closed {
                     Ok(at) => format!(
@@ -1693,7 +1706,7 @@ impl Watcher {
             }
         }
         self.failed_at
-            .retain(|name, _| queued.iter().any(|message| message["target"] == *name));
+            .retain(|name, _| queued.iter().any(|message| message["target"] == *name || message["text"] == *name));
         self.pending_events = Some(through);
         Ok(())
     }

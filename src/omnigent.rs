@@ -121,6 +121,7 @@ fn start_slot(title: &str) -> Result<(), String> {
     // The watcher does not wait for slots; a request it serves does.
     let wait = crate::request::serving() || !NO_WAIT.load(std::sync::atomic::Ordering::Relaxed);
     let given_up = Instant::now() + Duration::from_secs(1800);
+    let mut told = crate::request::serving();
     loop {
         let settings = crate::settings::load()?;
         let priority = crate::settings::priority_tasks(&settings).any(|tag| tag == title);
@@ -160,7 +161,13 @@ fn start_slot(title: &str) -> Result<(), String> {
         drop(lock);
         match outcome {
             Ok(true) => break Ok(()),
-            Ok(false) => std::thread::sleep(Duration::from_secs(1)),
+            Ok(false) => {
+                if !told {
+                    told = true;
+                    eprintln!("amh: waiting for a start slot: this machine starts at most {} agents a minute (launch.starts_per_minute){}", starts_per_min(&settings), if blocked { ", and memory is low now" } else { "" });
+                }
+                std::thread::sleep(Duration::from_secs(1))
+            }
             Err(error) => break Err(error),
         }
     }
