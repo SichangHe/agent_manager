@@ -922,7 +922,13 @@ fn read_status(settings: &Settings, address: &str, refresh: bool) -> (&'static s
     }
 }
 
-/// Answer yes to every permission prompt an agent waits on; returns what was approved, each with whether it deletes something. Other kinds of prompt are left alone.
+/// Whether a prompt is a permission prompt that amh answers. Codex's never are: started without prompts, it asks only when a rule of its login's workspace demands it.
+// Dec 24 2026: on the M3 such a rule forbids approval `never` and full access.
+fn may_answer(params: &Value) -> bool {
+    params["phase"] == "pre_tool_use" && params["policy_name"].as_str().is_some_and(|name| name.ends_with("_permission") && !name.starts_with("codex"))
+}
+
+/// Answer yes to every permission prompt an agent waits on, but Codex's; returns what was approved, each with whether it deletes something. Other kinds of prompt are left alone.
 // 🧑 "make Omnigent run every harness without sandbox and with no permission asking"
 // 🧑 "Sounds good, but should not be the default, which is no question any time at all"
 pub fn approve_prompts(settings: &Settings, address: &str) -> Result<Vec<(String, bool)>, String> {
@@ -940,10 +946,7 @@ pub fn approve_prompts(settings: &Settings, address: &str) -> Result<Vec<(String
         .flatten()
     {
         let params = &prompt["params"];
-        let is_permission = params["phase"] == "pre_tool_use"
-            && params["policy_name"]
-                .as_str()
-                .is_some_and(|name| name.ends_with("_permission"));
+        let is_permission = may_answer(params);
         // A question is for the human; accepting it without an answer leaves the agent waiting in its terminal.
         if !params["ask_user_question"].is_null() {
             continue;
@@ -1053,6 +1056,14 @@ pub fn interrupt(settings: &Settings, address: &str) -> Result<(), String> {
 // 🧑 "Maybe messages starting with \"answer immediately\""
 pub fn wants_interrupt(text: &str) -> bool {
     crate::decide::keywords()[0]["spellings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).any(|order| crate::decide::order_rest(text, order).is_some())
+}
+
+/// Whether `send` would carry a message for this address to another machine through the agents' Zulip channel.
+pub fn lives_elsewhere(settings: &Settings, address: &str) -> Result<bool, String> {
+    let moved = moved_to(settings, address);
+    let id = session(moved.as_deref().unwrap_or(address))?;
+    let found = api(settings, "GET", &format!("/v1/sessions/{id}?include_items=false&include_usage=false"), None);
+    Ok(found.is_err_and(|error| crate::remote::elsewhere(settings, &error)))
 }
 
 /// When an agent's session started and when it last changed, as seconds since the epoch; `None` for what Omnigent does not say.
@@ -1201,7 +1212,7 @@ pub fn launch(
 ) -> Result<String, String> {
     start_slot(title)?;
     if crate::meta_harness::launches(settings, tool) {
-        let id = crate::meta_harness::start(settings, tool, model, effort, &workspace(settings, workdir, title)?, title)?;
+        let id = crate::meta_harness::start(settings, tool, model, effort, &workspace(settings, workdir, title)?, title, "")?;
         return Ok(format!("{PREFIX}{id}"));
     }
     let wanted = format!("{tool}-native-ui");
@@ -1327,6 +1338,14 @@ pub fn launch_default(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prompts_of_codex_are_left_to_a_person() {
+        let may = |phase: &str, name: &str| may_answer(&json!({"phase": phase, "policy_name": name}));
+        assert!(may("pre_tool_use", "claude_native_permission"));
+        assert!(!may("pre_tool_use", "codex_native_permission"));
+        assert!(!may("codex_command_approval", "codex_native_command_approval"));
+    }
+
     #[test]
     fn memory_reserve_uses_available_including_reclaimable_pages() {
         let meminfo = "MemFree: 150 kB\nMemAvailable:   4194304 kB\n";

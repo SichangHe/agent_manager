@@ -55,6 +55,8 @@ struct State {
     replaces_s: Vec<i64>,
     /// When the current stretch of more than `MAX_DOWN` agents down began.
     outage_s: Option<i64>,
+    /// When an agent was last seen that the proxy keeps refusing, once a main manager was told.
+    refused_s: Option<i64>,
 }
 
 impl State {
@@ -80,6 +82,7 @@ impl State {
             .map(|all| all.iter().filter_map(Value::as_i64).collect())
             .unwrap_or_default();
         state.outage_s = value["outage_s"].as_i64();
+        state.refused_s = value["refused_s"].as_i64();
         state
     }
 
@@ -95,7 +98,7 @@ impl State {
                 )
             })
             .collect();
-        json!({"tasks": tasks, "replaces_s": self.replaces_s, "outage_s": self.outage_s})
+        json!({"tasks": tasks, "replaces_s": self.replaces_s, "outage_s": self.outage_s, "refused_s": self.refused_s})
     }
 }
 
@@ -164,6 +167,31 @@ fn fallback_owns(task: &Task, evidence: &str) -> bool {
     task.field("tool") == Some("codex") && fallback::capacity_429(evidence)
 }
 
+/// Whether the model proxy itself refused the agent, on a block it keeps after a provider's limit: a new agent would be refused too.
+// Dec 24 2026: the M1's proxy kept such a block for 13 h although the quota was back after 5 minutes; amh replaced 4 agents again and again.
+fn proxy_refuses(evidence: &str) -> bool {
+    evidence.contains("All credentials for model") && evidence.contains("cooling down")
+}
+
+fn refused_text(machine: &str, names: &[&str], quota: &str) -> String {
+    format!(
+        "amh: on {machine} the model proxy itself refuses {}: \"All credentials ... are cooling down\". Claude's quota as last published: {quota}. If there is quota, the proxy's block is old: clear it by setting the login's file to disabled and at once back to enabled (PATCH /v0/management/auth-files/status), or by restarting that proxy. amh does not replace these agents; it wakes them every {} minutes.",
+        names.join(", "),
+        MIN_AGE_S / 60
+    )
+}
+
+/// Tell the first main manager that is not down itself, on this machine or another.
+fn tell_main_manager(settings: &Settings, store: &Store, down: &BTreeSet<String>, text: &str) -> Result<String, String> {
+    let managers = crate::settings::main_managers(settings);
+    let to = managers.into_iter().find(|name| !down.contains(name)).ok_or("no main manager is up")?;
+    match crate::remote::topic_for(settings, store, &to)? {
+        Some(topic) => crate::remote::post(settings, &topic, text).map(drop)?,
+        None => omnigent::send(settings, &agents::address_of(store, &to)?, text)?,
+    }
+    Ok(to)
+}
+
 /// One watcher pass: resume each unheld failed or gone agent once, then replace it if it is still down.
 pub fn pass(
     settings: &Settings,
@@ -211,7 +239,8 @@ pub fn pass(
     // While Claude's quota is out, a resumed Claude agent only fails again and is then replaced: wait for the quota, then resume it, also one resumed in vain just before.
     // Dec 23 2026: "agents failed for quota did not all resume" (oak_proxy.md, exxact_mig_low.md).
     let claude_down: Vec<&str> = down.iter().filter(|(_, (task, _))| task.field("tool") == Some("claude")).map(|(name, _)| *name).collect();
-    if !claude_down.is_empty() && matches!(claude_first::quota(settings, &store.state_dir, now_s), Ok(Status::Exhausted)) {
+    let quota = if claude_down.is_empty() { Ok(Status::Unknown) } else { claude_first::quota(settings, &store.state_dir, now_s) };
+    if !claude_down.is_empty() && matches!(quota, Ok(Status::Exhausted)) {
         logs.push(format!("revive: {} Claude agents down wait for Claude quota", claude_down.len()));
         for name in claude_down {
             down.remove(name);
@@ -249,12 +278,23 @@ pub fn pass(
     let mut starts_left = if outage { OUTAGE_STARTS } else { usize::MAX };
     let mut resumes_left = if outage { OUTAGE_RESUMES } else { usize::MAX };
     let mut replaced = young_outage;
+    let mut refused: Vec<&str> = Vec::new();
     state.replaces_s.retain(|&s| s > now_s - HOUR_S);
     for (name, (task, evidence)) in down {
         let Some(seen) = state.tasks.get(name).cloned() else {
             continue;
         };
-        match step(&seen, &state.replaces_s, now_s) {
+        let next = step(&seen, &state.replaces_s, now_s);
+        if matches!(next, Step::Replace | Step::Capped) && proxy_refuses(evidence) {
+            refused.push(name);
+            if seen.resumed_s.is_some_and(|s| now_s >= s + MIN_AGE_S)
+                && let Some(seen) = state.tasks.get_mut(name)
+            {
+                seen.resumed_s = None; // the next pass wakes it again
+            }
+            continue;
+        }
+        match next {
             Step::Wait | Step::Capped => {}
             Step::Resume if resumes_left == 0 || starts_left == 0 && !evidence.contains(RUNNING) => {}
             Step::Resume => {
@@ -310,6 +350,26 @@ pub fn pass(
                     }
                 }
             }
+        }
+    }
+    if !refused.is_empty() {
+        // Once for each stretch; between two tries an agent is not down for a moment.
+        if state.refused_s.is_none_or(|s| now_s >= s + 2 * MIN_AGE_S) {
+            let quota = match &quota {
+                Ok(status) => status.name().to_owned(),
+                Err(error) => format!("unknown ({error})"),
+            };
+            let machine = crate::remote::machine(settings).unwrap_or_else(|| "this machine".to_owned());
+            let text = refused_text(&machine, &refused, &quota);
+            match tell_main_manager(settings, store, &down_names, &text) {
+                Ok(to) => {
+                    state.refused_s = Some(now_s);
+                    logs.push(format!("revive: the proxy refuses {}; told {to}", refused.join(", ")));
+                }
+                Err(error) => logs.push(format!("revive: the proxy refuses {}; telling a main manager failed: {error}", refused.join(", "))),
+            }
+        } else {
+            state.refused_s = Some(now_s);
         }
     }
     for (name, seen) in &mut state.tasks {
@@ -377,6 +437,36 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn an_agent_the_proxy_refuses_is_woken_now_and_then_but_never_replaced() -> Result<(), Box<dyn std::error::Error>> {
+        const EVIDENCE: &str = "session_status=failed runner_online=True last_task_error={\"message\":\"API Error: Request rejected (429) · All credentials for model claude-opus-5-6 are cooling down via provider claude";
+        assert!(proxy_refuses(EVIDENCE) && !proxy_refuses("Request rejected (429)"));
+        let root = std::env::temp_dir().join(format!("amh-revive-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root)?;
+        let store = Store { root: root.clone(), state_dir: root.clone() };
+        crate::database::Database::open(&root.join("amh.sqlite3"))?;
+        let task = Task::parse("x.md", "---\nstatus: running\ntool: claude\nrunat: omnigent://a\n---\n")?;
+        store.save(&task)?;
+        let now_s = 100_000;
+        let run = |resumed_s: i64, refused_s: Option<i64>| -> Result<(Vec<String>, State), Box<dyn std::error::Error>> {
+            let state = State { tasks: BTreeMap::from([("x.md".to_owned(), seen(1, Some(resumed_s)))]), refused_s, ..State::default() };
+            store.set_record(RECORD, &state.to_json().to_string())?;
+            let logs = pass(&Settings::new(), &store, &[(task.clone(), Problem::Error, EVIDENCE.to_owned())], now_s);
+            Ok((logs, State::from_json(&serde_json::from_str(&store.record(RECORD)?)?)))
+        };
+        // Nobody can be told here, so the next pass tries to tell again.
+        let (logs, after) = run(now_s - 700, None)?;
+        assert_eq!(logs, ["revive: the proxy refuses x.md; telling a main manager failed: no main manager is up"]);
+        assert_eq!((after.refused_s, after.tasks["x.md"].resumed_s, after.replaces_s.len()), (None, Some(now_s - 700), 0));
+        // Told already, and the last try is 30 minutes old: silent, and the next pass wakes the agent.
+        let (logs, after) = run(now_s - 1800, Some(now_s - 60))?;
+        assert!(logs.is_empty(), "{logs:?}");
+        assert_eq!((after.refused_s, after.tasks["x.md"].resumed_s), (Some(now_s), None));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
     fn live(online: bool, runner: &str, ended: bool, jobs: &[&str]) -> Live {
         Live { online, runner: runner.into(), ended, jobs: jobs.iter().map(|&j| j.to_owned()).collect(), model: None }
     }
@@ -440,6 +530,7 @@ mod tests {
         state.tasks.insert("x.md".into(), Seen { jobs: vec!["a".into()], runner: "r".into(), gone_s: Some(5), ..seen(3, Some(4)) });
         state.replaces_s = vec![9];
         state.outage_s = Some(7);
+        state.refused_s = Some(8);
         assert_eq!(State::from_json(&state.to_json()), state);
     }
 }

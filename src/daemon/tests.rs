@@ -488,3 +488,29 @@ fn a_replaced_session_gets_nothing_and_is_not_restarted() -> Result {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+/// Freed memory goes back also from the end of a thread's arena, after a large block was freed. In a process of its own: the settings are global.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn freed_memory_goes_back_from_every_arena() -> Result {
+    if std::env::var_os("AMH_TEST_TRIM").is_none() {
+        let name = "daemon::tests::freed_memory_goes_back_from_every_arena";
+        let child = Command::new(std::env::current_exe()?).args(["--exact", name, "--nocapture"]).env("AMH_TEST_TRIM", "1").output()?;
+        assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stderr));
+        return Ok(());
+    }
+    let anonymous_kb = || -> std::result::Result<i64, Box<dyn std::error::Error>> {
+        let status = std::fs::read_to_string("/proc/self/status")?;
+        let line = status.lines().find_map(|line| line.strip_prefix("RssAnon:")).ok_or("no RssAnon")?;
+        Ok(line.trim().trim_end_matches(" kB").parse()?)
+    };
+    super::limit_arenas();
+    let before = anonymous_kb()?;
+    // A test runs in a thread, so this is not the main arena.
+    drop(std::hint::black_box(vec![1u8; 16 << 20]));
+    drop(std::hint::black_box((0..300).map(|_| vec![1u8; 100_000]).collect::<Vec<_>>()));
+    super::trim();
+    let kept = anonymous_kb()? - before;
+    assert!(kept < 4096, "{kept} KB kept");
+    Ok(())
+}

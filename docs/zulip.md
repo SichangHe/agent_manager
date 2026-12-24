@@ -45,6 +45,8 @@
 - 🧑 "Implement threading"
   - `zulip.stream_id` selects a private channel shared only with the bot and human
   - one topic per task tag preserves independent task threads
+  - 🧑 "AMH should create the Zulip channel, even if. The agent is not sending the human any messages": each watcher opens the missing topics of its machine's open tasks within a minute (`src/topics.rs`; not guests' agents)
+    - no unread message for the human: posted in `zulip.agent_stream`, topic `amh-topics`, then moved
   - replies route by topic without requiring a task header
   - omitting the channel selects direct messages
 - each update starts with `[task_tag]`
