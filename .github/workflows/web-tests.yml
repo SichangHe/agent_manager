@@ -53,6 +53,13 @@ jobs:
           key: pw-${{ env.PLAYWRIGHT_VERSION }}-${{ matrix.browser }}-ubuntu-24.04
       - run: node "$RUNNER_TEMP/pw/node_modules/playwright/cli.js" install ${{ matrix.browser }}
       - run: sudo "$(command -v node)" "$RUNNER_TEMP/pw/node_modules/playwright/cli.js" install-deps ${{ matrix.browser }}
+      - if: matrix.browser == 'firefox'   # the runner has no sound device, and Firefox then fails every clip as it starts: a speaker that leads nowhere
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq pulseaudio pulseaudio-utils >/dev/null
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=nowhere
+          pactl set-default-sink nowhere
+          pactl info | grep 'Default Sink: nowhere'
       - run: node build.mjs "$RUNNER_TEMP/build" >/dev/null
         working-directory: zulip-voice/v2
       - run: node test/scenarios.mjs 2>&1 | tee "$RUNNER_TEMP/scenarios-${{ matrix.browser }}.log"

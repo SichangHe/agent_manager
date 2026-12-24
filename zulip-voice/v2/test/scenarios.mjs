@@ -269,6 +269,7 @@ scenarios.recentVoiceGoesWithALog = async ctx => {
   await app.page.locator('#mic').click();
   await app.waitFor('recording', () => document.getElementById('composer').classList.contains('rec'));
   await sleep(2500);
+  if (process.env.BROWSER === 'webkit' && await app.page.evaluate(() => /no MediaRecorder for audio here/.test(window.__voice.log.text()))) return console.log('SKIP recentVoiceGoesWithALog: this WebKit build has no MediaRecorder for audio (an iPhone has one)');
   await app.page.evaluate(() => { document.getElementById('debug-sheet').showModal(); document.getElementById('dbg-recent').click(); });
   await app.waitFor('a playable segment', () => document.querySelectorAll('#recent-list audio').length >= 1, undefined, 8000);
   await app.page.evaluate(() => document.getElementById('dbg-send').click());
@@ -1705,7 +1706,7 @@ scenarios.sentMessageNeverShowsTwice = async ctx => {
   const {fake, app} = await world(ctx);
   await app.page.evaluate(() => {
     window.__maxCopies = 0;
-    const count = () => { window.__maxCopies = Math.max(window.__maxCopies, [...document.querySelectorAll('#feed .msg')].filter(n => n.textContent.includes('purple kettle')).length); };
+    const count = () => { const shown = [...document.querySelectorAll('#feed .msg')]; for (let i = 0; i < 3; i++) window.__maxCopies = Math.max(window.__maxCopies, shown.filter(n => n.textContent.includes(`purple kettle ${i}`)).length); };   // copies of each message, not of all three
     new MutationObserver(count).observe(document.getElementById('feed'), {childList: true, subtree: true, characterData: true});
   });
   for (let i = 0; i < 3; i++) {
