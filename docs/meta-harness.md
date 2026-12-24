@@ -28,9 +28,29 @@
         waking it takes a start slot like on Omnigent
     - `runner_id` changes only when a program died with
         background commands running; the watcher then tells the agent
-- `amh agent view` prints the end of the conversation, as
-    there is no terminal
-- not yet: cursor and antigravity, a live view, moves by partial compaction
+- `amh view` and `amh agent view`, as there is no terminal
+    - in a terminal: `mh-ui ID`, Meta Harness's Neovim UI, where
+        one can type; leaving it leaves the agent running
+    - with `--read-only`, or without `mh-ui` or nvim: the last 50 entries,
+        then new ones as they happen, until Ctrl-C
+    - without a terminal (an agent calls it): the last 50 entries
+- compaction: `amh agent compact` works for Claude and Codex
+    - Codex reads a `/compact` message as words, so
+        amh sends its program a compaction request instead
+    - with instructions, Claude only: `mh send ID '/compact WHAT TO KEEP'`
+- no partial compaction ([opc](session-quota-pauses.md),
+    `omnigent_partial_compact`): it forks Omnigent sessions, and
+    an agent here has none
+    - use: ask the manager for `amh agent compact`, or
+        put what must last into files before `/compact`
+    - so give such an agent no `opc` lines in its task, and remove them from
+        a task before `amh agent move`
+    - used by 1 trial agent in Oct 2026; the rollout stopped there
+    - what `opc` itself prints there is not tried
+- there are no permission prompts to approve; questions are answered as on
+    Omnigent
+- `mh serve` started inside tmux: its agents keep their identity
+- not yet: cursor and antigravity
 - try it: `tests/meta_harness.sh AMH MH`, real agents, apart from
     the live records; `tests/move_harness.sh AMH MH OMNIGENT_VENV` for moving;
     `tests/fallback_harness.sh AMH MH 2` for Codex to Claude after 429s
