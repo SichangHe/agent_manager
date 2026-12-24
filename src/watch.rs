@@ -156,8 +156,12 @@ fn append(store: &Store, name: &str, line: &str) -> Result<(), String> {
     store.set_record(name, &(store.record(name)? + line))
 }
 
-/// Write a file only its owner can read.
+/// Write a file only its owner can read, in a folder that is made for its owner alone if it is missing.
+// Dec 24 2026: a new work-log folder on Exxact had no `manager_mail`, so amh there could store none of the human's messages.
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700).create(folder)?;
+    }
     let mut options = fs::OpenOptions::new();
     let mut file = options
         .write(true)
@@ -2468,6 +2472,50 @@ fn agent_post_target(settings: &Settings, store: &Store, topic: &str) -> Result<
     })
 }
 
+/// The human's messages may fail to be taken in for this long (a short loss of network) before somebody is told.
+const INTAKE_FAILS_S: i64 = 3 * 60;
+
+/// Since when an intake fails, and whether that was told.
+#[derive(Default)]
+struct Failing {
+    since_s: Option<i64>,
+    told: bool,
+}
+
+impl Failing {
+    /// Note how a pass at `now_s` went; whether somebody must be told now.
+    fn note(&mut self, failed: bool, now_s: i64) -> bool {
+        if !failed {
+            *self = Self::default();
+            return false;
+        }
+        !self.told && now_s - *self.since_s.get_or_insert(now_s) >= INTAKE_FAILS_S
+    }
+}
+
+static INTAKE: std::sync::Mutex<Failing> = std::sync::Mutex::new(Failing { since_s: None, told: false });
+
+/// Tell this machine's main manager, once per outage, that the human's messages are not taken in: before, only the log said so.
+// 🧑 "I sent exact lion bench agent the message. That says report agent status, but I receive nothing back. I think that's a bug in AMH"
+fn watch_intake(settings: &Settings, store: &Store, error: Option<&str>) {
+    let Ok(mut intake) = INTAKE.lock() else { return };
+    if !intake.note(error.is_some(), crate::replies::now_s()) {
+        return;
+    }
+    let error = error.unwrap_or_default();
+    let manager = store
+        .active()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|task| crate::remote::is_main_manager(settings, task) && !crate::remote::task_elsewhere(settings, task))
+        .map_or_else(|| settings::get(settings, "main_manager").to_owned(), |task| task.address().to_owned());
+    let text = format!("The human's Zulip messages have not been taken in on this machine for {} min: {error}\nThey wait in Zulip. Find the cause now (log: `amh-watch`); told once per outage.", INTAKE_FAILS_S / 60);
+    match omnigent::send(settings, &manager, &crate::work::envelope("amh", &text)) {
+        Ok(()) => intake.told = true,
+        Err(failed) => log(&format!("Zulip intake notice failed: {failed}")),
+    }
+}
+
 /// Take in the human's Zulip messages.
 fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     let phase = Instant::now();
@@ -2476,9 +2524,12 @@ fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     // The main machine takes in the human's messages and passes on what belongs elsewhere; every other machine takes those in its own tasks' threads itself.
     if crate::zulip::enabled(settings)
         && crate::remote::takes_in_human(settings)
-        && let Err(error) = take_in_zulip(settings, store)
     {
-        log(&format!("Zulip intake failed: {error}"));
+        let taken = take_in_zulip(settings, store);
+        if let Err(error) = &taken {
+            log(&format!("Zulip intake failed: {error}"));
+        }
+        watch_intake(settings, store, taken.err().as_deref());
     }
     if crate::zulip::enabled(settings)
         && crate::remote::is_main(settings)
@@ -2860,6 +2911,26 @@ pub fn run() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failing_intake_is_told_once_and_again_after_it_worked() {
+        let mut intake = super::Failing::default();
+        assert!(!intake.note(true, 1000) && !intake.note(true, 1000 + super::INTAKE_FAILS_S - 1));
+        assert!(intake.note(true, 1000 + super::INTAKE_FAILS_S));
+        intake.told = true;
+        assert!(!intake.note(true, 9000) && !intake.note(false, 9001));
+        assert!(!intake.note(true, 9002) && intake.note(true, 9002 + super::INTAKE_FAILS_S));
+    }
+
+    #[test]
+    fn a_stored_message_makes_its_folder() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("amh-mail-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::write_private(&dir.join("manager_mail/zulip-1.txt"), "hello")?;
+        assert_eq!(std::fs::metadata(dir.join("manager_mail"))?.permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&dir)
+    }
 
     #[test]
     fn a_short_outage_of_origin_is_not_reported() {
