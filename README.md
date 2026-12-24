@@ -82,7 +82,7 @@ modules
     - scheduled commands and standing agents: `docs/scheduled-jobs.md`
     - `src/tasks.rs`: the `Task` record and every change to it as pure functions: add, remove, reword, move an item; note; status; `show`; `check` of task files against the task list; the notice text for the human
     - `src/store.rs`: the work-log root on disk: the lock, loading and saving task files, the task list row, the caller's own task; shared by the actions, the watcher, and starting agents
-- `amh agent view WHO` (`src/view.rs`): the human's command-line view; attaches the caller's terminal to the agent's own tmux terminal that Omnigent runs (`--read-only` to only watch); a parked agent has none until a message wakes it
+- `amh agent view WHO` (`src/view.rs`): the human's command-line view; attaches the caller's terminal to the agent's own tmux terminal that Omnigent runs (`--read-only` to only watch); a parked agent has none until a message wakes it; agents of Meta Harness have none either ([docs/meta-harness.md](docs/meta-harness.md))
 - agents (`src/omnigent.rs`): every agent is an Omnigent session, reached as JSON over HTTP on the local server
     - 🧑 "the Rust port would only support Omnigent, not tmux": no tmux launch, paste, or status; an address that is not `omnigent://ID` is reported as not reachable
     - `send`: one message event; a multi-line message is followed by one typed line, because Claude Code treats multi-line input as pasted text and does not act on it alone
