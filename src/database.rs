@@ -211,6 +211,12 @@ impl Database {
         ))
     }
 
+    /// A transaction that will write takes the write lock at its start, for which SQLite waits (`busy_timeout`).
+    // One that begins as a reader and writes later fails at once with "database is locked" when another command committed in between: `amh say` lost that race in 16 of 452 runs with 12 at the same time (Dec 24 2026).
+    fn write_transaction(&mut self) -> Result<rusqlite::Transaction<'_>, String> {
+        self.0.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(error)
+    }
+
     pub fn initialized(&self) -> Result<bool, String> {
         self.0
             .query_row(
@@ -228,7 +234,7 @@ impl Database {
         events: &[Value],
     ) -> Result<(), String> {
         let _bypass = Bypass::new("import");
-        let transaction = self.0.transaction().map_err(error)?;
+        let transaction = self.write_transaction()?;
         let imported: bool = transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM metadata WHERE key = 'markdown_imported')",
@@ -1254,7 +1260,7 @@ impl Database {
             return Ok(());
         }
         let _bypass = Bypass::new("commit");
-        let transaction = self.0.transaction().map_err(error)?;
+        let transaction = self.write_transaction()?;
         commit_records(&transaction, snapshots, events)?;
         run_statements(&transaction, &extra)?;
         transaction.commit().map_err(error)?;
@@ -1305,7 +1311,7 @@ impl Database {
             };
         }
         let _bypass = Bypass::new("receive_mail");
-        let transaction = self.0.transaction().map_err(error)?;
+        let transaction = self.write_transaction()?;
         let inserted = transaction
             .execute(
                 "INSERT OR IGNORE INTO metadata (key, value) VALUES (?1, ?2)",
@@ -1359,7 +1365,7 @@ impl Database {
             };
         }
         let _bypass = Bypass::new("complete_message");
-        let transaction = self.0.transaction().map_err(error)?;
+        let transaction = self.write_transaction()?;
         let changed = transaction.execute(
             "UPDATE messages SET state = 'sent', attempts = attempts + 1, last_error = '' WHERE id = ?1 AND state = 'pending'", [id]
         ).map_err(error)?;
@@ -1603,7 +1609,7 @@ impl Database {
             return Ok(());
         }
         let _bypass = Bypass::new("prune_events");
-        let transaction = self.0.transaction().map_err(error)?;
+        let transaction = self.write_transaction()?;
         for id in ids {
             transaction
                 .execute("DELETE FROM events WHERE id = ?1", [id])

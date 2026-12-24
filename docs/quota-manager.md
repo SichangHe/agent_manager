@@ -79,5 +79,7 @@ prompt cache of Claude agents
     - estimate from 29 h of requests at list prices: 10 % less in total (main conversations 12 %), although 1 h writes cost 2x input instead of 1.25x
     - it also turns on Claude Code's own summary of conversations over 200k tokens that are about to lose their cache
     - whether subscription quota counts tokens as the price list does is not published
+    - measured Dec 24 03:00-15:00 UTC, 18,157 requests with it: 3 % less at list prices, not 10 %; after pauses of 5-60 min 76 of 470 requests found the cache gone (before: 89 %)
+    - not for subagents (14 % more: they rarely pause) and not on Exxact (2 % more, 82 such pauses in 3,051 requests)
 - sessions take it when their Claude process next starts
 - Dec 23 2026: 1 % of the weekly quota bought USD 31-41 at list prices in 19 of 21 stretches (21 and 27 in the others), before and after the reset and with 5 min or 1 h cache writes: the subscription counts tokens much as the price list does
