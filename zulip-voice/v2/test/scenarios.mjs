@@ -725,7 +725,8 @@ scenarios.endSoundEndsTheSessionForGood = async ctx => {
 };
 
 // Full stops in the middle of dictated sentences: with `voice2-join` on, parts cut at pauses are transcribed again as one recording and the draft takes that text; off, nothing is asked again.
-for (const on of [true, false]) scenarios[on ? 'partsHeardAgainAsOne' : 'partsHeardOnceWhenJoiningIsOff'] = async ctx => {
+// Only while the human talks on: after an end word alone the recognizer is free for the last words.
+for (const [name, on, talksOn] of [['partsHeardAgainAsOne', true, true], ['partsHeardOnceWhenJoiningIsOff', false, true], ['partsHeardOnceWhenNothingFollows', true, false]]) scenarios[name] = async ctx => {
   const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false, 'voice2-join': on}});
   const answers = ['we are using the ghost.', 'Stuff works for today.', 'We are using the ghost stuff works for today.'];
   let asked = 0; fake.setStt(() => answers[Math.min(asked++, 2)]);
@@ -734,10 +735,11 @@ for (const on of [true, false]) scenarios[on ? 'partsHeardAgainAsOne' : 'partsHe
     const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION');
     for (const id of [901, 902]) await c.hear.clip(new Blob([new Uint8Array(46 + 32000)], {type: 'audio/wav'}), {ms: 2000, speechMs: 1800, piece: {id, seq: 1}, final: true});
   });
-  const want = on ? answers[2] : `${answers[0]} ${answers[1]}`;
+  if (talksOn) await app.page.evaluate(() => window.__voice.vctl.hear.speech());
+  const want = on && talksOn ? answers[2] : `${answers[0]} ${answers[1]}`;
   await app.waitFor('the draft', w => document.getElementById('draft').value === w, want, 8000);
-  await sleep(500);
-  assert.equal(asked, on ? 3 : 2);
+  await sleep(talksOn ? 500 : 2000);
+  assert.equal(asked, on && talksOn ? 3 : 2);
 };
 // 🧑 2026-12-23 "After input mode finishes on the web app, it scrolls to the bottom. Don't do that. Just stay where you are.": a spoken reply sent while reading further up moves nothing;
 // at the end of the thread the page still shows the reply, and a typed message still goes to the end

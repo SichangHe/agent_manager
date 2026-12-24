@@ -272,6 +272,7 @@ export function createVoiceControl(ctx) {
     if ((bits() & STATE.session) && !(bits() & STATE.command)) { replyUtts.add(lastOnsetUtt); if (replyUtts.size > 50) replyUtts.delete(replyUtts.values().next().value); }
     log('vc', `speech detected while ${player.position().status}${sessionOpen() ? ' (session open)' : ''}; on-device spotter ${kwsSpotter.ready() ? 'ready' : kwsSpotter.state().status}`);
     utterancePending = true; clearTimeout(utteranceTimer); utteranceTimer = setTimeout(utteranceDone, 6000);
+    talking = lastOnsetUtt; talkingSince = Date.now(); planJoin();
     vs(TAG.onset, '', lastOnsetUtt);
   }
   /** The recorder dropped the clip of the speech just reported (under 250 ms of speech): the core hears that it is over, else it counts the human as speaking (no waiting sound, reading held). */
@@ -305,15 +306,26 @@ export function createVoiceControl(ctx) {
   let startPolicy = null;
   /** 🧑 full stops in the middle of dictated sentences: a reply is cut into pieces at pauses, and the recognizer ends each with a full stop. While the human still talks, the pieces
    * behind the open one are transcribed again as one recording (at most JOIN_MAX_MS); the core takes the new text only where it says the same (`rejoin`).
-   * Off until its cost is measured: `voice2-join` true turns it on. */
-  const JOIN_MAX_MS = 20000;
+   * It keeps the recognizer busy for up to 3 s, so it starts only once the human has talked on for JOIN_AFTER_MS: an end word alone never waits for it. `voice2-join` true turns it on. */
+  const JOIN_MAX_MS = 20000, JOIN_AFTER_MS = 1000, JOIN_RETRY_MS = 300;
+  let joinTimer = 0, joinDue = false, talkingSince = 0, talking = null;   // `talking`: the utterance now spoken, null once its clip is there
   let joinedPart = null, joining = false;   // {first, last, blobs, ms}: the final pieces up to the newest, as far as they go in one recording
-  async function rejoin(blob, meta, utt) {
+  function rejoin(blob, meta, utt) {
     if (store.get('voice2-join', false) !== true || !sessionOpen() || (bits() & STATE.command)) return;
     const prev = joinedPart && joinedPart.last === utt - 1 && joinedPart.ms + meta.ms <= JOIN_MAX_MS ? joinedPart : null;
     joinedPart = prev ? {first: prev.first, last: utt, blobs: [...prev.blobs, blob], ms: prev.ms + meta.ms} : {first: utt, last: utt, blobs: [blob], ms: meta.ms};
-    if (!prev || joining || closing || pieceBusy || zulip.rateLimitedForMs() || zulip.lowBudget() || zulip.callsLastMinute() >= PIECE_MAX_CALLS_PER_MIN) return;   // the next piece takes this one along
-    const {first, last, blobs: parts, ms} = joinedPart, t = Date.now(); joining = true;
+    joinDue = !!prev; planJoin();
+  }
+  /** Joins when the human has talked on long enough; asked when a part is final and when speech starts, whichever is later. */
+  function planJoin(waitMs = JOIN_AFTER_MS - (Date.now() - talkingSince)) {
+    clearTimeout(joinTimer);
+    if (joinDue && talking !== null && talking > joinedPart.last) joinTimer = setTimeout(() => joinParts().catch(error => log('vc', `joining parts failed: ${error.message}`)), Math.max(0, waitMs));
+  }
+  async function joinParts() {
+    if (talking === null || closing || !sessionOpen() || (bits() & STATE.command)) return;   // the next part takes these along
+    if (joining || pieceBusy) { planJoin(JOIN_RETRY_MS); return; }
+    if (zulip.rateLimitedForMs() || zulip.lowBudget() || zulip.callsLastMinute() >= PIECE_MAX_CALLS_PER_MIN) return;
+    const {first, last, blobs: parts, ms} = joinedPart, t = Date.now(); joining = true; joinDue = false;
     try {
       const r = await voice.stt(await joinWavs(parts), getLang() === 'zh' ? DOMAIN_PROMPT_ZH : DOMAIN_PROMPT, false, {lang: sttLang()});
       log('vc', `parts ${first}-${last} (${Math.round(ms)}ms) heard again as one in ${Date.now() - t}ms: ${r.ok ? `"${r.text}"` : r.error}`);
@@ -328,6 +340,7 @@ export function createVoiceControl(ctx) {
     const utt = uttOf(meta), final = !meta.piece || !!meta.final;
     const standby = !(bits() & (STATE.session | STATE.choice)) && !replyUtts.has(utt);
     if (standby && kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500) { await new Promise(r => setTimeout(r, LATE_HIT_WAIT_MS)); if (ctx.dictating()) { vs(TAG.failed, '', utt); return; } }   // 🧑 2026-11-26 a start word's hit arrived 0.1 s after its clip was dropped as keyword-less
+    if (final && talking !== null && utt >= talking) talking = null;
     blobs.set(utt, blob);
     clipsInFlight++; if (meta.piece && !final) pieceBusy = true;
     try { await transcribe(blob, meta, utt, final); }
@@ -373,7 +386,7 @@ export function createVoiceControl(ctx) {
     vs(TAG.threads, threadLines());
     const before = bits();
     vs(final ? TAG.final : TAG.partial, r.text, utt, meta.speechMs ?? 0, r.noSpeechProb ?? 0, r.avgLogprob ?? 0);
-    if (final && meta.piece && reply) rejoin(blob, meta, utt).catch(error => log('vc', `joining parts failed: ${error.message}`));
+    if (final && meta.piece && reply) rejoin(blob, meta, utt);
     if (standby) noteStartResult(!!(bits() & (STATE.session | STATE.choice)) || !!(before ^ bits()), blob, meta.ms);
   }
   /** Speech within 3 s after an empty session closed is uploaded as the reply even without a hit (the core decides). */
@@ -442,7 +455,7 @@ export function createVoiceControl(ctx) {
     enabled: () => voiceControl,
     suspended,
     /** For tests and the debug page: what the device or the transcript would deliver. */
-    hear: {clip: onCommandClip, keyword: onKwsHit, commands: text => finalText(++utteranceCount, text, 800, 0, 0), on: () => { if (voiceControl) return; ctx.turn.take(); voiceControl = true; vs(TAG.voiceOn, '', 1); }, onset: utt => vs(TAG.onset, '', utt), failed: utt => vs(TAG.failed, '', utt)},
+    hear: {clip: onCommandClip, speech: onBarge, keyword: onKwsHit, commands: text => finalText(++utteranceCount, text, 800, 0, 0), on: () => { if (voiceControl) return; ctx.turn.take(); voiceControl = true; vs(TAG.voiceOn, '', 1); }, onset: utt => vs(TAG.onset, '', utt), failed: utt => vs(TAG.failed, '', utt)},
     sessionOpen,
     /** 🧑 2026-12-06 "the core owns every sound": the app asks for an earcon (`updated`, `interrupted`, `disconnected`, `limited`, `nothing`, `error`, `tick`, ...) and the core queues, drops or plays it. */
     cue: kind => vs(TAG.cue, kind),   // spoken by the core: `upload_failed`, `transcribe_failed`, `no_previous`, `no_other`, `nothing`, `updated`, `limited`, ...; `interrupted` throttled by the core; `error` plays nothing
