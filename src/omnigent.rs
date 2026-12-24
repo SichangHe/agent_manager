@@ -922,7 +922,13 @@ fn read_status(settings: &Settings, address: &str, refresh: bool) -> (&'static s
     }
 }
 
-/// Answer yes to every permission prompt an agent waits on; returns what was approved, each with whether it deletes something. Other kinds of prompt are left alone.
+/// Whether a prompt is a permission prompt that amh answers. Codex's never are: started without prompts, it asks only when a rule of its login's workspace demands it.
+// Dec 24 2026: on the M3 such a rule forbids approval `never` and full access.
+fn may_answer(params: &Value) -> bool {
+    params["phase"] == "pre_tool_use" && params["policy_name"].as_str().is_some_and(|name| name.ends_with("_permission") && !name.starts_with("codex"))
+}
+
+/// Answer yes to every permission prompt an agent waits on, but Codex's; returns what was approved, each with whether it deletes something. Other kinds of prompt are left alone.
 // 🧑 "make Omnigent run every harness without sandbox and with no permission asking"
 // 🧑 "Sounds good, but should not be the default, which is no question any time at all"
 pub fn approve_prompts(settings: &Settings, address: &str) -> Result<Vec<(String, bool)>, String> {
@@ -940,10 +946,7 @@ pub fn approve_prompts(settings: &Settings, address: &str) -> Result<Vec<(String
         .flatten()
     {
         let params = &prompt["params"];
-        let is_permission = params["phase"] == "pre_tool_use"
-            && params["policy_name"]
-                .as_str()
-                .is_some_and(|name| name.ends_with("_permission"));
+        let is_permission = may_answer(params);
         // A question is for the human; accepting it without an answer leaves the agent waiting in its terminal.
         if !params["ask_user_question"].is_null() {
             continue;
@@ -1335,6 +1338,14 @@ pub fn launch_default(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prompts_of_codex_are_left_to_a_person() {
+        let may = |phase: &str, name: &str| may_answer(&json!({"phase": phase, "policy_name": name}));
+        assert!(may("pre_tool_use", "claude_native_permission"));
+        assert!(!may("pre_tool_use", "codex_native_permission"));
+        assert!(!may("codex_command_approval", "codex_native_command_approval"));
+    }
+
     #[test]
     fn memory_reserve_uses_available_including_reclaimable_pages() {
         let meminfo = "MemFree: 150 kB\nMemAvailable:   4194304 kB\n";

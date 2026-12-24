@@ -824,7 +824,7 @@ pub fn send(
         && !settings::get(settings, "zulip.stream_id").is_empty()
         && !topic_exists(settings, &target)?
     {
-        send(settings, state, &target, "Conversation", &format!("Opened so you can switch here from {tag}."), mail::WATCHER, &[])?;
+        crate::topics::open(settings, &target)?;
     }
     let recipient = settings::get(settings, "zulip.human_id");
     let id: u64 = recipient

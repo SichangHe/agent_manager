@@ -92,10 +92,15 @@ const EXPORT_TICK: Duration = Duration::from_secs(30);
 const TRIM_EVERY: Duration = Duration::from_secs(10);
 
 /// Keep idle memory small: few glibc arenas (each thread otherwise gets its own, up to 64 MB each, kept after use), and freed memory returned by `trim`.
+/// `malloc_trim` skips the free end of every arena but the main one. glibc gives it back only when it exceeds the trim threshold, which it
+/// raises to twice the largest block freed so far, up to 64 MB, so ever more stayed resident. A threshold that is set stays as set.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub fn limit_arenas() {
     // SAFETY: plain allocator setting, called before the daemon starts its threads.
-    unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024); // glibc's own start value; also keeps the threshold for `mmap` at its 128 KB
+    }
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
