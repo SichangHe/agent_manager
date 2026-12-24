@@ -18,6 +18,9 @@ concurrency:
   cancel-in-progress: false
 env:
   PLAYWRIGHT_VERSION: 1.57.0
+defaults:
+  run:
+    shell: bash   # with pipefail: GitHub's default shell has none, and `node test | tee log` hid every failure from 2026-12-05 to 2026-12-24
 jobs:
   unit:
     name: unit
@@ -27,6 +30,7 @@ jobs:
       - uses: ./.github/actions/web-setup
       - run: node build.mjs "$RUNNER_TEMP/build" >/dev/null   # builds the Rust core (wasm) that the unit tests load
         working-directory: zulip-voice/v2
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null   # the relay's speech clips (guest-isolation.mjs)
       - run: node test/unit.mjs 2>&1 | tee "$RUNNER_TEMP/unit.log"
         working-directory: zulip-voice/v2
       - if: failure()

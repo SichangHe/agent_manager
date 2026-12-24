@@ -1545,7 +1545,7 @@ export async function runAll(dist, names, {parallel = 4} = {}) {
       const ctx = {srv, dist, closers: []};
       const start = Date.now();
       try { await Promise.race([scenarios[name](ctx), sleep(90000).then(() => { throw Error('scenario timed out after 90 s'); })]); }
-      catch (error) { failures.push({name, error}); }
+      catch (error) { failures.push({name, error}); console.error(`FAIL ${name}: ${error.message ?? error}`); }   // at once: a later crash must not hide it
       finally { await Promise.all(ctx.closers.map(c => c().catch(() => {}))); if (process.env.SCENARIO_TIMES) console.log(`${name}: ${Date.now() - start} ms`); }
     }
   };
