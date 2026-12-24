@@ -58,12 +58,12 @@ impl RateCap {
     fn advance(&mut self, now: u64)
         requires old(self).wf(),
         ensures self.wf(), self.history@ == old(self).history@, self.cap == old(self).cap, self.low_cap == old(self).low_cap,
-            self.window_ms == old(self).window_ms, self.paused_until == old(self).paused_until, self.now >= now,
+            self.window_ms == old(self).window_ms, self.paused_until == old(self).paused_until, self.now == (if now > old(self).now { now } else { old(self).now }),
     {
         if now > self.now { self.now = now; }
         while self.starts.len() > 0 && self.now >= self.window_ms && self.starts[0] <= self.now - self.window_ms
             invariant self.wf(), self.history@ == old(self).history@, self.cap == old(self).cap, self.low_cap == old(self).low_cap,
-                self.window_ms == old(self).window_ms, self.paused_until == old(self).paused_until, self.now >= now,
+                self.window_ms == old(self).window_ms, self.paused_until == old(self).paused_until, self.now == (if now > old(self).now { now } else { old(self).now }),
             decreases self.starts.len(),
         {
             let ghost n = self.history@.len() as int;
@@ -83,6 +83,11 @@ impl RateCap {
         ensures self.wf(), self.cap == old(self).cap, self.window_ms == old(self).window_ms,
             r is Ok ==> self.history@ == old(self).history@.push(self.time()),
             r is Err ==> self.history@ == old(self).history@,
+            // the time recorded is the caller's (or the latest one seen, when the caller's clock went back)
+            self.time() == (if now > old(self).time() { now } else { old(self).time() }),
+            // a pause refuses until it is over, and the low lane keeps to its own cap
+            self.time() < old(self).paused_until ==> r is Err, self.paused_until == old(self).paused_until, self.low_cap == old(self).low_cap,
+            low && r is Ok ==> self.starts.len() <= self.low_cap,
     {
         self.advance(now);
         if self.now < self.paused_until { return Err(Refusal::Paused { retry_at: self.paused_until }); }
@@ -108,6 +113,7 @@ impl RateCap {
     pub fn pause(&mut self, until: u64)
         requires old(self).wf(),
         ensures self.wf(), self.history@ == old(self).history@, self.cap == old(self).cap, self.window_ms == old(self).window_ms,
+            self.paused_until >= until, self.paused_until >= old(self).paused_until, self.time() == old(self).time(), self.low_cap == old(self).low_cap,
     {
         if until > self.paused_until { self.paused_until = until; }
     }

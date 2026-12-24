@@ -87,7 +87,7 @@ pub fn first_request(total: usize, cold: bool) -> (r: usize)
 /// A chunk spanning `start..end` ms was paused at `paused` ms: most of it was heard, so a resume moves on to the next chunk.
 pub fn heard_done(paused: u64, start: u64, end: u64) -> (r: bool)
     requires start <= end, end <= 1_000_000_000_000,
-    ensures r ==> start <= paused && paused + END_SLACK_MS < end,
+    ensures r ==> start <= paused && paused + END_SLACK_MS < end && (paused - start) * 1000 >= HEARD_PERMILLE * (end - start),
 {
     paused >= start && paused < end && end - paused > END_SLACK_MS && (paused - start) * 1000 >= HEARD_PERMILLE * (end - start)
 }
