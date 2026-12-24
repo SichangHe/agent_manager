@@ -34,7 +34,7 @@ export async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, pr
     };
   }
   const app = await openApp({srv, fake, fakeMic, phone, trackTimers: live, prefs: {'voice2-topic': topic, ...prefs}});
-  ctx.closers.push(app.close);
+  ctx.closers.push(app.close); ctx.page = app.page;
   await app.waitFor('app live', () => window.__voice?.events.info().state === 'live', undefined, 15000);
   /** Publishes a newer build and makes the page look for it now; resolves once the page runs it. */
   const swap = async (edit, expectBuild = true) => {
@@ -878,11 +878,12 @@ scenarios.handSendMidUtteranceKeepsTheWords = async ctx => {
 // 🧑 2026-12-02 STANDING RULE "input mode and command mode must never switch into each other mid-session": "POTATO said during dictation must not enter command mode, and must not appear in the sent text either".
 // (Reverses 43e1093, which made an on-device POTATO inside dictation enter command mode.)
 scenarios.potatoDuringDictationNeverSwitchesMode = async ctx => {
-  const {fake, app} = await endWordWorld(ctx, 'please fix the potato build tomato');
+  const {fake, app} = await endWordWorld(ctx, 'please fix the potato build');   // no end word yet: the fake microphone may finish a clip while we wait below
   await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
   await sleep(1200);
   assert.ok(!/command mode/.test(await app.page.evaluate(() => window.__voice.log.text())), 'POTATO in dictation entered command mode');
   assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), true);
+  fake.setStt('please fix the potato build tomato');
   await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
   await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 6000);
   await sleep(500);
@@ -1538,16 +1539,31 @@ scenarios.handSwitchSaysNowOn = async ctx => {
   assert.equal(await app.page.evaluate(() => window.__said.filter(t => /Now on beta/.test(t)).length), 1, '"Now on beta" said once');
 };
 
+/**
+ * Playwright's WebKit on Linux can deadlock while it unloads a clip (2026-12-24: 211 of about 3300 repeats; in all 15 stacks taken the main thread was in GStreamer's state change and
+ * `wavparse` waited for the main thread). An iPhone has no GStreamer. Only then, when the page answers nothing any more or its process is gone, is a scenario repeated;
+ * a page that answers has failed. The other browsers never repeat, so a page our own code blocks still fails there.
+ */
+const browserHung = async ctx => process.env.BROWSER === 'webkit' && process.platform === 'linux' && !!ctx.page
+  && !await Promise.race([ctx.page.evaluate(() => true).catch(() => false), sleep(5000).then(() => false)]);
+const HUNG_REPEATS = 2;
+
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
   const todo = (names.length ? names : Object.keys(scenarios)), failures = [];
   const worker = async () => {
     for (let name; (name = todo.shift()) !== undefined;) {
-      const ctx = {srv, dist, closers: []};
-      const start = Date.now();
-      try { await Promise.race([scenarios[name](ctx), sleep(90000).then(() => { throw Error('scenario timed out after 90 s'); })]); }
-      catch (error) { failures.push({name, error}); console.error(`FAIL ${name}: ${error.message ?? error}`); }   // at once: a later crash must not hide it
-      finally { await Promise.all(ctx.closers.map(c => c().catch(() => {}))); if (process.env.SCENARIO_TIMES) console.log(`${name}: ${Date.now() - start} ms`); }
+      for (let again = 0, hung = true; hung; again++) {
+        hung = false;
+        const ctx = {srv, dist, closers: []};
+        const start = Date.now();
+        try { await Promise.race([scenarios[name](ctx), sleep(90000).then(() => { throw Error('scenario timed out after 90 s'); })]); }
+        catch (error) {
+          if (again < HUNG_REPEATS && await browserHung(ctx)) { hung = true; console.log(`BROWSER HUNG in ${name} (${String(error.message).split('\n')[0]}): repeated`); }
+          else { failures.push({name, error}); console.error(`FAIL ${name}: ${error.message ?? error}`); }   // at once: a later crash must not hide it
+        }
+        finally { await Promise.all(ctx.closers.map(c => c().catch(() => {}))); if (process.env.SCENARIO_TIMES) console.log(`${name}: ${Date.now() - start} ms`); }
+      }
     }
   };
   await Promise.all(Array.from({length: parallel}, worker));
