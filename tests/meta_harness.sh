@@ -71,16 +71,17 @@ replace() {
     within 9 "\"$mh\" status ${old#omnigent://} | grep -Eq '\"archived\": ?true|archived'" "$task: the old agent is not put away"
 }
 # An agent whose program is killed fails, and works again with the next message; killed before it began on a message, it gets that one again.
-crash() { # N
-    secs=$((seconds + 10 + $1)); task=crash$1.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
+crash() { # N TOOL MODEL; one Codex program serves all Codex agents, so killing it hits the other cases too: run Codex alone
+    secs=$((seconds + 10 + $1)); task=crash$1.md; at=$(begin $task $2 $3); within 45 "said $at READY" "$task did not start"
     echo "Run \`sleep $secs\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
     within 30 "pgrep -f '^sleep $secs$' > /dev/null" "$task does not run the command"
-    kill -9 $(grep -o '"pid":[0-9]*' "$t/mh/agents/${at#omnigent://}/agent.json" | cut -d: -f2); sleep 1
+    state="$t/mh/agents/${at#omnigent://}/agent.json"; [ $2 = codex ] && state="$t/mh/codex/server.json"
+    kill -9 $(grep -o '"pid":[0-9]*' "$state" | cut -d: -f2); sleep 1
     pkill -f "^sleep $secs$"; echo "after the kill: $("$amh" agent status $task)"
     echo "Do not repeat the command. Tell your manager the result of 60+6, only the number." | "$amh" tell agent $task --task-file boss.md > /dev/null || fail "$task tell after the kill"
     within 45 "said $at 66" "$task did not work after its program was killed"
 }
-cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" question replace "crash 1")
+cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" question replace "crash 1 claude claude-haiku-5-5")
 [ $# -gt 2 ] && cases=("${@:3}")
 jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done
 wait "${jobs[@]}"; kill $watcher
