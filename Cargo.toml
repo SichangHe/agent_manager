@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Agent manager helper: one command for agents and managers"
 
+# Markdown formatter, run by `.githooks/pre-commit` (once per clone: `git config core.hooksPath .githooks`).
+[package.metadata.fmtm]
+include = ["docs"]
+
 [dependencies]
 clap = "4"
 serde_json = "1"

@@ -216,6 +216,8 @@ fn the_watcher_creates_the_outbox_where_amhd_never_ran() -> Result {
     connection.prepare("SELECT 1 FROM outbox WHERE state = 'pending'")?;
     migrate::migrate(&mut connection)?;
     assert_eq!(versions(&connection)?, vec![1, 2, 3, 4, 5], "amhd later finds nothing left to do");
+    drop(connection);
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }
 

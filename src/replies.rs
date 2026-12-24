@@ -354,16 +354,16 @@ fn failed_notice(settings: &Settings, store: &Store, address: &str, evidence: &s
     )
 }
 
-/// Send `text`, the end-of-turn reply of the agent at `address`, to the human, or to its manager when it may not write to the human; returns who got it.
+/// Send `text`, the end-of-turn reply of the agent at `address`, to the human, or to its manager when it may not write to the human or its task is closed; returns who got it.
 fn send(settings: &Settings, store: &Store, address: &str, text: &str) -> Result<String, String> {
     // A replaced agent's notice goes out under its task, now run by the new agent.
     let current = omnigent::superseded_in(store, address).unwrap_or_else(|| address.to_owned());
-    let task = store
-        .active()?
-        .into_iter()
-        .find(|task| task.address() == current)
-        .ok_or("no active task has this agent")?;
-    if actions::writes_to_human(settings, &task)? {
+    // 2026-12-24: the reply of an agent whose task was closed failed every 2 s for 10 min and was then dropped.
+    let tasks = store.at(&current)?;
+    let Some(task) = tasks.iter().find(|task| task.is_active()).or(tasks.first()).cloned() else {
+        return Ok("nobody: no task has this agent".to_owned());
+    };
+    if task.is_active() && actions::writes_to_human(settings, &task)? {
         let (receipt, reminder) = actions::tell_human(settings, &task, "", text, &[], &[], None, false)?;
         if !reminder.is_empty() {
             let note = format!(

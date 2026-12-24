@@ -32,7 +32,7 @@ fn scalar(value: &str) -> String {
 }
 
 /// Read a one-line YAML string: plain, single-quoted, or double-quoted.
-fn unscalar(text: &str) -> Result<String, String> {
+pub fn unscalar(text: &str) -> Result<String, String> {
     let text = text.trim();
     let quoted =
         |quote: char| text.chars().count() > 1 && text.starts_with(quote) && text.ends_with(quote);

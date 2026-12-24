@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::tasks::Task;
+
 pub const PREFIX: &str = "omnigent://";
 /// Ends a multi-line message to Claude Code, which shows such a message as pasted text and acts on it only when told to.
 // 🧑 "I think you just shorten the notice and append it to the message itself."
@@ -197,6 +199,9 @@ fn api_traced(
     body: Option<&Value>,
     trace: Option<&DeliveryTrace<'_>>,
 ) -> Result<Value, String> {
+    if let Some(answer) = crate::meta_harness::api(settings, method, path, body) {
+        return answer;
+    }
     let base = settings
         .get("omnigent.url")
         .map(String::as_str)
@@ -443,6 +448,20 @@ pub fn set_hold(address: &str, reason: Option<&str>) -> Result<(), String> {
 /// The start of the error for a message to a replaced agent; the outbox dead-letters it at once.
 pub const SUPERSEDED: &str = "superseded:";
 
+/// The start of the error for a message to a session that was closed for good (`retire`, or archived in Omnigent).
+pub const ARCHIVED: &str = "archived:";
+
+/// Whether sending again can never help, so a queue drops the message.
+pub fn never_deliverable(error: &str) -> bool {
+    error.starts_with(SUPERSEDED) || error.starts_with(ARCHIVED)
+}
+
+/// Why nothing is sent to `session`: it is archived, and no active task runs there. A message would start its runner again.
+fn archived(address: &str, session: &Value, active: bool) -> Option<String> {
+    (session["archived"] == true && !active)
+        .then(|| format!("{ARCHIVED} {address} is archived and no active task runs there; not sent"))
+}
+
 /// The agent that replaced `address`, when a task's agent moved from it (`Store::save` records `superseded:ADDRESS`) and no
 /// active task runs at `address` again; then nothing is sent there and its runner is not started.
 // The main manager (#120): "Prevent queued messages to superseded sessions from restarting or delivering to the old runner after replacement,
@@ -457,7 +476,7 @@ pub fn superseded(settings: &Settings, address: &str) -> Option<String> {
 /// `superseded` in `store`.
 pub fn superseded_in(store: &crate::store::Store, address: &str) -> Option<String> {
     let new = store.record(&format!("superseded:{address}")).ok().filter(|new| !new.trim().is_empty())?;
-    let current = store.all().ok()?.iter().any(|task| task.is_active() && task.address() == address);
+    let current = store.at(address).ok()?.iter().any(Task::is_active);
     (!current).then(|| new.trim().to_owned())
 }
 
@@ -516,6 +535,13 @@ fn send_checked(
         }
         current => current?,
     };
+    // The human's own messages (sent without a slot check) reach a closed task's agent.
+    if slot_checked && current["archived"] == true {
+        let active = crate::store::Store::new(settings).at(address)?.iter().any(Task::is_active);
+        if let Some(why) = archived(address, &current, active) {
+            return Err(why);
+        }
+    }
     if quota_paused(address, &current, crate::quota::Attempt::Reserve)? {
         return Err(format!(
             "{address} is paused for its provider session quota; keep requests pending"
@@ -896,10 +922,10 @@ fn read_status(settings: &Settings, address: &str, refresh: bool) -> (&'static s
     }
 }
 
-/// Answer yes to every permission prompt an agent waits on; returns what was approved. Other kinds of prompt are left alone.
+/// Answer yes to every permission prompt an agent waits on; returns what was approved, each with whether it deletes something. Other kinds of prompt are left alone.
 // 🧑 "make Omnigent run every harness without sandbox and with no permission asking"
 // 🧑 "Sounds good, but should not be the default, which is no question any time at all"
-pub fn approve_prompts(settings: &Settings, address: &str) -> Result<Vec<String>, String> {
+pub fn approve_prompts(settings: &Settings, address: &str) -> Result<Vec<(String, bool)>, String> {
     let id = session(address)?;
     let found = api(
         settings,
@@ -936,9 +962,22 @@ pub fn approve_prompts(settings: &Settings, address: &str) -> Result<Vec<String>
                 .chars()
                 .take(200)
                 .collect();
-            approved.push(format!(
-                "{}: {preview}",
-                shown(&params["message"]).replace("**", "")
+            // Omnigent before 0.26 gives only the first 1024 characters, so a deletion after them goes unseen.
+            let whole = match &params["tool_input"] {
+                Value::Null => shown(&params["content_preview"]),
+                input => input.to_string(),
+            };
+            let unseen = if params["tool_input"].is_null() && whole.chars().count() >= 1024 {
+                " (Omnigent cut the command off, so a deletion later in it would not show)"
+            } else {
+                ""
+            };
+            approved.push((
+                format!(
+                    "{}: {preview}{unseen}",
+                    shown(&params["message"]).replace("**", "")
+                ),
+                crate::decide::deletes(&whole),
             ));
         }
     }
@@ -1161,6 +1200,10 @@ pub fn launch(
     title: &str,
 ) -> Result<String, String> {
     start_slot(title)?;
+    if crate::meta_harness::launches(settings, tool) {
+        let id = crate::meta_harness::start(settings, tool, model, effort, &workspace(settings, workdir, title)?, title)?;
+        return Ok(format!("{PREFIX}{id}"));
+    }
     let wanted = format!("{tool}-native-ui");
     let agents = api(settings, "GET", "/v1/agents?limit=1000", None)?;
     let hosts = api(settings, "GET", "/v1/hosts", None)?;
@@ -1387,6 +1430,17 @@ mod tests {
         Ok(())
     }
     use super::*;
+
+    #[test]
+    fn an_archived_session_without_an_active_task_gets_nothing() {
+        let old = json!({"archived": true, "status": "idle"});
+        let error = archived("omnigent://old", &old, false).unwrap_or_default();
+        assert!(error.contains("omnigent://old is archived") && never_deliverable(&error));
+        assert_eq!(archived("omnigent://old", &old, true), None);
+        assert_eq!(archived("omnigent://a", &json!({"archived": false}), false), None);
+        assert_eq!(archived("omnigent://a", &json!({}), false), None);
+        assert!(!never_deliverable("omnigent://a is held (x); keep requests pending"));
+    }
 
     #[test]
     fn object_quota_errors_match_live_session_format() {

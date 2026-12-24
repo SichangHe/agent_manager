@@ -343,6 +343,15 @@ pub fn unknown_tool_text(word: &str, name: &str, zh: bool) -> String {
     }
 }
 
+/// What amh tells the human when the replacement they ordered failed; their later messages to that task wait behind the order.
+pub fn replace_failed_text(name: &str, error: &str, zh: bool) -> String {
+    let minutes = RETRY_S / 60;
+    match zh {
+        true => format!("{name} 的智能体未能替换：{error}。每 {minutes} 分钟重试一次；在此之前，您发给它的后续消息会等待。"),
+        false => format!("The agent of {name} could not be replaced as you ordered: {error}. amh tries again every {minutes} minutes; until then your later messages to it wait."),
+    }
+}
+
 /// Whether an agent works on the task: it is active and not retired.
 fn staffed(task: &Task) -> bool {
     task.is_active() && task.address() != "retired"
@@ -364,6 +373,10 @@ pub fn redirect_reason(tag: &str, thread: Option<&Task>, stored: &str) -> String
 // 🧑 "relayed messages count as system messages and agent replies thus do not get dispatched back to the human for those"
 pub fn relays_human(message: &str) -> bool {
     let lower = message.to_lowercase();
+    // 2026-12-24: a notice to all projects ("The human asked for ... No answer needed.") sent the human each agent's reply.
+    if ["no answer needed", "no reply needed"].iter().any(|mark| lower.contains(mark)) {
+        return false;
+    }
     ["human (verbatim)", "from the human", "the human wrote", "the human said", "the human asked"]
         .iter()
         .any(|mark| lower.contains(mark))
@@ -1232,7 +1245,20 @@ pub fn problems_text(texts: &[String]) -> String {
     )
 }
 
-/// The message telling a manager which permission prompts of its agent the watcher approved.
+/// Whether a tool call (its input as JSON) seems to delete files.
+pub fn deletes(call: &str) -> bool {
+    const DELETERS: [&str; 9] = [
+        "rm", "rmdir", "unlink", "shred", "-delete", "rmtree", "shutil.rmtree", "os.remove", "os.unlink",
+    ];
+    // JSON writes a line break as `\\n`, which would join the next word.
+    let call = call.replace("\\n", " ").replace("\\t", " ");
+    call.contains("git clean")
+        || call
+            .split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)))
+            .any(|word| DELETERS.contains(&word))
+}
+
+/// The message telling a manager which deletions of its agent the watcher approved.
 pub fn approved_text(task: &Task, approved: &[String]) -> String {
     format!(
         "The agent of {} waited on a permission prompt; the watcher answered yes: {}",
@@ -1785,6 +1811,8 @@ mod tests {
         assert!(relays_human("From the human, in the t thread: \"do it\""));
         assert!(relays_human("see /w/manager_mail/zulip-123.txt"));
         assert!(!relays_human("CPU coordination is now enforced"));
+        assert!(relays_human("The human asked for fmtm in all projects."));
+        assert!(!relays_human("The human asked for fmtm in all projects. No answer needed."));
     }
 
     #[test]
@@ -1826,6 +1854,11 @@ mod tests {
             let got = route(&tasks, MAIN, subject, body).map(|task| task.name.as_str());
             assert_eq!(got, Ok(want), "{subject:?} {body:?}");
         }
+        // The manager of t_sub.md stopped: the main manager gets it, never the agent itself.
+        let mut stopped = tasks.clone();
+        stopped.retain(|task| task.name != "t_work.md");
+        let got = route(&stopped, MAIN, "[t_sub] hello", "for manager").map(|task| task.name.as_str());
+        assert_eq!(got, Ok("t_main.md"));
         let unrouted = route(&tasks, "omnigent://nobody", "untagged", "x");
         assert!(unrouted.unwrap_err().contains("main manager"));
         assert!(!for_manager("") && !for_manager("> for manager\n\n"));
@@ -2304,6 +2337,20 @@ mod tests {
             text.contains("is stuck: its tool waits")
                 && text.ends_with("The prompt it waits on:\nAllow Bash: rm x\n")
         );
+        for call in [
+            r#"{"command": "d=/tmp/x; rm -f $d/*.pdf"}"#,
+            r#"{"command": "ls\nrm x"}"#,
+            r#"{"command": "find . -name a -delete"}"#,
+            r#"{"command": "python3 -c 'shutil.rmtree(d)'"}"#,
+        ] {
+            assert!(deletes(call), "{call}");
+        }
+        for call in [
+            r#"{"command": "cd /a; python3 - <<'E'\nfor x in $$('.a'): form(x)\nE"}"#,
+            r#"{"command": "ls farm.txt arm-rm.log"}"#,
+        ] {
+            assert!(!deletes(call), "{call}");
+        }
         assert_eq!(
             approved_text(
                 sub,

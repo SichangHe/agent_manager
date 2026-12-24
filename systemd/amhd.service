@@ -7,7 +7,7 @@ Conflicts=amh-watch.service
 Type=simple
 WorkingDirectory=%h
 UMask=0077
-Environment=PATH=%h/.nix-profile/bin:%h/.config/bin:/usr/bin:/bin
+Environment=PATH=%h/.config/bin:%h/.local/bin:%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin
 Environment=AMH_DAEMON=1
 Environment=AMH_DAEMON_LIVE=1
 ExecStart=%h/.cargo/bin/amh daemon

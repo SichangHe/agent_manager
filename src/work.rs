@@ -464,7 +464,13 @@ pub fn relaunch(
             .to_owned(),
         match model.filter(|asked| !asked.is_empty()) {
             Some(asked) => asked.to_owned(),
+            // 2026-12-24: the main manager's Claude session named its model only in `llm_model`, so the human's "Replace this agent" was refused.
+            // Codex sessions show Omnigent's default there, not what runs (bafb3705).
             None => crate::omnigent::session_model(session)
+                .or_else(|| {
+                    let claude = session["harness"].as_str() == Some("claude-native") && harness.starts_with("claude");
+                    session["llm_model"].as_str().filter(|model| claude && !model.is_empty())
+                })
                 .map(str::to_owned)
                 .ok_or("amh: the manager's session has no `model_override`; name it with an option of `amh manager rotate`")?,
         },
@@ -987,6 +993,11 @@ pub mod tests {
                 .contains("`model_override`")
         );
         assert!(relaunch(&session, None, Some("m"), None).is_ok());
+        session["llm_model"] = "claude-opus-5-6".into();
+        assert_eq!(relaunch(&session, None, None, None).unwrap()[1], "claude-opus-5-6");
+        assert!(relaunch(&session, Some("codex"), None, None).is_err());
+        session["harness"] = "codex-native".into();
+        assert!(relaunch(&session, None, None, None).is_err());
         let (guides, request, record) = handover("t_main.md", MAIN, "/root", true);
         assert_eq!(
             guides,

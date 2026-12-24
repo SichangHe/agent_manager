@@ -34,3 +34,4 @@ partial-compaction moves
 - the watcher's minute pass (`agents::follow_moves`) rewrites the task's `runat` and `session_id`, and its workers' `managerat`
 - after following a move the watcher retires every session the chain left (`omnigent::retire`: stop event, then `archived: true`; history kept)
 - `amh agent retire ADDRESS` does the same by hand; refused for a task's current agent
+    - an archived session with no active task gets no messages except the human's own; queues drop them (`omnigent::never_deliverable`)

@@ -61,13 +61,13 @@ pub fn paused(view: &Settings) -> bool {
     settings::get(view, "guest.paused") == "true"
 }
 
-/// The tasks of every paused guest: nothing is delivered to them while their guest is paused.
-pub fn paused_tasks(settings: &Settings, tasks: &[crate::tasks::Task]) -> std::collections::BTreeSet<String> {
+/// The tasks of every paused guest: nothing is delivered to them while their guest is paused. Reads the tasks only when a guest is paused.
+pub fn paused_tasks(settings: &Settings, store: &crate::store::Store) -> Result<std::collections::BTreeSet<String>, String> {
     let roots: Vec<String> = profiles(settings).iter().filter(|view| paused(view)).map(task_name).collect();
     if roots.is_empty() {
-        return Default::default();
+        return Ok(Default::default());
     }
-    subtree(&roots, tasks)
+    Ok(subtree(&roots, &store.all()?))
 }
 
 // The main manager (#108): "implement amh tell guest --attach FILE for .docx replies as A to the originating Zulip guest topic. Enforce guest, topic, active agent, pause state and guest-owned file scope before upload."

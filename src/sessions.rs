@@ -39,7 +39,19 @@ struct Choice {
 
 const EFFORTS: [&str; 5] = ["Instant", "Medium", "High", "Extra High", "Pro"];
 const MODELS: [&str; 4] = ["Astra", "Sol", "Terra", "Luna"];
-const HOW_TO_CHOOSE: &str = "To change it, write or say one of these, alone or before a question and a colon: `use pro`, `use sol, high`, `use gemini`, `use perplexity`. Efforts (ChatGPT): instant, medium, high, extra high, pro. Models: astra, sol, terra, luna.";
+const HOW_TO_CHOOSE: &str = "To change it, write or say one of these, alone or before a question and a colon: `use pro`, `use sol, high`, `use gemini`, `use chatgpt`, `use perplexity`. An effort (instant, medium, high, extra high, pro) or model (astra, sol, terra, luna) without a chatbot means ChatGPT.";
+
+/// The chatbot of a new chat that names none: the user's setting, which `pb-ai-search` keeps.
+// 🧑 "I think, new chat should just do. Gemini by default at this point ... it is better that that setting is controlled in user configuration. For, PB AI search"
+fn default_tool() -> String {
+    let said = Command::new("pb-ai-search").arg("default-tool").output();
+    known_tool(&said.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default())
+}
+
+fn known_tool(said: &str) -> String {
+    let said = said.trim();
+    if ["chatgpt", "gemini", "perplexity"].contains(&said) { said.to_owned() } else { "gemini".to_owned() }
+}
 
 impl Choice {
     /// The words of `text` as a choice, or `None` when any word is something else (then the text is a question).
@@ -88,18 +100,30 @@ impl Choice {
             });
             let (head, tail) = end.map_or((rest, ""), |(i, c)| (&rest[..i], &rest[i + c.len_utf8()..]));
             let Some(found) = Self::parse(head) else { break };
-            choice = Some(choice.unwrap_or_default().with(&found));
+            choice = Some(choice.unwrap_or_default().merged(found));
             rest = tail.trim_start();
         }
         (choice, rest)
     }
 
-    /// This choice with what `new` names changed; naming another chatbot drops the model and effort of the old one.
+    /// Two parts of one choice; the later wins.
+    fn merged(self, later: Self) -> Self {
+        let pick = |a: String, b: String| if b.is_empty() { a } else { b };
+        Self { tool: pick(self.tool, later.tool), model: pick(self.model, later.model), effort: pick(self.effort, later.effort) }
+    }
+
+    /// What a new chat uses: `default` when nothing was named; a model or effort alone means ChatGPT.
+    fn opened(self, default: impl FnOnce() -> String) -> Self {
+        if self == Self::default() { Self { tool: default(), ..self } } else { self }.settled()
+    }
+
+    /// This choice with what `new` names changed; naming another chatbot, or only a model or effort (ChatGPT's), drops the model and effort of the old one.
     fn with(&self, new: &Self) -> Self {
-        let mut out = if new.tool.is_empty() || new.tool == self.tool {
+        let tool = if new.tool.is_empty() && *new != Self::default() { "chatgpt" } else { &new.tool };
+        let mut out = if tool.is_empty() || tool == self.tool {
             self.clone()
         } else {
-            Self { tool: new.tool.clone(), ..Self::default() }
+            Self { tool: tool.to_owned(), ..Self::default() }
         };
         if !new.model.is_empty() {
             out.model.clone_from(&new.model);
@@ -110,7 +134,8 @@ impl Choice {
         out
     }
 
-    /// The choice as asked: ChatGPT unless named, at Instant unless named; Perplexity has no model or effort.
+    /// The choice as asked: ChatGPT unless named (also for chats opened before 2026-12-24, which stored no choice), at Instant unless named.
+    /// Perplexity has no model or effort; Gemini has the efforts Low, Medium and High and none of `MODELS`.
     fn settled(mut self) -> Self {
         if self.tool.is_empty() {
             self.tool = "chatgpt".into();
@@ -118,6 +143,14 @@ impl Choice {
         if self.tool == "perplexity" {
             self.model.clear();
             self.effort.clear();
+        }
+        if self.tool == "gemini" {
+            self.model.clear();
+            match self.effort.as_str() {
+                "Instant" => self.effort = "Low".into(),
+                "Extra High" | "Pro" => self.effort = "High".into(),
+                _ => {}
+            }
         }
         if self.tool == "chatgpt" && self.effort.is_empty() {
             self.effort = "Instant".into();
@@ -384,12 +417,14 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
             &format!("Agent started.\n\n[switch: {topic}]"),
         );
     }
-    if !job["choice"].is_null() {
+    if job["new"] == true {
+        // Stored, so that an open chat keeps its chatbot when the setting changes.
+        let choice = Choice::from_json(&job["choice"]).opened(default_tool);
+        store.set_record(&format!("choice-{topic}"), &choice.json().to_string())?;
+    } else if !job["choice"].is_null() {
         let choice = Choice::load(store, topic)?.with(&Choice::from_json(&job["choice"])).settled();
         store.set_record(&format!("choice-{topic}"), &choice.json().to_string())?;
-        if job["new"] != true {
-            send(settings, store, topic, &format!("Now using {}.", choice.label()))?;
-        }
+        send(settings, store, topic, &format!("Now using {}.", choice.label()))?;
     }
     let choice = Choice::load(store, topic)?;
     if job["new"] == true {
@@ -407,7 +442,7 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
     }
     let history = format!("history-{topic}");
     set_state(store, topic, &format!("running {} {}", replies::now_s(), choice.label()))?;
-    let (answer, failure) = match ask(store, id, &choice, &store.record(&history)?, prompt) {
+    let (answer, notice) = match ask(store, id, &choice, &store.record(&history)?, prompt) {
         Ok(found) => found,
         Err(error) => {
             set_state(store, topic, &format!("failed {} {error}", replies::now_s()))?;
@@ -420,11 +455,8 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
         &format!("{}\n", json!({"user":prompt,"assistant":answer})),
     )?;
     let answer = answer.replace("[switch:", "[switch :");
-    // 🧑 "After I send things through, I also don't see it in the browser window": ChatGPT failed in the browser and Codex answered; say so first.
-    let answer = match failure {
-        Some(code) => format!("ChatGPT failed in Oak's browser ({code}); this answer is from Codex instead.\n\n{answer}"),
-        None => answer,
-    };
+    // 🧑 "After I send things through, I also don't see it in the browser window": another chatbot than the chosen one answered; say so first.
+    let answer = if notice.is_empty() { answer } else { format!("{notice}\n\n{answer}") };
     let mut rest = answer.as_str();
     while !rest.is_empty() {
         let limit = rest.floor_char_boundary(9500.min(rest.len()));
@@ -442,8 +474,33 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
     Ok(())
 }
 
-/// Ask the chosen chatbot through the personal browser; returns the answer and, when Codex gave it because ChatGPT failed in the browser, ChatGPT's failure code.
-fn ask(store: &Store, id: u64, choice: &Choice, history: &str, prompt: &str) -> Result<(String, Option<String>), String> {
+/// What to do after `pb-ai-search ask` ended without an answer.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// Still running: collect the answer with this handle.
+    Resume(String),
+    /// Google blocks Gemini, or its queue is full; asking again makes it worse.
+    AskChatGpt,
+    Fail,
+}
+
+fn next(tool: &str, code: Option<i32>, stderr: &str) -> Next {
+    let handle = |key: &str| {
+        stderr
+            .lines()
+            .find_map(|line| serde_json::from_str::<Value>(line).ok()?[key].as_str().map(str::to_owned))
+            .map_or(Next::Fail, Next::Resume)
+    };
+    match (tool, code) {
+        ("chatgpt", Some(75)) => handle("resume_handle"),
+        ("gemini" | "perplexity", Some(4)) => handle("handle"),
+        ("gemini", Some(5)) => Next::AskChatGpt,
+        _ => Next::Fail,
+    }
+}
+
+/// Ask the chosen chatbot through the personal browser; returns the answer and, when another one gave it, a sentence saying so.
+fn ask(store: &Store, id: u64, choice: &Choice, history: &str, prompt: &str) -> Result<(String, String), String> {
     let dir = store.state_dir.join(format!("pb-turn-{id}"));
     fs::DirBuilder::new()
         .mode(0o700)
@@ -459,8 +516,9 @@ fn ask(store: &Store, id: u64, choice: &Choice, history: &str, prompt: &str) -> 
         )
     };
     fs::write(&input, text).map_err(|e| e.to_string())?;
+    let mut choice = choice.clone();
     let mut resume = None;
-    let mut failure = None;
+    let mut notice = String::new();
     loop {
         let mut command = Command::new("pb-ai-search");
         command
@@ -479,24 +537,21 @@ fn ask(store: &Store, id: u64, choice: &Choice, history: &str, prompt: &str) -> 
         let result = command.output().map_err(|e| e.to_string())?;
         let stderr = String::from_utf8_lossy(&result.stderr);
         if stderr.contains("answered_by_codex") {
-            failure = Some(failed_code(&stderr));
+            notice = format!("{} failed in Oak's browser ({}); this answer is from Codex instead.", choice.name(), failed_code(&stderr));
         }
         if result.status.success() {
             break;
         }
-        // Still running: ChatGPT exits 75 and gives a handle.
-        if result.status.code() != Some(75) {
-            return Err(format!("pb-ai-search {} for turn {id}", result.status));
+        match next(&choice.tool, result.status.code(), &stderr) {
+            Next::Resume(handle) => resume = Some(handle),
+            Next::AskChatGpt => {
+                choice = Choice::default().settled();
+                resume = None;
+                notice = format!("Gemini takes no questions right now; this answer is from {} instead.", choice.label());
+                continue;
+            }
+            Next::Fail => return Err(format!("pb-ai-search {} for turn {id}", result.status)),
         }
-        resume = Some(
-            String::from_utf8_lossy(&result.stderr)
-                .lines()
-                .find_map(|line| {
-                    let event = serde_json::from_str::<Value>(line).ok()?;
-                    event["resume_handle"].as_str().map(str::to_owned)
-                })
-                .ok_or("pending browser job without resume handle")?,
-        );
         thread::sleep(std::time::Duration::from_secs(5));
     }
     let answer = fs::read_to_string(output).map_err(|e| e.to_string())?;
@@ -504,7 +559,7 @@ fn ask(store: &Store, id: u64, choice: &Choice, history: &str, prompt: &str) -> 
     if answer.trim().is_empty() {
         return Err("empty answer".into());
     }
-    Ok((answer, failure))
+    Ok((answer, notice))
 }
 
 #[cfg(test)]
@@ -617,6 +672,35 @@ mod tests {
         assert_eq!(sol.with(&Choice::parse("pro").unwrap()).label(), "ChatGPT (Sol, Pro)");
         assert_eq!(sol.with(&Choice::parse("gemini").unwrap()).settled().label(), "Gemini");
         assert_eq!(Choice::from_json(&sol.json()), sol);
+        // Gemini takes its own efforts and none of ChatGPT's models; a model or effort alone means ChatGPT.
+        is("Gemini, pro: hi", "Gemini (High)", "hi");
+        is("sol gemini: hi", "Gemini", "hi");
+        let gemini = Choice::parse("gemini").unwrap().settled();
+        assert_eq!(gemini.with(&Choice::parse("pro").unwrap()).settled().label(), "ChatGPT (Pro)");
+        assert_eq!(gemini.with(&Choice::default()), gemini);
+    }
+
+    #[test]
+    fn a_new_chat_that_names_nothing_uses_the_setting() {
+        let opened = |text: &str, set: &str| Choice::split(text).0.unwrap_or_default().opened(|| known_tool(set)).label();
+        assert_eq!(opened("What is TCP?", "gemini\n"), "Gemini");
+        assert_eq!(opened("What is TCP?", "chatgpt\n"), "ChatGPT (Instant)");
+        assert_eq!(opened("What is TCP?", ""), "Gemini");
+        assert_eq!(opened("pro: What is TCP?", "gemini"), "ChatGPT (Pro)");
+        assert_eq!(opened("with Sol: What is TCP?", "gemini"), "ChatGPT (Sol, Instant)");
+        // A chat opened before the setting existed stored no choice.
+        assert_eq!(Choice::from_json(&Value::Null).settled().label(), "ChatGPT (Instant)");
+    }
+
+    #[test]
+    fn a_question_without_an_answer_yet_is_resumed_or_goes_to_chatgpt() {
+        let pending = "note\n{\"handle\": \"g1\", \"status\": \"pending\"}";
+        assert_eq!(next("gemini", Some(4), pending), Next::Resume("g1".into()));
+        assert_eq!(next("chatgpt", Some(75), "{\"resume_handle\": \"c1\"}"), Next::Resume("c1".into()));
+        assert_eq!(next("gemini", Some(5), ""), Next::AskChatGpt);
+        assert_eq!(next("gemini", Some(4), "no handle"), Next::Fail);
+        assert_eq!(next("chatgpt", Some(5), ""), Next::Fail);
+        assert_eq!(next("gemini", Some(1), pending), Next::Fail);
     }
 
     #[test]

@@ -156,8 +156,12 @@ fn append(store: &Store, name: &str, line: &str) -> Result<(), String> {
     store.set_record(name, &(store.record(name)? + line))
 }
 
-/// Write a file only its owner can read.
+/// Write a file only its owner can read, in a folder that is made for its owner alone if it is missing.
+// Dec 24 2026: a new work-log folder on Exxact had no `manager_mail`, so amh there could store none of the human's messages.
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700).create(folder)?;
+    }
     let mut options = fs::OpenOptions::new();
     let mut file = options
         .write(true)
@@ -1452,12 +1456,21 @@ impl Watcher {
         if self.pending_events == Some(through) && self.failed_at.is_empty() {
             return Ok(());
         }
-        let tasks = store.all()?;
-        let agent_at = decide::agent_addresses(&tasks);
-        let retry = Duration::from_secs(decide::RETRY_S);
         let mut queued = database.pending_messages("block")?;
         queued.extend(database.pending_messages("human")?);
-        let gated = guest::paused_tasks(settings, &tasks);
+        if queued.is_empty() {
+            self.failed_at.clear();
+            self.pending_events = Some(through);
+            return Ok(());
+        }
+        let tasks = store.named(&queued.iter().filter_map(|message| message["target"].as_str()).collect())?;
+        let agents = store.agent_addresses()?;
+        let agent_at: BTreeSet<&str> = agents.iter().map(String::as_str).collect();
+        let retry = Duration::from_secs(decide::RETRY_S);
+        let gated = guest::paused_tasks(settings, store)?;
+        // `tasks` holds the old address of a task replaced in this pass: its later messages go to the new agent in the next pass.
+        // 2026-12-24: "Answer immediately", queued behind a replace order, went to the stopped agent and then waited 10 min.
+        let mut replaced_now = BTreeSet::new();
         for message in &queued {
             let (Some(id), Some(name), Some(mail)) = (
                 message["id"].as_i64(),
@@ -1474,7 +1487,7 @@ impl Watcher {
                 continue;
             }
             // A paused guest's queued messages wait, undelivered, until the guest is resumed.
-            if gated.contains(name) {
+            if gated.contains(name) || replaced_now.contains(name) {
                 continue;
             }
             let Some(task) = tasks.iter().find(|task| task.name == name) else {
@@ -1521,9 +1534,9 @@ impl Watcher {
                 };
                 let manager = (!managerat.is_empty()).then(|| {
                     store
-                        .all()
+                        .at(managerat)
                         .ok()
-                        .and_then(|all| all.into_iter().find(|other| other.address() == managerat && other.name != task.name))
+                        .and_then(|all| all.into_iter().find(|other| other.name != task.name))
                         .map_or_else(|| managerat.to_owned(), |other| other.tag().to_owned())
                 });
                 let facts = decide::StatusFacts {
@@ -1602,6 +1615,7 @@ impl Watcher {
                 omnigent::HUMAN_ORDER.with(|order| order.set(false));
                 match replaced {
                     Ok(new) => {
+                        replaced_now.insert(name.to_owned());
                         log(&format!(
                             "{name}: replaced its agent with {new} on the human's order {mail}"
                         ));
@@ -1648,6 +1662,11 @@ impl Watcher {
                             }
                         } else {
                             self.failed_at.insert(name.to_owned(), Instant::now());
+                            // 2026-12-24, after 8 silent minutes: 🧑 "The main manager is unresponsive."
+                            if !error.contains(omnigent::NO_SLOT) {
+                                let text = decide::replace_failed_text(name, &error, chinese(settings, name, &own));
+                                tell_human_once(settings, store, task, &format!("replace-failed {mail}"), &text);
+                            }
                         }
                     }
                 }
@@ -1680,7 +1699,8 @@ impl Watcher {
     }
 }
 
-/// Answer yes to permission prompts that agents wait on, and tell each agent's manager what was approved.
+/// Answer yes to permission prompts that agents wait on, and tell each agent's manager which deletions were approved; the rest is only logged.
+// exxact_main_manager.md, 2026-12-24: "Could the notice to the manager go away when the watcher has answered by itself". Why Claude Code asks at all: `docs/permission-prompts.md`.
 // 🧑 "Sounds good, but should not be the default, which is no question any time at all"
 fn answer_prompts(settings: &Settings, store: &Store) -> Result<(), String> {
     for task in store.active()? {
@@ -1690,13 +1710,18 @@ fn answer_prompts(settings: &Settings, store: &Store) -> Result<(), String> {
         ask_human(settings, store, &task);
         omnigent::forget(task.address());
         let answered = omnigent::approve_prompts(settings, task.address()).and_then(|approved| {
-            for prompt in &approved {
+            for (prompt, _) in &approved {
                 log(&format!(
                     "answered yes for {} at {}: {prompt}",
                     task.name,
                     task.address()
                 ));
             }
+            let approved: Vec<String> = approved
+                .into_iter()
+                .filter(|(_, deletes)| *deletes)
+                .map(|(prompt, _)| prompt)
+                .collect();
             if approved.is_empty() {
                 return Ok(());
             }
@@ -1925,7 +1950,6 @@ fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
         .collect();
     let before = checked.clone();
     checked.retain(|id, _| open.iter().any(|r| &r.id == id));
-    let all = store.all()?;
     let active: BTreeSet<String> = store.active()?.into_iter().map(|t| t.name).collect();
     let mut by_asker: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in &open {
@@ -1934,7 +1958,7 @@ fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
             continue;
         }
         // An asker with no task file here may run on another machine: left alone.
-        if !all.iter().any(|t| t.name == r.creator) {
+        if !store.contains(&r.creator)? {
             continue;
         }
         checked.insert(r.id.clone(), now_s);
@@ -2272,6 +2296,12 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
     let mut waiting: Vec<(u64, String, String)> = serde_json::from_str(&store.record(WAITING)?).unwrap_or_default();
     let before = waiting.len();
     let mut blocked = std::collections::BTreeSet::new();
+    // A post that waited while its agent was replaced goes to the new agent.
+    for (_, to, _) in &mut waiting {
+        if let Some(new) = omnigent::superseded_in(store, to) {
+            *to = new;
+        }
+    }
     waiting.retain(|(id, to, text)| {
         if blocked.contains(to) {
             return true;
@@ -2279,6 +2309,10 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
         match omnigent::send(settings, to, text) {
             Ok(()) => {
                 log(&format!("Zulip agent post {id} -> {to} (after waiting)"));
+                false
+            }
+            Err(error) if omnigent::never_deliverable(&error) => {
+                log(&format!("Zulip agent post {id} -> {to} dropped: {error}"));
                 false
             }
             Err(_) => {
@@ -2369,6 +2403,9 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
                     };
                     match sent {
                         Ok(()) => log(&format!("Zulip agent post {id} -> {to}")),
+                        Err(error) if omnigent::never_deliverable(&error) => {
+                            log(&format!("Zulip agent post {id} -> {to} dropped: {error}"));
+                        }
                         Err(error) => {
                             log(&format!("Zulip agent post {id} -> {to} waits: {error}"));
                             blocked.insert(to.clone());
@@ -2468,6 +2505,50 @@ fn agent_post_target(settings: &Settings, store: &Store, topic: &str) -> Result<
     })
 }
 
+/// The human's messages may fail to be taken in for this long (a short loss of network) before somebody is told.
+const INTAKE_FAILS_S: i64 = 3 * 60;
+
+/// Since when an intake fails, and whether that was told.
+#[derive(Default)]
+struct Failing {
+    since_s: Option<i64>,
+    told: bool,
+}
+
+impl Failing {
+    /// Note how a pass at `now_s` went; whether somebody must be told now.
+    fn note(&mut self, failed: bool, now_s: i64) -> bool {
+        if !failed {
+            *self = Self::default();
+            return false;
+        }
+        !self.told && now_s - *self.since_s.get_or_insert(now_s) >= INTAKE_FAILS_S
+    }
+}
+
+static INTAKE: std::sync::Mutex<Failing> = std::sync::Mutex::new(Failing { since_s: None, told: false });
+
+/// Tell this machine's main manager, once per outage, that the human's messages are not taken in: before, only the log said so.
+// 🧑 "I sent exact lion bench agent the message. That says report agent status, but I receive nothing back. I think that's a bug in AMH"
+fn watch_intake(settings: &Settings, store: &Store, error: Option<&str>) {
+    let Ok(mut intake) = INTAKE.lock() else { return };
+    if !intake.note(error.is_some(), crate::replies::now_s()) {
+        return;
+    }
+    let error = error.unwrap_or_default();
+    let manager = store
+        .active()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|task| crate::remote::is_main_manager(settings, task) && !crate::remote::task_elsewhere(settings, task))
+        .map_or_else(|| settings::get(settings, "main_manager").to_owned(), |task| task.address().to_owned());
+    let text = format!("The human's Zulip messages have not been taken in on this machine for {} min: {error}\nThey wait in Zulip. Find the cause now (log: `amh-watch`); told once per outage.", INTAKE_FAILS_S / 60);
+    match omnigent::send(settings, &manager, &crate::work::envelope("amh", &text)) {
+        Ok(()) => intake.told = true,
+        Err(failed) => log(&format!("Zulip intake notice failed: {failed}")),
+    }
+}
+
 /// Take in the human's Zulip messages.
 fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     let phase = Instant::now();
@@ -2476,9 +2557,12 @@ fn zulip_once(settings: &Settings, store: &Store) -> Duration {
     // The main machine takes in the human's messages and passes on what belongs elsewhere; every other machine takes those in its own tasks' threads itself.
     if crate::zulip::enabled(settings)
         && crate::remote::takes_in_human(settings)
-        && let Err(error) = take_in_zulip(settings, store)
     {
-        log(&format!("Zulip intake failed: {error}"));
+        let taken = take_in_zulip(settings, store);
+        if let Err(error) = &taken {
+            log(&format!("Zulip intake failed: {error}"));
+        }
+        watch_intake(settings, store, taken.err().as_deref());
     }
     if crate::zulip::enabled(settings)
         && crate::remote::is_main(settings)
@@ -2860,6 +2944,26 @@ pub fn run() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failing_intake_is_told_once_and_again_after_it_worked() {
+        let mut intake = super::Failing::default();
+        assert!(!intake.note(true, 1000) && !intake.note(true, 1000 + super::INTAKE_FAILS_S - 1));
+        assert!(intake.note(true, 1000 + super::INTAKE_FAILS_S));
+        intake.told = true;
+        assert!(!intake.note(true, 9000) && !intake.note(false, 9001));
+        assert!(!intake.note(true, 9002) && intake.note(true, 9002 + super::INTAKE_FAILS_S));
+    }
+
+    #[test]
+    fn a_stored_message_makes_its_folder() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("amh-mail-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::write_private(&dir.join("manager_mail/zulip-1.txt"), "hello")?;
+        assert_eq!(std::fs::metadata(dir.join("manager_mail"))?.permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&dir)
+    }
 
     #[test]
     fn a_short_outage_of_origin_is_not_reported() {

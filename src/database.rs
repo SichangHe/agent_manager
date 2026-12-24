@@ -148,6 +148,7 @@ impl Database {
                  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT ''
              );
              CREATE TABLE IF NOT EXISTS records (name TEXT PRIMARY KEY, text TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS messages_pending ON messages (channel, id) WHERE state = 'pending';
              CREATE INDEX IF NOT EXISTS events_by_subject ON events(subject, id);
              CREATE TABLE IF NOT EXISTS task_old_body (name TEXT NOT NULL, seq INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (name, seq));
              CREATE TABLE IF NOT EXISTS resolved_items (id TEXT PRIMARY KEY, owner TEXT NOT NULL, resolved_at TEXT, record TEXT NOT NULL CHECK(json_valid(record)));
@@ -966,6 +967,37 @@ impl Database {
             .map_err(error)
     }
 
+    /// The tasks of any status whose front matter says `runat: ADDRESS`, plain or quoted, through the `runat` index, by name.
+    pub fn names_at(&self, address: &str) -> Result<Vec<String>, String> {
+        let mut query = self
+            .0
+            .prepare_cached("SELECT name FROM tasks WHERE runat IN (?1, ?2, ?3) AND name <> 'TODO.md' ORDER BY name")
+            .map_err(error)?;
+        let quoted = format!("'{}'", address.replace('\'', "''"));
+        query
+            .query_map(params![address, quoted, Value::from(address).to_string()], |row| row.get(0))
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)
+    }
+
+    /// The `runat` values, as written, of the tasks that are not done.
+    /// Through the status index, named because SQLite otherwise reads every task's text.
+    pub fn addresses_not_done(&self) -> Result<Vec<String>, String> {
+        let mut query = self
+            .0
+            .prepare_cached(
+                "SELECT runat FROM tasks INDEXED BY tasks_by_status WHERE status < 'done' AND name <> 'TODO.md' AND runat IS NOT NULL
+                 UNION ALL SELECT runat FROM tasks INDEXED BY tasks_by_status WHERE status > 'done' AND name <> 'TODO.md' AND runat IS NOT NULL",
+            )
+            .map_err(error)?;
+        query
+            .query_map([], |row| row.get(0))
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)
+    }
+
     /// The active tasks whose stored row contains both words.
     pub fn active_names_mentioning_both(&self, first: &str, second: &str) -> Result<Vec<String>, String> {
         let mut query = self
@@ -1137,6 +1169,33 @@ impl Database {
         self.with_old_bodies(rows)
     }
 
+    /// Pass each task's name and stored row to `each`, by name, one at a time: nothing is kept.
+    pub fn for_each_task(&self, mut each: impl FnMut(&str, &str) -> Result<(), String>) -> Result<(), String> {
+        let mut query = self.0.prepare("SELECT name, text FROM tasks ORDER BY name").map_err(error)?;
+        let mut rows = query.query([]).map_err(error)?;
+        while let Some(row) = rows.next().map_err(error)? {
+            let text = |at| row.get_ref(at).and_then(|value| Ok(value.as_str()?)).map_err(error);
+            each(text(0)?, text(1)?)?;
+        }
+        Ok(())
+    }
+
+    /// The names of the tasks that are not done, by name, through the status index.
+    pub fn names_not_done(&self) -> Result<Vec<String>, String> {
+        let mut query = self
+            .0
+            .prepare_cached(
+                "SELECT name FROM tasks INDEXED BY tasks_by_status WHERE status < 'done' AND name <> 'TODO.md'
+                 UNION ALL SELECT name FROM tasks INDEXED BY tasks_by_status WHERE status > 'done' AND name <> 'TODO.md' ORDER BY name",
+            )
+            .map_err(error)?;
+        query
+            .query_map([], |row| row.get(0))
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)
+    }
+
     fn with_old_bodies(
         &self,
         rows: Vec<(String, String)>,
@@ -1170,12 +1229,13 @@ impl Database {
         let mut query = self
             .0
             .prepare(
+                // `CASE`, because SQLite evaluates both sides of an `AND` in a result column: it read every text even without `compare`.
                 // The hot set is built from indexes first; an OR in the outer WHERE made SQLite compute every task's status (~100 ms).
                 "WITH hot(name) AS (
                      SELECT name FROM tasks WHERE status IN ('running', 'long_running', 'blocked')
                      UNION SELECT 'TODO.md'
                      UNION SELECT subject FROM events WHERE id > ?2)
-                 SELECT t.name, COALESCE(m.text, ''), ?1 AND e.text IS t.text FROM tasks t
+                 SELECT t.name, COALESCE(m.text, ''), CASE WHEN ?1 THEN e.text IS t.text ELSE 0 END FROM tasks t
                  LEFT JOIN records e ON e.name = 'export:' || t.name
                  LEFT JOIN records m ON m.name = 'month:' || t.name
                  WHERE ?2 IS NULL OR t.name IN (SELECT name FROM hot)
@@ -1701,7 +1761,17 @@ impl Database {
         rows.collect::<Result<_, _>>().map_err(error)
     }
 
+    /// The events before `cutoff`, oldest first. The others are never held: all of them as values took 80 MB at each start.
+    pub fn events_before(&self, cutoff: chrono::DateTime<chrono::Utc>) -> Result<Vec<Value>, String> {
+        self.events_at(|time| chrono::DateTime::parse_from_rfc3339(time).is_ok_and(|at| at < cutoff))
+    }
+
+    #[cfg(test)]
     pub fn events(&self) -> Result<Vec<Value>, String> {
+        self.events_at(|_| true)
+    }
+
+    fn events_at(&self, wanted: impl Fn(&str) -> bool) -> Result<Vec<Value>, String> {
         let mut query = self
             .0
             .prepare("SELECT id, time, actor, kind, subject, data FROM events ORDER BY id")
@@ -1718,7 +1788,7 @@ impl Database {
                 ))
             })
             .map_err(error)?;
-        records.map(|record| {
+        records.filter(|record| record.as_ref().map_or(true, |(_, time, ..)| wanted(time))).map(|record| {
             let (id, time, actor, kind, subject, data) = record.map_err(error)?;
             let data: Value = serde_json::from_str(&data).map_err(|e| format!("amh: invalid stored event: {e}"))?;
             Ok(serde_json::json!({"id": id, "time": time, "actor": actor, "kind": kind, "subject": subject, "data": data}))
@@ -2015,6 +2085,12 @@ mod tests {
         assert_eq!(db.pending_messages("agent")?.len(), 1);
         assert!(db.receive_mail("other-inbox:message-id", &snapshots, &[event])?);
         assert_eq!(db.pending_messages("agent")?.len(), 2);
+        let plan: String = db.0.query_row(
+            "EXPLAIN QUERY PLAN SELECT id FROM messages WHERE state = 'pending' AND channel = 'agent' ORDER BY id",
+            [],
+            |row| row.get(3),
+        )?;
+        assert!(plan.contains("messages_pending"), "{plan}");
         drop(db);
         std::fs::remove_dir_all(folder)?;
         Ok(())

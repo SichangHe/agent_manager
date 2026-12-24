@@ -37,6 +37,11 @@ impl<'t> Hit<'t> {
     fn after(&self) -> &'t str {
         &self.text[self.caps.get(0).map_or(0, |m| m.end())..]
     }
+    /// Whether the nearest character on either side, past blanks and marks, is Han.
+    fn touches_han(&self) -> bool {
+        let spoken = |c: &char| c.is_alphanumeric();
+        [self.before().chars().rev().find(spoken), self.after().chars().find(spoken)].into_iter().flatten().any(is_han)
+    }
 }
 
 /// `text` with every match replaced by `f`; a rule that exceeds the engine's backtracking limit leaves the rest of the text as it is.
@@ -49,6 +54,23 @@ fn sub(re: &Re, text: &str, f: impl Fn(&Hit) -> String) -> String {
         out += &f(&Hit { caps, text });
     }
     out + &text[at..]
+}
+
+fn is_han(c: char) -> bool {
+    ('㐀'..='鿿').contains(&c)
+}
+
+/// Whether the text outside the matches of `re` is Chinese: at least as many Han characters as Latin words. When no word is outside, the whole text decides.
+fn is_chinese_around(re: &Re, text: &str) -> bool {
+    let count = |t: &str| {
+        let n_han = t.chars().filter(|&c| is_han(c)).count();
+        (n_han, t.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.contains(|c: char| c.is_ascii_alphabetic())).count())
+    };
+    let (n_han, n_words) = match count(&put(re, text, " ")) {
+        (0, 0) => count(text),
+        outside => outside,
+    };
+    n_han > 0 && n_han >= n_words
 }
 
 fn put(re: &Re, text: &str, with: &str) -> String {
@@ -72,7 +94,8 @@ fn with_line_end(pattern: &str) -> String {
 enum Rule {
     Literal(String, String),
     /// In the replacement `$1` is group 1 and `$$` a dollar sign.
-    Regex(Box<Re>, String),
+    /// `with_han` replaces instead for a match that touches Chinese, or when the text outside the matches is Chinese.
+    Regex { re: Box<Re>, with: String, with_han: Option<String> },
 }
 
 fn expand(template: &str, m: &Hit) -> String {
@@ -183,7 +206,7 @@ impl Cleaner {
                     (None, _, _) => problems.push("[[clean.replace]] needs `with`; skipped".into()),
                     (Some(with), Some(literal), _) => rules.push(Rule::Literal(literal.into(), with.into())),
                     (Some(with), _, Some(regex)) => match Re::new(&with_line_end(regex)) {
-                        Ok(re) => rules.push(Rule::Regex(Box::new(re), with.into())),
+                        Ok(re) => rules.push(Rule::Regex { re: Box::new(re), with: with.into(), with_han: field("with_han").map(Into::into) }),
                         Err(e) => problems.push(format!("bad regex {regex:?}: {e}; skipped")),
                     },
                     _ => problems.push("[[clean.replace]] needs `literal` or `regex`; skipped".into()),
@@ -235,7 +258,10 @@ impl Cleaner {
         for rule in &self.rules {
             text = match rule {
                 Rule::Literal(from, to) => text.replace(from, to),
-                Rule::Regex(re, to) => sub(re, &text, |m| expand(to, m)),
+                Rule::Regex { re, with, with_han } => {
+                    let chinese = with_han.is_some() && is_chinese_around(re, &text);
+                    sub(re, &text, |m| expand(with_han.as_ref().filter(|_| chinese || m.touches_han()).unwrap_or(with), m))
+                }
             };
         }
         text = text.chars().filter_map(|c| self.character(c)).collect();

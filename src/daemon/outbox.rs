@@ -324,7 +324,7 @@ pub(super) fn fail_over(
     error: &str,
     body: &str,
 ) -> Option<String> {
-    if attempts < FAILOVER_AFTER || error.starts_with(crate::omnigent::SUPERSEDED) {
+    if attempts < FAILOVER_AFTER || crate::omnigent::never_deliverable(error) {
         return None;
     }
     let settings = crate::settings::load().unwrap_or_else(|_| settings.clone());
@@ -369,8 +369,8 @@ pub(super) fn finish(
             "UPDATE outbox SET state = 'delivered', last_error = '', first_sent_at = strftime('%Y-%m-%dT%H:%M:%fZ') WHERE id = ?1",
             vec![id.to_owned().into()],
         ),
-        // A message to a replaced agent is never sent: dead at once, the reason recorded without the message text.
-        Err(error) if error.starts_with(crate::omnigent::SUPERSEDED) => one(
+        // A message to a replaced agent or an archived session is never sent: dead at once, the reason recorded without the message text.
+        Err(error) if crate::omnigent::never_deliverable(error) => one(
             "UPDATE outbox SET state = 'dead', last_error = ?2 WHERE id = ?1",
             vec![id.to_owned().into(), error.clone().into()],
         ),
