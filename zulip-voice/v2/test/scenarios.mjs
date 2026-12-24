@@ -967,6 +967,36 @@ scenarios.messageWaitsForAppSpeech = async ctx => {
   assert.equal(await app.page.evaluate(() => window.__overlap), 0, 'a message played while the app was speaking');
 };
 
+// 🧑 2026-12-23 "sometimes. You don't play the notification sounds when things start or end": the first tap plays silence on each element to unlock it and paused the element
+// afterwards, also when a real sound had started on it by then (seen on GitHub 2026-12-24: a prompt "over" after 13 ms).
+scenarios.soundRightAfterTheFirstTapIsNotCut = async ctx => {
+  const {app} = await world(ctx);
+  await app.page.evaluate(() => {
+    const proto = HTMLMediaElement.prototype, {play, pause} = proto, p = window.__voice.player; window.__cut = 0; window.__tone = 0;
+    proto.pause = function () { if (this.src.startsWith('blob:') && !this.paused && !this.ended) window.__cut++; return pause.call(this); };
+    proto.play = function () { const r = play.call(this); return this.src.startsWith('data:') ? r.then(() => { if (!window.__tone++) p.earcon([440], 0.5); }) : r; };   // a tone starts as the silence does
+    p.unlock();
+  });
+  await app.waitFor('a tone started', () => window.__tone > 0);
+  await sleep(400);
+  assert.equal(await app.page.evaluate(() => window.__cut), 0, 'the tone was cut off by the unlocking');
+};
+// A stopped sound's `pause` event comes late: it is not the end of the sound started after it on the same element, and the stopped
+// one's end does not take away the next one's (Chromium counted that one as playing for 1.5 s after it had ended, and reading waited).
+scenarios.lateEventOfAStoppedSoundDoesNotEndTheNext = async ctx => {
+  const {app} = await world(ctx);
+  await app.unlock(); await sleep(300);
+  const over = await app.page.evaluate(async () => {   // a tone's clip is given back when the tone is over
+    const p = window.__voice.player, real = URL.revokeObjectURL, made = URL.createObjectURL, urls = [], over = [];
+    URL.createObjectURL = b => { const u = made.call(URL, b); urls.push(u); return u; };
+    URL.revokeObjectURL = u => { over.push(urls.indexOf(u)); real.call(URL, u); };
+    p.earcon([440], 1); p.stopSay(); p.earcon([550], 1);
+    await new Promise(r => setTimeout(r, 400)); const early = [...over];
+    await new Promise(r => setTimeout(r, 1500));
+    return {early, all: over};
+  });
+  assert.deepEqual(over, {early: [0], all: [0, 1]}, 'which tones were over after 0.4 s, and after 1.9 s');
+};
 
 // 2026-12-06 the human's quiet start word (level 0.008-0.011) was missed and the server heard 'Oh.': a quiet clip keeps the audio from before the barge-in and is brought up to a normal level.
 scenarios.quietSpeechClipKeepsItsOnsetAndIsAmplified = async ctx => {
