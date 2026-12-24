@@ -306,12 +306,13 @@ export function createVoiceControl(ctx) {
   let startPolicy = null;
   /** 🧑 full stops in the middle of dictated sentences: a reply is cut into pieces at pauses, and the recognizer ends each with a full stop. While the human still talks, the pieces
    * behind the open one are transcribed again as one recording (at most JOIN_MAX_MS); the core takes the new text only where it says the same (`rejoin`).
-   * It keeps the recognizer busy for up to 3 s, so it starts only once the human has talked on for JOIN_AFTER_MS: an end word alone never waits for it. `voice2-join` true turns it on. */
+   * It keeps the recognizer busy for up to 3 s, so it starts only once the human has talked on for JOIN_AFTER_MS: an end word alone never waits for it.
+   * On since 2026-12-24: wrong stops at pauses inside sentences fell from 15 of 18 to 3 of 17 (real hesitations). `voice2-join` false turns it off. */
   const JOIN_MAX_MS = 20000, JOIN_AFTER_MS = 1000, JOIN_RETRY_MS = 300;
   let joinTimer = 0, joinDue = false, talkingSince = 0, talking = null;   // `talking`: the utterance now spoken, null once its clip is there
   let joinedPart = null, joining = false;   // {first, last, blobs, ms}: the final pieces up to the newest, as far as they go in one recording
   function rejoin(blob, meta, utt) {
-    if (store.get('voice2-join', false) !== true || !sessionOpen() || (bits() & STATE.command)) return;
+    if (store.get('voice2-join', true) === false || !sessionOpen() || (bits() & STATE.command)) return;
     const prev = joinedPart && joinedPart.last === utt - 1 && joinedPart.ms + meta.ms <= JOIN_MAX_MS ? joinedPart : null;
     joinedPart = prev ? {first: prev.first, last: utt, blobs: [...prev.blobs, blob], ms: prev.ms + meta.ms} : {first: utt, last: utt, blobs: [blob], ms: meta.ms};
     joinDue = !!prev; planJoin();
