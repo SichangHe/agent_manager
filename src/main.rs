@@ -52,6 +52,7 @@ mod settings;
 mod settings_check;
 mod sessions;
 mod store;
+mod stuck_queue;
 mod taskfile;
 mod tasks;
 mod topics;

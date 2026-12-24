@@ -224,6 +224,19 @@ pub fn superseded_by(old: &str, new: &str) -> bool {
     old.starts_with(crate::omnigent::PREFIX) && new.starts_with(crate::omnigent::PREFIX) && old != new
 }
 
+/// What to add when there is no task `name`: the open tasks `known` that look like it. Pure.
+fn like(name: &str, known: &[String]) -> String {
+    let tag = name.trim_end_matches(".md");
+    let far = tag.chars().count() / 5 + 1;
+    let near = known.iter().map(|other| other.trim_end_matches(".md")).filter(|other| {
+        crate::settings_check::distance(tag, other) <= far || (tag.len() > 3 && other.contains(tag))
+    });
+    match near.take(3).collect::<Vec<_>>().join(", ") {
+        near if near.is_empty() => "; `amh ls` shows the tasks".to_owned(),
+        near => format!("; did you mean {near}? `amh ls` shows the tasks"),
+    }
+}
+
 /// Whether amh leaves the file of task `name` alone on this machine: TODO.md everywhere, human.md on a secondary machine.
 pub fn not_exported(name: &str) -> bool {
     name == "TODO.md" || (name == crate::tasks::HUMAN_TASK && SECONDARY.load(std::sync::atomic::Ordering::Relaxed))
@@ -1054,7 +1067,10 @@ impl Store {
             // As stored: a long task's older body stays in `task_old_body` (its marker field says how long); saving it back keeps that body. `load_whole` reads it all.
             let text = database
                 .task_stored(name)?
-                .ok_or_else(|| format!("amh: no task file {name} in the work-log root"))?;
+                .ok_or_else(|| {
+                    let known = database.names_not_done().unwrap_or_default();
+                    format!("amh: no task file {name} in the work-log root{}", like(name, &known))
+                })?;
             return Task::parse(name, &text).map_err(|message| format!("amh: {message}"));
         }
         let text = fs::read_to_string(self.locate(name))

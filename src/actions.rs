@@ -142,7 +142,7 @@ fn human_started(quotes_human: bool) -> bool {
 
 /// Make the end of the new agent's first turn owed to the human, like a reply to a human message; `since_s` is taken before the start, so a fast first turn still counts.
 fn owe_first_reply(store: &Store, address: &str, since_s: i64) {
-    if let Err(error) = crate::replies::expect(&store.state_dir, address.trim(), since_s) {
+    if let Err(error) = crate::replies::expect_first(&store.state_dir, address.trim(), since_s) {
         eprintln!("amh: the first reply will not be forwarded: {error}");
     }
 }
@@ -814,26 +814,49 @@ fn queue_from_human(
         "" => "mail",
         prefix => prefix,
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let mail_name = format!("{prefix}-edit-{}.txt", now.as_millis());
     let tag = name.strip_suffix(".md").unwrap_or(name);
     let _lock = store.lock()?;
-    let _ = fs::create_dir_all(store.root.join("manager_mail"));
-    let stored = store.root.join("manager_mail").join(&mail_name);
-    fs::write(
-        &stored,
-        decide::stored_mail(&format!("[{tag}] {how}"), text),
-    )
-    .map_err(|error| format!("amh: cannot store what you wrote: {error}"))?;
     // The file may have changed meanwhile, so the block is appended to its current text.
     let mut task = store.load(name)?;
+    let mail_name = store_mail(&store.root, prefix, &decide::stored_mail(&format!("[{tag}] {how}"), text))?;
     task.body = decide::queued(&task.body, &mail_name);
     store.queue_mail(None, &task, &mail_name)?;
-    Ok(format!(
-        "queued for the agent of {name}; the watcher delivers it within seconds\n"
-    ))
+    let agents = store.agent_addresses()?;
+    let agent_at = agents.iter().map(String::as_str).collect();
+    let plan = decide::plan(&task, &agent_at, settings::get(settings, "main_manager"));
+    if !plan.orphan {
+        return Ok(format!("queued for the agent of {name}; the watcher delivers it within seconds\n"));
+    }
+    let why = if task.status() == "done" { "is closed" } else { "has no agent" };
+    let manager = store.at(&plan.target)?.into_iter().find(Task::is_active).map(|task| task.name);
+    Ok(match (manager, plan.target.is_empty()) {
+        (Some(manager), _) => format!("{name} {why}, so this is queued for its manager instead, {manager}\n"),
+        (None, false) => format!("{name} {why}, so this is queued for its manager instead, at {}\n", plan.target),
+        (None, true) => format!("{name} {why} and there is no manager to take this: it stays queued until {name} has an agent\n"),
+    })
+}
+
+/// Store a message of the human in a new file of `manager_mail` and return its name; the caller holds the writer lock.
+// delivered_audit.md, Dec 24 2026: five `amh say` at once kept 1 or 2 texts, as two in the same millisecond wrote the same file.
+fn store_mail(root: &Path, prefix: &str, text: &str) -> Result<String, String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let failed = |error: io::Error| format!("amh: cannot store what you wrote: {error}");
+    // A mistyped `work_logs` must not become a new folder that nobody reads.
+    if !root.is_dir() {
+        return Err(format!("amh: nothing was sent: the work-log folder {} does not exist; correct `work_logs` in env.toml, or make the folder", root.display()));
+    }
+    let folder = root.join("manager_mail");
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).map_err(failed)?;
+    let mut ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    loop {
+        let name = format!("{prefix}-edit-{ms}.txt");
+        match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(folder.join(&name)) {
+            Ok(mut file) => return file.write_all(text.as_bytes()).map(|()| name).map_err(failed),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => ms += 1,
+            Err(error) => return Err(failed(error)),
+        }
+    }
 }
 
 /// Let the human add to a task file in their editor and queue what they added for the task's agent.
@@ -952,6 +975,7 @@ fn short(values: &Value) -> Result<u8, String> {
             let store = Store::new(&settings);
             store.load(name)?;
             let said = match text("text") {
+                Some(said) if said.trim().is_empty() => return Err("amh: the message is empty; nothing was sent".to_owned()),
                 Some(said) => format!("{}\n", said.trim_end()),
                 None => typed(name)?,
             };
@@ -998,6 +1022,13 @@ fn short(values: &Value) -> Result<u8, String> {
             let settings = settings::load().map_err(|message| format!("amh: {message}"))?;
             let store = Store::new(&settings);
             let found = store.load(name)?;
+            // Asked before anything is closed: an agent that cannot be stopped would go on, with nothing left that shows it.
+            if found.address().starts_with(omnigent::PREFIX)
+                && let Err(error) = omnigent::api(&settings, "GET", &format!("/v1/sessions/{}?include_items=false", omnigent::session(found.address())?), None)
+                && error.contains("Omnigent is unreachable")
+            {
+                return Err(format!("amh: nothing was closed, and the agent of {name} may still run: {error}\nTry again when Omnigent answers; `amh task close {name} --agent-gone` closes the task without stopping an agent"));
+            }
             let undelivered =
                 taskfile::pending_blocks(&found.body).len() + store.queued_mail(name)?.len();
             if !found.items.is_empty() || undelivered > 0 {
@@ -1017,7 +1048,7 @@ fn short(values: &Value) -> Result<u8, String> {
                 }
                 drop_open_work(&store, name, "the human closed the task with amh stop")?;
             }
-            let at = agents::close_task(&settings, &store, name, true, false, false)?;
+            let at = agents::close_task(&settings, &store, name, !found.address().starts_with(omnigent::PREFIX), false, false)?;
             say(&format!("closed {name} at {at}\n"));
             Ok(0)
         }

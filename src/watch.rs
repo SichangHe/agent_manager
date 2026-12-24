@@ -1503,8 +1503,21 @@ impl Watcher {
                 vec![decide::mail_line(mail)]
             };
             let file = Path::new(mail).file_name().unwrap_or_default();
-            let stored =
-                fs::read_to_string(store.root.join("manager_mail").join(file)).unwrap_or_default();
+            let read = fs::read_to_string(store.root.join("manager_mail").join(file));
+            // A message whose text cannot be read is tried again later by itself: the task's other messages go on.
+            if message["channel"] == "human"
+                && let Err(error) = &read
+            {
+                if self.failed_at.get(mail).is_none_or(|failed| failed.elapsed() >= retry) {
+                    log(&format!("{name}: the human's message {mail} cannot be read, so it waits: {error}"));
+                    database.finish_message(id, false, "its text cannot be read")?;
+                    self.failed_at.insert(mail.to_owned(), Instant::now());
+                    let text = format!("A message of yours to {} was not delivered: its text ({mail}) cannot be read here ({error}). Please send it again.", task.tag());
+                    tell_human_once(settings, store, task, &format!("unreadable {mail}"), &text);
+                }
+                continue;
+            }
+            let stored = read.unwrap_or_default();
             let (_, own) = stored.split_once("\n\n").unwrap_or_default();
             let own = if mail.starts_with("zulip-") {
                 crate::zulip::own_text(own)
@@ -1571,7 +1584,7 @@ impl Watcher {
                 // Dropping the open work also marks this message sent, so a failed close is reported, never retried.
                 let why = format!("the human ordered it terminated ({mail})");
                 let closed = crate::actions::drop_open_work(store, name, &why).and_then(|()| {
-                    crate::agents::close_task(settings, store, name, true, false, false)
+                    crate::agents::close_task(settings, store, name, false, false, false)
                 });
                 let said = match &closed {
                     Ok(at) => format!(
@@ -1631,7 +1644,7 @@ impl Watcher {
                         }
                         // The new agent's first turn answers the human's order.
                         if let Err(error) =
-                            crate::replies::expect(&store.state_dir, &new, started_s)
+                            crate::replies::expect_first(&store.state_dir, &new, started_s)
                         {
                             log(&error);
                         }
@@ -1693,7 +1706,7 @@ impl Watcher {
             }
         }
         self.failed_at
-            .retain(|name, _| queued.iter().any(|message| message["target"] == *name));
+            .retain(|name, _| queued.iter().any(|message| message["target"] == *name || message["text"] == *name));
         self.pending_events = Some(through);
         Ok(())
     }
@@ -2703,6 +2716,7 @@ pub fn run() -> u8 {
     let mut last_state_profile: Option<Instant> = None;
     let mut last_state_post: Option<Instant> = None;
     let mut topics_due = Instant::now();
+    let mut last_stuck_check: Option<Instant> = None;
     let mut state_post: (Option<u64>, String) = (None, String::new());
     // Only one watcher may run: request notifications are read and sent without the amh lock, so a second watcher would send them twice.
     let _single = match watcher_lock(&settings::state_dir()) {
@@ -2896,6 +2910,13 @@ pub fn run() -> u8 {
                 Err(error) => log(&format!("amh-state message not updated: {error}")),
             }
             log_elapsed("amh-state message", phase);
+        }
+        if last_stuck_check.is_none_or(|last| last.elapsed() > Duration::from_secs(600)) {
+            last_stuck_check = Some(Instant::now());
+            match crate::stuck_queue::check(&settings, &store, crate::replies::now_s()) {
+                Ok(lines) => lines.iter().for_each(|line| log(line)),
+                Err(error) => log(&format!("waiting messages not checked: {error}")),
+            }
         }
         // Every machine opens the topics of its own agents; after a failure it waits an hour.
         if topics_due <= Instant::now() {
