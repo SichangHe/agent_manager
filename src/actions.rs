@@ -142,7 +142,7 @@ fn human_started(quotes_human: bool) -> bool {
 
 /// Make the end of the new agent's first turn owed to the human, like a reply to a human message; `since_s` is taken before the start, so a fast first turn still counts.
 fn owe_first_reply(store: &Store, address: &str, since_s: i64) {
-    if let Err(error) = crate::replies::expect(&store.state_dir, address.trim(), since_s) {
+    if let Err(error) = crate::replies::expect_first(&store.state_dir, address.trim(), since_s) {
         eprintln!("amh: the first reply will not be forwarded: {error}");
     }
 }

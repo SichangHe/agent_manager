@@ -1631,7 +1631,7 @@ impl Watcher {
                         }
                         // The new agent's first turn answers the human's order.
                         if let Err(error) =
-                            crate::replies::expect(&store.state_dir, &new, started_s)
+                            crate::replies::expect_first(&store.state_dir, &new, started_s)
                         {
                             log(&error);
                         }

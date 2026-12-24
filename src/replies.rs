@@ -19,6 +19,8 @@ const EXPIRY_S: i64 = 12 * 3600;
 const QUIET_S: i64 = 180;
 /// The same, when Omnigent reports no active response: the turn ended, though background tasks keep the session `running`.
 const ENDED_S: i64 = 10;
+/// The newest items read to find a reply.
+const ITEMS_MAX: usize = 500;
 /// A reply that keeps failing to send is given up this long after the latest human message.
 const RETRY_S: i64 = 600;
 
@@ -61,11 +63,27 @@ pub fn expect(state_dir: &Path, address: &str, asked_s: i64) -> Result<(), Strin
         .filter(|at| asked_s - at <= EXPIRY_S)
         .collect();
     times.push(asked_s);
+    write(&file, times).map_err(|error| format!("cannot record the reply owed by {address}: {error}"))
+}
+
+/// The same for the first prompt of an agent that replaces another: that one prompt also stands for everything `transfer` moved here,
+/// so one reply is owed for all of it, not one per message, which would wait for messages that never come.
+pub fn expect_first(state_dir: &Path, address: &str, asked_s: i64) -> Result<(), String> {
+    let file = folder(state_dir).join(omnigent::session(address)?);
+    if let Ok(row) = fs::read_to_string(&file) {
+        let later = parse(&row).into_iter().filter(|at| *at > asked_s).collect();
+        write(&file, later).map_err(|error| format!("cannot record the reply owed by {address}: {error}"))?;
+    }
+    expect(state_dir, address, asked_s)
+}
+
+/// Replace the row in `file` by the human message `times`.
+fn write(file: &Path, mut times: Vec<i64>) -> std::io::Result<()> {
+    times.sort_unstable();
     let row: Vec<String> = times.iter().map(i64::to_string).collect();
-    let temp = dir.join(format!(".{id}.{}", std::process::id()));
-    fs::write(&temp, format!("human {}\n", row.join(" ")))
-        .and_then(|()| fs::rename(&temp, &file))
-        .map_err(|error| format!("cannot record the reply owed by {address}: {error}"))
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let temp = file.with_file_name(format!(".{name}.{}", std::process::id()));
+    fs::write(&temp, format!("human {}\n", row.join(" "))).and_then(|()| fs::rename(&temp, file))
 }
 
 /// Whether a tool call ran `amh tell human` or `amh tell nobody`, so that this turn's final text goes to nobody.
@@ -102,7 +120,7 @@ fn runs_tell(call: &Value) -> bool {
     }
 }
 
-/// Move what the agent at `old` owes the human to its replacement at `new`, so a reply owed when a task's agent is replaced comes from the new one.
+/// Move what the agent at `old` owes the human to its replacement at `new`, as one reply because one prompt tells the new agent of all of it, so a reply owed when a task's agent is replaced comes from the new one.
 // 🧑 "This agent apparently got replaced by me. And the new agent started and said something, but it was not dispatched through amh to me."
 pub fn transfer(state_dir: &Path, old: &str, new: &str) -> Result<(), String> {
     let id = |address: &str| address.strip_prefix(omnigent::PREFIX).map(str::to_owned);
@@ -113,7 +131,7 @@ pub fn transfer(state_dir: &Path, old: &str, new: &str) -> Result<(), String> {
     let Ok(row) = fs::read_to_string(&from) else {
         return Ok(());
     };
-    for at in parse(&row) {
+    if let Some(at) = parse(&row).into_iter().max() {
         expect(state_dir, &format!("{}{new}", omnigent::PREFIX), at)?;
     }
     fs::remove_file(&from).map_err(|error| format!("amh: cannot move the owed reply: {error}"))
@@ -130,12 +148,39 @@ fn text_of(item: &Value) -> Option<String> {
     Some(text.trim().to_owned()).filter(|text| !text.is_empty())
 }
 
+/// When the agent took the user messages recorded since `since_s`, oldest first.
+fn taken_s<'a>(items: impl Iterator<Item = &'a Value>, since_s: i64) -> Vec<i64> {
+    let mut times: Vec<i64> = items
+        .filter(|item| item["type"] == "message" && item["role"] == "user")
+        .filter_map(|item| item["created_at"].as_i64())
+        .filter(|at| *at >= since_s)
+        .collect();
+    times.sort_unstable();
+    times
+}
+
+/// What stays of the times `owed` once those in `answered` have their reply. Pure.
+/// The rest were not in the turns that answered, so they count from after the messages of those.
+fn left(items: &[Value], owed: &[i64], answered: &[i64]) -> Vec<i64> {
+    let mut rest = owed.to_vec();
+    for done in answered {
+        if let Some(at) = rest.iter().position(|time| time == done) {
+            rest.remove(at);
+        }
+    }
+    let last_taken = answered.first().and_then(|first| taken_s(items.iter(), *first).get(answered.len() - 1).copied());
+    rest.iter().map(|at| last_taken.map_or(*at, |last| (last + 1).max(*at))).collect()
+}
+
 /// The reply owed for human messages at `asked_s` from session items, newest first, and the times it answers; `None` while none has a natural end of turn yet. Pure.
 ///
 /// A natural end of turn is an assistant text the agent stopped on by itself: the next item is a user message (the agent was idle when it came), or it is the newest item and `newest_ended`.
 /// A message that interrupts a turn comes after a tool result, so the text before it is no natural end.
 /// Each human message is answered by the first natural end after it; the distinct answers go out oldest first.
+/// The second of several needs a second user message before that end, and so on: until then it waits for a later turn.
 pub fn reply(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Option<(String, Vec<i64>)> {
+    // Older messages may be missing from a full page, so they are not counted then.
+    let whole = items.len() < ITEMS_MAX || items.last().and_then(|item| item["created_at"].as_i64()) < asked_s.first().copied();
     // Other kinds, e.g. `resource_event`, say nothing about turns.
     let items: Vec<&Value> = items
         .iter()
@@ -162,8 +207,10 @@ pub fn reply(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Option<(St
     };
     let mut answers: Vec<&(usize, i64, String)> = Vec::new();
     let mut answered = Vec::new();
-    for asked in asked_s {
-        let Some(first) = ends.iter().rev().find(|(at, end_s, _)| after(*at, *end_s, *asked)) else {
+    for (n_before, asked) in asked_s.iter().enumerate() {
+        // 2026-12-24: Omnigent records a message up to a second after it was sent. A second one sent by then looked no later than the first one's record, and the end of the first turn passed for its answer.
+        let taken = |at: usize| n_before == 0 || !whole || taken_s(items[at + 1..].iter().copied(), asked_s[0]).len() > n_before;
+        let Some(first) = ends.iter().rev().find(|(at, end_s, _)| after(*at, *end_s, *asked) && taken(*at)) else {
             continue;
         };
         answered.push(*asked);
@@ -251,7 +298,7 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
         let items = omnigent::api(
             settings,
             "GET",
-            &format!("/v1/sessions/{id}/items?limit=500&order=desc"),
+            &format!("/v1/sessions/{id}/items?limit={ITEMS_MAX}&order=desc"),
             None,
         );
         let items = match items {
@@ -282,13 +329,8 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
         };
         // Times recorded meanwhile stay owed.
         let settle = |log: &mut Vec<String>, line: String| {
-            let left: Vec<String> = fs::read_to_string(&path)
-                .map(|now| parse(&now))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|at| !answered.contains(at))
-                .map(|at| at.to_string())
-                .collect();
+            let owed = fs::read_to_string(&path).map(|now| parse(&now)).unwrap_or_default();
+            let left: Vec<String> = left(&items, &owed, &answered).iter().map(i64::to_string).collect();
             let kept = match left.is_empty() {
                 true if !path.exists() => Ok(()),
                 true => fs::remove_file(&path),
@@ -406,6 +448,17 @@ mod tests {
         assert!(!super::folder(&dir).join("old").exists());
         let row = std::fs::read_to_string(super::folder(&dir).join("new")).unwrap();
         assert_eq!(super::parse(&row), vec![100]);
+        // Two unanswered messages and the order to replace the agent: the new agent's one prompt owes one reply; a message after it owes its own.
+        let owed = |id: &str| super::parse(&std::fs::read_to_string(super::folder(&dir).join(id)).unwrap());
+        for at in [200, 210] {
+            super::expect(&dir, "omnigent://two", at).unwrap();
+        }
+        super::transfer(&dir, "omnigent://two", "omnigent://fresh").unwrap();
+        super::expect(&dir, "omnigent://fresh", 230).unwrap();
+        super::expect_first(&dir, "omnigent://fresh", 220).unwrap();
+        assert_eq!(owed("fresh"), [220, 230]);
+        let first_turn = [said(226, "took over"), user(222)];
+        assert_eq!(super::reply(&first_turn, &[220], true), Some(("took over".to_owned(), vec![220])));
         let call = serde_json::json!({"type": "function_call", "arguments": "{\"command\": \"amh tell nobody\"}"});
         assert!(super::told_human(&call));
         let ran = |command: &str| super::told_human(&serde_json::json!({"arguments": serde_json::json!({"command": command}).to_string()}));
@@ -442,6 +495,31 @@ mod tests {
     }
     fn output(at: i64) -> Value {
         json!({"type":"function_call_output","created_at":at})
+    }
+
+    #[test]
+    fn a_message_sent_before_the_one_before_was_recorded_has_an_answer_of_its_own() {
+        // The first is recorded at 11 and its turn ends at 24; only then is the second recorded.
+        let items = [said(26, "second"), user(24), said(24, "first"), user(11), said(5, "old"), user(4)];
+        for owed in [[10, 11], [11, 11], [9, 10], [10, 10]] {
+            let both = Some(("first\n\nsecond".to_owned(), owed.to_vec()));
+            assert_eq!(reply(&items, &owed, true), both, "{owed:?}: seen only after both turns");
+            let first = reply(&items[2..], &owed, true);
+            assert_eq!(first, Some(("first".to_owned(), vec![owed[0]])), "{owed:?}");
+            let rest = super::left(&items[2..], &owed, &[owed[0]]);
+            assert_eq!(rest, [12]);
+            assert_eq!(reply(&items[2..], &rest, true), None, "the first turn does not answer again");
+            assert_eq!(reply(&items, &rest, true), Some(("second".to_owned(), rest.clone())));
+            assert!(super::left(&items, &rest, &rest).is_empty());
+        }
+        // Both taken into one turn, as Codex does: one answer.
+        let one_turn = [said(26, "both"), user(12), output(11), user(11)];
+        assert_eq!(reply(&one_turn, &[10, 11], true), Some(("both".to_owned(), vec![10, 11])));
+        // A message recorded as owed meanwhile stays as it is.
+        assert_eq!(super::left(&one_turn, &[10, 11, 30], &[10, 11]), [30]);
+        // Older messages may be missing from a full page: the times alone decide.
+        let long: Vec<Value> = [said(900, "end")].into_iter().chain((0..499).map(|n| output(899 - n))).collect();
+        assert_eq!(reply(&long, &[10, 11], true), Some(("end".to_owned(), vec![10, 11])));
     }
 
     #[test]
