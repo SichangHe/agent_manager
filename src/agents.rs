@@ -456,10 +456,10 @@ pub fn close_task(
         mail::send(settings, &store.state_dir, task.tag(), "", &body, at, &[])
             .map_err(|error| format!("amh: {error}"))?;
     }
-    // 🧑 "Agents should be able to close themselves. Have a command in amh for that"
     // Such mail goes to the next matching route's task or the main manager; the route should still be fixed.
     let routes = crate::mail_routes::rules(settings).map_or_else(|_| String::new(), |rules| crate::mail_routes::still_named(&rules, name));
     crate::request::say(&routes);
+    // 🧑 "Agents should be able to close themselves. Have a command in amh for that"
     if own {
         crate::request::say(&format!("closed {name}; stopping your own session now\n"));
         let manager = task.field("managerat").unwrap_or_default();
