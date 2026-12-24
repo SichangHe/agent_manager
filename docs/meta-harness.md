@@ -22,6 +22,7 @@
         background commands running; the watcher then tells the agent
 - `amh agent view` prints the end of the conversation, as
     there is no terminal
-- not yet: `--account` pinning, cursor and antigravity
+- not yet: cursor and antigravity, a live view, moves by partial compaction,
+    moving an agent with its conversation
 - try it: `tests/meta_harness.sh AMH MH`, real agents, apart from
     the live records
