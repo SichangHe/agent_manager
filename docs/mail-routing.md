@@ -6,8 +6,8 @@
     - `rules` accepts flattened settings on each reload,
         validates all rules before returning any,
         sorts descending priority then alphabetical name
-    - `choose` returns the first matching rule for a mailbox and
-        parsed message
+    - `matching` returns the matching rules for a mailbox and parsed message,
+        in order; `receiver` picks the task that gets the mail
     - caller owns mailbox access, task existence checks, durable delivery and
         disposition changes
 - configuration: `[mail_route.NAME]` in TOML
