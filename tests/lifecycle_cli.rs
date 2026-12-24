@@ -753,6 +753,56 @@ fn a_fresh_install_keeps_a_list_and_says_what_is_missing() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// What the human types: no message is lost or silently redirected, and nothing is called closed that still runs.
+#[test]
+fn the_humans_messages_survive_and_a_stop_is_true() -> Result<(), Box<dyn std::error::Error>> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let workspace = Workspace(std::env::temp_dir().join(format!("amh-say-{}-{now}", std::process::id())));
+    let root = workspace.0.join("records");
+    fs::create_dir_all(&root)?;
+    fs::create_dir_all(workspace.0.join("state"))?;
+    let env = |root: &std::path::Path| -> Result<(), Box<dyn std::error::Error>> {
+        Ok(fs::write(
+            workspace.0.join("state/env.toml"),
+            format!("work_logs = {}\nomnigent.url = \"http://127.0.0.1:9\"\n", serde_json::to_string(&root.to_string_lossy())?),
+        )?)
+    };
+    env(&root)?;
+    fs::write(root.join("TODO.md"), "current:\nboss.md\nworker.md\n\nprevious:\nold.md\n")?;
+    for (name, status) in [("boss", "long_running"), ("worker", "running"), ("old", "done")] {
+        fs::write(
+            root.join(format!("{name}.md")),
+            format!("---\nstatus: {status}\nrunat: omnigent://{name}\nmanagerat: omnigent://boss\npending_task_items: []\n---\n"),
+        )?;
+    }
+    workspace.run(&["task", "check"])?;
+    let sent: Vec<_> = (0..12).map(|n| workspace.command(&["say", "worker", &format!("message {n}.")]).stdout(std::process::Stdio::piped()).spawn()).collect::<Result<_, _>>()?;
+    for one in sent {
+        let output = one.wait_with_output()?;
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("queued for the agent of worker.md"));
+    }
+    let texts: Vec<String> = fs::read_dir(root.join("manager_mail"))?.map(|entry| fs::read_to_string(entry?.path())).collect::<Result<_, _>>()?;
+    assert_eq!(texts.len(), 12);
+    for n in 0..12 {
+        assert!(texts.iter().any(|text| text.contains(&format!("message {n}."))), "message {n} is lost");
+    }
+    assert!(!workspace.run(&["say", "worker", "  "])?.status.success());
+    let told = workspace.ok(&["say", "old", "one more thing"])?;
+    assert!(told.contains("old.md is closed") && told.contains("its manager instead, boss.md"), "{told}");
+    let unknown = workspace.run(&["say", "wroker", "hi"])?;
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("did you mean worker?"));
+    let stopped = workspace.run(&["stop", "worker"])?;
+    let error = String::from_utf8_lossy(&stopped.stderr);
+    assert!(!stopped.status.success() && error.contains("nothing was closed"), "{error}");
+    assert!(fs::read_to_string(root.join("worker.md"))?.contains("status: running"));
+    // A mistyped folder takes nothing and is not made.
+    let typo = workspace.0.join("recrods");
+    env(&typo)?;
+    let refused = workspace.run(&["say", "worker", "hi"])?;
+    assert!(!refused.status.success() && !typo.exists(), "{}", String::from_utf8_lossy(&refused.stderr));
+    Ok(())
+}
+
 #[test]
 fn priorities_order_tasks_for_clients() -> Result<(), Box<dyn std::error::Error>> {
     let now = std::time::SystemTime::now()

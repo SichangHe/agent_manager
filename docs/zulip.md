@@ -53,6 +53,8 @@
   - reply with that header or quote the message to address its task
   - untagged replies go to the main manager
   - incoming messages use the existing persisted task delivery queue
+    - a message whose stored text is unreadable: the human is told once, later messages go on
+    - the oldest message of a task undelivered for 12 h: one main manager is told once (`src/stuck_queue.rs`)
   - SQLite record `amh-zulip-cursor.txt` remembers the last captured message across restarts
   - SQLite record `amh-zulip-read.txt` remembers messages already read; legacy files import on first use
 - `amh tell human --replaces zulip:ID` deletes the indicated bot message after the replacement is sent

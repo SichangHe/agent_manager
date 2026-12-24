@@ -463,6 +463,8 @@ pub fn close_task(
         let _ = report(settings, store, manager, &work::self_closed(&task), true);
     }
     match omnigent::stop(settings, at) {
+        // Omnigent of this machine does not know the session: no agent of it can run.
+        Err(error) if error.starts_with("Omnigent answered 404") && !crate::remote::task_elsewhere(settings, &task) => Ok(at.to_owned()),
         Err(error) if !agent_gone => Err(format!(
             "amh: {name} is marked done, but its agent was not stopped: {error}"
         )),

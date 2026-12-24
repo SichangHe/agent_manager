@@ -7,7 +7,7 @@
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {extname, resolve} from 'node:path';
-import {IDS, parseValue} from './fake-zulip.mjs';
+import {IDS, deadLinks, parseValue} from './fake-zulip.mjs';
 
 const pw = (await import(process.env.PLAYWRIGHT_MODULE || '/ssd1/sichangheagent/pw157/node_modules/playwright/index.js')).default;
 const SITE = 'https://zulip.test';
@@ -29,11 +29,16 @@ export async function serve(dist) {
     const path = req.url.split('?')[0].replace(/\/$/, '/index.html');
     const clip = /^\/_audio\/(\d+)\.wav$/.exec(path);
     try {
-      if (clip) {
+      const q = new URL(req.url, 'http://x').searchParams;
+      if (clip && Number(q.get('n')) <= (deadLinks.get(q.get('world')) ?? 0)) res.writeHead(403).end();   // an expired link
+      else if (clip) {
         const body = silentWav(Number(clip[1])), range = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
         const [a, b] = range ? [Number(range[1]), Math.min(body.length - 1, range[2] ? Number(range[2]) : Infinity)] : [0, body.length - 1];
         res.writeHead(range ? 206 : 200, {'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': b - a + 1, ...(range ? {'Content-Range': `bytes ${a}-${b}/${body.length}`} : {})}).end(body.subarray(a, b + 1));
-      } else res.writeHead(200, {'Content-Type': TYPES[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-store'}).end(await readFile(resolve(dist, '.' + path)));
+      } else {
+        const body = await readFile(resolve(dist, '.' + path));   // before the headers: a missing file is a 404, not a crash of the whole test run
+        res.writeHead(200, {'Content-Type': TYPES[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-store'}).end(body);
+      }
     } catch { res.writeHead(404).end(); }
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -57,6 +62,7 @@ async function answer(fake, route) {
 export const FIREFOX_PREFS = {'media.autoplay.default': 0, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true};
 
 export async function openApp({srv, fake, prefs = {}, fakeMic = false, phone = false, trackTimers = false, browserName = process.env.BROWSER || 'chromium'}) {
+  fake.setOrigin?.(srv.url);
   const browser = await pw[browserName].launch({headless: true, args: browserName === 'chromium' ? ['--autoplay-policy=no-user-gesture-required'] : [], ...(browserName === 'firefox' ? {firefoxUserPrefs: FIREFOX_PREFS} : {})});
   const context = await browser.newContext(browserName === 'webkit' ? pw.devices['iPhone 14'] : browserName === 'firefox' ? {viewport: phone ? {width: 390, height: 844} : {width: 1280, height: 800}} : {viewport: {width: 390, height: 844}});
   await context.route(SITE + '/**', route => answer(fake, route).catch(() => {}));   // a page closed mid-request makes fulfil throw

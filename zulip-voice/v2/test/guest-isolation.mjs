@@ -354,6 +354,19 @@ await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, b
   for (const start = Date.now(); Date.now() - start < 8000 && !['ahead-00000002', 'waited-0000002', 'waited-0000003'].every(has); ) { if (has('waited-0000002') && has('waited-0000003') && !has('ahead-00000002')) aheadLast = true; await sleep(5); }
   assert.ok(aheadLast, 'the chunks waited for were answered with or after the whole look-ahead');
   assert.deepEqual([...renders].sort(), ['More four.', long, 'More three.', 'More two.'].sort(), 'every text rendered once');
+  // reports 2026-12-23 20:52, 2026-12-24 01:49: the look-ahead reaches the relay 0.1 s before the chunk it was sent behind; that chunk is still rendered first
+  renders.length = 0;
+  await send('ahead-00000003', {texts: ['Behind one.', 'Behind two.'], ahead: true}); await sleep(100); await send('waited-0000004', {texts: ['In front.']});
+  for (const start = Date.now(); Date.now() - start < 5000 && renders.length < 3; ) await sleep(10);
+  assert.deepEqual(renders, ['In front.', 'Behind one.', 'Behind two.']);
+  // report 2026-12-24 02:16: a page asks for the first chunk of a new message while the relay prepares that chunk by itself: one render answers both
+  renders.length = 0;
+  const news = 'A chunk that the relay prepares by itself. ' + 'It is long enough to be cut into pieces of whole sentences for the speech engine. '.repeat(4);
+  await relay2.handle(await z.post(ID.HUMAN, ID.HR, 'tts', JSON.stringify({voice: 1, id: 'proactive_77_0', op: 'tts', texts: [news], proactive: true, messageId: 77, firstIdx: 0})), true);
+  for (const start = Date.now(); Date.now() - start < 5000 && renders.length < 1; ) await sleep(5);
+  const pieces = () => renders.length; await send('waited-0000005', {texts: [news]});
+  for (const start = Date.now(); Date.now() - start < 8000 && !['proactive_77_0', 'waited-0000005'].every(has); ) await sleep(10);
+  assert.ok(pieces() > 1 && new Set(renders).size === renders.length && !renders.includes(news), 'the chunk was made twice: ' + JSON.stringify(renders));
 }
 
 {   // a background clip (parts of a dictation heard again as one) takes no slot of the clips waited for, is marked for the worker, and adds no recording to those kept

@@ -6,15 +6,15 @@ use clap::{Arg, ArgAction, Command};
 
 // 🧑 "The top-level amh --help should already give most things managers should know so they don't have to run more help commands"
 const OVERVIEW: &str = "What managers need to know:
-- amh owns task state. Task files and the task list `TODO.md` are generated from its database: read them, change them only with amh; direct edits are overwritten. Run `amh task check` if anything else touched them.
+- amh owns task state. Task files are generated from its database, which also keeps the task list (`amh ls`): read them, change them only with amh; direct edits are overwritten. Run `amh task check` if anything else touched them.
 - `amh task start TASK.md --dir DIR --prompt FILE` creates a task and its agent and sets its status: `running`, or `long_running` with --as-manager. No `amh task status` call is needed after it.
 - Statuses, set with `amh task status TASK STATUS`:
   - `running`: the agent works its open items.
   - `long_running`: the agent is kept even with zero open items, e.g. managers and persistent human-facing agents. --on WHAT records what it waits for; its ready items are still reminded about.
-  - `blocked --on WHAT`: the whole task pauses; no reminders. WHAT is the thing awaited, e.g. `human reviewing docs/plan.md` or `other_task.md`, never just `human`. Set it back as soon as the blocker clears.
+  - `blocked --on WHAT`: the whole task pauses; no reminders. WHAT is a task (`other_task.md`) or an item (`other_task.md#3`, or `human.md#5` from `amh todo ask-human`); `--until DATE` waits for a date. Set it back as soon as the blocker clears.
   - done: only via `amh task close TASK.md`, which refuses while open items remain, stops the agent, moves the task to `previous`, and tells the human.
 - Open items: `amh todo` for your own; `amh task give` for an agent you manage. When only some items wait, use `amh todo wait` instead of blocking the task; waiting items are not reminded about.
-- Where a row sits in `TODO.md` follows its status; `amh task place TASK --under SECTION` pins it elsewhere when the human says so.
+- Where a task sits in the task list follows its status; `amh task place TASK --under SECTION` pins it elsewhere when the human says so.
 - Messages: `amh tell manager`, `amh tell human`, `amh tell agent WHO` (any agent, peers included; WHO is its task file, e.g. `notes_reconcile.md`). The watcher delivers queued messages and human email, routes mail addressed `for manager` to the manager, and reminds idle agents of ready items.
 - Watching agents: `amh agent problems`, `amh agent status TASK`, `amh agent replace`, `amh agent compact`.
 - Main manager: `amh manager become` makes you the main manager when the human asks; `amh manager watchers` restarts the watcher after amh changes; `amh manager worktree` lists uncommitted changes in manager-owned repositories.
@@ -60,7 +60,7 @@ pub fn command() -> Command {
             .arg(Arg::new("file").action(ArgAction::Append).num_args(0..).value_name("FILE"))
         )
     )
-    .subcommand(Command::new("human").about("The human: note an item for yourself under `human pending`, list them, or drop one.").long_about("The human: note an item for yourself under `human pending`, list them, or drop one.\n\n  amh human 'Review the VL draft'\n  amh human\n  amh human --done 'Review the VL draft'\n\nThe item is a bullet in the task list `TODO.md`; no agent is started and nothing is sent. Without TEXT your items are listed.")
+    .subcommand(Command::new("human").about("The human: note an item for yourself under `human pending`, list them, or drop one.").long_about("The human: note an item for yourself under `human pending`, list them, or drop one.\n\n  amh human 'Review the VL draft'\n  amh human\n  amh human --done 'Review the VL draft'\n\namh keeps the items in its own list; no agent is started and nothing is sent. Without TEXT your items are listed.")
         .arg(Arg::new("text").required(false).value_name("TEXT"))
         .arg(Arg::new("done").long("done").action(clap::ArgAction::SetTrue).requires("text").help("drop the item TEXT instead of adding it"))
     )
@@ -169,7 +169,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("task_file").long("task-file").value_name("NAME.md").help("your task file, when amh cannot tell who you are"))
             )
         )
-        .subcommand(Command::new("task").about("Managers: create, inspect, and close the tasks of agents you manage. Any agent: close yourself.").long_about("Managers: create, inspect, and close the tasks of agents you manage. Any agent: close yourself.\n\nA task is named by its file name, with or without `.md`, or by a path to the file.\nWhen a task must wait, set it with `status TASK blocked --on WHAT`, where WHAT is the thing it waits for, never just who: `--on 'human reviewing docs/plan.md'`, not `--on human`.").subcommand_required(true).arg_required_else_help(true)
+        .subcommand(Command::new("task").about("Managers: create, inspect, and close the tasks of agents you manage. Any agent: close yourself.").long_about("Managers: create, inspect, and close the tasks of agents you manage. Any agent: close yourself.\n\nA task is named by its file name, with or without `.md`, or by a path to the file.\nWhen a task must wait, set it with `status TASK blocked --on WHAT`, where WHAT is a task (`other_task.md`) or an item (`other_task.md#3`), or with `--until DATE`. To wait for the human, give them an item with `amh todo ask-human` and use the ID it prints.").subcommand_required(true).arg_required_else_help(true)
             .subcommand(Command::new("start").about("Create or restart a task with a fresh agent.").long_about("Create or restart a task with a fresh agent.\n\nAn existing task whose agent failed or stopped can be restarted on another tool:\n  amh task start TASK.md --tool codex --dir DIR --prompt FILE\nThe task file, history, and open items are kept. Running, idle, and waiting agents must first be stopped with `amh agent stop TASK.md`. Pass --manager ADDRESS to keep the original manager when someone else restarts the task.\n\nPrints the new agent's address. The agent gets the standing instructions, then your prompt, then the quoted lines of the human's message.")
                 .arg(Arg::new("task").required(true).value_name("TASK.md").help("new or existing task file name; also the agent's tag, which names its message thread"))
                 .arg(Arg::new("dir").long("dir").required(true).help("directory the agent works in"))
@@ -224,7 +224,7 @@ pub fn command() -> Command {
             .subcommand(Command::new("list-remove").about("Remove an entry that `list-add` put in the task list.").long_about("Remove an entry that `list-add` put in the task list.\n\n  amh task list-remove 'Exxact server access below the OS'\n\nTEXT is the entry without its bullet. Rows of tasks are not touched; close a task with `amh task close`.")
                 .arg(Arg::new("entry").required(true).value_name("TEXT"))
             )
-            .subcommand(Command::new("list-add").about("List an entry without creating a task file or agent.").long_about("List an entry without creating a task file or agent.\n\n  amh task list-add 'Exxact server access below the OS' --under 'low priority'\n\nSaves a plain bullet in the database-backed TODO.md export. Repeating an entry moves it to the requested section without duplicating it. Direct edits to TODO.md are overwritten.")
+            .subcommand(Command::new("list-add").about("List an entry without creating a task file or agent.").long_about("List an entry without creating a task file or agent.\n\n  amh task list-add 'Exxact server access below the OS' --under 'low priority'\n\nSaves a plain entry in amh's task list. Repeating an entry moves it to the requested section without duplicating it. Direct edits to TODO.md are overwritten.")
                 .arg(Arg::new("entry").required(true).value_name("TEXT"))
                 .arg(Arg::new("under").long("under").required(true).value_parser(["current", "human pending", "low priority", "previous"]).value_name("SECTION"))
             )

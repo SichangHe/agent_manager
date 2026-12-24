@@ -269,6 +269,7 @@ scenarios.recentVoiceGoesWithALog = async ctx => {
   await app.page.locator('#mic').click();
   await app.waitFor('recording', () => document.getElementById('composer').classList.contains('rec'));
   await sleep(2500);
+  if (process.env.BROWSER === 'webkit' && await app.page.evaluate(() => /no MediaRecorder for audio here/.test(window.__voice.log.text()))) return console.log('SKIP recentVoiceGoesWithALog: this WebKit build has no MediaRecorder for audio (an iPhone has one)');
   await app.page.evaluate(() => { document.getElementById('debug-sheet').showModal(); document.getElementById('dbg-recent').click(); });
   await app.waitFor('a playable segment', () => document.querySelectorAll('#recent-list audio').length >= 1, undefined, 8000);
   await app.page.evaluate(() => document.getElementById('dbg-send').click());
@@ -511,6 +512,27 @@ scenarios.lookAheadRequestIsMarked = async ctx => {
   assert.ok([a, b].find(r => r.ahead === undefined).texts.length <= [a, b].find(r => r.ahead).texts.length, 'the chunk waited for is the small request');
 };
 
+// 🧑 2026-12-19 "Sometimes the web app takes forever to. Play a play playback." (reports 2026-12-23 21:23, 21:36, 21:48): a clip prepared minutes before it was played had a dead link ("load error
+// code=4" after 0.5 s), and its speech was made again (3-4 s and the relay's queue). A link too old is renewed when the clip is loaded: no error, no speech made twice.
+scenarios.preparedClipPlaysAfterItsLinkExpired = async ctx => {
+  const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 4000}});
+  await app.unlock();
+  fake.holdRelay(req => req.op === 'tts' && req.ahead === true);
+  fake.post({topic: 'alpha', content: report('Prepared early')});
+  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
+  await app.page.click('#play', {force: true});   // paused: nothing is loaded ahead, as on a phone whose page is hidden
+  await app.waitFor('paused', () => window.__voice.player.snapshot().status === 'paused', undefined, 3000);
+  fake.holdRelay(false);   // the next chunks are prepared now, with their link
+  await sleep(1000);
+  fake.expireLinks();
+  await app.page.evaluate(() => { const real = Date.now; Date.now = () => real() + 40000; });
+  await app.page.click('#play', {force: true});
+  await app.waitFor('the prepared chunk plays', () => { const p = window.__voice.player.snapshot(); return p.status === 'playing' && p.index >= 1; }, undefined, 15000);
+  assert.doesNotMatch(await app.page.evaluate(() => window.__voice.log.text()), /load error/);
+  const texts = fake.relayRequests.filter(r => r.op === 'tts').flatMap(r => r.texts);
+  assert.equal(new Set(texts).size, texts.length, 'speech made twice: ' + JSON.stringify(texts.map(t => t.slice(0, 20))));
+};
+
 // 🧑 2026-12-19 "Sometimes the web app takes forever to. Play a play playback." (reports 2026-12-22 19:01, 19:26): the next chunk was inside a look-ahead request still rendering;
 // it is asked for alone as soon as it is waited for, and plays while the look-ahead is still on its way
 scenarios.waitedForChunkInsideLookAheadIsAskedForAlone = async ctx => {
@@ -745,7 +767,7 @@ for (const [name, on, talksOn] of [['partsHeardAgainAsOne', true, true], ['parts
 // at the end of the thread the page still shows the reply, and a typed message still goes to the end
 scenarios.spokenReplyLeavesThePageWhereItIs = async ctx => {
   const seed = f => { for (let i = 1; i <= 12; i++) f.post({topic: 'alpha', content: `[Alpha] Message ${i}. ` + 'It has some more words to read. '.repeat(12), unread: false}); };
-  const {fake, app} = await world(ctx, {fakeMic: 'silent', seed, prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
+  const {fake, app} = await world(ctx, {phone: true, fakeMic: 'silent', seed, prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
   await app.unlock();
   const mine = () => fake.messages.filter(m => m.sender_id === HUMAN && m.subject === 'alpha').length;
   const top = () => app.page.evaluate(() => document.getElementById('feed').scrollTop);
@@ -1524,7 +1546,7 @@ export async function runAll(dist, names, {parallel = 4} = {}) {
       const ctx = {srv, dist, closers: []};
       const start = Date.now();
       try { await Promise.race([scenarios[name](ctx), sleep(90000).then(() => { throw Error('scenario timed out after 90 s'); })]); }
-      catch (error) { failures.push({name, error}); }
+      catch (error) { failures.push({name, error}); console.error(`FAIL ${name}: ${error.message ?? error}`); }   // at once: a later crash must not hide it
       finally { await Promise.all(ctx.closers.map(c => c().catch(() => {}))); if (process.env.SCENARIO_TIMES) console.log(`${name}: ${Date.now() - start} ms`); }
     }
   };
@@ -1684,7 +1706,7 @@ scenarios.sentMessageNeverShowsTwice = async ctx => {
   const {fake, app} = await world(ctx);
   await app.page.evaluate(() => {
     window.__maxCopies = 0;
-    const count = () => { window.__maxCopies = Math.max(window.__maxCopies, [...document.querySelectorAll('#feed .msg')].filter(n => n.textContent.includes('purple kettle')).length); };
+    const count = () => { const shown = [...document.querySelectorAll('#feed .msg')]; for (let i = 0; i < 3; i++) window.__maxCopies = Math.max(window.__maxCopies, shown.filter(n => n.textContent.includes(`purple kettle ${i}`)).length); };   // copies of each message, not of all three
     new MutationObserver(count).observe(document.getElementById('feed'), {childList: true, subtree: true, characterData: true});
   });
   for (let i = 0; i < 3; i++) {

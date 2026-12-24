@@ -13,10 +13,15 @@ export const parseValue = (k, v) => { if (RAW.has(k)) return v; try { return JSO
 const KEYWORDS = JSON.parse(readFileSync(new URL('./keywords.json', import.meta.url), 'utf8'));   // `amh keywords --json` (amh 77bf4c2)
 
 /** `keywords`: the relay's `keywords` answer (`[]` = a guest's relay; `null` = an older relay that never answers). */
-export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = ms => `/_audio/${ms}.wav`, keywords = KEYWORDS} = {}) {
+let worlds = 0;
+/** World -> its links up to this number are dead (`expireLinks`); `serve` refuses them. */
+export const deadLinks = new Map();
+export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, keywords = KEYWORDS} = {}) {
   const messages = [], events = [], calls = [], polls = [];   // polls: every `events` request {at, queue}   // calls: every API call except events: {at, method, path}
   const pollers = new Set();
   const routing = {priorities: {}, closed: []};
+  const links = 'w' + ++worlds; let minted = 0, origin = 'http://127.0.0.1/';
+  audioUrl ??= ms => `/_audio/${ms}.wav?world=${links}&n=${++minted}`;
   let sttText = 'hello';   // what every speech-to-text request answers (`setStt`)
   const held = [];   // relay answers kept back while `holdRelay(true)`
   const queues = new Set();   // one per tab or page load
@@ -59,7 +64,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
     const reply = fields => post({sender: RELAY_BOT, stream: RELAY, topic: 'result', content: JSON.stringify({voice: 1, op: 'result', id: req.id, timings: {queueMs: 1, workMs: 1}, ...fields}), unread: false});
     if (req.op === 'tts') {
       const durationMs = req.texts.length * ttsMsPerChunk;
-      reply({texts: req.texts, offsetsMs: req.texts.map((_, i) => i * ttsMsPerChunk), durationMs, audioURL: audioUrl(durationMs), uri: '/user_uploads/fake/tts.wav'});
+      reply({texts: req.texts, offsetsMs: req.texts.map((_, i) => i * ttsMsPerChunk), durationMs, audioURL: audioUrl(durationMs), uri: `/user_uploads/fake/tts-${durationMs}.wav`});
     } else if (req.op === 'ping') reply({workers: {stt: 'up', tts: 'up'}, active: 0, uptimeS: 1, priorities: routing.priorities, closed: routing.closed});
     else if (req.op === 'send') reply({messageId: post({sender: HUMAN, topic: req.topic, content: req.items.map(i => i.text ?? '').join(' ').trim() || '(voice)', unread: false})});
     else if (req.op === 'keywords') { if (keywords) reply({keywords}); }
@@ -120,6 +125,8 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
     }
     if (method === 'GET' && topicsOf) { const newest = new Map(); for (const x of messages) if (x.stream_id === Number(topicsOf[1])) newest.set(x.subject, x.id); return ok({topics: [...newest].map(([name, max_id]) => ({name, max_id}))}); }
     if (method === 'POST' && (path === 'user_topics' || path === 'users/me/subscriptions/properties')) return ok({});
+    const clip = /^user_uploads\/fake\/tts-(\d+)\.wav$/.exec(path);   // a new link to a clip: links live `linkMs`, about a minute on the real server
+    if (method === 'GET' && clip) return ok({url: new URL(audioUrl(Number(clip[1])), origin).href});
     if (method === 'POST' && path === 'user_uploads') return ok({uri: '/user_uploads/fake/upload.bin'});
     return err(404, 'BAD_REQUEST', `fake zulip: unhandled ${method} ${path}`);
   }
@@ -152,6 +159,10 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
     /** While held, the relay answers no request (a slow or dead relay); `holdRelay(req => bool)` holds only the requests it picks; `holdRelay(false)` delivers the kept answers. */
     setStt: text => { sttText = text; },
     holdRelay: on => { holding = on; if (!on) for (const req of held.splice(0)) relayAnswer(req); },
+    /** Where the clips are served (`serve`): a renewed link is resolved against Zulip's address by the page, so it must be whole. */
+    setOrigin: url => { origin = url; },
+    /** Every link to a clip given so far is dead (the real server's live about a minute); a new one can be asked for. */
+    expireLinks: () => { deadLinks.set(links, minted); },
     expireQueue: () => { queues.clear(); },
     setPriorities: (priorities, closed = []) => { routing.priorities = priorities; routing.closed = closed; },
     isRead: id => byId(id).flags.includes('read'),
