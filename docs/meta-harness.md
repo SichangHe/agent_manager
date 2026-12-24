@@ -32,4 +32,5 @@
     there is no terminal
 - not yet: cursor and antigravity, a live view, moves by partial compaction
 - try it: `tests/meta_harness.sh AMH MH`, real agents, apart from
-    the live records; `tests/move_harness.sh AMH MH OMNIGENT_VENV` for moving
+    the live records; `tests/move_harness.sh AMH MH OMNIGENT_VENV` for moving;
+    `tests/fallback_harness.sh AMH MH 2` for Codex to Claude after 429s
