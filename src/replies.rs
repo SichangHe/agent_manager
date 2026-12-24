@@ -153,18 +153,24 @@ pub fn reply(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Option<(St
         })
         .filter_map(|(at, item)| Some((at, item["created_at"].as_i64()?, text_of(item)?)))
         .collect();
+    // Whether item `at` belongs to a turn that knew of the message sent at `asked`: the message before it came no earlier.
+    // Without one in these items the turn is long, and the time alone decides.
+    // 2026-12-24: a message sent during a turn waited for the next one, and the end of the running turn passed for its answer.
+    let after = |at: usize, made_s: i64, asked: i64| {
+        let before = items[at + 1..].iter().find(|item| item["type"] == "message" && item["role"] == "user");
+        before.and_then(|message| message["created_at"].as_i64()).unwrap_or(made_s - 1) >= asked
+    };
     let mut answers: Vec<&(usize, i64, String)> = Vec::new();
     let mut answered = Vec::new();
     for asked in asked_s {
-        // Strictly later: a text in the same second as the delivery is the previous turn's.
-        let Some(first) = ends.iter().rev().find(|(_, end_s, _)| end_s > asked) else {
+        let Some(first) = ends.iter().rev().find(|(at, end_s, _)| after(*at, *end_s, *asked)) else {
             continue;
         };
         answered.push(*asked);
         // 🧑 "Stop duplicating messages to me. Either you send with amh or use end-of-turn output": a turn that already messaged the human with `amh tell human` owes no echo.
-        let told = items[first.0 + 1..].iter().any(|item| {
+        let told = items.iter().enumerate().skip(first.0 + 1).any(|(at, item)| {
             item["type"] == "function_call"
-                && item["created_at"].as_i64().is_some_and(|at| at > *asked)
+                && item["created_at"].as_i64().is_some_and(|made_s| after(at, made_s, *asked))
                 && told_human(item)
         });
         if !told && !answers.iter().any(|known| known.0 == first.0) {
