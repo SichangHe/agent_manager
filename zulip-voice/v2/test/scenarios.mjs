@@ -975,7 +975,7 @@ scenarios.soundRightAfterTheFirstTapIsNotCut = async ctx => {
     const proto = HTMLMediaElement.prototype, {play, pause} = proto, p = window.__voice.player; window.__cut = 0; window.__tone = 0;
     proto.pause = function () { if (this.src.startsWith('blob:') && !this.paused && !this.ended) window.__cut++; return pause.call(this); };
     proto.play = function () { const r = play.call(this); if (!this.src.startsWith('data:')) return r;
-      return Promise.race([r, new Promise(d => setTimeout(d, 50))]).then(() => { if (!window.__tone++) p.earcon([440], 0.5); }); };   // a tone starts as the silence does (Firefox never says that it played the empty clip)
+      return Promise.race([r, new Promise(d => setTimeout(d, 50))]).catch(() => {}).then(() => { if (!window.__tone++) p.earcon([440], 0.5); return r; }); };   // a tone starts as the silence does (Firefox refuses the empty clip)
     p.unlock();
   });
   await app.waitFor('a tone started', () => window.__tone > 0);
