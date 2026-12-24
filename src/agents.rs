@@ -99,37 +99,82 @@ pub fn follow_moves(settings: &Settings, store: &Store) -> Result<Vec<String>, S
                 ));
             }
         }
-        let _lock = store.lock()?;
-        let _site = crate::store::Phase::new("agents.line94");
-        let mut fresh = store.load(&task.name)?;
-        if fresh.address() != old {
-            continue;
+        if repoint(store, &task.name, &old, &new)? {
+            followed.push(format!("{} moved from {old} to {new}", task.name));
         }
-        let session = new
-            .strip_prefix(omnigent::PREFIX)
-            .unwrap_or(&new)
-            .to_owned();
-        for (key, value) in &mut fresh.fields {
-            match key.as_str() {
-                "runat" => *value = new.clone(),
-                "session_id" => *value = session.clone(),
-                _ => {}
-            }
-        }
-        store.save(&fresh)?;
-        // A stopped mark moves with the agent: remember it at the new address.
-        if fresh.field("agent_stopped") == Some("true")
-            && let Some(database) = store.database()?
-        {
-            database.set_record(&format!("stopped:{new}"), "1")?;
-        }
-        store.place(&fresh)?;
-        for report in work::repointed(store.active()?, &old, &new) {
-            store.save(&report)?;
-        }
-        followed.push(format!("{} moved from {old} to {new}", task.name));
     }
     Ok(followed)
+}
+
+/// Record that the agent of task `name` moved from `old` to `new`, for the task and its workers; false when its agent changed meanwhile.
+fn repoint(store: &Store, name: &str, old: &str, new: &str) -> Result<bool, String> {
+    let _lock = store.lock()?;
+    let _site = crate::store::Phase::new("agents.line94");
+    let mut fresh = store.load(name)?;
+    if fresh.address() != old {
+        return Ok(false);
+    }
+    let session = new.strip_prefix(omnigent::PREFIX).unwrap_or(new);
+    for (key, value) in &mut fresh.fields {
+        match key.as_str() {
+            "runat" => *value = new.to_owned(),
+            "session_id" => *value = session.to_owned(),
+            _ => {}
+        }
+    }
+    store.save(&fresh)?;
+    // A stopped mark moves with the agent: remember it at the new address.
+    if fresh.field("agent_stopped") == Some("true")
+        && let Some(database) = store.database()?
+    {
+        database.set_record(&format!("stopped:{new}"), "1")?;
+    }
+    store.place(&fresh)?;
+    for report in work::repointed(store.active()?, old, new) {
+        store.save(&report)?;
+    }
+    Ok(true)
+}
+
+/// Move the idle agent of task `name` from Omnigent to Meta Harness with its conversation; returns its new address.
+///
+/// There is no way back with the conversation: when Omnigent wakes a session, it writes the conversation's file anew from its own
+/// records, without what was said meanwhile. So the old session is archived, for nobody to wake it.
+pub fn move_to_meta_harness(settings: &Settings, store: &Store, name: &str) -> Result<String, String> {
+    let failed = |error: String| format!("amh: {error}");
+    let task = store.load(name)?;
+    let old = task.address().to_owned();
+    let id = omnigent::session(&old).map_err(failed)?;
+    if crate::meta_harness::runs(settings, id) {
+        return Err(format!("amh: {name} already runs on Meta Harness"));
+    }
+    let session = omnigent::api(settings, "GET", &format!("/v1/sessions/{id}?include_items=false"), None).map_err(failed)?;
+    // A turn or a background command would be cut.
+    let (state, evidence) = omnigent::classify(&session);
+    if state != "ready" {
+        return Err(format!("amh: {name} is {state}, not idle; try again later ({evidence})"));
+    }
+    let native = session["external_session_id"].as_str().filter(|native| !native.is_empty());
+    let native = native.ok_or_else(|| format!("amh: {name} has no conversation yet; use `amh agent replace`"))?;
+    let [tool, model, effort, workdir] = work::relaunch(&session, None, None, None)?;
+    if !crate::meta_harness::launches(settings, &tool) {
+        return Err(format!("amh: new {tool} agents do not start on Meta Harness (setting launch.harness), so none is moved there"));
+    }
+    if tool == "codex" {
+        crate::meta_harness::bring_codex_history(native).map_err(failed)?;
+    }
+    // Never two programs on one conversation.
+    omnigent::stop(settings, &old).map_err(failed)?;
+    let new = crate::meta_harness::start(settings, &tool, &model, &effort, &workdir, task.tag(), native).map_err(failed)?;
+    let new = format!("{}{new}", omnigent::PREFIX);
+    if !repoint(store, name, &old, &new)? {
+        let _ = omnigent::retire(settings, &new);
+        return Err(format!("amh: {name} got another agent meanwhile; it was not moved"));
+    }
+    if let Err(error) = omnigent::retire(settings, &old) {
+        eprintln!("amh: {name} moved, but its old session was not archived; never send it a message: {error}");
+    }
+    Ok(new)
 }
 
 /// Whether a task's record names an agent and something still runs there.

@@ -2330,6 +2330,11 @@ pub fn run(values: &Value) -> Result<u8, String> {
             }
             format!("{name} now runs at {new}\n")
         }
+        ("agent", "move") => {
+            let name = work::task_name(need("who"));
+            let new = agents::move_to_meta_harness(&settings, &store, &name)?;
+            format!("{name} now runs at {new}\n")
+        }
         ("agent", "retire") => {
             let at = need("who").to_owned();
             if store

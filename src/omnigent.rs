@@ -1209,7 +1209,7 @@ pub fn launch(
 ) -> Result<String, String> {
     start_slot(title)?;
     if crate::meta_harness::launches(settings, tool) {
-        let id = crate::meta_harness::start(settings, tool, model, effort, &workspace(settings, workdir, title)?, title)?;
+        let id = crate::meta_harness::start(settings, tool, model, effort, &workspace(settings, workdir, title)?, title, "")?;
         return Ok(format!("{PREFIX}{id}"));
     }
     let wanted = format!("{tool}-native-ui");

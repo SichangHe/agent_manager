@@ -19,6 +19,7 @@ printf 'current:\nboss.md\n\nprevious:\n' > "$t/records/TODO.md"
 echo "Tell your manager the one word READY with \`$t/bin/amh tell manager\`. Do nothing else." > "$t/prompt"
 setsid "$mh" serve 5 & service=$!; sleep .5
 boss=$("$mh" start claude "$t/work" boss claude-haiku-5-5 low)
+"$mh" send $boss "You only collect messages. To this and every later message answer only: ok. Never use a tool."
 printf -- "---\nstatus: long_running\nrunat: omnigent://$boss\nis_manager: true\npending_task_items: []\n---\n" > "$t/records/boss.md"
 # Forwards replies and wakes agents. Its own HOME: it would otherwise read the human's mailbox.
 mkdir "$t/home"; HOME=$t/home "$amh" manager watch > "$t/watch.log" 2>&1 & watcher=$!
@@ -35,7 +36,7 @@ one() { # TOOL MODEL
     within 45 "\"$mh\" read $boss 50 | grep -A3 'from=\"$at' | grep -q 42" "$1 did not answer a message"
     "$amh" agent stop $task > /dev/null || fail "$1 stop"
 }
-seconds=$(($$ % 9000 * 100 + 9000)) # tells the `sleep`s of this run apart
+seconds=$((300 + $$ % 250)) # tells the `sleep`s of this run apart
 said() { "$mh" read $boss 200 | grep -A3 "from=\"$1" | grep -q "$2"; }
 state() { "$amh" agent status $1 | grep -q "^$2"; }
 begin() { # TASK TOOL MODEL

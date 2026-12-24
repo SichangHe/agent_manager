@@ -53,10 +53,46 @@ pub fn api(settings: &Settings, method: &str, path: &str, body: Option<&Value>) 
     })
 }
 
-/// Create an agent; its program starts with the first message.
-pub fn start(settings: &Settings, tool: &str, model: &str, effort: &str, dir: &str, title: &str) -> Result<String, String> {
-    let agent = ask(settings, &json!({"op": "start", "tool": tool, "dir": dir, "title": title, "model": model, "effort": effort}))?;
+/// Whether Meta Harness runs the agent `id`.
+pub fn runs(settings: &Settings, id: &str) -> bool {
+    agent_in(settings, &format!("/v1/sessions/{id}")).is_some()
+}
+
+/// Create an agent; its program starts with the first message. It goes on with the conversation `native` of the tool unless that is empty.
+pub fn start(settings: &Settings, tool: &str, model: &str, effort: &str, dir: &str, title: &str, native: &str) -> Result<String, String> {
+    let agent = ask(settings, &json!({"op": "start", "tool": tool, "dir": dir, "title": title, "model": model, "effort": effort, "native": native}))?;
     agent["id"].as_str().map(str::to_owned).ok_or_else(|| format!("Meta Harness created no agent: {agent}"))
+}
+
+/// Omnigent gives each Codex agent a Codex folder of its own; let the common one have the conversation too.
+/// A second name of the same file costs no space.
+pub fn bring_codex_history(native: &str) -> Result<(), String> {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let common = std::env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
+    if history_file(&common, native).is_some() {
+        return Ok(());
+    }
+    let homes = home.join(".omnigent/codex-native");
+    let homes = std::fs::read_dir(&homes).map_err(|error| format!("cannot read {}: {error}", homes.display()))?;
+    let (from, file) = homes
+        .flatten()
+        .map(|entry| entry.path().join("codex-home"))
+        .find_map(|own| history_file(&own, native).map(|file| (own, file)))
+        .ok_or_else(|| format!("no file of the Codex conversation {native} was found"))?;
+    let to = common.join(file.strip_prefix(&from).map_err(|error| error.to_string())?);
+    let linked = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::hard_link(&file, &to));
+    linked.map_err(|error| format!("cannot link {} to {}: {error}", file.display(), to.display()))
+}
+
+/// The file of a conversation in a Codex folder: `sessions/YEAR/MONTH/DAY/rollout-TIME-ID.jsonl`.
+fn history_file(codex_home: &std::path::Path, native: &str) -> Option<PathBuf> {
+    let inside = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
+    let end = format!("-{native}.jsonl");
+    inside(codex_home.join("sessions"))
+        .flat_map(inside)
+        .flat_map(inside)
+        .flat_map(inside)
+        .find(|file| file.file_name().is_some_and(|name| name.to_string_lossy().ends_with(&end)))
 }
 
 /// The last `limit` items of an agent's conversation; `None` when Meta Harness does not run it.
@@ -202,6 +238,19 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_conversation_is_found_in_the_folder_of_its_agent() {
+        let home = std::env::temp_dir().join(format!("amh-codex-history-{}", std::process::id()));
+        let day = home.join("sessions/2026/12/24");
+        std::fs::create_dir_all(&day).unwrap();
+        let file = day.join("rollout-2026-12-24T07-23-01-01a2-b.jsonl");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(history_file(&home, "01a2-b"), Some(file));
+        assert_eq!(history_file(&home, "1a2-b"), None);
+        assert_eq!(history_file(&home.join("none"), "01a2-b"), None);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn a_reply_is_found_and_a_turn_that_told_the_human_owes_none() {
         let item = |ms: u64, kind: &str, name: &str, text: &str| json!({"at": 0, "ms": ms, "kind": kind, "name": name, "text": text});
         let page = |command: &str| json!({"items": [
@@ -209,6 +258,14 @@ mod tests {
         let reply = |command: &str| crate::replies::reply(&newest_first(&agent(json!({})), &page(command)), &[1], true);
         assert_eq!(reply("make test"), Some(("It is done.".to_owned(), vec![1])));
         assert_eq!(reply("amh tell human < note.txt"), Some((String::new(), vec![1])));
+        // Only what follows the question is its answer, within the same second and while the question waits.
+        let quick = json!({"items": [item(500, "human", "", "before"), item(1_100, "agent", "", "Earlier."),
+            item(1_200, "human", "", "how is it?"), item(1_900, "agent", "", "Fine.")]});
+        assert_eq!(crate::replies::reply(&newest_first(&agent(json!({})), &quick), &[1], true), Some(("Fine.".to_owned(), vec![1])));
+        let unanswered = json!({"items": [item(500, "human", "", "before"), item(1_100, "agent", "", "Earlier.")]});
+        assert_eq!(crate::replies::reply(&newest_first(&agent(json!({})), &unanswered), &[1], true), None);
+        let busy = json!({"items": [item(500, "human", "", "before"), item(2_100, "agent", "", "Earlier.")]});
+        assert_eq!(crate::replies::reply(&newest_first(&agent(json!({"queue": ["how is it?"]})), &busy), &[1], true), None);
         let waiting = newest_first(&agent(json!({"queue": ["first", "second"]})), &page("ls"));
         assert_eq!((&waiting[0]["content"][0]["text"], waiting.len()), (&json!("second"), 6));
     }
