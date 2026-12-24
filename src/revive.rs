@@ -182,7 +182,7 @@ fn refused_text(machine: &str, names: &[&str], quota: &str) -> String {
 }
 
 /// Tell the first main manager that is not down itself, on this machine or another.
-fn tell_main_manager(settings: &Settings, store: &Store, down: &BTreeSet<String>, text: &str) -> Result<String, String> {
+pub fn tell_main_manager(settings: &Settings, store: &Store, down: &BTreeSet<String>, text: &str) -> Result<String, String> {
     let managers = crate::settings::main_managers(settings);
     let to = managers.into_iter().find(|name| !down.contains(name)).ok_or("no main manager is up")?;
     match crate::remote::topic_for(settings, store, &to)? {
