@@ -74,6 +74,18 @@ pub fn step(s: State, e: Event, now: u64) -> (r: (State, Request))
         (s is Failed && !(e is Retry) && !(e is Cancel) && !(e is Echo)) ==> r.0 == s && r.1 is None,
         // offline: nothing goes out
         (e matches Event::Tick { online: false, .. }) ==> r.1 is None,
+        // ... and the message waits as it is
+        (e matches Event::Tick { online: false, .. }) ==> r.0 == s,
+        // only a tick sends
+        !(e is Tick) ==> r.1 is None,
+        // a request is in flight until its answer, the message itself, or the user's cancel comes
+        (in_flight(s) && !in_flight(r.0)) ==> e is Posted || e is Checked || e is Echo || e is Cancel,
+        // "unsure" stays until a check, also over a failure and the user's retry
+        ((s matches State::Queued { unsure: true, .. }) && r.0 is Queued) ==> (r.0 matches State::Queued { unsure: true, .. }),
+        (s is Failed && r.0 is Queued) ==> (r.0 matches State::Queued { unsure: true, .. }),
+        // a message is given up only by the user's cancel, or after a request that failed
+        (r.0 is Cancelled && !(s is Cancelled)) ==> e is Cancel,
+        (r.0 is Failed && !(s is Failed)) ==> e is Posted || e is Checked,
 {
     match (s, e) {
         (State::Delivered { .. }, _) | (State::Cancelled, _) => (s, Request::None),

@@ -1,5 +1,7 @@
 //! The gate of the mark-read policy: `reads.rs` marks messages read only through `allowed`.
-//! Verus proves that sending, a message arriving and a failed mark never mark anything read; only hearing, the cursor passing, a hand mark, a replacement of a read message, the human's own message (itself only) and the server's watermark (everything older than a message it calls read) do.
+//! Verus proves that sending, a message arriving and a failed mark never mark anything read; only hearing, the cursor passing, a hand mark, a replacement, the human's own message and the server's watermark do.
+//! Not proved, only tested (`tests/reads_sim.rs`), because `reads.rs` picks the messages: a replacement is of a read message, the own message marks itself only, the watermark marks what is
+//! older than a message the server calls read.
 use vstd::prelude::*;
 
 verus! {

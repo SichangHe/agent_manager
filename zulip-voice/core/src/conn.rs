@@ -7,6 +7,8 @@
 //! - the latest event id never goes back while the queue is kept, so no event is applied twice
 //! - while waiting, nothing goes out before the backoff ends (a kick ends it at once)
 //! - a lost queue is re-registered and the app is told to resync
+//!
+//! The rules are about one step; "in flight" ends only with the answer, so they hold over a whole run by induction.
 use vstd::prelude::*;
 
 verus! {
@@ -89,7 +91,7 @@ impl Conn {
         else { Status::Live }
     }
 
-    fn failed(self, now: u64) -> (r: Conn) ensures r.phase is Wait, r.queue == self.queue {
+    fn failed(self, now: u64) -> (r: Conn) ensures r.phase is Wait, r.queue == self.queue, r.resync == self.resync, now <= r.phase->Wait_not_before <= now + 8000 {
         let failures = if self.failures < u64::MAX { self.failures + 1 } else { self.failures };
         Conn { phase: Phase::Wait { not_before: now.saturating_add(backoff_ms(failures)) }, failures, quick: true, ..self }
     }
@@ -110,6 +112,20 @@ pub fn step(s: Conn, e: Event, now: u64) -> (r: (Conn, Action))
         (s.phase is Wait && e is Tick && e->Tick_now < s.phase->Wait_not_before) ==> r.1 is None,
         // a lost queue is replaced and the app resyncs
         (s.phase is Polling && e == Event::Polled(PollOutcome::BadQueue)) ==> r.0.queue is None && r.0.resync,
+        // ... at the next tick that is due: a registration without a queue, else a poll
+        (s.phase is Wait && e is Tick && e->Tick_now >= s.phase->Wait_not_before) ==> if s.queue is None { r.1 is Register } else { r.1 is Poll },
+        // the resync is owed until it is told
+        (s.resync && !r.0.resync) ==> r.1 is Init && r.1->Init_resync,
+        // a request is in flight until its answer comes
+        (in_flight(s.phase) && !in_flight(r.0.phase)) ==> e is Registered || e is Polled,
+        // events received are never asked for again: the id moves up to the largest one
+        (s.phase is Polling && s.queue is Some && e matches Event::Polled(PollOutcome::Ok { max_id: Some(m) })) ==> r.0.queue is Some && r.0.queue->Some_0 >= e->Polled_0->Ok_max_id->Some_0,
+        // while waiting only a tick sends, and an early tick changes nothing
+        (s.phase is Wait && !(e is Tick)) ==> r.1 is None,
+        (s.phase is Wait && e is Tick && e->Tick_now < s.phase->Wait_not_before) ==> r.0 == s,
+        // a kick ends the wait at once, and cuts a poll
+        (s.phase is Wait && e is Kick) ==> r.0 == (Conn { phase: Phase::Wait { not_before: 0 }, ..s }),
+        (s.phase is Polling && e is Kick) ==> r.1 is Abort,
 {
     match (s.phase, e) {
         (Phase::Wait { not_before }, Event::Tick { now: t }) =>
