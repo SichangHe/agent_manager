@@ -974,7 +974,8 @@ scenarios.soundRightAfterTheFirstTapIsNotCut = async ctx => {
   await app.page.evaluate(() => {
     const proto = HTMLMediaElement.prototype, {play, pause} = proto, p = window.__voice.player; window.__cut = 0; window.__tone = 0;
     proto.pause = function () { if (this.src.startsWith('blob:') && !this.paused && !this.ended) window.__cut++; return pause.call(this); };
-    proto.play = function () { const r = play.call(this); return this.src.startsWith('data:') ? r.then(() => { if (!window.__tone++) p.earcon([440], 0.5); }) : r; };   // a tone starts as the silence does
+    proto.play = function () { const r = play.call(this); if (!this.src.startsWith('data:')) return r;
+      return Promise.race([r, new Promise(d => setTimeout(d, 50))]).then(() => { if (!window.__tone++) p.earcon([440], 0.5); }); };   // a tone starts as the silence does (Firefox never says that it played the empty clip)
     p.unlock();
   });
   await app.waitFor('a tone started', () => window.__tone > 0);
@@ -989,13 +990,14 @@ scenarios.lateEventOfAStoppedSoundDoesNotEndTheNext = async ctx => {
   const over = await app.page.evaluate(async () => {   // a tone's clip is given back when the tone is over
     const p = window.__voice.player, real = URL.revokeObjectURL, made = URL.createObjectURL, urls = [], over = [];
     URL.createObjectURL = b => { const u = made.call(URL, b); urls.push(u); return u; };
-    URL.revokeObjectURL = u => { over.push(urls.indexOf(u)); real.call(URL, u); };
-    p.earcon([440], 1); p.stopSay(); p.earcon([550], 1);
-    await new Promise(r => setTimeout(r, 400)); const early = [...over];
-    await new Promise(r => setTimeout(r, 1500));
-    return {early, all: over};
+    URL.revokeObjectURL = u => { over.push([urls.indexOf(u), Math.round(performance.now() - t0)]); real.call(URL, u); };
+    const t0 = performance.now(); p.earcon([440], 1); p.stopSay(); p.earcon([550], 1);
+    await new Promise(r => setTimeout(r, 3500));
+    return over;
   });
-  assert.deepEqual(over, {early: [0], all: [0, 1]}, 'which tones were over after 0.4 s, and after 1.9 s');
+  console.log('tones over [which, ms]: ' + JSON.stringify(over));
+  assert.deepEqual(over.map(o => o[0]), [0, 1], 'each tone is over once, in order: ' + JSON.stringify(over));
+  assert.ok(over[0][1] < 400 && over[1][1] > 900 && over[1][1] < 2400, 'the stopped tone is over at once, the next at its own end, not by the 2.5 s backstop: ' + JSON.stringify(over));
 };
 
 // 2026-12-06 the human's quiet start word (level 0.008-0.011) was missed and the server heard 'Oh.': a quiet clip keeps the audio from before the barge-in and is brought up to a normal level.
