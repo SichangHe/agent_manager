@@ -55,9 +55,9 @@ turns() { # TOOL MODEL
     pkill -f "^sleep $secs$" # Codex lets the command of an interrupted turn go on
 }
 # A question makes the agent `stuck` until it is answered, in the form in which amh passes on the human's answer.
-question() {
-    task=question.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
-    echo "With your AskUserQuestion tool ask the one question 'Tea or coffee?' with the choices Tea and Coffee. Then tell your manager with $t/bin/amh only: CHOSEN and the choice, in capitals." | "$amh" tell agent $task --task-file boss.md > /dev/null
+question() { # TOOL MODEL; Codex asks in passing, so its turn may be over
+    task=question_$1.md; at=$(begin $task $1 $2); within 45 "said $at READY" "$task did not start"
+    echo "With your tool for asking the user (not amh, no other command) ask the one question 'Tea or coffee?' with the choices Tea and Coffee. Then tell your manager with $t/bin/amh only: CHOSEN and the choice, in capitals." | "$amh" tell agent $task --task-file boss.md > /dev/null
     within 45 "state $task 'stuck.*Tea or coffee'" "$task: the question is not seen: $("$amh" agent status $task)"
     "$mh" answer ${at#omnigent://} '{"Tea or coffee?": "Coffee"}' || fail "$task answer"
     within 45 "said $at 'CHOSEN.*COFFEE'" "$task did not get the answer"
@@ -121,7 +121,7 @@ rotate() {
     "$amh" manager rotate $task --model claude-haiku-5-5 --effort low > "$t/rotated" 2>&1 || fail "$task rotate: $(cat "$t/rotated")"
     new=$(sed -n 's/^runat: //p' "$t/records/$task"); [ "$new" != "$old" ] || fail "$task has the old agent"
 }
-cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" question replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui rotate "crash 1 claude claude-haiku-5-5")
+cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui rotate "crash 1 claude claude-haiku-5-5")
 [ $# -gt 2 ] && cases=("${@:3}")
 jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done
 wait "${jobs[@]}"; kill $watcher
