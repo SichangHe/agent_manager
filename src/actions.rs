@@ -1208,7 +1208,10 @@ pub fn run(values: &Value) -> Result<u8, String> {
         return short(values);
     }
     match action {
-        ("agent", "view") => return Err(view::open(need("who"), flag("read_only"))),
+        ("agent", "view") => {
+            println!("{}", view::open(need("who"), flag("read_only"))?);
+            return Ok(0);
+        }
         ("manager", "watch") => {
             crate::daemon::limit_arenas();
             return Ok(watch::run());

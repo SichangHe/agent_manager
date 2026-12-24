@@ -142,6 +142,11 @@ fn lost_jobs(seen: &mut Seen, live: &Live, now_s: i64) -> bool {
         }
         return false;
     }
+    if live.runner == seen.runner && live.ended && live.runner.starts_with(crate::meta_harness::RUNNER) {
+        // Meta Harness stops an idle agent's program only once its commands finished, and gives another runner ID when they were lost.
+        seen.jobs.clear();
+        return false;
+    }
     now_s >= *seen.gone_s.get_or_insert(now_s) + GONE_S
 }
 
@@ -374,6 +379,17 @@ mod tests {
 
     fn live(online: bool, runner: &str, ended: bool, jobs: &[&str]) -> Live {
         Live { online, runner: runner.into(), ended, jobs: jobs.iter().map(|&j| j.to_owned()).collect(), model: None }
+    }
+
+    #[test]
+    fn meta_harness_says_itself_when_commands_are_lost() {
+        let live = |online: bool, runner: &str, jobs: &[&str]| Live { online, runner: runner.to_owned(), ended: true, jobs: jobs.iter().map(|&job| job.to_owned()).collect(), model: None };
+        let mut finished = Seen::default();
+        assert!(!lost_jobs(&mut finished, &live(true, "meta_harness:0", &["suite"]), 0));
+        assert!((1..9).all(|n| !lost_jobs(&mut finished, &live(false, "meta_harness:0", &[]), n * 60)), "its program stopped because it was idle");
+        let mut killed = Seen::default();
+        assert!(!lost_jobs(&mut killed, &live(true, "meta_harness:0", &["suite"]), 0));
+        assert!((1..9).any(|n| lost_jobs(&mut killed, &live(false, "meta_harness:1", &[]), n * 60)));
     }
 
     #[test]

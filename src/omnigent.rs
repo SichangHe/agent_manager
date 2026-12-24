@@ -199,6 +199,9 @@ fn api_traced(
     body: Option<&Value>,
     trace: Option<&DeliveryTrace<'_>>,
 ) -> Result<Value, String> {
+    if let Some(answer) = crate::meta_harness::api(settings, method, path, body) {
+        return answer;
+    }
     let base = settings
         .get("omnigent.url")
         .map(String::as_str)
@@ -1197,6 +1200,10 @@ pub fn launch(
     title: &str,
 ) -> Result<String, String> {
     start_slot(title)?;
+    if crate::meta_harness::launches(settings, tool) {
+        let id = crate::meta_harness::start(settings, tool, model, effort, &workspace(settings, workdir, title)?, title)?;
+        return Ok(format!("{PREFIX}{id}"));
+    }
     let wanted = format!("{tool}-native-ui");
     let agents = api(settings, "GET", "/v1/agents?limit=1000", None)?;
     let hosts = api(settings, "GET", "/v1/hosts", None)?;

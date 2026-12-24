@@ -32,6 +32,7 @@ mod jobs;
 mod log;
 mod mail;
 mod mail_routes;
+mod meta_harness;
 mod omnigent;
 mod org;
 mod quota;
