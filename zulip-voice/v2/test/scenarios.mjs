@@ -989,15 +989,19 @@ scenarios.lateEventOfAStoppedSoundDoesNotEndTheNext = async ctx => {
   await app.unlock(); await sleep(300);
   const over = await app.page.evaluate(async () => {   // a tone's clip is given back when the tone is over
     const p = window.__voice.player, real = URL.revokeObjectURL, made = URL.createObjectURL, urls = [], over = [];
+    // the player's own time limit (2.5 s for a tone of 1 s) comes 10 s later: a browser that starts a sound 1.5 s late (Firefox on a slow machine) does not reach it, a lost end does
+    const later = window.setTimeout; window.setTimeout = (f, ms, ...a) => later(f, ms > 2300 && ms < 2900 ? ms + 10000 : ms, ...a);
     URL.createObjectURL = b => { const u = made.call(URL, b); urls.push(u); return u; };
     URL.revokeObjectURL = u => { over.push([urls.indexOf(u), Math.round(performance.now() - t0)]); real.call(URL, u); };
     const t0 = performance.now(); p.earcon([440], 1); p.stopSay(); p.earcon([550], 1);
-    await new Promise(r => setTimeout(r, 3500));
+    while (over.length < 2 && performance.now() - t0 < 9000) await new Promise(r => later(r, 50));
+    await new Promise(r => later(r, 300));   // nothing is over twice
+    window.setTimeout = later;
     return over;
   });
   console.log('tones over [which, ms]: ' + JSON.stringify(over));
   assert.deepEqual(over.map(o => o[0]), [0, 1], 'each tone is over once, in order: ' + JSON.stringify(over));
-  assert.ok(over[0][1] < 400 && over[1][1] > 900 && over[1][1] < 2400, 'the stopped tone is over at once, the next at its own end, not by the 2.5 s backstop: ' + JSON.stringify(over));
+  assert.ok(over[0][1] < 400 && over[1][1] > 900, 'the stopped tone is over at once, the next at its own end: ' + JSON.stringify(over));
 };
 
 // 2026-12-06 the human's quiet start word (level 0.008-0.011) was missed and the server heard 'Oh.': a quiet clip keeps the audio from before the barge-in and is brought up to a normal level.
