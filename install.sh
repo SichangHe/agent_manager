@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install amh on this machine from the latest GitHub build and write its machine settings; safe to run again (it never overwrites settings).
 #   curl -fsSL https://github.com/SichangHe/agent_manager/releases/download/latest/install.sh | sh
-# Several hosts at once: scripts/setup-machines. Optional environment: ZULIP_BOT_EMAIL and ZULIP_BOT_API_KEY (this machine's Zulip bot), AMH_WORK_LOGS (default ~/amh_work_logs), AMH_BIN_DIR (default ~/.local/bin).
+# Several hosts at once: scripts/setup-machines. Optional environment: ZULIP_BOT_EMAIL and ZULIP_BOT_API_KEY (this machine's Zulip bot), AMH_WORK_LOGS (default ~/amh_work_logs), AMH_CONFIG_URL (shared settings to fetch; without it a commented example is written), AMH_BIN_DIR (default ~/.local/bin).
 # Docs: docs/machine-setup.md.
 set -eu
 repo=SichangHe/agent_manager
@@ -40,7 +40,7 @@ chmod 700 "$state"
 if [ ! -f "$state/zulip.env" ] && [ -n "${ZULIP_BOT_EMAIL:-}" ] && [ -n "${ZULIP_BOT_API_KEY:-}" ]; then
     umask 077
     printf 'ZULIP_SITE=%s\nZULIP_BOT_EMAIL=%s\nZULIP_BOT_API_KEY=%s\n' \
-        "${ZULIP_SITE:-https://shagent.zulipchat.com}" "$ZULIP_BOT_EMAIL" "$ZULIP_BOT_API_KEY" > "$state/zulip.env"
+        "${ZULIP_SITE:-https://${ZULIP_BOT_EMAIL#*@}}" "$ZULIP_BOT_EMAIL" "$ZULIP_BOT_API_KEY" > "$state/zulip.env"
     echo "wrote $state/zulip.env"
 fi
 if [ ! -f "$state/env.toml" ]; then
@@ -52,12 +52,32 @@ if [ ! -f "$state/env.toml" ]; then
     echo "wrote $state/env.toml"
 fi
 
-# The shared settings (agents' channel, main machine) come from the human's public ~/.config repository when this machine has none.
+# The shared settings: fetched only when asked, so nobody gets another person's managers, Zulip bot and mail routes.
 config=${AMH_CFG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/amh}/config.toml
 if [ ! -f "$config" ]; then
     mkdir -p "$(dirname "$config")"
-    curl -fsSL https://raw.githubusercontent.com/SichangHe/.config/macos/amh/config.toml -o "$config"
-    echo "fetched $config"
+    if [ -n "${AMH_CONFIG_URL:-}" ]; then
+        curl -fsSL "$AMH_CONFIG_URL" -o "$config.new"
+        mv "$config.new" "$config"
+        echo "fetched $config"
+    else
+        cat > "$config" <<'EOF'
+# Settings of amh for all your machines; those of one machine are in env.toml in its state folder. Check them: amh settings check
+# Every line is optional: remove the `#` of what you need.
+
+# [launch.claude]          # what new agents run
+# model = "claude-opus-5-6"
+# effort = "high"
+
+# [human]
+# transport = "zulip"      # agents write to you in Zulip, and you answer there
+
+# [zulip]                  # the login of the bot is in zulip.env in the state folder
+# human_id = 1             # your own numeric Zulip user ID
+# stream_id = 1            # ID of a private channel with only you and the bot: one topic per agent
+EOF
+        echo "wrote $config (an example; nothing in it is on)"
+    fi
 fi
 # 🧑 (via ruby1_manager.md) ruby1 "has no automatic intake/delivery": the watcher runs as a user service (Linux with systemd).
 # A login shell starts it, so a per-host XDG_STATE_HOME set in the shell profile (hosts sharing one home) applies.
@@ -76,6 +96,11 @@ if [ "$(uname -s)" = Linux ] && command -v systemctl >/dev/null 2>&1 && [ ! -f "
     loginctl show-user "$(id -un)" -p Linger 2>/dev/null | grep -q yes \
         || echo "the watcher stops when you log out; keep it running: loginctl enable-linger $(id -un) (may need sudo)" >&2
 fi
-[ -f "$state/zulip.env" ] || echo "missing $state/zulip.env: rerun with ZULIP_BOT_EMAIL=... ZULIP_BOT_API_KEY=... for this machine's Zulip bot" >&2
+[ -f "$state/zulip.env" ] || echo "no $state/zulip.env: to use Zulip, rerun with ZULIP_BOT_EMAIL=... ZULIP_BOT_API_KEY=... for this machine's bot"
+command -v omnigent >/dev/null 2>&1 || echo "no omnigent on PATH: amh runs agents through it, https://github.com/omnigent-ai/omnigent"
 case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "add $bin_dir to PATH" >&2 ;; esac
-echo "check: echo hello | amh tell agent main_manager.md --from $(hostname -s)"
+if [ -n "${AMH_CONFIG_URL:-}" ]; then
+    echo "check: echo hello | amh tell agent main_manager.md --from $(hostname -s)"
+else
+    echo "start: amh --help"
+fi

@@ -723,6 +723,36 @@ fn waits_need_an_item_or_date_and_the_human_owns_items() -> Result<(), Box<dyn s
     Ok(())
 }
 
+/// A fresh install: only the empty work-log folder and env.toml.
+#[test]
+fn a_fresh_install_keeps_a_list_and_says_what_is_missing() -> Result<(), Box<dyn std::error::Error>> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let workspace = Workspace(std::env::temp_dir().join(format!("amh-fresh-{}-{now}", std::process::id())));
+    let root = workspace.0.join("records");
+    fs::create_dir_all(&root)?;
+    fs::create_dir_all(workspace.0.join("state"))?;
+    // Nothing listens on port 9, so no agent can start.
+    fs::write(
+        workspace.0.join("state/env.toml"),
+        format!("work_logs = {}\nomnigent.url = \"http://127.0.0.1:9\"\n", serde_json::to_string(&root.to_string_lossy())?),
+    )?;
+    workspace.ok(&["human"])?;
+    workspace.ok(&["human", "buy milk"])?;
+    assert!(workspace.ok(&["human"])?.contains("- buy milk"));
+    workspace.ok(&["human", "--done", "buy milk"])?;
+    assert!(!workspace.ok(&["human"])?.contains("buy milk"));
+    workspace.ok(&["task", "check"])?;
+    let started = workspace
+        .command(&["new", "first", "Say hello"])
+        .env("HOME", &workspace.0)
+        .env("PATH", "/usr/bin:/bin")
+        .output()?;
+    let error = String::from_utf8_lossy(&started.stderr);
+    assert!(!started.status.success());
+    assert!(error.contains("`getagentsmd` is missing") && error.contains("amh runs agents through Omnigent"), "{error}");
+    Ok(())
+}
+
 #[test]
 fn priorities_order_tasks_for_clients() -> Result<(), Box<dyn std::error::Error>> {
     let now = std::time::SystemTime::now()

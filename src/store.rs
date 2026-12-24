@@ -1371,9 +1371,7 @@ impl Store {
 
     pub fn list(&self) -> Result<String, String> {
         if let Some(database) = self.database()? {
-            return database
-                .todo_text()?
-                .ok_or_else(|| "amh: no TODO.md in database".to_owned());
+            return database.todo_text();
         }
         fs::read_to_string(self.root.join("TODO.md"))
             .map_err(|error| format!("amh: cannot read TODO.md: {error}"))
