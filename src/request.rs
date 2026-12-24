@@ -65,8 +65,12 @@ pub fn var(name: &str) -> Option<String> {
 
 /// This process's variable `name`, except an agent identity it only inherited (`inherited_identity`).
 pub fn own_env(name: &str) -> Option<String> {
-    let value = std::env::var(name).ok()?;
-    (name != "OMNIGENT_RUNNER_PRIMARY_SESSION_ID" || !inherited_identity()).then_some(value)
+    if name != "OMNIGENT_RUNNER_PRIMARY_SESSION_ID" {
+        return std::env::var(name).ok();
+    }
+    // Meta Harness names its agents in `MH_AGENT`.
+    let value = std::env::var(name).or_else(|_| std::env::var("MH_AGENT")).ok()?;
+    (!inherited_identity()).then_some(value)
 }
 
 /// Whether this process's agent identity came through a tmux server that is not the agent's own Omnigent terminal:

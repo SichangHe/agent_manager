@@ -9,9 +9,14 @@ use std::process::Command;
 use crate::tasks::Task;
 use crate::{omnigent, settings};
 
-/// Replace this process with a terminal attached to the agent named by a task file or an address; only returns on failure.
-pub fn open(who: &str, read_only: bool) -> String {
-    match terminal(who) {
+/// Replace this process with a terminal attached to the agent named by a task file or an address; only returns on failure, or with the end of the conversation of an agent that has no terminal.
+pub fn open(who: &str, read_only: bool) -> Result<String, String> {
+    if let Ok((id, values)) = agent_id(who)
+        && let Some(page) = crate::meta_harness::history(&values, &id, 50)
+    {
+        return page.map(|page| conversation(&page)).map_err(|error| format!("amh: {error}"));
+    }
+    Err(match terminal(who) {
         Ok((socket, target)) => {
             let mut attach = Command::new("tmux");
             // The agent's terminal lives on its own tmux server, so the caller's `TMUX` must not apply.
@@ -24,11 +29,11 @@ pub fn open(who: &str, read_only: bool) -> String {
             format!("amh: cannot start tmux: {}", attach.exec())
         }
         Err(message) => format!("amh: {message}"),
-    }
+    })
 }
 
-/// Find the tmux socket and target of the agent's running terminal.
-fn terminal(who: &str) -> Result<(String, String), String> {
+/// The ID of the agent named by a task file or an address, and the settings.
+fn agent_id(who: &str) -> Result<(String, std::collections::BTreeMap<String, String>), String> {
     let values = settings::load()?;
     let address = if who.ends_with(".md") {
         let text = fs::read_to_string(settings::work_logs(&values).join(who))
@@ -37,9 +42,24 @@ fn terminal(who: &str) -> Result<(String, String), String> {
     } else {
         who.to_owned()
     };
-    let session = address
-        .strip_prefix(omnigent::PREFIX)
-        .ok_or_else(|| format!("{address} is not an Omnigent session"))?;
+    let id = address.strip_prefix(omnigent::PREFIX).ok_or_else(|| format!("{address} is not an agent's address"))?;
+    Ok((id.to_owned(), values))
+}
+
+/// The end of a conversation of an agent that has no terminal.
+fn conversation(page: &serde_json::Value) -> String {
+    let items = page["items"].as_array().into_iter().flatten();
+    let shown = items.map(|item| {
+        let text = |name: &str| item[name].as_str().unwrap_or_default();
+        format!("== {} {}\n{}", text("kind"), text("name"), text("text"))
+    });
+    shown.collect::<Vec<_>>().join("\n")
+}
+
+/// Find the tmux socket and target of the agent's running terminal.
+fn terminal(who: &str) -> Result<(String, String), String> {
+    let (session, values) = agent_id(who)?;
+    let address = format!("{}{session}", omnigent::PREFIX);
     let parked = format!(
         "{address} has no running terminal; Omnigent parks idle agents. Message it to wake it (`amh tell agent`), then view it again"
     );

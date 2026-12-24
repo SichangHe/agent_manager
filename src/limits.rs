@@ -458,6 +458,10 @@ fn hex_after(text: &str, mark: &str) -> Option<String> {
     (id.len() == 32).then_some(id)
 }
 
+fn agent_of(env: &str) -> Option<String> {
+    hex_after(env, "OMNIGENT_RUNNER_PRIMARY_SESSION_ID=").or_else(|| hex_after(env, "MH_AGENT="))
+}
+
 /// This user's processes. The environments are read for the two markers and dropped at once: they hold tokens.
 pub fn processes() -> Result<Vec<Proc>, String> {
     let uid = unsafe {
@@ -470,14 +474,14 @@ pub fn processes() -> Result<Vec<Proc>, String> {
     if cfg!(target_os = "macos") {
         for line in ps(&["-wwE", "-U", &uid, "-o", "pid=,command="])?.lines() {
             if let Some(pid) = line.split_whitespace().next().and_then(|pid| pid.parse().ok()) {
-                marks.insert(pid, (hex_after(line, "OMNIGENT_RUNNER_PRIMARY_SESSION_ID="), hex_after(line, "/codex-native/")));
+                marks.insert(pid, (agent_of(line), hex_after(line, "/codex-native/")));
             }
         }
     } else {
         for proc in &table {
             let env = std::fs::read(format!("/proc/{}/environ", proc.pid)).unwrap_or_default();
             let env = String::from_utf8_lossy(&env);
-            marks.insert(proc.pid, (hex_after(&env, "OMNIGENT_RUNNER_PRIMARY_SESSION_ID="), hex_after(&env, "/codex-native/")));
+            marks.insert(proc.pid, (agent_of(&env), hex_after(&env, "/codex-native/")));
         }
     }
     for proc in &mut table {
