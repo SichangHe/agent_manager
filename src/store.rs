@@ -1392,6 +1392,25 @@ impl Store {
         self.markdown_tasks()
     }
 
+    /// Pass every task to `each`, by file name, one at a time; a long task comes without its older body.
+    pub fn for_each(&self, mut each: impl FnMut(Task) -> Result<(), String>) -> Result<(), String> {
+        let Some(database) = self.database()? else {
+            return self.all()?.into_iter().try_for_each(each);
+        };
+        database.for_each_task(|name, text| match name {
+            "TODO.md" => Ok(()),
+            _ => each(Task::parse(name, text)?),
+        })
+    }
+
+    /// The tasks that are not done, by file name.
+    pub fn not_done(&self) -> Result<Vec<Task>, String> {
+        let Some(database) = self.database()? else {
+            return Ok(self.all()?.into_iter().filter(|task| task.status() != "done").collect());
+        };
+        database.names_not_done()?.iter().map(|name| self.load(name)).collect()
+    }
+
     /// The tasks of any status whose agent runs at `address`, by file name; the others are not read.
     pub fn at(&self, address: &str) -> Result<Vec<Task>, String> {
         let tasks = match self.database()? {
@@ -2202,7 +2221,7 @@ mod tests {
         Ok(())
     }
 
-    /// `at`, `named` and `agent_addresses` give what reading every task gives.
+    /// `at`, `named`, `agent_addresses`, `not_done` and `for_each` give what reading every task gives.
     fn same_as_reading_all(store: &Store) -> Result<usize, Box<dyn std::error::Error>> {
         let all = store.all()?;
         let shown = |tasks: Vec<&Task>| tasks.iter().map(|t| (t.name.clone(), t.render())).collect::<Vec<_>>();
@@ -2217,6 +2236,19 @@ mod tests {
         assert_eq!(shown(store.named(&names)?.iter().collect()), shown(all.iter().collect()));
         let expected: BTreeSet<String> = crate::decide::agent_addresses(&all).into_iter().map(str::to_owned).collect();
         assert_eq!(store.agent_addresses()?, expected);
+        let not_done: Vec<&Task> = all.iter().filter(|t| t.status() != "done").collect();
+        // As stored: a long task has a marker field instead of its older body.
+        let head = |tasks: Vec<&Task>| {
+            let fields = |t: &Task| t.fields.iter().filter(|(key, _)| key != "older_body_bytes").cloned().collect::<Vec<_>>();
+            tasks.iter().map(|t| (t.name.clone(), fields(t), t.items.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(head(store.not_done()?.iter().collect()), head(not_done));
+        let mut each = Vec::new();
+        store.for_each(|task| {
+            each.push(task);
+            Ok(())
+        })?;
+        assert_eq!(head(each.iter().collect()), head(all.iter().collect()));
         Ok(all.len())
     }
 

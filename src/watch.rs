@@ -1950,7 +1950,6 @@ fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
         .collect();
     let before = checked.clone();
     checked.retain(|id, _| open.iter().any(|r| &r.id == id));
-    let all = store.all()?;
     let active: BTreeSet<String> = store.active()?.into_iter().map(|t| t.name).collect();
     let mut by_asker: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in &open {
@@ -1959,7 +1958,7 @@ fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
             continue;
         }
         // An asker with no task file here may run on another machine: left alone.
-        if !all.iter().any(|t| t.name == r.creator) {
+        if !store.contains(&r.creator)? {
             continue;
         }
         checked.insert(r.id.clone(), now_s);
