@@ -45,8 +45,6 @@ pub fn api(settings: &Settings, method: &str, path: &str, body: Option<&Value>) 
     Some(match (method, what) {
         ("GET", "") => ask(settings, &json!({"op": "status", "id": id})).map(|agent| session(&agent)),
         ("GET", "items") => items(settings, id, path),
-        // It has no terminal; `amh view` shows the conversation instead.
-        ("GET", "resources") => Ok(json!({"data": []})),
         ("PATCH", "") if body.is_some_and(|body| body["archived"] == true) => ask(settings, &json!({"op": "archive", "id": id})),
         ("POST", "events") => event(settings, id, body.unwrap_or(&Value::Null)),
         _ => Err(format!("Meta Harness has no answer to {method} {path}")),
@@ -278,6 +276,16 @@ mod tests {
         assert_eq!(history_file(&home, "01a2-b"), Some(file));
         assert_eq!(history_file(&home, "1a2-b"), None);
         assert_eq!(history_file(&home.join("none"), "01a2-b"), None);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_stop_that_cannot_reach_the_service_is_not_taken_for_done() {
+        let home = std::env::temp_dir().join(format!("amh-mh-down-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("agents/a1")).unwrap();
+        let settings = Settings::from([("meta_harness.dir".to_owned(), home.display().to_string())]);
+        let error = crate::omnigent::stop(&settings, "omnigent://a1").unwrap_err();
+        assert!(error.contains("Meta Harness does not answer"), "{error}");
         std::fs::remove_dir_all(&home).unwrap();
     }
 
