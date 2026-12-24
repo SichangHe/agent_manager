@@ -1055,6 +1055,14 @@ pub fn wants_interrupt(text: &str) -> bool {
     crate::decide::keywords()[0]["spellings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).any(|order| crate::decide::order_rest(text, order).is_some())
 }
 
+/// Whether `send` would carry a message for this address to another machine through the agents' Zulip channel.
+pub fn lives_elsewhere(settings: &Settings, address: &str) -> Result<bool, String> {
+    let moved = moved_to(settings, address);
+    let id = session(moved.as_deref().unwrap_or(address))?;
+    let found = api(settings, "GET", &format!("/v1/sessions/{id}?include_items=false&include_usage=false"), None);
+    Ok(found.is_err_and(|error| crate::remote::elsewhere(settings, &error)))
+}
+
 /// When an agent's session started and when it last changed, as seconds since the epoch; `None` for what Omnigent does not say.
 pub fn session_times(settings: &Settings, address: &str) -> SessionFacts {
     let Ok(found) = session(address).and_then(|id| {
