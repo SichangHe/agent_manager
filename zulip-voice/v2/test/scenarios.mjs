@@ -729,7 +729,7 @@ scenarios.endSoundEndsTheSessionForGood = async ctx => {
 for (const [name, on, talksOn] of [['partsHeardAgainAsOne', true, true], ['partsHeardOnceWhenJoiningIsOff', false, true], ['partsHeardOnceWhenNothingFollows', true, false]]) scenarios[name] = async ctx => {
   const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false, 'voice2-join': on}});
   const answers = ['we are using the ghost.', 'Stuff works for today.', 'We are using the ghost stuff works for today.'];
-  let asked = 0; fake.setStt(() => answers[Math.min(asked++, 2)]);
+  let asked = 0; const behind = []; fake.setStt(req => { behind.push(!!req.background); return answers[Math.min(asked++, 2)]; });
   await app.unlock();
   await app.page.evaluate(async () => {
     const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION');
@@ -739,7 +739,7 @@ for (const [name, on, talksOn] of [['partsHeardAgainAsOne', true, true], ['parts
   const want = on && talksOn ? answers[2] : `${answers[0]} ${answers[1]}`;
   await app.waitFor('the draft', w => document.getElementById('draft').value === w, want, 8000);
   await sleep(talksOn ? 500 : 2000);
-  assert.equal(asked, on && talksOn ? 3 : 2);
+  assert.deepEqual(behind, on && talksOn ? [false, false, true] : [false, false]);
 };
 // 🧑 2026-12-23 "After input mode finishes on the web app, it scrolls to the bottom. Don't do that. Just stay where you are.": a spoken reply sent while reading further up moves nothing;
 // at the end of the thread the page still shows the reply, and a typed message still goes to the end
