@@ -878,11 +878,12 @@ scenarios.handSendMidUtteranceKeepsTheWords = async ctx => {
 // 🧑 2026-12-02 STANDING RULE "input mode and command mode must never switch into each other mid-session": "POTATO said during dictation must not enter command mode, and must not appear in the sent text either".
 // (Reverses 43e1093, which made an on-device POTATO inside dictation enter command mode.)
 scenarios.potatoDuringDictationNeverSwitchesMode = async ctx => {
-  const {fake, app} = await endWordWorld(ctx, 'please fix the tornado build tomato');
+  const {fake, app} = await endWordWorld(ctx, 'please fix the tornado build');   // no end word yet: the fake microphone may finish a clip while we wait below
   await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TORNADO'));
   await sleep(1200);
   assert.ok(!/command mode/.test(await app.page.evaluate(() => window.__voice.log.text())), 'TORNADO in dictation entered command mode');
   assert.equal(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), true);
+  fake.setStt('please fix the tornado build tomato');
   await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
   await app.waitFor('posted', () => /sending now/.test(window.__voice.log.text()), undefined, 6000);
   await sleep(500);
