@@ -966,6 +966,37 @@ impl Database {
             .map_err(error)
     }
 
+    /// The tasks of any status whose front matter says `runat: ADDRESS`, plain or quoted, through the `runat` index, by name.
+    pub fn names_at(&self, address: &str) -> Result<Vec<String>, String> {
+        let mut query = self
+            .0
+            .prepare_cached("SELECT name FROM tasks WHERE runat IN (?1, ?2, ?3) AND name <> 'TODO.md' ORDER BY name")
+            .map_err(error)?;
+        let quoted = format!("'{}'", address.replace('\'', "''"));
+        query
+            .query_map(params![address, quoted, Value::from(address).to_string()], |row| row.get(0))
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)
+    }
+
+    /// The `runat` values, as written, of the tasks that are not done.
+    /// Through the status index, named because SQLite otherwise reads every task's text.
+    pub fn addresses_not_done(&self) -> Result<Vec<String>, String> {
+        let mut query = self
+            .0
+            .prepare_cached(
+                "SELECT runat FROM tasks INDEXED BY tasks_by_status WHERE status < 'done' AND name <> 'TODO.md' AND runat IS NOT NULL
+                 UNION ALL SELECT runat FROM tasks INDEXED BY tasks_by_status WHERE status > 'done' AND name <> 'TODO.md' AND runat IS NOT NULL",
+            )
+            .map_err(error)?;
+        query
+            .query_map([], |row| row.get(0))
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)
+    }
+
     /// The active tasks whose stored row contains both words.
     pub fn active_names_mentioning_both(&self, first: &str, second: &str) -> Result<Vec<String>, String> {
         let mut query = self

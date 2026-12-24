@@ -43,11 +43,7 @@ pub fn clear_stopped(store: &Store, address: &str) -> Result<(), String> {
     }
     // Forgotten only when no task at the address (of any status) still carries the mark.
     if let Some(database) = store.database()? {
-        let still = database
-            .names_mentioning(address)?
-            .iter()
-            .filter_map(|name| store.load(name).ok())
-            .any(|task| task.address() == address && task.field("agent_stopped") == Some("true"));
+        let still = store.at(address)?.iter().any(|task| task.field("agent_stopped") == Some("true"));
         if !still {
             database.delete_record(&format!("stopped:{address}"))?;
         }
