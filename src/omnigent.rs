@@ -443,6 +443,20 @@ pub fn set_hold(address: &str, reason: Option<&str>) -> Result<(), String> {
 /// The start of the error for a message to a replaced agent; the outbox dead-letters it at once.
 pub const SUPERSEDED: &str = "superseded:";
 
+/// The start of the error for a message to a session that was closed for good (`retire`, or archived in Omnigent).
+pub const ARCHIVED: &str = "archived:";
+
+/// Whether sending again can never help, so a queue drops the message.
+pub fn never_deliverable(error: &str) -> bool {
+    error.starts_with(SUPERSEDED) || error.starts_with(ARCHIVED)
+}
+
+/// Why nothing is sent to `session`: it is archived, and no active task runs there. A message would start its runner again.
+fn archived(address: &str, session: &Value, active: bool) -> Option<String> {
+    (session["archived"] == true && !active)
+        .then(|| format!("{ARCHIVED} {address} is archived and no active task runs there; not sent"))
+}
+
 /// The agent that replaced `address`, when a task's agent moved from it (`Store::save` records `superseded:ADDRESS`) and no
 /// active task runs at `address` again; then nothing is sent there and its runner is not started.
 // The main manager (#120): "Prevent queued messages to superseded sessions from restarting or delivering to the old runner after replacement,
@@ -516,6 +530,14 @@ fn send_checked(
         }
         current => current?,
     };
+    // The human's own messages (sent without a slot check) reach a closed task's agent.
+    if slot_checked && current["archived"] == true {
+        let tasks = crate::store::Store::new(settings).all()?;
+        let active = tasks.iter().any(|task| task.is_active() && task.address() == address);
+        if let Some(why) = archived(address, &current, active) {
+            return Err(why);
+        }
+    }
     if quota_paused(address, &current, crate::quota::Attempt::Reserve)? {
         return Err(format!(
             "{address} is paused for its provider session quota; keep requests pending"
@@ -1400,6 +1422,17 @@ mod tests {
         Ok(())
     }
     use super::*;
+
+    #[test]
+    fn an_archived_session_without_an_active_task_gets_nothing() {
+        let old = json!({"archived": true, "status": "idle"});
+        let error = archived("omnigent://old", &old, false).unwrap_or_default();
+        assert!(error.contains("omnigent://old is archived") && never_deliverable(&error));
+        assert_eq!(archived("omnigent://old", &old, true), None);
+        assert_eq!(archived("omnigent://a", &json!({"archived": false}), false), None);
+        assert_eq!(archived("omnigent://a", &json!({}), false), None);
+        assert!(!never_deliverable("omnigent://a is held (x); keep requests pending"));
+    }
 
     #[test]
     fn object_quota_errors_match_live_session_format() {

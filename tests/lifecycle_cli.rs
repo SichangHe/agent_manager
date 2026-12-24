@@ -599,6 +599,7 @@ fn waits_need_an_item_or_date_and_the_human_owns_items() -> Result<(), Box<dyn s
             "---\nstatus: running\nrunat: omnigent://a\nmanagerat: omnigent://manager\nis_manager: false\npending_task_items:\n  - 🧑 Minimize diffs\n  - 🧑 Post the draft\nrequest_records: '{old_wait}'\nrequest_next: 2\n---\n"
         ),
     )?;
+    fs::write(root.join("b.md"), "---\nstatus: running\nrunat: omnigent://b\nmanagerat: omnigent://manager\npending_task_items: []\n---\n")?;
     // Exact duplicates, up to quotes, are skipped.
     let duplicate = workspace.run(&[
         "todo",
@@ -693,6 +694,12 @@ fn waits_need_an_item_or_date_and_the_human_owns_items() -> Result<(), Box<dyn s
         "2099-01-01 09:00",
     ])?;
     assert!(fs::read_to_string(root.join("a.md"))?.contains("blocked_on: until 2099-01-01"));
+    // 🧑 "We lost pending items for the human because threads were closed.": a task whose only open item is the human's cannot be done.
+    let asked = workspace.ok(&["todo", "ask-human", "Pick a name", "--task-file", "b"])?;
+    let item = asked.lines().next().ok_or("no ID")?;
+    let closed = workspace.run(&["task", "close", "b", "--no-email"])?;
+    let error = String::from_utf8_lossy(&closed.stderr);
+    assert!(!closed.status.success() && error.contains(&format!("{item}: Pick a name")), "{error}");
     // A block on an item would silence items that wait for nothing.
     workspace.ok(&["task", "status", "a", "running"])?;
     workspace.ok(&["todo", "add", "independent work", "--task-file", "a"])?;

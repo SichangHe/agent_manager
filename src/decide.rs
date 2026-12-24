@@ -1839,6 +1839,11 @@ mod tests {
             let got = route(&tasks, MAIN, subject, body).map(|task| task.name.as_str());
             assert_eq!(got, Ok(want), "{subject:?} {body:?}");
         }
+        // The manager of t_sub.md stopped: the main manager gets it, never the agent itself.
+        let mut stopped = tasks.clone();
+        stopped.retain(|task| task.name != "t_work.md");
+        let got = route(&stopped, MAIN, "[t_sub] hello", "for manager").map(|task| task.name.as_str());
+        assert_eq!(got, Ok("t_main.md"));
         let unrouted = route(&tasks, "omnigent://nobody", "untagged", "x");
         assert!(unrouted.unwrap_err().contains("main manager"));
         assert!(!for_manager("") && !for_manager("> for manager\n\n"));

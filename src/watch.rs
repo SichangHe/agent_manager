@@ -2282,6 +2282,12 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
     let mut waiting: Vec<(u64, String, String)> = serde_json::from_str(&store.record(WAITING)?).unwrap_or_default();
     let before = waiting.len();
     let mut blocked = std::collections::BTreeSet::new();
+    // A post that waited while its agent was replaced goes to the new agent.
+    for (_, to, _) in &mut waiting {
+        if let Some(new) = omnigent::superseded_in(store, to) {
+            *to = new;
+        }
+    }
     waiting.retain(|(id, to, text)| {
         if blocked.contains(to) {
             return true;
@@ -2289,6 +2295,10 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
         match omnigent::send(settings, to, text) {
             Ok(()) => {
                 log(&format!("Zulip agent post {id} -> {to} (after waiting)"));
+                false
+            }
+            Err(error) if omnigent::never_deliverable(&error) => {
+                log(&format!("Zulip agent post {id} -> {to} dropped: {error}"));
                 false
             }
             Err(_) => {
@@ -2379,6 +2389,9 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
                     };
                     match sent {
                         Ok(()) => log(&format!("Zulip agent post {id} -> {to}")),
+                        Err(error) if omnigent::never_deliverable(&error) => {
+                            log(&format!("Zulip agent post {id} -> {to} dropped: {error}"));
+                        }
                         Err(error) => {
                             log(&format!("Zulip agent post {id} -> {to} waits: {error}"));
                             blocked.insert(to.clone());
