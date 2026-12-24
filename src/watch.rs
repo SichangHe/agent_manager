@@ -1462,6 +1462,9 @@ impl Watcher {
         let mut queued = database.pending_messages("block")?;
         queued.extend(database.pending_messages("human")?);
         let gated = guest::paused_tasks(settings, &tasks);
+        // `tasks` holds the old address of a task replaced in this pass: its later messages go to the new agent in the next pass.
+        // 2026-12-24: "Answer immediately", queued behind a replace order, went to the stopped agent and then waited 10 min.
+        let mut replaced_now = BTreeSet::new();
         for message in &queued {
             let (Some(id), Some(name), Some(mail)) = (
                 message["id"].as_i64(),
@@ -1478,7 +1481,7 @@ impl Watcher {
                 continue;
             }
             // A paused guest's queued messages wait, undelivered, until the guest is resumed.
-            if gated.contains(name) {
+            if gated.contains(name) || replaced_now.contains(name) {
                 continue;
             }
             let Some(task) = tasks.iter().find(|task| task.name == name) else {
@@ -1606,6 +1609,7 @@ impl Watcher {
                 omnigent::HUMAN_ORDER.with(|order| order.set(false));
                 match replaced {
                     Ok(new) => {
+                        replaced_now.insert(name.to_owned());
                         log(&format!(
                             "{name}: replaced its agent with {new} on the human's order {mail}"
                         ));
