@@ -137,6 +137,10 @@ fn quotes() {
     assert_eq!(said_plain("> First line\n> second line."), ["quote: First line second line. unquote"], "a quoted paragraph is one quote");
     assert_eq!(said_plain("> a\n> > b\n> >c"), ["quote: a b c unquote"], "nested markers are stripped");
     assert_eq!(said_plain("> a\n\n> b"), ["quote: a unquote", "quote: b unquote"], "two quotes");
+    assert_eq!(said_plain("> 请小心"), ["引用：请小心，引用完"], "a Chinese quote has no English words");
+    assert_eq!(said_plain("> 请用 Neovim 打开。\n>\n> OK then."), ["引用：请用 Neovim 打开。", "OK then.引用完"], "the whole quote decides");
+    assert_eq!(said_plain("> She said 你好 to me."), ["quote: She said 你好 to me. unquote"], "more English words than Chinese characters");
+    assert_eq!(speech_text("> 请小心。"), "引用：请小心。引用完");
     let m = message_chunks("> a\n>\n> - b\n> # c\nafter", 0);
     let marks: Vec<(bool, bool)> = m.chunks.iter().map(|c| (c.quote_start, c.quote_end)).collect();
     assert_eq!(marks, [(true, false), (false, false), (false, true), (false, false)], "one quote around all its blocks");

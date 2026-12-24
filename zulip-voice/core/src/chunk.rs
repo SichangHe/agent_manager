@@ -333,10 +333,19 @@ pub fn speech_text(text: &str) -> String {
     let mut t: String = s.into_iter().collect();
     if let Some(rest) = t.strip_prefix('>') {
         let rest = if rest.chars().next().is_some_and(is_space) { &rest[rest.chars().next().unwrap().len_utf8()..] } else { rest };
-        t = format!("quote: {rest} unquote");
+        let (open, close) = quote_words(rest);
+        t = format!("{open}{rest}{close}");
     }
     let t = speak_numbers(&t);
     t.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// What is said before and after the block quote `text`: Chinese when it has at least as many Han characters as Latin words (speech-clean's `is_chinese_around`).
+fn quote_words(text: &str) -> (&'static str, &'static str) {
+    let n_han = text.chars().filter(|c| ('㐀'..='鿿').contains(c)).count();
+    let n_words = text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.contains(|c: char| c.is_ascii_alphabetic())).count();
+    if n_han == 0 || n_han < n_words { return ("quote: ", " unquote"); }
+    ("引用：", if text.trim_end().ends_with(char::is_alphanumeric) { "，引用完" } else { "引用完" })
 }
 
 fn speakable(speech: &str) -> bool { speech.chars().any(|c| c.is_alphanumeric()) }
@@ -627,7 +636,14 @@ pub fn message_chunks(content: &str, flags: u32) -> Message {
         let quote_end = quote_of(i) != 0 && (i + 1 == raw.len() || quote_of(i + 1) != quote_of(i));
         let ends_block = blocks[*b].kind != Kind::Table && (i + 1 == raw.len() || raw[i + 1].0 != *b);
         let core = speech_text(text);
-        let said = if speakable(&core) { format!("{}{core}{}", if say_start[i] { "quote: " } else { "" }, if say_end[i] { " unquote" } else { "" }) } else { String::new() };
+        let mut said = if speakable(&core) { core } else { String::new() };
+        if say_start[i] || say_end[i] {
+            // the language of the whole quote, so that both marks are in one; the punctuation before the end mark is the last chunk's
+            let whole: String = (0..raw.len()).filter(|&j| quote_of(j) == quote_of(i) && spoken[j]).map(|j| speech_text(&raw[j].1) + "\n").collect();
+            let (open, close) = quote_words(&whole);
+            if say_end[i] { said += close; }
+            if say_start[i] { said.insert_str(0, open); }
+        }
         if said.is_empty() {
             chunks.push(Chunk { block: *b, text: text.clone(), speech: String::new(), idx: -1, r: *r, c: *c, ends_block, quote_start, quote_end });
             continue;

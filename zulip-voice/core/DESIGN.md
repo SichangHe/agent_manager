@@ -377,7 +377,7 @@ nvim asks `pace_batch` (already the web's) for every speech request: the service
 | footers | `pending item(s)`, `removed open item(s)`, `open item(s)` with `:` or bullets after; bullets right after | `pending item(s) w..:` and bullets, also after blank lines | web |
 | headings | `#` to `######` | any number of `#` | web |
 | block with no letter or digit (`---`) | spoken | dropped (ASCII `%w`: Chinese-only blocks too) | not spoken, any script |
-| block quotes | `quote:`/`unquote` on the first/last chunk | on the block before chunking | web |
+| block quotes | `quote:`/`unquote` (Chinese quote: `引用：`/`引用完`) on the first/last chunk | on the block before chunking | web |
 | paragraph pause mark U+2029 | in the chunk's speech | added when playing (`with_paragraph_ends`) | in the speech |
 | first chunk short for local speech | none | `split_first` (80 characters) | core flag, both |
 | 20 chunks per message | relay only (`MAX_CHUNKS_PER_MESSAGE`) | none | stays in the relay's `speechPieces` |
