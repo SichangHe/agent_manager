@@ -358,7 +358,7 @@ fn failed_notice(settings: &Settings, store: &Store, address: &str, evidence: &s
 fn send(settings: &Settings, store: &Store, address: &str, text: &str) -> Result<String, String> {
     // A replaced agent's notice goes out under its task, now run by the new agent.
     let current = omnigent::superseded_in(store, address).unwrap_or_else(|| address.to_owned());
-    // 2026-12-24: the reply of an agent whose task was closed failed every 2 s, for up to 12 h.
+    // 2026-12-24: the reply of an agent whose task was closed failed every 2 s for 10 min and was then dropped.
     let mut tasks = store.all()?;
     tasks.retain(|task| task.address() == current);
     let Some(task) = tasks.iter().find(|task| task.is_active()).or(tasks.first()).cloned() else {
