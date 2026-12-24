@@ -17,7 +17,7 @@ pub const RUNNER: &str = "meta_harness:";
 type Settings = BTreeMap<String, String>;
 
 /// Where Meta Harness keeps its agents: `meta_harness.dir` in the settings, else its own default.
-fn dir(settings: &Settings) -> PathBuf {
+pub fn dir(settings: &Settings) -> PathBuf {
     if let Some(dir) = settings.get("meta_harness.dir").filter(|dir| !dir.is_empty()) {
         return dir.into();
     }
@@ -99,6 +99,24 @@ fn history_file(codex_home: &std::path::Path, native: &str) -> Option<PathBuf> {
 pub fn history(settings: &Settings, id: &str, limit: u64) -> Option<Result<Value, String>> {
     agent_in(settings, &format!("/v1/sessions/{id}"))?;
     Some(ask(settings, &json!({"op": "history", "id": id, "limit": limit})))
+}
+
+/// Give `show` each batch of new items of an agent's conversation from the offset `from` on, until the service ends.
+pub fn follow(settings: &Settings, id: &str, from: Option<u64>, mut show: impl FnMut(&Value)) -> Result<(), String> {
+    let path = dir(settings).join("sock");
+    let failed = |error: std::io::Error| format!("Meta Harness does not answer at {} ({:?})", path.display(), error.kind());
+    let mut stream = UnixStream::connect(&path).map_err(failed)?;
+    stream.write_all(format!("{}\n", json!({"op": "watch", "id": id, "from": from})).as_bytes()).map_err(failed)?;
+    for line in BufReader::new(stream).lines() {
+        let line: Value = serde_json::from_str(&line.map_err(failed)?).map_err(|error| format!("Meta Harness gave a bad answer: {error}"))?;
+        if let Some(error) = line["error"].as_str() {
+            return Err(format!("Meta Harness: {error}"));
+        }
+        if line["id"] == id {
+            show(&line);
+        }
+    }
+    Err("Meta Harness ended the connection".to_owned())
 }
 
 fn ask(settings: &Settings, request: &Value) -> Result<Value, String> {

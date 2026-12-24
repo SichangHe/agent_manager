@@ -38,7 +38,7 @@ pub fn command() -> Command {
         .arg(Arg::new("tool").short('t').long("tool").value_name("TOOL").value_parser(["claude", "codex", "cursor", "antigravity"]).help("default: claude"))
     )
     .subcommand(Command::new("ls").about("Show agents and open items. Summarize retired machines. Use amh agent tree for all records in the tree."))
-    .subcommand(Command::new("view").about("The human: open an agent's live terminal; detach to leave it running.")
+    .subcommand(Command::new("view").about("The human: open an agent's live terminal (Meta Harness: its conversation in Neovim); leave and it goes on.")
         .arg(Arg::new("who").required(true).value_name("NAME"))
         .arg(Arg::new("read_only").short('r').long("read-only").action(ArgAction::SetTrue).help("only watch"))
     )
@@ -299,7 +299,7 @@ pub fn command() -> Command {
             .subcommand(
                 Command::new("view")
                     .about("Open an agent's live terminal in yours; detach to leave it running.")
-                    .long_about("Open an agent's live terminal in yours; detach to leave it running.\n\nYou see what the agent sees and can type to it. Detach with the tmux prefix, then `d`; inside your own tmux, press the prefix twice.\nOmnigent parks idle agents: one with no running terminal must be woken by a message first.")
+                    .long_about("Open an agent's live terminal in yours; detach to leave it running.\n\nYou see what the agent sees and can type to it. Detach with the tmux prefix, then `d`; inside your own tmux, press the prefix twice.\nOmnigent parks idle agents: one with no running terminal must be woken by a message first.\nAn agent of Meta Harness has no terminal: its conversation opens in Neovim (`mh-ui`), where you can write to it. With --read-only, or without `mh-ui` or nvim, it is printed as it goes on, until Ctrl-C. Without a terminal, its end is printed.")
                     .arg(Arg::new("who").required(true).value_name("WHO").help("its task file name, or its address"))
                     .arg(Arg::new("read_only").long("read-only").action(ArgAction::SetTrue).help("only watch; keys are not sent to the agent")),
             )

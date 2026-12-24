@@ -1,20 +1,29 @@
 //! The human's command-line view of an agent: its live terminal, opened in the caller's terminal.
+//! An agent of Meta Harness has none: the Neovim UI `mh-ui` takes its place, else its conversation followed as text.
 // 🧑 "I do want a CLI view for Omnigent tho"
 // 🧑 "I don't want to use a browser give me a terminal option. Ideally, it would be something like I can type a command within tmux and connect to. And then I can disconnect while it still runs."
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::{IsTerminal, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 use crate::tasks::Task;
 use crate::{omnigent, settings};
 
-/// Replace this process with a terminal attached to the agent named by a task file or an address; only returns on failure, or with the end of the conversation of an agent that has no terminal.
+/// Replace this process with a view of the agent named by a task file or an address. Returns only on failure, or for an agent of
+/// Meta Harness: with the end of its conversation when nobody watches a terminal, or when the service ends while following.
 pub fn open(who: &str, read_only: bool) -> Result<String, String> {
     if let Ok((id, values)) = agent_id(who)
         && let Some(page) = crate::meta_harness::history(&values, &id, 50)
     {
-        return page.map(|page| conversation(&page)).map_err(|error| format!("amh: {error}"));
+        let page = page.map_err(|error| format!("amh: {error}"))?;
+        return match std::io::stdout().is_terminal() {
+            false => Ok(conversation(&page)),
+            true => watch(&values, &id, read_only, &page),
+        };
     }
     Err(match terminal(who) {
         Ok((socket, target)) => {
@@ -46,7 +55,38 @@ fn agent_id(who: &str) -> Result<(String, std::collections::BTreeMap<String, Str
     Ok((id.to_owned(), values))
 }
 
-/// The end of a conversation of an agent that has no terminal.
+/// Open the conversation in the Neovim UI; without it, or to only watch, print it as it goes on until Ctrl-C.
+// 🧑 "I don't want to use a browser give me a terminal option. Ideally, it would be something like I can type a command within tmux and connect to. And then I can disconnect while it still runs."
+fn watch(values: &BTreeMap<String, String>, id: &str, read_only: bool, page: &serde_json::Value) -> Result<String, String> {
+    if !read_only && on_path("mh-ui") && on_path("nvim") {
+        let error = Command::new("mh-ui").arg(id).env("MH_DIR", crate::meta_harness::dir(values)).exec();
+        return Err(format!("amh: cannot start mh-ui: {error}"));
+    }
+    let print = |text: &str| {
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "{text}").and_then(|()| out.flush());
+    };
+    print(&conversation(page));
+    eprintln!("amh: following the conversation; Ctrl-C leaves, the agent goes on");
+    crate::meta_harness::follow(values, id, page["end"].as_u64(), |news| {
+        if news["new"] == true {
+            print("== the conversation was cleared");
+        }
+        let text = conversation(news);
+        if !text.is_empty() {
+            print(&text);
+        }
+    })
+    .map(|()| String::new())
+    .map_err(|error| format!("amh: {error}"))
+}
+
+fn on_path(program: &str) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| fs::metadata(dir.join(program)).is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0))
+}
+
+/// Entries of a conversation of an agent that has no terminal.
 fn conversation(page: &serde_json::Value) -> String {
     let items = page["items"].as_array().into_iter().flatten();
     let shown = items.map(|item| {
