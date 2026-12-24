@@ -27,7 +27,7 @@ transitions
 - `todo done` accepts item text or ID
     - human: resolves immediately, with one email for the batch
     - agent: requests resolution, retains the item, queues a message to its creator
-- `todo approve ID` resolves a request created by the caller
+- `todo approve ID [--reason TEXT]` resolves a request created by the caller; whoever waits for it is told TEXT, and that closed is not approved
     - also before the owner asked for resolution: that withdraws the request, so a creator whose worker is gone can still close
     - the main manager may do it for a creator that is gone: task closed, machine retired, session not running, or blocked on another machine; the record and `events` name who did it
         - a successor first takes the request over: `amh todo creator ID --to TASK.md`
@@ -41,7 +41,7 @@ transitions
 dependencies and delivery
 - blocking applies to individual request items; other ready items keep receiving reminders
     - reminders omit requests awaiting dependencies or resolution approval
-    - legacy `status: blocked` still pauses the whole task; a `long_running` task's `blocked_on` does not suppress ready-item reminders
+    - `status: blocked` pauses the whole task: until a date, or, when no item is ready, on another item or task (refused else, since Dec 23 2026); a `long_running` task's `blocked_on` does not suppress ready-item reminders
     - unrecorded legacy items remain ready; malformed request metadata falls back to reminding about all open items
 - `todo wait ID --for ID` adds dependency IDs; repeated flags permit several
     - rejects missing IDs and cycles; already resolved blockers need no edge

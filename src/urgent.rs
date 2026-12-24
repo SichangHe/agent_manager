@@ -29,13 +29,9 @@ fn save(store: &Store, marks: &BTreeMap<String, Value>) -> Result<(), String> {
     store.set_record(RECORD, &json!(marks).to_string())
 }
 
-/// Whether a message goes to the urgent Zulip channel: an explicit --urgent, or a sign-in/CAPTCHA notice. PB reports never do; they have their own channels.
+// A message goes to the urgent Zulip channel only by an explicit --urgent. Sign-in and CAPTCHA notices did so by themselves until Dec 23 2026; most could wait for hours. PB reports never do; they have their own channels.
+// 🧑 "Abusing urgent messages sometimes for things that don't actually need me immediately. That needs to be addressed."
 // 🧑 "Agents are not using the \"urgent\" channel correctly. stock news watch is not really urgent, while the uiclient experiments that needed my attention was. This needs complete rework by amh agents"
-pub fn for_channel(flag: bool, subject: &str) -> bool {
-    let subject = subject.trim().to_lowercase();
-    flag || subject.starts_with("sign-in needed") || subject.contains("captcha")
-}
-
 /// Mark `tag`'s task urgent until the human reads message `message` (the Message-ID `tell human` printed).
 pub fn mark(store: &Store, tag: &str, message: &str) -> Result<(), String> {
     let mut marks = load(store);
@@ -120,11 +116,5 @@ mod tests {
         assert_eq!(ranked[0].1, Some(-6));
         assert_eq!(ranked[2], (tasks[1].tag().to_owned(), Some(-5)));
         assert_eq!(by_priority(tasks, &[], &[])[0].1, Some(-5));
-    }
-
-    #[test]
-    fn urgent_paths() {
-        assert!(!super::for_channel(false, "pb urgent"));
-        assert!(super::for_channel(false, "Sign-in needed: gmail") && super::for_channel(true, ""));
     }
 }

@@ -1,5 +1,7 @@
 //! Request records stored alongside the compatible open-item list in task frontmatter.
 
+use std::collections::BTreeMap;
+
 use crate::taskfile::HUMAN_MARK;
 use crate::tasks::Task;
 use serde_json::{Value, json};
@@ -261,6 +263,7 @@ pub fn decide(
     let withdrawn = request.stage == Stage::Added;
     request.evidence = match (withdrawn, in_place) {
         (true, true) => format!("withdrawn by {creator}, because its creator {} is gone", request.creator),
+        (true, false) if !reason.trim().is_empty() => format!("closed by its creator: {}", reason.trim()),
         (true, false) => "closed by its creator: answered, or no longer needed".to_owned(),
         (false, true) => format!("{}; approved by {creator}, because its creator {} is gone", request.evidence, request.creator),
         (false, false) => request.evidence.clone(),
@@ -726,22 +729,21 @@ pub const LONG_LIST: usize = 15;
 
 /// Drop the `resolved` requests from what `task` waits for. Its agent is told once nothing is left to wait for, unless it resolved one of them itself (`own`).
 // workflow_study.md, 2026-12-23: 896 of 1,350 such notices went to the agent that had just resolved the dependency; each cost it a turn.
-pub fn unblock(task: &mut Task, resolved: &[String], own: &[String]) -> Result<bool, String> {
+pub fn unblock(task: &mut Task, resolved: &[String], own: &[String], how: &BTreeMap<String, String>) -> Result<bool, String> {
     let mut records = sync(task)?;
     let mut changed = false;
     for request in &mut records {
         let was_blocked = !request.blockers.is_empty();
         let knows = request.blockers.iter().any(|id| own.contains(id));
+        // voice_retention.md, 2026-12-23: a question to the human that its asker withdrew read as "resolved", like a yes.
+        let closed: String = request.blockers.iter().filter(|id| resolved.contains(id)).map(|id| format!("\n- {id}: {}", how.get(id).map_or("resolved", String::as_str))).collect();
         let n = request.blockers.len();
         request.blockers.retain(|id| !resolved.contains(id));
         if was_blocked && request.blockers.is_empty() && !knows {
             queue(
                 task,
                 &task.name.clone(),
-                &format!(
-                    "All dependencies resolved for {}: {}",
-                    request.id, request.text
-                ),
+                &format!("Nothing is left to wait for in {}: {}{closed}\nClosed is not approved: where you need a yes, look for it in the words of whoever had to give it.", request.id, request.text),
             )?;
             changed = true;
         } else if n != request.blockers.len() {
@@ -780,9 +782,11 @@ mod tests {
             let all = [owner.clone(), dependency];
             wait(&mut owner, &waiting, std::slice::from_ref(&blocker), &all)?;
             let done = [blocker];
-            assert!(unblock(&mut owner, &done, if own { &done } else { &[] })?);
+            assert!(unblock(&mut owner, &done, if own { &done } else { &[] }, &BTreeMap::from([(done[0].clone(), "closed by its creator: outdated".to_owned())]))?);
             assert_eq!(ready_items(&owner), ["deliver the requested change"]);
-            assert_eq!(notifications(&owner)?.len(), told);
+            let notes = notifications(&owner)?;
+            assert_eq!(notes.len(), told);
+            assert!(notes.iter().all(|note| note.to_string().contains("closed by its creator: outdated") && note.to_string().contains("Closed is not approved")));
         }
         Ok(())
     }
@@ -856,7 +860,7 @@ mod tests {
         .ok_or("unexpected unavailable runtime")?;
         assert!(nudges.is_empty());
         finish(&mut dependency, &blocker, "dependency delivered")?;
-        unblock(&mut owner, std::slice::from_ref(&blocker), &[])?;
+        unblock(&mut owner, std::slice::from_ref(&blocker), &[], &BTreeMap::new())?;
         assert_eq!(ready_items(&owner), ["deliver the requested change"]);
         assert_eq!(
             crate::work::problem_of(&owner, "ready"),
@@ -1003,7 +1007,7 @@ mod tests {
         let blockers = &sync(&mut owner)?[0].blockers;
         assert!(blockers.contains(&blocker) && blockers.iter().any(|b| b.starts_with(EXTERNAL)));
         // A resolved request ID never releases an external wait.
-        assert!(unblock(&mut owner, std::slice::from_ref(&blocker), &[])?);
+        assert!(unblock(&mut owner, std::slice::from_ref(&blocker), &[], &BTreeMap::new())?);
         assert!(!ready_items(&owner).contains(&item.as_str()));
         assert!(wait_on(&mut owner, &waiting, Some(("  ", end))).is_err());
         wait_on(&mut owner, &waiting, None)?;
@@ -1123,11 +1127,11 @@ mod tests {
         );
         assert!(finish(&mut dependent, &dependent_id, "finished").is_err());
         finish(&mut blocker, &blocker_id, "delivered")?;
-        assert!(!unblock(&mut dependent, &[], &[])?);
+        assert!(!unblock(&mut dependent, &[], &[], &BTreeMap::new())?);
         decide(&mut blocker, &blocker_id, "creator.md", true, "", false)?;
-        assert!(unblock(&mut dependent, std::slice::from_ref(&blocker_id), &[])?);
+        assert!(unblock(&mut dependent, std::slice::from_ref(&blocker_id), &[], &BTreeMap::new())?);
         assert_eq!(notifications(&dependent)?.len(), 1);
-        assert!(!unblock(&mut dependent, std::slice::from_ref(&blocker_id), &[])?);
+        assert!(!unblock(&mut dependent, std::slice::from_ref(&blocker_id), &[], &BTreeMap::new())?);
         assert_eq!(notifications(&dependent)?.len(), 1);
         Ok(())
     }

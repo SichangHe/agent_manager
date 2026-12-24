@@ -5,15 +5,40 @@ use std::collections::BTreeMap;
 use crate::decide::Stall;
 use crate::tasks::Task;
 
+/// What is known of a task's agent.
+pub enum Agent {
+    /// `running`, `ready` and so on, from the watcher's last scan.
+    Here(&'static str),
+    Held(String),
+    /// On this machine, whose Omnigent knows nothing of it.
+    Elsewhere(String),
+    Unknown,
+}
+
 /// What one task looks like in the organization view.
-fn line(task: &Task, held: Option<&str>, stall: Option<&Stall>) -> String {
+fn line(task: &Task, agent: &Agent, stall: Option<&Stall>) -> String {
     let role = if task.field("is_manager") == Some("true") {
         "manager"
     } else {
         "worker"
     };
-    let mut state = task.status().to_owned();
-    if let Some(why) = held {
+    // The task's status `running` only says that the task is not over: 143 rows said so while 22 agents worked (workflow_study.md, Dec 23 2026).
+    let status = if task.status() == "running" { "" } else { task.status() };
+    let mut state = match agent {
+        Agent::Here("running") => "working".to_owned(),
+        Agent::Here("ready") => "idle".to_owned(),
+        Agent::Here(other) => format!("agent {other}"),
+        Agent::Elsewhere(machine) => format!("on {machine}"),
+        Agent::Held(_) | Agent::Unknown => String::new(),
+    };
+    if !status.is_empty() {
+        state = if state.is_empty() { status.to_owned() } else { format!("{status}, {state}") };
+    }
+    if state.is_empty() {
+        state = "state unknown".to_owned();
+    }
+    let held = matches!(agent, Agent::Held(_));
+    if let Agent::Held(why) = agent {
         state = format!("held: {why}");
     } else if let Some(on) = task.field("blocked_on").filter(|on| !on.is_empty()) {
         state = format!(
@@ -21,7 +46,7 @@ fn line(task: &Task, held: Option<&str>, stall: Option<&Stall>) -> String {
             on.chars().take(80).collect::<String>()
         );
     }
-    let waits = held.is_some() || task.field("blocked_on").is_some_and(|on| !on.is_empty());
+    let waits = held || task.field("blocked_on").is_some_and(|on| !on.is_empty());
     let unchanged = |stall: &Stall| {
         stall.task_text
             == crate::decide::progress_mark(
@@ -40,12 +65,12 @@ fn line(task: &Task, held: Option<&str>, stall: Option<&Stall>) -> String {
 
 /// Draw the organization from the main managers (one per machine) down, then list structural problems.
 ///
-/// `held` gives why a task's agent is held, if it is; `stalls` holds the watcher's stall records.
+/// `agent` tells what is known of a task's agent; `stalls` holds the watcher's stall records.
 // 🧑 "Organize everything and improve amh to give a company-like structure where human is CEO."
 pub fn chart(
     tasks: &[Task],
     roots: &[&str],
-    held: impl Fn(&Task) -> Option<String>,
+    agent: impl Fn(&Task) -> Agent,
     stalls: &BTreeMap<String, Stall>,
 ) -> String {
     let by_address: BTreeMap<&str, &Task> =
@@ -62,11 +87,11 @@ pub fn chart(
             continue;
         }
         drawn.push(&task.name);
-        let why = held(task);
+        let state = agent(task);
         lines.push(format!(
             "{}{}",
             "  ".repeat(depth),
-            line(task, why.as_deref(), stalls.get(&task.name))
+            line(task, &state, stalls.get(&task.name))
         ));
         let mut reports: Vec<&Task> = tasks
             .iter()
@@ -80,6 +105,10 @@ pub fn chart(
     }
     let mut problems = Vec::new();
     for task in tasks {
+        // Its own machine knows better, and the human's list has no agent.
+        if task.name == crate::tasks::HUMAN_TASK || matches!(agent(task), Agent::Elsewhere(_)) {
+            continue;
+        }
         let manager = task.field("managerat").unwrap_or_default();
         let reports = tasks
             .iter()
@@ -156,8 +185,16 @@ mod tests {
             task("a.md", "omnigent://a", "omnigent://c", false),
             task("c.md", "omnigent://c", "omnigent://a", false),
             task("under_lost.md", "omnigent://u", "omnigent://l", false),
+            task("far.md", "omnigent://f", "omnigent://gone_too", false),
+            task("near.md", "omnigent://n", "omnigent://m", false),
         ];
-        let held = |task: &Task| (task.name == "w.md").then(|| "quota".to_owned());
+        let held = |task: &Task| match task.name.as_str() {
+            "w.md" => Agent::Held("quota".to_owned()),
+            "main.md" => Agent::Here("running"),
+            "dept.md" => Agent::Here("ready"),
+            "far.md" => Agent::Elsewhere("mac".to_owned()),
+            _ => Agent::Unknown,
+        };
         let dept = &tasks[1];
         let mark = crate::decide::progress_mark(
             &dept.items,
@@ -175,7 +212,7 @@ mod tests {
         };
         let flagged = chart(&tasks, &["omnigent://m"], held, &stalls(&mark));
         assert!(
-            flagged.contains("dept.md [manager] 1 open; running, suspected stall (advisory)"),
+            flagged.contains("dept.md [manager] 1 open; idle, suspected stall (advisory)"),
             "{flagged}"
         );
         let moved = chart(&tasks, &["omnigent://m"], held, &stalls("stale"));
@@ -185,9 +222,10 @@ mod tests {
         );
         let out = chart(&tasks, &["omnigent://m"], held, &BTreeMap::new());
         assert!(
-            out.starts_with("human (CEO)\n  main.md [manager] 1 open; running\n"),
+            out.starts_with("human (CEO)\n  main.md [manager] 1 open; working\n"),
             "{out}"
         );
+        assert!(out.contains("near.md [worker] 1 open; state unknown\n") && !out.contains("far.md"), "{out}");
         assert!(
             out.contains("      w.md [worker] 1 open; held: quota"),
             "{out}"
