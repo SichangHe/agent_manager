@@ -767,7 +767,7 @@ for (const [name, on, talksOn] of [['partsHeardAgainAsOne', true, true], ['parts
 // at the end of the thread the page still shows the reply, and a typed message still goes to the end
 scenarios.spokenReplyLeavesThePageWhereItIs = async ctx => {
   const seed = f => { for (let i = 1; i <= 12; i++) f.post({topic: 'alpha', content: `[Alpha] Message ${i}. ` + 'It has some more words to read. '.repeat(12), unread: false}); };
-  const {fake, app} = await world(ctx, {fakeMic: 'silent', seed, prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
+  const {fake, app} = await world(ctx, {phone: true, fakeMic: 'silent', seed, prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
   await app.unlock();
   const mine = () => fake.messages.filter(m => m.sender_id === HUMAN && m.subject === 'alpha').length;
   const top = () => app.page.evaluate(() => document.getElementById('feed').scrollTop);

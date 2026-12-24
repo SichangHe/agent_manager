@@ -979,6 +979,19 @@ fn waiting_sound_stopped_before_the_shell_started_it_frees_the_slot() {
     assert_eq!(e.acts.iter().filter(|(_, a)| *a == Act::StopSound).count(), stops + 1, "the waiting sound was not stopped\n{}", e.acts());
     assert!(e.sound.is_none(), "{}", e.acts()); e.ok();
 }
+/// A shell's timer may fire a little early (Firefox on GitHub, 2026-12-24: 15 s of loading in silence): the core looked at its clock, found 149 ms of loading, and nothing
+/// asked again. It waits for the rest instead.
+#[test]
+fn waiting_sound_survives_a_timer_that_fires_early() {
+    let mut e = env();
+    e.ev(Ev::Waiting(true)); e.after(voice_core::voice::LOADING_SOUND_AFTER_MS - 1);
+    e.timers[Timer::Loading as usize] = None; e.ev(Ev::TimerFired(Timer::Loading));
+    assert!(sounds(&e).is_empty(), "{}", e.acts());
+    e.after(50);
+    assert_eq!(sounds(&e), ["Waiting"], "the waiting sound never came\n{}", e.acts());
+    e.ev(Ev::Waiting(false)); e.after(100);
+    assert!(e.sound.is_none(), "{}", e.acts()); e.ok();
+}
 /// Loading that ends within `LOADING_SOUND_AFTER_MS` is silent (the shells' own 150 ms timers moved here, migration step 2).
 #[test]
 fn short_loading_is_silent() {

@@ -990,7 +990,11 @@ impl Core {
             Timer::Choice => self.cancel_choice(),
             Timer::Verify => self.end_check_done(),
             // guarantee: reading never stays stuck: a `Play` nothing answered is not reading; with something to read and nobody holding it, it is asked again (up to `PLAY_TRIES`; a `Resume` always asks)
-            Timer::Loading => {}   // `start_waiting` after this event starts the sound
+            // `start_waiting` after this event starts the sound; a shell's timer that fired a little early waits for the rest (else the sound never came)
+            Timer::Loading => {
+                let held = self.loading_since.map_or(LOADING_SOUND_AFTER_MS, |t| self.now.saturating_sub(t));
+                if held < LOADING_SOUND_AFTER_MS { self.arm(Timer::Loading, LOADING_SOUND_AFTER_MS - held); }
+            }
             Timer::Replace => {
                 if self.replace.take().is_none() { return; }
                 self.log("no replacement came: reading on with what comes after");
