@@ -16,8 +16,10 @@
         not while both run
     - messages still waiting count as seen, so
         a retry does not send them twice
-    - an agent always shows `runner_online=True`: its program stops when
-        idle, and the next message starts it
+    - `runner_online` is false while an idle agent's program is stopped, so
+        waking it takes a start slot like on Omnigent
+    - `runner_id` changes only when a program died with
+        background commands running; the watcher then tells the agent
 - `amh agent view` prints the end of the conversation, as
     there is no terminal
 - not yet: `--account` pinning, cursor and antigravity

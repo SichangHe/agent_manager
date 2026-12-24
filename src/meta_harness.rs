@@ -11,6 +11,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+/// How the runner IDs of its agents begin; the count of runners lost with their background commands follows.
+pub const RUNNER: &str = "meta_harness:";
+
 type Settings = BTreeMap<String, String>;
 
 /// Where Meta Harness keeps its agents: `meta_harness.dir` in the settings, else its own default.
@@ -64,7 +67,10 @@ pub fn history(settings: &Settings, id: &str, limit: u64) -> Option<Result<Value
 
 fn ask(settings: &Settings, request: &Value) -> Result<Value, String> {
     let path = dir(settings).join("sock");
-    let failed = |error: std::io::Error| format!("Meta Harness does not answer at {}: {error}", path.display());
+    // Worded as for Omnigent, so callers wait. No system error in it: "connection refused" would mean that the agent lives on another machine.
+    let failed = |error: std::io::Error| {
+        format!("Omnigent is unreachable: Meta Harness does not answer at {} ({:?})", path.display(), error.kind())
+    };
     let mut stream = UnixStream::connect(&path).map_err(failed)?;
     let wait = Some(Duration::from_secs(30));
     stream.set_read_timeout(wait).and_then(|()| stream.set_write_timeout(wait)).map_err(failed)?;
@@ -113,9 +119,10 @@ fn session(agent: &Value) -> Value {
         // Omnigent keeps a session `running` while its background commands run.
         "status": if agent["status"] == "idle" && !jobs.is_empty() { json!("running") } else { agent["status"].clone() },
         "active_response_id": if running { json!("turn") } else { Value::Null },
-        // The next message always reaches it, also when its program is stopped.
-        "runner_online": true,
-        "runner_id": "meta_harness",
+        // An idle agent's program stops; waking it needs a start slot.
+        "runner_online": running || !agent["process"].is_null() || agent["loaded"] == true,
+        // Another runner means that the background commands are gone.
+        "runner_id": format!("{RUNNER}{}", agent["n_lost"]),
         "last_task_error": agent["error"],
         "pending_elicitations": questions,
         "background_task_count": jobs.len(),
@@ -171,7 +178,7 @@ mod tests {
     fn agent(change: Value) -> Value {
         let mut agent = json!({"id": "a1", "tool": "claude", "title": "t.md", "dir": "/w", "model": "claude-opus-5-6", "effort": "low",
             "native": "a-1", "status": "idle", "error": null, "created_ms": 1_798_000_000_000_u64, "updated_ms": 1_798_000_100_000_u64,
-            "archived": false, "queue": [], "background": [], "question": null});
+            "archived": false, "queue": [], "background": [], "n_lost": 0, "question": null, "process": null, "loaded": false});
         for (name, value) in change.as_object().unwrap() {
             agent[name] = value.clone();
         }
@@ -183,9 +190,11 @@ mod tests {
         let class = |change| crate::omnigent::classify(&session(&agent(change))).0;
         assert_eq!(class(json!({})), "ready");
         assert_eq!(class(json!({"status": "running"})), "running");
-        assert_eq!(class(json!({"background": [{"id": "b", "what": "make"}]})), "running");
+        assert_eq!(class(json!({"process": {"pid": 7}, "background": [{"id": "b", "what": "make"}]})), "running");
         assert_eq!(class(json!({"status": "failed", "error": "no quota"})), "error");
         assert_eq!(class(json!({"status": "running", "question": {"id": "q", "questions": [{"question": "Tea?"}]}})), "stuck");
+        let online = |change| session(&agent(change))["runner_online"].clone();
+        assert_eq!((online(json!({})), online(json!({"process": {"pid": 7}})), online(json!({"loaded": true}))), (json!(false), json!(true), json!(true)));
         let shown = session(&agent(json!({})));
         assert_eq!(crate::omnigent::session_model(&shown), Some("claude-opus-5-6"));
         assert_eq!(crate::work::relaunch(&shown, None, None, None).unwrap(), ["claude", "claude-opus-5-6", "low", "/w"]);

@@ -2,7 +2,8 @@
 # Try amh with real agents on Meta Harness, apart from the live records: about 1 minute and a little quota.
 #   tests/meta_harness.sh PATH_OF_AMH PATH_OF_MH
 amh=$(realpath "$1") mh=$(realpath "$2")
-t=$(mktemp -d /tmp/amh_mh.XXXX); mkdir -p "$t"/{state,config,records,work}
+t=$(mktemp -d /tmp/amh_mh.XXXX); mkdir -p "$t"/{state,config,records,work,bin}
+ln -s "$amh" "$t/bin/amh"; export PATH=$t/bin:$PATH
 export AMH_STATE_DIR=$t/state AMH_CFG_DIR=$t/config MH_DIR=$t/mh
 unset OMNIGENT_RUNNER_PRIMARY_SESSION_ID OMO_AGENT_TASK_FILE MH_AGENT AMH_CLIENT
 cat > "$t/state/env.toml" <<X
@@ -13,9 +14,10 @@ launch.starts_per_minute = 9
 meta_harness.dir = "$t/mh"
 X
 printf 'current:\nboss.md\n\nprevious:\n' > "$t/records/TODO.md"
-printf -- '---\nstatus: long_running\nrunat: omnigent://boss\nis_manager: true\npending_task_items: []\n---\n' > "$t/records/boss.md"
-echo "Reply with only the word READY. Run nothing, whatever the instructions above say." > "$t/prompt"
-setsid "$mh" serve 5 & service=$!
+echo "Tell your manager the one word READY with \`$t/bin/amh tell manager\`. Do nothing else." > "$t/prompt"
+setsid "$mh" serve 5 & service=$!; sleep .5
+boss=$("$mh" start claude "$t/work" boss claude-haiku-5-5 low)
+printf -- "---\nstatus: long_running\nrunat: omnigent://$boss\nis_manager: true\npending_task_items: []\n---\n" > "$t/records/boss.md"
 fail() { echo "FAILED: $*"; touch "$t/bad"; }
 within() { for _ in $(seq $(($1 * 5))); do eval "$2" && return; sleep .2; done; fail "$3"; }
 
@@ -23,10 +25,10 @@ one() { # TOOL MODEL
     task=$1_worker.md
     at=$("$amh" task start $task --task-file boss.md --tool $1 --model $2 --effort low --dir "$t/work" --prompt "$t/prompt") || fail "$1 start: $at"
     echo "$1: $at"
-    within 45 "\"$amh\" agent view $task | grep -A1 '^== agent' | grep -qx READY" "$1 never said READY"
+    within 45 "\"$mh\" read $boss 50 | grep -A3 'from=\"$at' | grep -q READY" "$1 did not tell its manager"
     within 9 "\"$amh\" agent status $task | grep -q ^ready" "$1 is not ready: $("$amh" agent status $task)"
-    printf 'Reply with only this sum: 20+22\nNothing else.' | "$amh" tell agent $task --task-file boss.md > "$t/told_$1" 2>&1 || fail "$1 tell: $(cat "$t/told_$1")"
-    within 30 "\"$amh\" agent view $task | grep -A1 '^== agent' | grep -qx 42" "$1 did not answer a message"
+    printf "With $t/bin/amh, tell your manager only this sum: 20+22\nNothing else." | "$amh" tell agent $task --task-file boss.md > "$t/told_$1" 2>&1 || fail "$1 tell: $(cat "$t/told_$1")"
+    within 45 "\"$mh\" read $boss 50 | grep -A3 'from=\"$at' | grep -q 42" "$1 did not answer a message"
     "$amh" agent stop $task > /dev/null || fail "$1 stop"
 }
 one claude claude-haiku-5-5 & a=$!; one codex gpt-6.3-astra & wait $a $!
