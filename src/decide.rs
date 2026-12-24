@@ -364,6 +364,10 @@ pub fn redirect_reason(tag: &str, thread: Option<&Task>, stored: &str) -> String
 // 🧑 "relayed messages count as system messages and agent replies thus do not get dispatched back to the human for those"
 pub fn relays_human(message: &str) -> bool {
     let lower = message.to_lowercase();
+    // 2026-12-24: a notice to all projects ("The human asked for ... No answer needed.") sent the human each agent's reply.
+    if ["no answer needed", "no reply needed"].iter().any(|mark| lower.contains(mark)) {
+        return false;
+    }
     ["human (verbatim)", "from the human", "the human wrote", "the human said", "the human asked"]
         .iter()
         .any(|mark| lower.contains(mark))
@@ -1798,6 +1802,8 @@ mod tests {
         assert!(relays_human("From the human, in the t thread: \"do it\""));
         assert!(relays_human("see /w/manager_mail/zulip-123.txt"));
         assert!(!relays_human("CPU coordination is now enforced"));
+        assert!(relays_human("The human asked for fmtm in all projects."));
+        assert!(!relays_human("The human asked for fmtm in all projects. No answer needed."));
     }
 
     #[test]
