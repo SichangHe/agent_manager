@@ -1428,7 +1428,13 @@ pub fn run(values: &Value) -> Result<u8, String> {
             };
             // On this machine the files are copied to the same kind of private folder a remote receiver gets.
             let mut message = message;
-            if !attached.is_empty() {
+            // mac_main_manager.md, 2026-12-24: told an agent on another machine by its address, `--attach` named a copy on the sender's machine.
+            if !attached.is_empty() && omnigent::lives_elsewhere(&settings, &to)? {
+                for (path, size) in &attached {
+                    let (name, url) = crate::zulip::upload(&settings, path).map_err(failed)?;
+                    message += &format!("\n{}", crate::agent_files::upload_line(&name, &url, *size));
+                }
+            } else if !attached.is_empty() {
                 let id = format!("local-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
                 let dir = crate::agent_files::received_dir(&settings::state_dir(), &id).map_err(|e| format!("amh: {e}"))?;
                 for (path, size) in &attached {

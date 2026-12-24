@@ -221,13 +221,18 @@ pub fn pass(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i
     decide(settings, store, buckets, now).unwrap_or_else(|error| vec![format!("quota pause: {error}")])
 }
 
+thread_local! {
+    /// The token log as the last pass read it, so that the next reads only new requests; ~2 MB.
+    static TOKENS: std::cell::Cell<Option<crate::quota_tokens::Log>> = const { std::cell::Cell::new(None) };
+}
+
 fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64) -> Result<Vec<String>, String> {
     let old = read(&store.state_dir);
     let mut lines = Vec::new();
     let mut state = serde_json::Map::new();
     let mut waiting = serde_json::Map::new();
     let off = settings::get(settings, "quota.priority_pause") == "false";
-    let log = match crate::quota_tokens::Log::read(&crate::quota_apikey::usage_db_path(settings), now) {
+    let log = match crate::quota_tokens::Log::read(&crate::quota_apikey::usage_db_path(settings), now, TOKENS.take()) {
         Ok(log) => Some(log),
         Err(_) => None,
     };
@@ -321,6 +326,7 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
         }
         state.insert(pool, entry);
     }
+    TOKENS.set(log);
     let text = json!({"at": now, "pools": state, "waiting": waiting}).to_string();
     crate::taskfile::write(&store.state_dir.join(FILE), &text).map_err(|error| format!("cannot write {FILE}: {error}"))?;
     Ok(lines)

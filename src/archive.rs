@@ -19,18 +19,16 @@ pub fn archive_events(
 ) -> Result<usize, String> {
     let cutoff = now - Duration::days(30);
     let mut days: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for event in database.events()? {
+    for event in database.events_before(cutoff)? {
         let Some(time) = event["time"].as_str() else {
             continue;
         };
         let Ok(time) = DateTime::parse_from_rfc3339(time) else {
             continue;
         };
-        if time < cutoff {
-            days.entry(time.with_timezone(&Utc).format("%Y-%m-%d").to_string())
-                .or_default()
-                .push(event);
-        }
+        days.entry(time.with_timezone(&Utc).format("%Y-%m-%d").to_string())
+            .or_default()
+            .push(event);
     }
     let mut ids = Vec::new();
     for (day, events) in days {
@@ -95,17 +93,24 @@ fn archive_resolved_items(
 
 /// Archive old resolved requests only after their dated records are durably stored.
 pub fn archive_requests(store: &Store, now: DateTime<Utc>) -> Result<usize, String> {
-    let mut tasks = store.all()?;
-    let mut referenced = BTreeSet::new();
-    for task in &tasks {
-        for request in requests::read(task)? {
-            referenced.extend(request.blockers);
-        }
-    }
-    let mut count = archive_resolved_items(store, now, &referenced)?;
     let cutoff = now - Duration::days(30);
-    for task in &mut tasks {
-        let records = requests::read(task)?;
+    let old = |request: &requests::Request| {
+        request.stage == requests::Stage::Resolved
+            && request.resolved_at.as_deref().and_then(|time| DateTime::parse_from_rfc3339(time).ok()).is_some_and(|time| time < cutoff)
+    };
+    let mut referenced = BTreeSet::new();
+    let mut owners = Vec::new();
+    store.for_each(|task| {
+        let records = requests::read(&task)?;
+        referenced.extend(records.iter().flat_map(|request| request.blockers.iter().cloned()));
+        if records.iter().any(old) {
+            owners.push((task.name, records));
+        }
+        Ok(())
+    })?;
+    let mut count = archive_resolved_items(store, now, &referenced)?;
+    for (name, records) in owners {
+        let ids: Vec<String> = records.iter().map(|request| request.id.clone()).collect();
         let mut keep = Vec::new();
         let mut days: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for request in records {
@@ -124,7 +129,7 @@ pub fn archive_requests(store: &Store, now: DateTime<Utc>) -> Result<usize, Stri
                 continue;
             };
             days.entry(time.with_timezone(&Utc).format("%Y-%m-%d").to_string()).or_default().push(serde_json::json!({
-                "id": request.id, "owner": task.name, "text": request.text,
+                "id": request.id, "owner": name, "text": request.text,
                 "creator": request.creator, "source": request.source, "stage": request.stage.text(),
                 "blockers": request.blockers, "evidence": request.evidence, "resolved_at": request.resolved_at
             }));
@@ -137,13 +142,12 @@ pub fn archive_requests(store: &Store, now: DateTime<Utc>) -> Result<usize, Stri
             count += records.len();
         }
         // Each owner is changed under its own short lock, read fresh: the pass itself runs without the store lock.
-        let archived: BTreeSet<String> = requests::read(task)?
+        let archived: BTreeSet<String> = ids
             .into_iter()
-            .map(|r| r.id)
             .filter(|id| !keep.iter().any(|k| &k.id == id))
             .collect();
         let _lock = store.lock()?;
-        let mut fresh = store.load(&task.name)?;
+        let mut fresh = store.load(&name)?;
         let left: Vec<_> = requests::read(&fresh)?
             .into_iter()
             // Removed only if still resolved as when it was archived (a request reopened since stays).

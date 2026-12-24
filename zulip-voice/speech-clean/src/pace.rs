@@ -21,10 +21,10 @@ const MIN_CLAUSE: usize = 4;
 /// The pause after a Chinese mark: Kokoro itself cuts only at ASCII `.!?`, so each clause is spoken by itself.
 fn mark_ms(c: char) -> u32 {
     match c {
-        '。' | '！' | '？' => 200,
-        '；' => 150,
-        '：' => 130,
-        '，' => 70,
+        '。' | '！' | '？' | '.' | '!' | '?' => 200,
+        '；' | ';' => 150,
+        '：' | ':' => 130,
+        '，' | ',' => 70,
         '、' => 40,
         _ => 0,
     }
@@ -51,6 +51,29 @@ fn runs(text: &str) -> Vec<(bool, &str)> {
     out.push((false, &text[at..]));
     out.retain(|(chinese, t)| *chinese || says(t));
     out
+}
+
+/// `part` without its brackets when one's partner is in another part: Kokoro makes a noise like a syllable of a lone one.
+fn without_lone_brackets(part: &str) -> String {
+    let n = |marks: &str| part.chars().filter(|&c| marks.contains(c)).count();
+    let lone = n("（(") != n("）)");
+    part.chars().filter(|&c| !(lone && "（）()".contains(c))).collect()
+}
+
+/// An English run beside Chinese: its full-width marks in ASCII, which the English voice knows, and the pause after its last mark (none after a list number, `1.`).
+fn beside_chinese(run: &str) -> (String, u32) {
+    let run = run.trim();
+    let list_number = run.strip_suffix('.').is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()));
+    let pause = if list_number { 0 } else { run.chars().rev().map(mark_ms).take_while(|&ms| ms > 0).max().unwrap_or(0) };
+    let mut out = String::new();
+    for c in run.chars() {
+        match "，、；：。！？（）".chars().position(|full| full == c).and_then(|i| ",,;:.!?()".chars().nth(i)) {
+            Some('(') => out += " (",
+            Some(mark) => out.extend([mark, ' ']),
+            None => out.push(c),
+        }
+    }
+    (out.trim_end().into(), pause)
 }
 
 /// A Chinese run cut after its punctuation marks, each clause with the pause after it.
@@ -81,8 +104,14 @@ impl Cleaner {
     /// The steps that speak the cleaned `text`.
     pub fn steps(&self, text: &str) -> Vec<Step> {
         let mut out = Vec::new();
-        for (chinese, run) in runs(text) {
-            let parts = if chinese { clauses(run) } else { vec![(run.to_string(), 0)] };
+        let runs = runs(text);
+        let mixed = runs.iter().any(|(chinese, _)| *chinese);
+        for (chinese, run) in runs {
+            let parts = match (chinese, mixed) {
+                (true, _) => clauses(run).into_iter().map(|(part, pause)| (without_lone_brackets(&part), pause)).collect(),
+                (false, true) => vec![beside_chinese(&without_lone_brackets(run))],
+                (false, false) => vec![(run.to_string(), 0)],
+            };
             for (part, pause) in parts {
                 let texts = self.split_questions(&part);
                 let last = texts.len().saturating_sub(1);
@@ -180,8 +209,18 @@ mod tests {
         let step = |chinese, text: &str, pause_ms| Step { chinese, text: text.into(), pause_ms };
         assert_eq!(
             rules().steps("Is it on? It is. 好，服务器已经重启，可以用了吗？Yes."),
-            [step(false, "Is it on?", None), step(false, "It is. ", Some(0)), step(true, "好，服务器已经重启，", Some(70)), step(true, "可以用了吗？", Some(200)), step(false, "Yes.", Some(0))]
+            [step(false, "Is it on?", None), step(false, "It is.", Some(200)), step(true, "好，服务器已经重启，", Some(70)), step(true, "可以用了吗？", Some(200)), step(false, "Yes.", Some(200))]
         );
+        assert_eq!(
+            rules().steps("用 Rust，再重启 server。那是 VR？Rust（很快）"),
+            [
+                step(true, "用", Some(0)), step(false, "Rust,", Some(70)), step(true, "再重启", Some(0)), step(false, "server.", Some(200)),
+                step(true, "那是", Some(0)), step(false, "VR?", None), step(false, "Rust", Some(0)), step(true, "很快", Some(0))
+            ]
+        );
+        assert_eq!(rules().steps("用 Rust (fast) 很好")[1], step(false, "Rust (fast)", Some(0)));
+        assert_eq!(rules().steps("很快（Rust）。")[1], step(false, "Rust.", Some(200)));
+        assert_eq!(rules().steps("1. 打开"), [step(false, "1.", Some(0)), step(true, "打开", Some(0))]);
         assert_eq!(rules().steps(" ... "), []);
     }
 

@@ -552,6 +552,50 @@
   {
    "in": "done\n=====\nnext",
    "out": "done next"
+  },
+  {
+   "in": "他说“你好”，然后走了。",
+   "out": "他说你好，然后走了。"
+  },
+  {
+   "in": "他说\"你好\"，然后走了。",
+   "out": "他说你好，然后走了。"
+  },
+  {
+   "in": "打开‘设置’页面。",
+   "out": "打开设置页面。"
+  },
+  {
+   "in": "他说“hello world”，然后走了。",
+   "out": "他说hello world，然后走了。"
+  },
+  {
+   "in": "点 \"Save as new file\" 按钮",
+   "out": "点 Save as new file 按钮"
+  },
+  {
+   "in": "“你好。”",
+   "out": "你好。"
+  },
+  {
+   "in": "The word \"你好\" means hello.",
+   "out": "The word quote 你好 unquote means hello."
+  },
+  {
+   "in": "She said “the word 你好 is nice” to me.",
+   "out": "She said quote the word 你好 is nice unquote to me."
+  },
+  {
+   "in": "> 你好，世界",
+   "out": "引用：你好，世界，引用完"
+  },
+  {
+   "in": "点 “Save as new file” 和 \"好\"",
+   "out": "点 Save as new file 和 好"
+  },
+  {
+   "in": "请用 git rebase -i HEAD 改“历史”",
+   "out": "请用 git rebase -i head 改历史"
   }
  ]
 }
