@@ -56,3 +56,11 @@
 - state: record `amh-revive.json` (per task: address, first seen, resumed at,
     background commands and runner; replacement times; outage start;
     last refusal by the proxy)
+- the Omnigent host itself was killed or crashed and
+    systemd started it again:
+    the watcher tells a main manager within about a minute
+    (`src/host_restarts.rs`)
+    - it compares systemd's `NRestarts` with record `amh-host-restarts.txt`;
+        a restart by hand sets that count to 0 and is not reported
+    - setting `omnigent.host_unit`, a user unit;
+        default `omnigent-host.service`

@@ -94,6 +94,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("manager.tools", Text),
     ("meta_harness.dir", Text),
     ("omnigent.token", Text),
+    ("omnigent.host_unit", Text),
     ("omnigent.url", Text),
     ("quota.apikey.*.monthly_tokens", Number),
     ("quota.apikey.*.monthly_usd", Number),

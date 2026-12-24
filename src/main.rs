@@ -28,6 +28,7 @@ mod guest_files;
 mod guest_history;
 mod guest_replace;
 mod history;
+mod host_restarts;
 mod job_watch;
 mod jobs;
 mod log;

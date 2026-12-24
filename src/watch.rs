@@ -2717,6 +2717,7 @@ pub fn run() -> u8 {
     let mut last_state_post: Option<Instant> = None;
     let mut topics_due = Instant::now();
     let mut last_stuck_check: Option<Instant> = None;
+    let mut last_host_check: Option<Instant> = None;
     let mut state_post: (Option<u64>, String) = (None, String::new());
     // Only one watcher may run: request notifications are read and sent without the amh lock, so a second watcher would send them twice.
     let _single = match watcher_lock(&settings::state_dir()) {
@@ -2910,6 +2911,13 @@ pub fn run() -> u8 {
                 Err(error) => log(&format!("amh-state message not updated: {error}")),
             }
             log_elapsed("amh-state message", phase);
+        }
+        if last_host_check.is_none_or(|last| last.elapsed() > Duration::from_secs(60)) {
+            last_host_check = Some(Instant::now());
+            match crate::host_restarts::check(&settings, &store) {
+                Ok(line) => line.iter().for_each(|line| log(line)),
+                Err(error) => log(&format!("restarts of the Omnigent host not checked: {error}")),
+            }
         }
         if last_stuck_check.is_none_or(|last| last.elapsed() > Duration::from_secs(600)) {
             last_stuck_check = Some(Instant::now());
