@@ -2917,6 +2917,10 @@ pub fn run() -> u8 {
                 Ok(lines) => lines.iter().for_each(|line| log(line)),
                 Err(error) => log(&format!("waiting messages not checked: {error}")),
             }
+            match crate::job_watch::check(&settings, &store, boot_time().unwrap_or_default() as i64, crate::replies::now_s()) {
+                Ok(line) => line.iter().for_each(|line| log(line)),
+                Err(error) => log(&format!("job_watch not checked: {error}")),
+            }
         }
         // Every machine opens the topics of its own agents; after a failure it waits an hour.
         if topics_due <= Instant::now() {
