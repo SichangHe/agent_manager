@@ -69,7 +69,9 @@ fn next_keep(keep: Option<usize>, busy: &[bool], recent: Burn, since: Burn, age_
     if recent.over() && since.over() && age_s >= STEP_S {
         let running = busy[..now].iter().filter(|b| **b).count();
         let fit = (running as f64 * (recent.ceiling / recent.rate).clamp(0.0, 1.0)).floor() as usize;
-        return Some(match fit.min(running.saturating_sub(1)) {
+        // The first of several always stays for one more step: from "all" straight to "none", priority would decide nothing.
+        let least = usize::from(running > 1 && recent.ceiling > 0.0);
+        return Some(match fit.max(least).min(running.saturating_sub(1)) {
             0 => 0,
             fit => past(0, fit).unwrap_or(now),
         });
@@ -334,7 +336,7 @@ pub fn status_lines(state_dir: &Path, now: i64) -> String {
     }
     let pools = file["pools"].as_object().into_iter().flatten();
     let why: Vec<&str> = pools.filter(|(_, p)| p["keep"].is_u64()).filter_map(|(_, p)| p["why"].as_str()).collect();
-    format!("priority pause: {live} low-priority workers wait: {}\n", why.join("; "))
+    format!("priority pause: {live} workers wait, lowest `amh task priorities` first: {}\n", why.join("; "))
 }
 
 #[cfg(test)]

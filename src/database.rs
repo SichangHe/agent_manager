@@ -1482,15 +1482,15 @@ impl Database {
         query.query_map([after], |row| row.get(0)).map_err(error)?.collect::<Result<_, _>>().map_err(error)
     }
 
-    /// The subjects of the later events of this kind, each with the address that acted.
-    pub fn subjects_since(&self, after: i64, kind: &str) -> Result<Vec<(String, String)>, String> {
+    /// The subjects of the later events of this kind, each with the address that acted and the evidence given.
+    pub fn subjects_since(&self, after: i64, kind: &str) -> Result<Vec<(String, String, String)>, String> {
         let mut query = self
             .0
             // NOT INDEXED: walk the id range; with DISTINCT, SQLite chose a full scan of `events_by_subject` (~7 ms under the store lock).
-            .prepare_cached("SELECT DISTINCT subject, actor FROM events NOT INDEXED WHERE id > ?1 AND kind = ?2")
+            .prepare_cached("SELECT DISTINCT subject, actor, COALESCE(json_extract(data, '$.evidence'), '') FROM events NOT INDEXED WHERE id > ?1 AND kind = ?2")
             .map_err(error)?;
         let rows = query
-            .query_map(params![after, kind], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map(params![after, kind], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .map_err(error)?;
         rows.collect::<Result<_, _>>().map_err(error)
     }
