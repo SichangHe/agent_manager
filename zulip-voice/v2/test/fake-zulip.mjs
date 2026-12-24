@@ -13,7 +13,7 @@ export const parseValue = (k, v) => { if (RAW.has(k)) return v; try { return JSO
 const KEYWORDS = JSON.parse(readFileSync(new URL('./keywords.json', import.meta.url), 'utf8'));   // `amh keywords --json` (amh 77bf4c2)
 
 /** `keywords`: the relay's `keywords` answer (`[]` = a guest's relay; `null` = an older relay that never answers). */
-export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = ms => `/_audio/${ms}.wav`, keywords = KEYWORDS} = {}) {
+export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, linkMs = Infinity, audioUrl = ms => `/_audio/${ms}.wav` + (linkMs < Infinity ? `?until=${Date.now() + linkMs}` : ''), keywords = KEYWORDS} = {}) {
   const messages = [], events = [], calls = [], polls = [];   // polls: every `events` request {at, queue}   // calls: every API call except events: {at, method, path}
   const pollers = new Set();
   const routing = {priorities: {}, closed: []};
@@ -59,7 +59,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
     const reply = fields => post({sender: RELAY_BOT, stream: RELAY, topic: 'result', content: JSON.stringify({voice: 1, op: 'result', id: req.id, timings: {queueMs: 1, workMs: 1}, ...fields}), unread: false});
     if (req.op === 'tts') {
       const durationMs = req.texts.length * ttsMsPerChunk;
-      reply({texts: req.texts, offsetsMs: req.texts.map((_, i) => i * ttsMsPerChunk), durationMs, audioURL: audioUrl(durationMs), uri: '/user_uploads/fake/tts.wav'});
+      reply({texts: req.texts, offsetsMs: req.texts.map((_, i) => i * ttsMsPerChunk), durationMs, audioURL: audioUrl(durationMs), uri: `/user_uploads/fake/tts-${durationMs}.wav`});
     } else if (req.op === 'ping') reply({workers: {stt: 'up', tts: 'up'}, active: 0, uptimeS: 1, priorities: routing.priorities, closed: routing.closed});
     else if (req.op === 'send') reply({messageId: post({sender: HUMAN, topic: req.topic, content: req.items.map(i => i.text ?? '').join(' ').trim() || '(voice)', unread: false})});
     else if (req.op === 'keywords') { if (keywords) reply({keywords}); }
@@ -120,6 +120,8 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl = 
     }
     if (method === 'GET' && topicsOf) { const newest = new Map(); for (const x of messages) if (x.stream_id === Number(topicsOf[1])) newest.set(x.subject, x.id); return ok({topics: [...newest].map(([name, max_id]) => ({name, max_id}))}); }
     if (method === 'POST' && (path === 'user_topics' || path === 'users/me/subscriptions/properties')) return ok({});
+    const clip = /^user_uploads\/fake\/tts-(\d+)\.wav$/.exec(path);   // a new link to a clip: links live `linkMs`, about a minute on the real server
+    if (method === 'GET' && clip) return ok({url: audioUrl(Number(clip[1]))});
     if (method === 'POST' && path === 'user_uploads') return ok({uri: '/user_uploads/fake/upload.bin'});
     return err(404, 'BAD_REQUEST', `fake zulip: unhandled ${method} ${path}`);
   }

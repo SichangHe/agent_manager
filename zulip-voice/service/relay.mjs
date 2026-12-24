@@ -27,6 +27,8 @@ const COALESCE_MS = 3000;        // messages arriving within this window of the 
 const ORPHAN_SWEEP_MS = 1000 * Number(process.env.VOICE_ORPHAN_SWEEP_S || 300);   // listing 500 messages and attachments costs 3+ calls; deletes are capped below
 const MAX_DELETES_PER_SWEEP = 40;
 const CLEANUP_RESERVE_CALLS = 100;   // Zulip calls kept for live traffic (stt, send, ping); cleanup waits below this
+const AHEAD_GRACE_MS = 400;      // a look-ahead TTS request starts this much later, for the request it was sent with
+const PROACTIVE_KEEP_MS = 5000;  // a prepared chunk's audio is kept this long after it was made: encoding, upload and the message to the page take 1-2 s
 const KEEP_MS = 7 * 86400000;   // kept STT clips and noise snippets
 const SWEEP_INTERVAL_MS = 3600000;   // cleanup runs once an hour: at about 100 KB per clip even 500 clips an hour stay far below the 100 MB cap, and deletes are the main Zulip API cost
 const EARLY_SWEEP_FRACTION = 0.8;    // ...unless the stored clips pass this share of the cap
@@ -259,7 +261,9 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   /** Resolves once no STT job runs or waits: proactive TTS yields to dictation (on the M1 both share the CPU). */
   const sttIdle = async () => { while (pools.stt.stats().running + pools.stt.stats().waiting > 0) await new Promise(r => setTimeout(r, 50)); };
   /** Proactive work waits here before each worker call: STT and explicit TTS (what a human waits for) always go first. */
-  const humanIdle = async (ahead = false) => { while (explicitTts > 0 || (!ahead && aheadTts > 0) || pools.stt.stats().running + pools.stt.stats().waiting > 0) await new Promise(r => setTimeout(r, 25)); };
+  const humanIdle = async (ahead = false, key = null) => { while (!wanted.has(key) && (explicitTts > 0 || (!ahead && aheadTts > 0) || pools.stt.stats().running + pools.stt.stats().waiting > 0)) await new Promise(r => setTimeout(r, 25)); };
+  /** Texts (cache keys) rendered as proactive work that a page asked for meanwhile: they no longer yield, the page waits for that very render. */
+  const wanted = new Set();
   /** A proactive text cut into worker calls of whole sentences, about `max` chars each, so a waiting explicit request starts within one piece's render time (well under 1 s for 200 chars). A trailing U+2029 paragraph mark stays on the last piece. */
   const proactivePieces = (text, max = 200) => {
     if (text.length <= max) return [text];
@@ -319,7 +323,8 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   function renderShared(text) {
     const key = cacheKey(text);
     let job = rendering.get(key);
-    if (!job) { job = renderOne(text).then(wav => { cachePut(text, wav); return wav; }).finally(() => rendering.delete(key)); rendering.set(key, job); }
+    if (job) wanted.add(key);
+    else { job = renderOne(text).then(wav => { cachePut(text, wav); return wav; }).finally(() => { rendering.delete(key); wanted.delete(key); }); rendering.set(key, job); }
     return job;
   }
 
@@ -328,6 +333,9 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     const t = now();
     const texts = request.texts ?? [request.text];
     const wavs = [], kept = [];
+    // 🧑 "Sometimes the web app takes forever to. Play a play playback." (reports 2026-12-23 20:52, 2026-12-24 01:49, 02:03): the page sends the chunk it waits for and the look-ahead behind it
+    // together, and the look-ahead got here up to 0.1 s earlier, so its first chunk was rendered first. It starts a moment later: what a page waits for is then known.
+    if (request.ahead) await new Promise(r => setTimeout(r, AHEAD_GRACE_MS));
     let cached = 0;
     try { for (const text of texts) {
       if (!request.proactive) {
@@ -341,10 +349,20 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
         wavs.push(wav);
         continue;
       }
-      // proactive: piece by piece, yielding to every request a human waits for
-      const parts = [];
-      for (const piece of proactivePieces(text)) { await humanIdle(); parts.push(await renderOne(piece)); }
-      wavs.push(parts.length === 1 ? parts[0] : bundleWavs(parts).bytes);
+      // proactive: piece by piece, yielding to every request a human waits for, unless that request is for this very text (2026-12-24 02:16: made twice, and the page waited 9 s for the second)
+      const key = cacheKey(text);
+      let job = rendering.get(key);
+      if (!job) {
+        job = (async () => {
+          const parts = [];
+          for (const piece of proactivePieces(text)) { await humanIdle(false, key); parts.push(await renderOne(piece)); }
+          return parts.length === 1 ? parts[0] : bundleWavs(parts).bytes;
+        })().finally(() => { rendering.delete(key); wanted.delete(key); });
+        rendering.set(key, job);
+      }
+      const wav = await job;
+      wavs.push(wav);
+      aheadMade.set(key, wav); setTimeout(() => { if (aheadMade.get(key) === wav) aheadMade.delete(key); }, PROACTIVE_KEEP_MS).unref();   // until the page has the prepared clip
     } } finally { for (const k of kept) aheadMade.delete(k); }
     const gpuMs = now() - t;
     result.synthMs = gpuMs;   // the rendering part of `timings.workMs` (the rest is encoding and upload): a client's slow-playback report tells GPU time from the rest
