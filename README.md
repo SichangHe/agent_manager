@@ -28,8 +28,8 @@ one program for agents and managers; usage lives in `amh --help`, not here
 - watcher: `amh manager watch` in the foreground; `amh-watch.service` is the user systemd unit for it
 - quota: `amh quota status` and the observer `amh quota serve` (user unit `amh-quota.service`); design in `docs/quota-manager.md`
 - `use-amh`: stub that old command names link to
-- test: `cargo test`
 - once per clone: `git config core.hooksPath .githooks`, so a commit formats the documents in `docs/` it touches with `fmtm`
+- test: `cargo test`
     - the pure decisions on small made-up inputs: what each action changes in a task record or prints, the refusals, the texts, the tree, closing, replacing a manager, mail threads and building and parsing, the watcher, the guest mailbox, starting agents
     - no fake Omnigent or mail server: input and output is tested in production
     - before deploying a change, try it on a copy that touches nothing live: `AMH_STATE_DIR` = a temporary folder holding a copy of `env.toml` whose `work_logs` is a temporary root, whose `mail.human_address` is the agent's own address, and without `[guest]`
