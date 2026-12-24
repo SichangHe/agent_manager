@@ -577,6 +577,23 @@ pub fn task_log(watch: &str, actions: &str, name: &str, address: &str, n: usize)
         .collect()
 }
 
+/// The newest `n` of `task_log`'s lines and the task's stored `events` (JSON), as one list in time order; long lines are cut.
+pub fn with_events(log: &str, events: &[String], n: usize) -> String {
+    let events = events.iter().map(|line| {
+        let event: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+        let text = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
+        // As in the logs: this machine's local time, to the second.
+        let time = chrono::DateTime::parse_from_rfc3339(&text("time"))
+            .map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_else(|_| text("time"));
+        let line = format!("{time} {} {}: {} {}", text("actor"), text("kind"), text("subject"), event["data"]);
+        line.chars().take(300).collect::<String>()
+    });
+    let mut lines: Vec<String> = log.lines().map(str::to_owned).chain(events).collect();
+    lines.sort_by(|a, b| a.get(..19).cmp(&b.get(..19)));
+    lines[lines.len().saturating_sub(n)..].iter().map(|line| format!("{line}\n")).collect()
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -1088,6 +1105,18 @@ pub mod tests {
         assert_eq!(
             task_log(watch, actions, "t_a.md", "omnigent://a", 2),
             "2026-10-06 10:00:05 mail m-1.txt 'x' -> t_a.md\n2026-10-06 10:00:07 omnigent://a exit=0 {\"action\":\"human\"}\n"
+        );
+    }
+
+    #[test]
+    fn a_task_log_has_its_events_in_the_same_list() {
+        let at = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap().and_local_timezone(chrono::Local).unwrap().with_timezone(&chrono::Utc).to_rfc3339();
+        let event = |s: &str| serde_json::json!({"id": 1, "time": at(s), "actor": "user:x", "kind": "task changed", "subject": "t_a.md", "data": {}}).to_string();
+        let events = [event("2026-10-06 10:00:01"), event("2026-10-06 10:00:06")];
+        let log = "2026-10-06 10:00:05 first\n2026-10-06 10:00:07 last\n";
+        assert_eq!(
+            with_events(log, &events, 3),
+            "2026-10-06 10:00:05 first\n2026-10-06 10:00:06 user:x task changed: t_a.md {}\n2026-10-06 10:00:07 last\n"
         );
     }
 
