@@ -2129,6 +2129,29 @@ fn parts_heard_again_as_one() {
     let mut e = env(); e.start(); e.kw(Kw::Attention); let first = e.utt + 1; e.speak("Fix the build please."); let last = e.utt + 1; e.speak("It is red. Tomato."); e.after(6000);
     let n = e.sent.len(); e.ev(Ev::Joined { first, last, text: "Fix the build please, it is red.".into() }); e.after(6000); assert_eq!(e.sent.len(), n); assert!(!e.core.session_open());
 }
+/// The same when the recognizer names the words, not the utterances: its segments begin and end elsewhere (Neovim). No word around them is lost or said twice.
+#[test]
+fn words_heard_again_as_one() {
+    let go = |parts: &[&str], old: &str, new: &str| {
+        let mut e = env(); e.start(); e.kw(Kw::Attention);
+        for p in parts { e.speak(p); }
+        e.ev(Ev::JoinedText { old: old.into(), new: new.into() }); e.after(300);
+        e.kw(Kw::Tomato); e.speak("Now. Tomato."); e.after(6000); e.ok(); assert_eq!(e.sent.len(), 1, "{}", e.acts()); e.sent[0].clone()
+    };
+    let parts = ["Attention. First look. Count the tasks", "using the ghost. Stuff, then", "steal from it. And stop."];
+    let kept = go(&parts, "", "");
+    let (old, new) = ("Count the tasks using the ghost. Stuff, then steal from it.", "Count the tasks using the ghost stuff, then steal from it.");
+    assert_eq!(go(&parts, old, new), "First look. Count the tasks using the ghost stuff, then steal from it. And stop. Now.");
+    assert_eq!(go(&["Attention. Count the tasks using the ghost.", "Stuff, then steal from it."], &format!("Attention. {old}"), &format!("Attention. {new}")), format!("{new} Now."));
+    // the reply holds an earlier hearing of one word: still the one place that fits
+    assert_eq!(go(&["First look. Count the tasks using a ghost.", "Stuff, then steal from it. And stop."], old, new), "First look. Count the tasks using the ghost stuff, then steal from it. And stop. Now.");
+    for (old, new) in [("Look at the other file. Then close it.", "Look at the other file then close it."), (old, "Thank you."), (old, "Count the tasks using the ghost stuff, then steal from it. Potato next."), ("look", "Look")] { assert_eq!(go(&parts, old, new), kept, "{old} -> {new}"); }
+    // said twice: the newest
+    assert_eq!(go(&["Fix the. Build now.", "Yes.", "Fix the. Build now."], "Fix the. Build now.", "Fix the build now."), "Fix the. Build now. Yes. Fix the build now. Now.");
+    // after the reply was sent nothing happens
+    let mut e = env(); e.start(); e.kw(Kw::Attention); e.speak("Fix the build please."); e.speak("It is red. Tomato."); e.after(6000);
+    let n = e.sent.len(); e.ev(Ev::JoinedText { old: "Fix the build please. It is red.".into(), new: "Fix the build please, it is red.".into() }); e.after(6000); assert_eq!(e.sent.len(), n); assert!(!e.core.session_open());
+}
 /// 🧑 2026-12-23 "When I attach the number to a command, it ignores the number": the words of a move arrive one by one ("back." -> "back three." -> "back three messages."): it runs once, whole.
 #[test]
 fn a_number_after_a_move_counts() {
