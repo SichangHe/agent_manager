@@ -53,15 +53,20 @@ fn runs(text: &str) -> Vec<(bool, &str)> {
     out
 }
 
-/// An English run beside Chinese: its full-width marks in ASCII, which the English voice knows, no bracket whose partner is in another run, and the pause after its last mark (none after a list number, `1.`).
+/// `part` without its brackets when one's partner is in another part: Kokoro makes a noise like a syllable of a lone one.
+fn without_lone_brackets(part: &str) -> String {
+    let n = |marks: &str| part.chars().filter(|&c| marks.contains(c)).count();
+    let lone = n("（(") != n("）)");
+    part.chars().filter(|&c| !(lone && "（）()".contains(c))).collect()
+}
+
+/// An English run beside Chinese: its full-width marks in ASCII, which the English voice knows, and the pause after its last mark (none after a list number, `1.`).
 fn beside_chinese(run: &str) -> (String, u32) {
     let run = run.trim();
-    let n = |marks: &str| run.chars().filter(|&c| marks.contains(c)).count();
-    let lone_bracket = n("（(") != n("）)");
     let list_number = run.strip_suffix('.').is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()));
     let pause = if list_number { 0 } else { run.chars().rev().map(mark_ms).take_while(|&ms| ms > 0).max().unwrap_or(0) };
     let mut out = String::new();
-    for c in run.chars().filter(|&c| !(lone_bracket && "（）()".contains(c))) {
+    for c in run.chars() {
         match "，、；：。！？（）".chars().position(|full| full == c).and_then(|i| ",,;:.!?()".chars().nth(i)) {
             Some('(') => out += " (",
             Some(mark) => out.extend([mark, ' ']),
@@ -103,8 +108,8 @@ impl Cleaner {
         let mixed = runs.iter().any(|(chinese, _)| *chinese);
         for (chinese, run) in runs {
             let parts = match (chinese, mixed) {
-                (true, _) => clauses(run),
-                (false, true) => vec![beside_chinese(run)],
+                (true, _) => clauses(run).into_iter().map(|(part, pause)| (without_lone_brackets(&part), pause)).collect(),
+                (false, true) => vec![beside_chinese(&without_lone_brackets(run))],
                 (false, false) => vec![(run.to_string(), 0)],
             };
             for (part, pause) in parts {
@@ -210,7 +215,7 @@ mod tests {
             rules().steps("用 Rust，再重启 server。那是 VR？Rust（很快）"),
             [
                 step(true, "用", Some(0)), step(false, "Rust,", Some(70)), step(true, "再重启", Some(0)), step(false, "server.", Some(200)),
-                step(true, "那是", Some(0)), step(false, "VR?", None), step(false, "Rust", Some(0)), step(true, "很快）", Some(0))
+                step(true, "那是", Some(0)), step(false, "VR?", None), step(false, "Rust", Some(0)), step(true, "很快", Some(0))
             ]
         );
         assert_eq!(rules().steps("用 Rust (fast) 很好")[1], step(false, "Rust (fast)", Some(0)));

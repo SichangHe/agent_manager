@@ -23,5 +23,6 @@ One copy of the rules for both apps. 🧑 2026-12-23 "I think we've been having 
 - pauses and joining, `src/pace.rs`: the text is cut into English and Chinese runs, Chinese runs into clauses, runs into questions; the engine speaks each piece, the silence it
   makes around each is trimmed, and fixed pauses are put between (350 ms between sentences, `question_ms` after a question, 40 to 200 ms more after Chinese marks, 450 ms or `paragraph_ms` at the end)
     - an English run beside Chinese gets its Chinese marks in ASCII and the pause of its last mark (`Rust，` 70 ms, `server。` 200 ms more)
+    - a bracket whose partner is in another piece is dropped: Kokoro makes a syllable-like noise of it (`很快（` was heard as `很快语`)
 - C interface: `src/ffi.rs`
 - tests (CI, Linux and Mac): `cargo test --release` runs the shared vectors, `../speech-clean-test.py` runs them the way the speech server calls it
