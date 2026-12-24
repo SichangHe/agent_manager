@@ -55,7 +55,7 @@ export function parseRequest(message, humanId, streamId) {
     if (!Array.isArray(request.texts) || !request.texts.length || request.texts.length > (request.proactive ? MAX_TAIL_BATCH : MAX_BATCH) || request.texts.some(t => typeof t !== 'string' || !t.trim()) || request.texts.join('').length > (request.proactive ? 4 * MAX_TEXT_CHARS : MAX_TEXT_CHARS)) return invalid;
   } else if (request.op === 'tts' && (typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_TEXT_CHARS)) return invalid;
   if (request.op === 'tts' && request.ahead !== undefined && typeof request.ahead !== 'boolean') return invalid;
-  if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.noise !== undefined && typeof request.noise !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return invalid;
+  if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.noise !== undefined && typeof request.noise !== 'boolean') || (request.background !== undefined && typeof request.background !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return invalid;
   if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return invalid;
   if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return invalid;
   if (request.op === 'send' && request.zhWords !== undefined && (typeof request.zhWords !== 'object' || request.zhWords === null || Object.entries(request.zhWords).some(([k, v]) => !['start', 'command', 'end', 'cancel'].includes(k) || typeof v !== 'string' || v.length > 20))) return invalid;
@@ -246,7 +246,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   const tenantNamed = name => tenants.find(t => t.name === (name ?? '')) ?? human;
   let saving = Promise.resolve();
   const save = () => { saving = saving.catch(() => {}).then(async () => { await writeFile(statePath + '.tmp', JSON.stringify(records), {mode: 0o600}); await rename(statePath + '.tmp', statePath); }); return saving; };
-  const pools = {stt: createPool(2), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3)), ttsAhead: createPool(1), ttsBg: createPool(1)};   // TTS a human waits for and proactive renders have separate pools: a long proactive bundle never holds the slot an explicit request needs
+  const pools = {stt: createPool(2), sttBg: createPool(1), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3)), ttsAhead: createPool(1), ttsBg: createPool(1)};   // TTS a human waits for and proactive renders have separate pools: a long proactive bundle never holds the slot an explicit request needs
   /** Explicit (non-proactive) TTS requests accepted and not yet finished: proactive renders pause at the next piece boundary while any exist. */
   let explicitTts = 0;
   /** Look-ahead TTS requests (`ahead`: chunks a page asks for before it needs them) accepted and not yet finished: they yield to `explicitTts`, proactive renders yield to them. */
@@ -292,17 +292,17 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     const audio = await (tenant.human ? api : tenant.api).download(request.uri);   // a guest's clip is fetched with the guest's own key: Zulip refuses any upload that guest cannot see
     // Noise-suppression data (terminal_viz, 2026-12-10): the human's clips are kept KEEP_MS in keep/clips; a `noise: true` request (the web app's noisy-room
     // detector, at most 5 s of noise only) goes to keep/noise and is not transcribed.
-    if (tenant.human) {
+    if (tenant.human && !request.background) {   // a background clip is made of clips already kept
       const kind = request.noise ? 'noise' : 'clips';
       await keepClip(kind, request.id, audio).catch(error => console.log(`keep ${kind} failed: ${error.message}`));
       if (request.noise) { result.text = ''; result.noise = true; return `noise kept bytes=${audio.length}`; }
     }
     const t = now();
-    const response = await sttWithRetry(signal => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.lang === 'en' || request.lang === 'zh' ? {'X-Lang': request.lang} : {}), ...(request.kws ? {'X-Kws': '1'} : {})}, signal}));
+    const response = await sttWithRetry(signal => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.lang === 'en' || request.lang === 'zh' ? {'X-Lang': request.lang} : {}), ...(request.kws ? {'X-Kws': '1'} : {}), ...(request.background ? {'X-Background': '1'} : {})}, signal}));
     if (!response.ok) throw Error('Transcription failed: HTTP ' + response.status);
     const data = await response.json();
     if (typeof data.text !== 'string') throw Error('Invalid transcript');
-    sttSamples.push(now() - t);
+    if (!request.background) sttSamples.push(now() - t);
     const flat = t => t.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
     if (request.prompt && flat(data.text) && (flat(data.text).includes(flat(request.prompt)) || (flat(data.text).split(' ').length >= 2 && flat(data.text).split(' ').every(w => flat(request.prompt).split(' ').includes(w))))) data.text = '';   // the model echoed its prompt back: that is noise
     result.text = data.text;
@@ -668,7 +668,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       const ahead = request.op === 'tts' && !request.proactive && request.ahead === true, explicit = request.op === 'tts' && !request.proactive && !ahead;
       if (explicit) explicitTts++;
       if (ahead) aheadTts++;
-      (request.op === 'tts' && request.proactive ? pools.ttsBg : ahead ? pools.ttsAhead : pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant).finally(() => { if (explicit) explicitTts--; if (ahead) aheadTts--; }));
+      (request.op === 'stt' && request.background ? pools.sttBg : request.op === 'tts' && request.proactive ? pools.ttsBg : ahead ? pools.ttsAhead : pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant).finally(() => { if (explicit) explicitTts--; if (ahead) aheadTts--; }));
     },
     /**
      * Pre-renders speech for new agent messages so playback starts instantly. Policy: the first message of a burst gets a one-chunk head bundle at once

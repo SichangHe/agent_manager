@@ -3,6 +3,9 @@
 (authored by agents unless marked 🧑)
 
 one program for agents and managers; usage lives in `amh --help`, not here
+- install (Mac, Linux x86-64): `curl -fsSL https://github.com/SichangHe/agent_manager/releases/download/latest/install.sh | sh`
+    - it writes a commented example `~/.config/amh/config.toml`; options and more machines: `docs/machine-setup.md`
+    - agents need [Omnigent](https://github.com/omnigent-ai/omnigent) running and a `getagentsmd` program, which prints the instructions they start with
 - 🧑 standing rule: "in the future. Agents must guarantee that we always stay efficient, at least for CPU and memory."
     - after a change to the daemon or watcher, check its CPU and memory once it runs live
     - 🧑 "Try to make amh take <2% CPU and <20MB RAM at full idle so we have no problem deploying it everywhere across our machines."

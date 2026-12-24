@@ -46,6 +46,7 @@ assert.deepEqual(said('> One.\n\nMid.\n\n> Two.'), ['quote: One. unquote', 'Mid.
 assert.ok(!said('> a\n>> b\n> > ```\n> > x\n> > ```').some(x => x.includes('>')), 'no > reaches speech');
 // the shared cleanup vectors (speech-clean-vectors.json, with "63.7 vs 68.4 FPS" and the units/versions cases) through the speech engine's speech_clean.py; throws with the failures
 execFileSync('python3', ['speech-clean-test.py'], {cwd: new URL('../../', import.meta.url).pathname, stdio: ['ignore', 'pipe', 'pipe']});
+execFileSync('python3', ['mac-speech-test.py'], {cwd: new URL('../../', import.meta.url).pathname, stdio: ['ignore', 'pipe', 'pipe']});
 
 const long = Array.from({length: 400}, (_, i) => `Sentence number ${i} is here.`).join(' ');
 const longChunks = messageChunks(long).chunks;

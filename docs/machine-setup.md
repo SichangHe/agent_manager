@@ -29,7 +29,8 @@
     - setup, in the folder `work_logs` names in `env.toml`: `git clone git@github.com:SichangHe/work_logs.git` (it checks out `main`); the watcher's commit job then commits and pushes it every few minutes
     - restarting amh on a machine whose checkout is still on an old `machine-NAME` branch (ruby1, nslm1, sapphire1; sapphire1's history is already in main, so its merge is a no-op but the switch is still needed): first merge that branch into `main` (`git checkout main && git merge --allow-unrelated-histories machine-NAME`; on add/add conflicts union the bodies with `git merge-file --union` and keep main's frontmatter), push `main`, and leave the checkout on `main` tracking `origin/main`
     - needs push access to that repo: `ssh -T git@github.com` must greet the human's account; otherwise add the host's public key as a write deploy key (`gh repo deploy-key add KEY.pub -R SichangHe/work_logs -w -t NAME` on the main machine)
-- install: `curl -fsSL https://github.com/SichangHe/agent_manager/releases/download/latest/install.sh | ZULIP_BOT_EMAIL=... ZULIP_BOT_API_KEY=... sh`
+- install: `curl -fsSL https://github.com/SichangHe/agent_manager/releases/download/latest/install.sh | AMH_CONFIG_URL=https://raw.githubusercontent.com/SichangHe/.config/macos/amh/config.toml ZULIP_BOT_EMAIL=... ZULIP_BOT_API_KEY=... sh`
+    - without `AMH_CONFIG_URL` (anyone else) it writes a commented example `config.toml`
     - downloads the binary built from `main` (`.github/workflows/binaries.yml`: Mac Apple chip and Intel, Linux x86-64) to `~/.local/bin`, then writes `zulip.env` and `env.toml` if missing; rerunning updates only the binary
     - other platforms: `cargo build --release`
 - check: `echo hello | amh tell agent main_manager.md --from NAME` prints `sent through Zulip`; the main machine's main manager gets it within ~10 s
@@ -41,4 +42,4 @@
     - 🧑 "Make setting up AMH seamless, basically a one-step process, one command ... we need a way to set them up in batches"
     - on the main machine: `scripts/new-machine-bots NAME...` makes one bot per host through the human's logged-in browser (`scripts/zulip-new-bot.mjs`; bots cannot create bots) and adds it to the agents' channel; logins in `~/.local/share/amh-machines/NAME.env`
     - wherever SSH reaches the hosts: `setup-machines KEYDIR HOST...` (also in the `latest` release) sends each host its login and runs `install.sh` there
-    - `install.sh` fetches `config.toml` from the public `.config` repository when the host has none
+    - it passes `AMH_CONFIG_URL` (default: the public `.config` repository), so a host without `config.toml` gets the shared one

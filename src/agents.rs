@@ -203,7 +203,7 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String>
 
 /// The `getagentsmd` program: from PATH, else where the human's dotfiles install it (`~/.config/bin`), since the watcher's service PATH may lack it.
 // 🧑 on amh failing to start agents with "`getagentsmd` failed: No such file or directory": "That is a bug in amh, so amh needs to be fixed"
-fn getagentsmd() -> std::path::PathBuf {
+fn getagentsmd() -> Option<std::path::PathBuf> {
     let on_path = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
@@ -217,7 +217,20 @@ fn getagentsmd() -> std::path::PathBuf {
                 .map(|rel| home.join(rel))
                 .find(|file| file.is_file())
         })
-        .unwrap_or_else(|| "getagentsmd".into())
+}
+
+/// What `amh` says when it cannot start agents here because a program is missing.
+// 🤖 delivered_audit.md, from a fresh install: "`amh new` without Omnigent fails with 'getagentsmd failed: No such file'; say what is missing"
+fn missing_guides() -> String {
+    "`getagentsmd` is missing (not on PATH, nor in ~/.config/bin or ~/.local/bin). It prints the instructions each new agent starts with. Get the author's from https://github.com/SichangHe/.config/blob/macos/bin/getagentsmd, or put your own program of that name there: `getagentsmd` prints your general rules, `getagentsmd get NAME` the guide NAME".to_owned()
+}
+
+/// `error`, and what to do about it when Omnigent does not answer.
+fn with_omnigent_hint(error: String) -> String {
+    match error.contains("Omnigent is unreachable") {
+        true => format!("{error}\namh runs agents through Omnigent (https://github.com/omnigent-ai/omnigent): install and start it here, or set `omnigent.url` in env.toml to where it runs"),
+        false => error,
+    }
 }
 
 /// Run one `getagentsmd` command and return what it printed.
@@ -229,7 +242,7 @@ fn shown(args: &[&str]) -> Result<(String, String), String> {
         .collect::<Vec<_>>()
         .join(" ");
     let failed = |why: &dyn std::fmt::Display| format!("amh: `{command}` failed: {why}");
-    let mut child = Command::new(getagentsmd())
+    let mut child = Command::new(getagentsmd().ok_or_else(|| format!("amh: {}", missing_guides()))?)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -277,6 +290,12 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
     };
     let model = &pinned_model(account.as_deref(), start.model);
     let agent = |error: String| format!("amh: {error}");
+    if getagentsmd().is_none() {
+        // Both missing programs in one answer, not one per try.
+        let omnigent = omnigent::api(settings, "GET", "/v1/agents?limit=1", None).err().filter(|error| error.contains("Omnigent is unreachable"));
+        let omnigent = omnigent.map(|error| format!("\n{}", with_omnigent_hint(error)));
+        return Err(format!("amh: cannot start an agent: {}{}", missing_guides(), omnigent.unwrap_or_default()));
+    }
     let commands = [vec![]]
         .into_iter()
         .chain(start.guides.iter().map(|guide| vec!["get", guide]));
@@ -314,7 +333,7 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
         start.workdir,
         title,
     )
-    .map_err(agent)?;
+    .map_err(|error| agent(with_omnigent_hint(error)))?;
     {
         let _lock = store.lock()?;
         let _site = crate::store::Phase::new("agents.line223");

@@ -117,7 +117,23 @@ class Stt:
             out = subprocess.run(args, capture_output=True, text=True, timeout=120)
         if out.returncode:
             raise RuntimeError(out.stderr[-500:])
-        return re.sub(r"^\s*language\s+[A-Za-z]+\s*<asr_text>", "", out.stdout).strip()  # as audio-service.py 516ee04: drop a leaked language prefix
+        return self.said(out.stdout)
+
+    @staticmethod
+    def said(stdout: str) -> str:
+        return re.sub(r"^\s*language\s+[A-Za-z]+\s*<asr_text>", "", stdout).strip()  # as audio-service.py 516ee04: drop a leaked language prefix
+
+    def transcribe_background(self, path, language=None) -> str:
+        """For a clip nobody waits for: wstt lets every other job go first at each step (`--background`), so this holds no lock. "" when the installed wstt lacks it: run as a
+        normal job it would make the human's next words wait seconds."""
+        wstt = str(BIN / "wstt")
+        about = subprocess.run([wstt, "help"], capture_output=True, text=True, timeout=10)
+        if "--background" not in about.stdout + about.stderr:
+            return ""
+        out = subprocess.run([wstt, "transcribe", "--no-clipboard", "--background", *(["--language", language] if language else []), path], capture_output=True, text=True, timeout=40)
+        if out.returncode:
+            raise RuntimeError(out.stderr[-500:])
+        return self.said(out.stdout)
 
     def speech_only(self, wav) -> bool:
         """Cuts a 16 kHz mono 16-bit WAV down to its speech, in place; False when it holds none. The same check as audio-service.py
@@ -138,7 +154,7 @@ class Stt:
             f.writeframes(speech.tobytes())
         return True
 
-    def transcribe(self, data: bytes, prompt: str = "", kws: bool = False, language: str | None = None):
+    def transcribe(self, data: bytes, prompt: str = "", kws: bool = False, language: str | None = None, background: bool = False):
         with tempfile.TemporaryDirectory(prefix="mac-speech-stt-") as d:
             src, wav = Path(d, "in"), Path(d, "in.wav")
             src.write_bytes(data)
@@ -152,7 +168,7 @@ class Stt:
             if seconds <= 0 or seconds > MAX_AUDIO_S:
                 return "Record between a fraction of a second and two minutes."
             heard = self.spot(wav) if kws and self.kws else None   # before speech_only, which rewrites the file
-            text = self.transcribe_file(str(wav), language) if self.speech_only(wav) else ""
+            text = (self.transcribe_background if background else self.transcribe_file)(str(wav), language) if self.speech_only(wav) else ""
         return {"text": text, "no_speech_prob": 0.0 if text else 1.0, "avg_logprob": -0.1 if text else -9.0, "kws": heard}  # wstt gives no scores: neutral values
 
 
@@ -206,7 +222,7 @@ def handler(speech, port: int):
                 else:
                     prompt = urllib.parse.unquote(self.headers.get("X-Prompt", ""))[:200]
                     lang = {"en": "en", "zh": "zh"}.get(self.headers.get("X-Lang", ""))
-                    result = speech.transcribe(data, prompt, self.headers.get("X-Kws") == "1", lang)
+                    result = speech.transcribe(data, prompt, self.headers.get("X-Kws") == "1", lang, self.headers.get("X-Background") == "1")
                 self.reply(422, {"error": result}) if isinstance(result, str) else self.reply(200, result)
             except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as e:
                 print(f"error: {type(e).__name__}", file=sys.stderr, flush=True)

@@ -232,7 +232,7 @@ export function createVoiceControl(ctx) {
   const recorder = createRecorder({
     kept: ctx.kept,
     pieceMsPerAudioS: () => voice.sttMsPerAudioS(),
-    log, pieceTight: () => zulip.lowBudget() || zulip.callsLastMinute() > PIECE_TIGHT_CALLS_PER_MIN, partialReady: () => !pieceBusy && !joining && !zulip.rateLimitedForMs() && !zulip.lowBudget() && zulip.callsLastMinute() < PIECE_MAX_CALLS_PER_MIN, onClip: ctx.onClip, onLevel: ctx.onLevel, onBarge, onCommandClip, onDropped,
+    log, pieceTight: () => zulip.lowBudget() || zulip.callsLastMinute() > PIECE_TIGHT_CALLS_PER_MIN, partialReady: () => !pieceBusy && !zulip.rateLimitedForMs() && !zulip.lowBudget() && zulip.callsLastMinute() < PIECE_MAX_CALLS_PER_MIN, onClip: ctx.onClip, onLevel: ctx.onLevel, onBarge, onCommandClip, onDropped,
     onSpeechOnset: (prerollS = 0.6) => { if (!kwsSpotter.ready()) return; kwsSpotter.restart(prerollS); if (bits() & (STATE.command | STATE.choice)) kwsSpotter.restartCommands(prerollS); },
     onKwsAudio: (samples, ownSound, muted) => { kwsSpotter.feed(samples, ownSound, !!(bits() & (STATE.command | STATE.choice)), muted); },
     onEarcon: kind => { if (suspended() && kind !== 'command' && kind !== 'tick') return; player.earcon(EARCON_NOTES[kind], EARCON_NOTE_S, EARCON_GAIN[kind] ?? 0.45); try { navigator.vibrate?.(kind === 'cancel' ? [60, 40, 60] : 0); } catch { /* unsupported (iOS) */ } if (lastHitAt && Date.now() - lastHitAt < 1500) log('lat', `local hit -> ${kind} sound started in ${Date.now() - lastHitAt}ms`); },
@@ -306,9 +306,9 @@ export function createVoiceControl(ctx) {
   let startPolicy = null;
   /** 🧑 full stops in the middle of dictated sentences: a reply is cut into pieces at pauses, and the recognizer ends each with a full stop. While the human still talks, the pieces
    * behind the open one are transcribed again as one recording (at most JOIN_MAX_MS); the core takes the new text only where it says the same (`rejoin`).
-   * It keeps the recognizer busy for up to 5 s, so it starts only once the human has talked on for JOIN_AFTER_MS: an end word alone never waits for it.
-   * Off (`voice2-join` true turns it on): wrong stops at pauses inside sentences fall from 15 of 18 to 3 of 17 (real hesitations), but on the M1 (2026-12-24) a 20 s recording takes 4.95 s,
-   * one job at a time and not to be stopped: the last 2 s of a reply waited 3.7 s longer. */
+   * Wrong stops at pauses inside sentences fall from 15 of 18 to 3 of 17 (real hesitations). It takes the recognizer about 5 s, and as a normal job it made the last 2 s of a reply wait
+   * 3.7 s longer (M1, 2026-12-24): so it is a background job, which lets every other clip go first (wstt with `--background`), and starts once the human has talked on for JOIN_AFTER_MS.
+   * Off until the wait is measured again there; `voice2-join` true turns it on. */
   const JOIN_MAX_MS = 20000, JOIN_AFTER_MS = 1000, JOIN_RETRY_MS = 300;
   let joinTimer = 0, joinDue = false, talkingSince = 0, talking = null;   // `talking`: the utterance now spoken, null once its clip is there
   let joinedPart = null, joining = false;   // {first, last, blobs, ms}: the final pieces up to the newest, as far as they go in one recording
@@ -329,7 +329,7 @@ export function createVoiceControl(ctx) {
     if (zulip.rateLimitedForMs() || zulip.lowBudget() || zulip.callsLastMinute() >= PIECE_MAX_CALLS_PER_MIN) return;
     const {first, last, blobs: parts, ms} = joinedPart, t = Date.now(); joining = true; joinDue = false;
     try {
-      const r = await voice.stt(await joinWavs(parts), getLang() === 'zh' ? DOMAIN_PROMPT_ZH : DOMAIN_PROMPT, false, {lang: sttLang()});
+      const r = await voice.stt(await joinWavs(parts), getLang() === 'zh' ? DOMAIN_PROMPT_ZH : DOMAIN_PROMPT, false, {lang: sttLang(), background: true});
       log('vc', `parts ${first}-${last} (${Math.round(ms)}ms) heard again as one in ${Date.now() - t}ms: ${r.ok ? `"${r.text}"` : r.error}`);
       if (r.ok && sessionOpen()) vs(TAG.joined, r.text, first, last);
     } finally { joining = false; }

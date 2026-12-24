@@ -356,4 +356,28 @@ await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, b
   assert.deepEqual([...renders].sort(), ['More four.', long, 'More three.', 'More two.'].sort(), 'every text rendered once');
 }
 
+{   // a background clip (parts of a dictation heard again as one) takes no slot of the clips waited for, is marked for the worker, and adds no recording to those kept
+  const got = [], held = [], stateDir = resolve(dir, 'state-behind');
+  const slowStt = async (url, opts = {}) => {
+    if (String(url) !== 'http://127.0.0.1:8771/stt') return z.fetchImpl(url, opts);
+    const behind = opts.headers['X-Background'] === '1', text = Buffer.from(opts.body).toString(); got.push([text, behind]);
+    if (behind) await new Promise(r => held.push(r));
+    return new Response(JSON.stringify({text, no_speech_prob: 0, avg_logprob: -0.1}));
+  };
+  const relay3 = await createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, botId: ID.RELAY_BOT, agentBotId: ID.AGENT, streamId: ID.HR, taskStreamId: ID.TASK, stateDir, fetchImpl: slowStt, humanApi: z.api(ID.HUMAN)});
+  const has = id => z.results(ID.HR).some(r => r.body.id === id);
+  const send = async (id, text, fields = {}) => { const form = new FormData(); form.append('file', new Blob([text]), 'c.wav');
+    const {uri} = await z.api(ID.HUMAN).call('POST', 'user_uploads', form);
+    await relay3.handle(await z.post(ID.HUMAN, ID.HR, 'stt', JSON.stringify({voice: 1, id, op: 'stt', uri, attachment: `[audio](${uri})`, ...fields}))); };
+  const until = async (what, f) => { for (const start = Date.now(); !f(); await sleep(10)) assert.ok(Date.now() - start < 8000, what); };
+  await send('behind-0000001', 'whole one', {background: true}); await send('behind-0000002', 'whole two', {background: true});
+  await until('the background clip starts', () => held.length === 1);
+  await send('front-00000001', 'part one'); await send('front-00000002', 'part two');
+  await until('the clips waited for are answered first', () => has('front-00000001') && has('front-00000002'));
+  assert.ok(!has('behind-0000001') && held.length === 1, 'one background clip at a time');
+  held[0](); await until('the second background clip starts', () => held.length === 2); held[1](); await until('both are answered', () => has('behind-0000001') && has('behind-0000002'));
+  assert.deepEqual(got.map(g => g.join()).sort(), ['part one,false', 'part two,false', 'whole one,true', 'whole two,true']);
+  assert.equal(readdirSync(resolve(stateDir, 'keep/clips')).length, 2, 'a background clip was kept');
+}
+
 console.log('ok guest isolation');

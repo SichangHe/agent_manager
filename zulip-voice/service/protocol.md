@@ -25,6 +25,7 @@ ops
   - `attachment` (same uri as a markdown link) is required: Zulip only grants the service access to an upload that a message links
   - optional `prompt` (at most 200 chars): Whisper `initial_prompt`, biases recognition toward words in it; voice-control clients send `Pause. Pause. Over.` so "pause" is not heard as "pulse" and "over" as "oh"
   - optional `noise: true` (web app, when its noisy-room detector fires; at most 5 s of noise only): the clip is saved to `keep/noise/` in the state dir and not transcribed; result `text: ""`, `noise: true`
+  - optional `background: true`: nobody waits for this clip (parts of a dictation heard again as one). It has its own queue here, is not kept, and the recognizer lets every other clip go first (`wstt transcribe --background`); `text` is empty where the installed wstt cannot do that
   - the human's clips (not guests') are kept 7 days in `keep/clips/` (mode 600) for noise-suppression work; `keep/noise/` likewise
   - optional `kws: true`: also run keyword spotting for "pause"/"over"/"switch to"; result `kws` is the list of keywords heard (`null` when the server has it disabled: `"kws": true` in the server's `settings.json`)
   - audio: WAV, MP4/AAC or WebM; at most 12 MiB and 120 s; English

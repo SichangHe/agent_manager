@@ -664,16 +664,15 @@ impl Database {
     }
 
     /// TODO.md with the queued moves applied, and the last move folded in.
-    fn folded_todo(connection: &Connection) -> Result<Option<(String, i64)>, String> {
+    /// TODO.md with its queued moves applied, and the last move's number; a machine without a list yet (a fresh install, a lab host) has the empty one.
+    fn folded_todo(connection: &Connection) -> Result<(String, i64), String> {
         let text: Option<String> = connection
             .query_row("SELECT text FROM tasks WHERE name = 'TODO.md'", [], |row| {
                 row.get(0)
             })
             .optional()
             .map_err(error)?;
-        let Some(mut text) = text else {
-            return Ok(None);
-        };
+        let mut text = text.unwrap_or_else(|| crate::taskfile::SECTIONS.map(|section| format!("{section}\n")).join("\n"));
         let mut last = 0;
         let mut query = connection
             .prepare_cached("SELECT seq, name, address, section FROM todo_moves ORDER BY seq")
@@ -692,12 +691,12 @@ impl Database {
             }
             last = seq;
         }
-        Ok(Some((text, last)))
+        Ok((text, last))
     }
 
     /// The task list as it reads now: TODO.md with the queued moves applied.
-    pub fn todo_text(&self) -> Result<Option<String>, String> {
-        Ok(Self::folded_todo(&self.0)?.map(|(text, _)| text))
+    pub fn todo_text(&self) -> Result<String, String> {
+        Ok(Self::folded_todo(&self.0)?.0)
     }
 
     /// Change TODO.md in one write transaction: queued moves are applied first and dropped, then `change`. Writers of TODO.md go through here, so none overwrites another's change.
@@ -708,9 +707,7 @@ impl Database {
         // In the daemon, through the single writer: read, change, and commit only if TODO.md is still what was read (else again).
         if crate::daemon::commit::global().is_some() {
             loop {
-                let Some((text, last)) = Self::folded_todo(&self.0)? else {
-                    return Err("amh: no TODO.md in database".to_owned());
-                };
+                let (text, last) = Self::folded_todo(&self.0)?;
                 let base: Option<String> = self
                     .0
                     .query_row("SELECT text FROM tasks WHERE name = 'TODO.md'", [], |row| row.get(0))
@@ -743,9 +740,7 @@ impl Database {
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(error)?;
-        let Some((text, last)) = Self::folded_todo(&transaction)? else {
-            return Err("amh: no TODO.md in database".to_owned());
-        };
+        let (text, last) = Self::folded_todo(&transaction)?;
         let changed = change(text)?;
         transaction
             .execute(
@@ -794,21 +789,6 @@ impl Database {
             }
         };
         if now || due || waiting >= 100 {
-            // A machine whose work logs have no TODO.md (lab hosts) has no list to fold into: the moves are dropped, not retried each pass.
-            let has_todo: bool = self
-                .0
-                .query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE name = 'TODO.md')", [], |row| row.get(0))
-                .map_err(error)?;
-            if !has_todo {
-                let sql = "DELETE FROM todo_moves";
-                match one(sql, vec![]) {
-                    Some(done) => done?,
-                    None => {
-                        self.0.execute(sql, []).map_err(error)?;
-                    }
-                }
-                return self.drop_fold_due();
-            }
             self.todo_change(Ok)?;
             self.drop_fold_due()?;
         }
