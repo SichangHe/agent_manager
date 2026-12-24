@@ -1652,6 +1652,11 @@ impl Watcher {
                             }
                         } else {
                             self.failed_at.insert(name.to_owned(), Instant::now());
+                            // 2026-12-24, after 8 silent minutes: 🧑 "The main manager is unresponsive."
+                            if !error.contains(omnigent::NO_SLOT) {
+                                let text = decide::replace_failed_text(name, &error, chinese(settings, name, &own));
+                                tell_human_once(settings, store, task, &format!("replace-failed {mail}"), &text);
+                            }
                         }
                     }
                 }

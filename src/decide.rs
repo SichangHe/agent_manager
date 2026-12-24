@@ -343,6 +343,15 @@ pub fn unknown_tool_text(word: &str, name: &str, zh: bool) -> String {
     }
 }
 
+/// What amh tells the human when the replacement they ordered failed; their later messages to that task wait behind the order.
+pub fn replace_failed_text(name: &str, error: &str, zh: bool) -> String {
+    let minutes = RETRY_S / 60;
+    match zh {
+        true => format!("{name} 的智能体未能替换：{error}。每 {minutes} 分钟重试一次；在此之前，您发给它的后续消息会等待。"),
+        false => format!("The agent of {name} could not be replaced as you ordered: {error}. amh tries again every {minutes} minutes; until then your later messages to it wait."),
+    }
+}
+
 /// Whether an agent works on the task: it is active and not retired.
 fn staffed(task: &Task) -> bool {
     task.is_active() && task.address() != "retired"
