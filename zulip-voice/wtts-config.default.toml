@@ -32,7 +32,8 @@ ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
 "ε" = " epsilon "
 "θ" = " theta "
 "λ" = " lambda "
-"μ" = " mu "
+"μ" = " mu "      # the Greek letter, U+03BC
+"µ" = " mu "      # the micro sign, U+00B5
 "π" = " pi "
 "σ" = " sigma "
 "Σ" = " sigma "
@@ -73,6 +74,9 @@ ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
 FPS = "frames per second"
 fps = "frames per second"
 ms = "millisecond|milliseconds"
+us = "microsecond|microseconds"    # also µs, see the replace rules below
+ns = "nanosecond|nanoseconds"
+um = "micrometer|micrometers"
 s = "second|seconds"
 KB = "kilobyte|kilobytes"
 kB = "kilobyte|kilobytes"
@@ -108,6 +112,25 @@ with_han = "$1"
 regex = '(?<![A-Za-z0-9])‘(.+?)’(?![A-Za-z])'
 with = "quote $1 unquote"
 with_han = "$1"
+
+# 🧑 2026-12-24 "The microsecond written in its shorthand also gets pronounced as X": "µs" with either letter (micro sign, Greek mu).
+# After a number it becomes the unit `us` above; alone ("in µs") it is the plural word. Beside Chinese it is the Chinese word.
+[[clean.replace]]
+regex = '(\d[\d.,]*)\s*[\x{00B5}\x{03BC}]s(?![A-Za-z0-9])'
+with = "$1 us"
+with_han = "$1微秒"
+[[clean.replace]]
+regex = '(\d[\d.,]*)\s*[\x{00B5}\x{03BC}]m(?![A-Za-z0-9])'
+with = "$1 um"
+with_han = "$1微米"
+[[clean.replace]]
+regex = '(?<![A-Za-z0-9])[\x{00B5}\x{03BC}]s(?![A-Za-z0-9])'
+with = "microseconds"
+with_han = "微秒"
+[[clean.replace]]
+regex = '(?<![A-Za-z0-9])[\x{00B5}\x{03BC}]m(?![A-Za-z0-9])'
+with = "micrometers"
+with_han = "微米"
 
 # Powers and scientific notation: "1×10^-5", "1x10^-5", "1e-5" are read "1 times ten to the minus 5"; "2^10" is "2 to the 10".
 [[clean.replace]]

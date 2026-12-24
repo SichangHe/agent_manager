@@ -282,6 +282,22 @@
    "out": "took twelve milliseconds, one millisecond, zero point five seconds, five seconds and one second"
   },
   {
+   "in": "took 12 µs, 1µs, 0.5 μs and 5us",
+   "out": "took twelve microseconds, one microsecond, zero point five microseconds and five microseconds"
+  },
+  {
+   "in": "locking should be in µs, μs is fine",
+   "out": "locking should be in microseconds, microseconds is fine"
+  },
+  {
+   "in": "80 ns, 3 µm, let us go, the µ parameter",
+   "out": "eighty nanoseconds, three micrometers, let us go, the mu parameter"
+  },
+  {
+   "in": "用了 12 µs。",
+   "out": "用了 十二微秒。"
+  },
+  {
    "in": "16GB RAM, 512 MB, 3KB, 2TB, 1 GB",
    "out": "sixteen gigabytes RAM, five hundred twelve megabytes, three kilobytes, two terabytes, one gigabyte"
   },
