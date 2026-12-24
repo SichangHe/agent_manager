@@ -857,7 +857,10 @@ fn edit_task(settings: &Settings, store: &Store, name: &str) -> Result<String, S
                     "amh: {problem}. Reopen the copy to fix it? [Y/n] "
                 ));
                 let mut answer = String::new();
-                let _ = io::stdin().read_line(&mut answer);
+                // At the end of the input nobody can answer, and asking again would never end.
+                if !io::stdin().read_line(&mut answer).is_ok_and(|read| read > 0) {
+                    return Err(format!("amh: nothing was taken; your edited copy is {}", copy.display()));
+                }
                 if answer.trim().to_lowercase().starts_with('n') {
                     let _ = fs::remove_file(&copy);
                     return Err("amh: nothing was taken".to_owned());
@@ -922,16 +925,10 @@ fn short(values: &Value) -> Result<u8, String> {
             let owned = store.contains(tasks::HUMAN_TASK)?;
             match (text("text"), values["done"] == true) {
                 (Some(item), true)
-                    if owned
-                        && requests::read(&store.load(tasks::HUMAN_TASK)?)?
-                            .iter()
-                            .any(|r| {
-                                r.stage == requests::Stage::Added
-                                    && (r.id == item || r.text == item)
-                            }) =>
+                    if owned && let Some(id) = requests::human_item(&store.load(tasks::HUMAN_TASK)?, item)? =>
                 {
                     let mut human = store.load(tasks::HUMAN_TASK)?;
-                    requests::finish(&mut human, item, "the human resolved it")?;
+                    requests::finish(&mut human, &id, "the human resolved it")?;
                     store.save(&human)?;
                     request_effects(&store)?;
                     drop(_lock);
@@ -1045,13 +1042,12 @@ fn short(values: &Value) -> Result<u8, String> {
             if found.lines().count() < n {
                 found = read(64 << 20);
             }
-            say(&found);
             let database = store.state_dir.join("amh.sqlite3");
-            if database.exists() {
-                for line in crate::database::Database::open(&database)?.task_events(name, n)? {
-                    say(&format!("{line}\n"));
-                }
-            }
+            let events = match database.exists() {
+                true => crate::database::Database::open(&database)?.task_events(name, n)?,
+                false => Vec::new(),
+            };
+            say(&work::with_events(&found, &events, n));
             Ok(0)
         }
         other => Err(format!("amh: no short command {other}")),

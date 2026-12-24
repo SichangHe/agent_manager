@@ -700,6 +700,21 @@ fn waits_need_an_item_or_date_and_the_human_owns_items() -> Result<(), Box<dyn s
     let closed = workspace.run(&["task", "close", "b", "--no-email"])?;
     let error = String::from_utf8_lossy(&closed.stderr);
     assert!(!closed.status.success() && error.contains(&format!("{item}: Pick a name")), "{error}");
+    // The human may name it by the text the agent gave, but not when two tasks asked for the same.
+    workspace.ok(&["todo", "ask-human", "Pick a name", "--task-file", "a"])?;
+    let unclear = workspace.run(&["human", "--done", "Pick a name"])?;
+    assert!(!unclear.status.success() && String::from_utf8_lossy(&unclear.stderr).contains(item));
+    workspace.ok(&["human", "--done", "Pick a name (asked by a.md)"])?;
+    workspace.ok(&["human", "--done", "Pick a name"])?;
+    assert!(!workspace.ok(&["human"])?.contains("Pick a name"));
+    // An edit of an existing line, with nobody to answer the question, ends and keeps the copy.
+    let mut edit = workspace.command(&["edit", "a"]);
+    edit.env("EDITOR", "sed -i s/status/walking/").env_remove("VISUAL").stdin(std::process::Stdio::null());
+    let edited = edit.output()?;
+    let error = String::from_utf8_lossy(&edited.stderr);
+    let copy = error.split("your edited copy is ").nth(1).ok_or_else(|| format!("no copy: {error}"))?.trim();
+    assert!(!edited.status.success() && fs::read_to_string(copy)?.contains("walking"));
+    fs::remove_file(copy)?;
     // A block on an item would silence items that wait for nothing.
     workspace.ok(&["task", "status", "a", "running"])?;
     workspace.ok(&["todo", "add", "independent work", "--task-file", "a"])?;

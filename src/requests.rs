@@ -193,6 +193,22 @@ pub fn register(task: &mut Task, text: &str, creator: &str, source: &str) -> Res
     Ok(())
 }
 
+/// The ID of the open item on the human's task that `given` names: its ID, or its text with or without the "(asked by TASK)" that `ask_human` adds.
+pub fn human_item(task: &Task, given: &str) -> Result<Option<String>, String> {
+    let bare = |s: &str| s.trim().strip_prefix(HUMAN_MARK).unwrap_or(s).trim().to_owned();
+    let given = bare(given);
+    let open: Vec<Request> = read(task)?.into_iter().filter(|r| r.stage == Stage::Added).collect();
+    if let Some(exact) = open.iter().find(|r| r.id == given || bare(&r.text) == given) {
+        return Ok(Some(exact.id.clone()));
+    }
+    let asked: Vec<&Request> = open.iter().filter(|r| bare(&r.text).strip_suffix(&format!("(asked by {})", r.creator)).is_some_and(|text| text.trim_end() == given)).collect();
+    match asked[..] {
+        [] => Ok(None),
+        [one] => Ok(Some(one.id.clone())),
+        _ => Err(format!("amh: several tasks asked for that; give one ID: {}", asked.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join(", "))),
+    }
+}
+
 /// Resolve human requests directly; agent requests wait for their creator's decision.
 // 🧑 "Yes, just email" ... "agents do not report to humans and do not need human approval, but need task creator approval"
 pub fn finish(task: &mut Task, given: &str, evidence: &str) -> Result<Request, String> {
