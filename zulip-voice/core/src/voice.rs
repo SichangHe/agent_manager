@@ -108,6 +108,8 @@ pub enum Ev {
     Here(String),
     /// Utterances `first..=last` of the open reply, each transcribed already, transcribed again as one recording: their text is replaced where the new one says the same (`rejoin`).
     Joined { first: u64, last: u64, text: String },
+    /// The same from a recognizer that cuts the take into its own segments, not the core's utterances (`wstt record --join`): `old` is what those segments said, `new` the text heard as one.
+    JoinedText { old: String, new: String },
     /// An urgent message arrived in `topic` (any thread but the one shown).
     Urgent { topic: String },
     /// The log upload the core asked for (`UploadLog`) ended; a failure is said through the same sound queue as everything else (it never overlaps reading or another sound).
@@ -449,6 +451,7 @@ impl Core {
             Ev::QueueEnd => { if self.dictating || self.s.is_some() || self.speaking() { self.log("end of messages: no beep, the human is in an input session"); } else { self.sound(Sound::Earcon(Earcon::End)); } }
             // a shell may tell the announce of every switch, also one the core announces itself (a voice switch: web `announceSwitch`): an announce of the same thread already queued or playing is it
             Ev::Joined { first, last, text } => self.rejoin(first, last, &text),
+            Ev::JoinedText { old, new } => self.rejoin_text(&old, &new),
             Ev::Here(name) => { if self.cur_thread.is_empty() && !name.is_empty() { self.cur_thread = name; if !self.all_threads.is_empty() { self.topics = rank_threads(&self.all_threads, &self.cur_thread); } } }
             Ev::Announce(name) => { if !self.on { self.log(&format!("announce of {name} not said: voice control is off")); } else if self.announcing(&name) { self.log(&format!("announce of {name}: already said")); } else if !(self.dictating || self.s.is_some() || self.speaking()) { self.sound(Sound::Announce(name)); } }
             Ev::Waiting(on) => {
@@ -1253,13 +1256,36 @@ impl Core {
         let t = clean(&said, &self.cfg);
         let Some(s) = self.s.as_mut().filter(|_| self.mode == Mode::Input) else { return };
         let whole = normalize(&t) == normalize(&said) && first < last && (first..=last).all(|u| s.pieces.get(&u).is_some_and(|p| p.1)) && !s.stash.iter().any(|x| (first..=last).contains(&x.0));
-        let old = normalize(&join("", s.pieces.range(first..=last).map(|p| p.1.0.as_str())));
-        let (o, mut n): (Vec<&str>, Vec<String>) = (old.split(' ').filter(|w| !w.is_empty()).collect(), normalize(&t).split(' ').filter(|w| !w.is_empty()).map(String::from).collect());
-        let (no, nn) = (o.len(), n.len());
-        let same = o.iter().filter(|w| n.iter().position(|x| x == *w).map(|i| n.swap_remove(i)).is_some()).count();
-        if !whole || same * 4 < no * 3 || same * 4 < nn * 3 || no == 0 { self.log(&format!("parts {first}-{last} heard again as one: not taken ({same} of {no} words, {nn} new)")); return; }
+        let words = |t: &str| normalize(t).split(' ').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+        let (o, n) = (words(&join("", s.pieces.range(first..=last).map(|p| p.1.0.as_str()))), words(&t));
+        if !whole || !agree(&o, &n) { self.log(&format!("parts {first}-{last} heard again as one: not taken ({} words, {} new)", o.len(), n.len())); return; }
         for u in first..=last { s.pieces.insert(u, (if u == first { t.clone() } else { String::new() }, true)); }
         self.log(&format!("parts {first}-{last} heard again as one: taken"));
+        self.show();
+    }
+
+    /// `rejoin` where the words must first be found in the reply (`find_said`): only in pieces that are final, and only when the words agree as there.
+    fn rejoin_text(&mut self, old: &str, new: &str) {
+        let strip = |t: &str| after_start(t, &self.cfg.start).unwrap_or_else(|| t.to_string());   // the first segment holds the start word
+        let (old, said) = (strip(old), strip(new));
+        let t = clean(&said, &self.cfg);
+        let Some(s) = self.s.as_mut().filter(|_| self.mode == Mode::Input) else { return };
+        let words = |t: &str| normalize(t).split(' ').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+        let (o, n) = (words(&old), words(&t));
+        let whole = normalize(&t) == normalize(&said) && normalize(&clean(&old, &self.cfg)) == normalize(&old);
+        // each written word with its piece; a piece still open is a word that is never found
+        let written: Vec<(u64, String)> = s.pieces.iter().flat_map(|(u, p)| if p.1 { p.0.split_whitespace().map(|w| (*u, w.to_string())).collect() } else { vec![(*u, String::new())] }).collect();
+        let spoken: Vec<String> = written.iter().map(|w| normalize(&w.1)).collect();
+        let at = if whole && agree(&o, &n) { find_said(&spoken, &o) } else { None };
+        let Some((from, to)) = at else { self.log(&format!("{} words heard again as one: not taken", o.len())); return };
+        let (first, last) = (written[from].0, written[to - 1].0);
+        for u in s.pieces.range(first..=last).map(|p| *p.0).collect::<Vec<_>>() {
+            let part = |keep: &dyn Fn(usize) -> bool| written.iter().enumerate().filter(|(i, w)| w.0 == u && keep(*i)).map(|(_, w)| w.1.as_str()).collect::<Vec<_>>().join(" ");
+            let (before, after) = (part(&|i| i < from), part(&|i| i >= to));
+            let text = [before.as_str(), if u == first { &t } else { "" }, after.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+            s.pieces.insert(u, (text, true));
+        }
+        self.log(&format!("{} words heard again as one: taken", o.len()));
         self.show();
     }
 
@@ -1593,6 +1619,26 @@ mod join_tests {
 }
 /// Reply text without control words: no start word anywhere (the human's invariant: the start word never reaches a sent text), no end word anywhere ("Tomato." mid-reply is a command, never text), and the text from a command word on is dropped.
 /// 🧑 2026-11-30 the start word (also as 二天神) must never be sent
+/// Three quarters of the words agree, counted both ways.
+fn agree(a: &[String], b: &[String]) -> bool {
+    let mut left = b.to_vec();
+    let same = a.iter().filter(|w| left.iter().position(|x| x == *w).map(|i| left.swap_remove(i)).is_some()).count();
+    !a.is_empty() && same * 4 >= a.len() * 3 && same * 4 >= b.len() * 3
+}
+
+/// Where `said` stands in the words `spoken`, as `from..to`: word for word, the newest place; else a run that begins and ends with the same words, is as long to a fifth, and agrees,
+/// if only one place does (the core closes an utterance on an earlier hearing than the recognizer's last).
+fn find_said(spoken: &[String], said: &[String]) -> Option<(usize, usize)> {
+    let n = said.len();
+    if n < 2 { return None; }
+    if let Some(i) = (0..(spoken.len() + 1).saturating_sub(n)).rev().find(|&i| spoken[i..i + n] == *said) { return Some((i, i + n)); }
+    let mut places = (0..spoken.len()).filter(|&i| spoken[i] == said[0])
+        .flat_map(|i| (n - n / 5..=n + n / 5).map(move |k| (i, i + k)))
+        .filter(|&(i, j)| j <= spoken.len() && j > i && spoken[j - 1] == said[n - 1] && spoken[i..j].iter().all(|w| !w.is_empty()) && agree(&spoken[i..j], said));
+    let place = places.next()?;
+    places.next().is_none().then_some(place)
+}
+
 fn clean(t: &str, cfg: &Cfg) -> String {
     let mut t = t.trim().to_string();
     while let Some(r) = after_start(&t, &cfg.start) { t = r; }
