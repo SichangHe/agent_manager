@@ -47,11 +47,15 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   // started the reading paused and it stayed paused). It goes on as soon as the line is free; a pause the human or the core asked for (`PAUSE`) is never undone here.
   let gateHeld = false;
   function releaseGateHold() { if (gateHeld && status === 'paused' && mayPlay() && !saying) { log('audio', 'hold over: resuming'); feed(RESUME); } }
+  const playingOn = new Map();   // element -> ends the sound now on it
   /** Plays `url` on `el`; resolves when it ends, is paused (cancel), fails, or overruns `ms` by 1.5 s. */
   const playToEnd = (el, url, ms, job) => new Promise(done => {
-    const fin = () => { el.onended = el.onerror = el.onpause = null; clearTimeout(t); done(); };
+    playingOn.get(el)?.();   // a sound still on the element is over
+    const fin = () => { if (playingOn.get(el) === fin) { playingOn.delete(el); el.onended = el.onerror = el.onpause = null; } clearTimeout(t); done(); };
     const t = setTimeout(fin, ms + 1500);
-    el.src = url; el.onended = el.onerror = el.onpause = fin;
+    playingOn.set(el, fin); job.stop = fin;
+    // events come late: one of the sound before this on the element finds it playing, and is not this sound's end
+    el.src = url; el.onended = el.onerror = el.onpause = () => { if (el.ended || el.paused || el.error) fin(); };
     el.play().catch(fin); job.start(ms);
   });
   const sayEl = audio.say, earEl = audio.ear, ambientEl = Object.assign(audio.ambient, {loop: true, volume: 0});   // the waiting sound (generated locally on first use)
@@ -391,7 +395,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     unlock() {
       if (!unlocked) {
         unlocked = audio.unlocked = true;
-        for (const e of [sayEl, earEl]) { e.src = SILENCE; e.play().then(() => e.pause(), () => {}); }
+        for (const e of [sayEl, earEl]) { e.src = SILENCE; e.play().then(() => { if (e.src === SILENCE) e.pause(); }, () => {}); }   // not a sound that has started on it since
         for (const slot of slots) if (slot !== active && !slot.ready) { slot.el.src = SILENCE; slot.el.play().then(() => { if (slot.el.src === SILENCE) slot.el.pause(); }, err => { if (err.name === 'NotAllowedError') unlocked = false; }); }
         log('audio', 'unlocked by gesture');
       }

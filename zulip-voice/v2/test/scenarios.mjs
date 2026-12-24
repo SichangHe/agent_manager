@@ -746,7 +746,7 @@ scenarios.endSoundEndsTheSessionForGood = async ctx => {
   assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /weather is nice/.test(m.content)), 'the reply was not posted');
 };
 
-// Full stops in the middle of dictated sentences: with `voice2-join` on, parts cut at pauses are transcribed again as one recording and the draft takes that text; off, nothing is asked again.
+// Full stops in the middle of dictated sentences: unless `voice2-join` is false, parts cut at pauses are transcribed again as one recording and the draft takes that text; off, nothing is asked again.
 // Only while the human talks on: after an end word alone the recognizer is free for the last words.
 for (const [name, on, talksOn] of [['partsHeardAgainAsOne', true, true], ['partsHeardOnceWhenJoiningIsOff', false, true], ['partsHeardOnceWhenNothingFollows', true, false]]) scenarios[name] = async ctx => {
   const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false, 'voice2-join': on}});
@@ -967,6 +967,36 @@ scenarios.messageWaitsForAppSpeech = async ctx => {
   assert.equal(await app.page.evaluate(() => window.__overlap), 0, 'a message played while the app was speaking');
 };
 
+// 🧑 2026-12-23 "sometimes. You don't play the notification sounds when things start or end": the first tap plays silence on each element to unlock it and paused the element
+// afterwards, also when a real sound had started on it by then (seen on GitHub 2026-12-24: a prompt "over" after 13 ms).
+scenarios.soundRightAfterTheFirstTapIsNotCut = async ctx => {
+  const {app} = await world(ctx);
+  await app.page.evaluate(() => {
+    const proto = HTMLMediaElement.prototype, {play, pause} = proto, p = window.__voice.player; window.__cut = 0; window.__tone = 0;
+    proto.pause = function () { if (this.src.startsWith('blob:') && !this.paused && !this.ended) window.__cut++; return pause.call(this); };
+    proto.play = function () { const r = play.call(this); return this.src.startsWith('data:') ? r.then(() => { if (!window.__tone++) p.earcon([440], 0.5); }) : r; };   // a tone starts as the silence does
+    p.unlock();
+  });
+  await app.waitFor('a tone started', () => window.__tone > 0);
+  await sleep(400);
+  assert.equal(await app.page.evaluate(() => window.__cut), 0, 'the tone was cut off by the unlocking');
+};
+// A stopped sound's `pause` event comes late: it is not the end of the sound started after it on the same element, and the stopped
+// one's end does not take away the next one's (Chromium counted that one as playing for 1.5 s after it had ended, and reading waited).
+scenarios.lateEventOfAStoppedSoundDoesNotEndTheNext = async ctx => {
+  const {app} = await world(ctx);
+  await app.unlock(); await sleep(300);
+  const over = await app.page.evaluate(async () => {   // a tone's clip is given back when the tone is over
+    const p = window.__voice.player, real = URL.revokeObjectURL, made = URL.createObjectURL, urls = [], over = [];
+    URL.createObjectURL = b => { const u = made.call(URL, b); urls.push(u); return u; };
+    URL.revokeObjectURL = u => { over.push(urls.indexOf(u)); real.call(URL, u); };
+    p.earcon([440], 1); p.stopSay(); p.earcon([550], 1);
+    await new Promise(r => setTimeout(r, 400)); const early = [...over];
+    await new Promise(r => setTimeout(r, 1500));
+    return {early, all: over};
+  });
+  assert.deepEqual(over, {early: [0], all: [0, 1]}, 'which tones were over after 0.4 s, and after 1.9 s');
+};
 
 // 2026-12-06 the human's quiet start word (level 0.008-0.011) was missed and the server heard 'Oh.': a quiet clip keeps the audio from before the barge-in and is brought up to a normal level.
 scenarios.quietSpeechClipKeepsItsOnsetAndIsAmplified = async ctx => {
@@ -1547,11 +1577,13 @@ scenarios.handSwitchSaysNowOn = async ctx => {
 const browserHung = async ctx => process.env.BROWSER === 'webkit' && process.platform === 'linux' && !!ctx.page
   && !await Promise.race([ctx.page.evaluate(() => true).catch(() => false), sleep(5000).then(() => false)]);
 const HUNG_REPEATS = 2;
+/** Scenarios that measure how long the page is blocked: they run after the others, one at a time, else they measure the load of three other browsers (2026-12-24: 223 and 333 ms). */
+const ALONE = new Set(['spotterRebuildNeverBlocksThePage']);
 
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
-  const todo = (names.length ? names : Object.keys(scenarios)), failures = [];
-  const worker = async () => {
+  const all = names.length ? names : Object.keys(scenarios), failures = [];
+  const worker = async todo => {
     for (let name; (name = todo.shift()) !== undefined;) {
       for (let again = 0, hung = true; hung; again++) {
         hung = false;
@@ -1566,7 +1598,9 @@ export async function runAll(dist, names, {parallel = 4} = {}) {
       }
     }
   };
-  await Promise.all(Array.from({length: parallel}, worker));
+  const together = all.filter(n => !ALONE.has(n));
+  await Promise.all(Array.from({length: parallel}, () => worker(together)));
+  await worker(all.filter(n => ALONE.has(n)));
   await srv.close();
   return failures;
 }
