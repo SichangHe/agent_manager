@@ -743,9 +743,11 @@ fn route_mail(
     for sender in senders {
         for (uid, raw) in mailbox.unseen_from(sender)? {
             let parsed = mail::parse(&raw);
-            let Some(rule) = crate::mail_routes::choose(rules, kind, &parsed) else {
+            let matching = crate::mail_routes::matching(rules, kind, &parsed);
+            let Some(&rule) = matching.first() else {
                 continue;
             };
+            let mut receiver = crate::work::task_name(&rule.to);
             routed.insert(uid.clone());
             let generation = mailbox.uid_validity()?;
             let key = if parsed.message_id.is_empty() {
@@ -766,8 +768,7 @@ fn route_mail(
                 }
                 // A target on another machine gets the notification there, through the agents' channel under its tag.
                 // (via mac_terminal_viz.md's ownership of voice-core) routes could not reach a task on the Mac: the mail stayed unread.
-                let target = crate::work::task_name(&rule.to);
-                if let Some(topic) = crate::remote::topic_for(settings, store, &target)? {
+                if let Some(topic) = crate::remote::topic_for(settings, store, &receiver)? {
                     let mut body: String = parsed.body.chars().take(4000).collect();
                     if body.len() < parsed.body.len() {
                         body.push_str("\n[cut]");
@@ -780,13 +781,13 @@ fn route_mail(
                     crate::database::Database::open(&store.state_dir.join("amh.sqlite3"))?.receive_mail(&key, &[], &[])?;
                     return Ok(true);
                 }
-                let mut task = store.load(&target)?;
-                if !task.is_active() {
-                    return Err(format!(
-                        "mail route {} target {} is done; notification stays unread",
-                        rule.name, task.name
-                    ));
-                }
+                let main_managers: Vec<String> =
+                    store.all()?.iter().filter(|task| crate::remote::is_main_manager(settings, task)).map(|task| task.name.clone()).collect();
+                let open = |name: &str| Ok(crate::remote::here(settings, store, name)? && store.load(name)?.is_active());
+                receiver = crate::mail_routes::receiver(&matching, &main_managers, open)?.ok_or_else(|| {
+                    format!("mail route {} names {receiver}, which is closed or missing, and no other task can take the mail", rule.name)
+                })?;
+                let mut task = store.load(&receiver)?;
                 let path = store.root.join("manager_mail").join(&name);
                 write_private(
                     &path,
@@ -802,7 +803,7 @@ fn route_mail(
                 crate::requests::queue(
                     &mut task,
                     &target,
-                    &crate::mail_routes::message(rule, &path, &parsed),
+                    &crate::mail_routes::message(rule, &receiver, &path, &parsed),
                 )?;
                 store.receive_mail(&key, &task)
             })();
@@ -814,10 +815,8 @@ fn route_mail(
                 }
             };
             if captured {
-                log(&format!(
-                    "routed {kind} mail {uid} with rule {} -> {}",
-                    rule.name, rule.to
-                ));
+                let instead = crate::mail_routes::stand_in(rule, &receiver).map_or_else(String::new, |why| format!(" ({why})"));
+                log(&format!("routed {kind} mail {uid} with rule {} -> {receiver}{instead}", rule.name));
             }
             match rule.disposition.as_str() {
                 "read" => mailbox.mark_read(&uid)?,
