@@ -1547,11 +1547,13 @@ scenarios.handSwitchSaysNowOn = async ctx => {
 const browserHung = async ctx => process.env.BROWSER === 'webkit' && process.platform === 'linux' && !!ctx.page
   && !await Promise.race([ctx.page.evaluate(() => true).catch(() => false), sleep(5000).then(() => false)]);
 const HUNG_REPEATS = 2;
+/** Scenarios that measure how long the page is blocked: they run after the others, one at a time, else they measure the load of three other browsers (2026-12-24: 223 and 333 ms). */
+const ALONE = new Set(['spotterRebuildNeverBlocksThePage']);
 
 export async function runAll(dist, names, {parallel = 4} = {}) {
   const srv = await serve(dist);
-  const todo = (names.length ? names : Object.keys(scenarios)), failures = [];
-  const worker = async () => {
+  const all = names.length ? names : Object.keys(scenarios), failures = [];
+  const worker = async todo => {
     for (let name; (name = todo.shift()) !== undefined;) {
       for (let again = 0, hung = true; hung; again++) {
         hung = false;
@@ -1566,7 +1568,9 @@ export async function runAll(dist, names, {parallel = 4} = {}) {
       }
     }
   };
-  await Promise.all(Array.from({length: parallel}, worker));
+  const together = all.filter(n => !ALONE.has(n));
+  await Promise.all(Array.from({length: parallel}, () => worker(together)));
+  await worker(all.filter(n => ALONE.has(n)));
   await srv.close();
   return failures;
 }
