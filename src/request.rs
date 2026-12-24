@@ -76,6 +76,7 @@ pub fn own_env(name: &str) -> Option<String> {
 /// Whether this process's agent identity came through a tmux server that is not the agent's own Omnigent terminal:
 /// a tmux server keeps the environment of whoever started it and hands it to every later pane, so another agent's workers there ran as that agent.
 /// The nearest tmux ancestor decides: an Omnigent terminal (`omnigent-terminal-` socket) is the agent's own; any other tmux server is shared.
+/// Under `mh serve` the identity is the agent's own, whatever the service itself was started in.
 // (via oak_main_manager.md) "make amh stop agents' identity from leaking into tmux servers they start (or have amh ignore an inherited identity that doesn't match the caller)"
 // oak_vl_lex_iter.md's Codex workers in tmux session cxb4 ran `amh human --add` as oak_browser.md, which had started oak's default tmux server.
 pub fn inherited_identity() -> bool {
@@ -92,13 +93,21 @@ pub fn inherited_identity() -> bool {
         }
         let cmdline = std::fs::read(format!("/proc/{parent}/cmdline")).unwrap_or_default();
         let argv: Vec<String> = cmdline.split(|byte| *byte == 0).map(|part| String::from_utf8_lossy(part).into_owned()).collect();
-        let program = argv.first().map(|first| first.rsplit('/').next().unwrap_or(first).to_owned()).unwrap_or_default();
-        if program == "tmux" || program.starts_with("tmux:") {
-            return !argv.iter().any(|arg| arg.contains("omnigent-terminal-"));
+        if let Some(inherited) = inherited_from(&argv) {
+            return inherited;
         }
         pid = parent;
     }
     false
+}
+
+/// What an ancestor with command line `argv` says about `inherited_identity`; `None` when its own ancestors have to say. Pure.
+fn inherited_from(argv: &[String]) -> Option<bool> {
+    let program = argv.first().map(|first| first.rsplit('/').next().unwrap_or(first)).unwrap_or_default();
+    if program == "tmux" || program.starts_with("tmux:") {
+        return Some(!argv.iter().any(|arg| arg.contains("omnigent-terminal-")));
+    }
+    (program == "mh" && argv.get(1).is_some_and(|arg| arg == "serve")).then_some(false)
 }
 
 /// Print to the request's output, or to standard output; a reader that went away does not fail the action.
@@ -143,6 +152,15 @@ pub fn serve<T>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_agent_of_meta_harness_keeps_its_identity_when_the_service_runs_in_tmux() {
+        let says = |argv: &[&str]| super::inherited_from(&argv.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>());
+        assert_eq!(says(&["/home/u/.local/bin/mh", "serve", "60"]), Some(false));
+        assert_eq!(says(&["tmux", "new"]), Some(true));
+        assert_eq!(says(&["tmux", "-S", "/tmp/omnigent-terminal-x/tmux.sock"]), Some(false));
+        assert_eq!(says(&["/bin/bash"]), None);
+    }
+
     #[test]
     fn a_served_request_sees_only_its_allowed_env_and_captures_output() {
         let env = [
