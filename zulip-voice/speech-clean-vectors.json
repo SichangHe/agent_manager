@@ -254,6 +254,14 @@
    "out": "Read development dot M D and negotiation dot M D."
   },
   {
+   "in": "DEVELOPMENT.MD is there.",
+   "out": "development dot M D is there."
+  },
+  {
+   "in": "The README links README.md.",
+   "out": "The read me links read me dot M D."
+  },
+  {
    "in": "Edit Cargo.toml, src/main.rs, and run.sh; e.g. 1.5 stays.",
    "out": "Edit Cargo dot toml, S, R, C slash main dot R S, and run dot S H; for example one point five stays."
   },

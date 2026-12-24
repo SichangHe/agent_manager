@@ -242,60 +242,65 @@ with = "December"
 regex = '\b([\w.+-]+)@([\w-]+)\.(com|org|net|io|edu|dev|ai)\b'
 with = "$1 at $2 dot $3"
 
-# File names: "development.md" is read "development dot M D", not "M'd".
+# "README" is a word, not six letters.
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.md\b'
+regex = '\bREADME\b'
+with = "readme"
+
+# File names: "development.md" is read "development dot M D", not "M'd". The ending is small or all capitals; "done.Swift" may be a sentence without its space.
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:md|MD)\b'
 with = " dot M D"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.rs\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:rs|RS)\b'
 with = " dot R S"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.py\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:py|PY)\b'
 with = " dot P Y"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.js\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:js|JS)\b'
 with = " dot J S"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.ts\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:ts|TS)\b'
 with = " dot T S"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.sh\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:sh|SH)\b'
 with = " dot S H"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.txt\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:txt|TXT)\b'
 with = " dot T X T"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.pdf\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:pdf|PDF)\b'
 with = " dot P D F"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.csv\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:csv|CSV)\b'
 with = " dot C S V"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.cpp\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:cpp|CPP)\b'
 with = " dot C P P"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.tex\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:tex|TEX)\b'
 with = " dot tech"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.html\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:html|HTML)\b'
 with = " dot H T M L"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.json\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:json|JSON)\b'
 with = " dot JSON"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.toml\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:toml|TOML)\b'
 with = " dot toml"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.yaml\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:yaml|YAML)\b'
 with = " dot yaml"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.yml\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:yml|YML)\b'
 with = " dot yaml"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.lua\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:lua|LUA)\b'
 with = " dot lua"
 [[clean.replace]]
-regex = '(?<=[A-Za-z0-9_])\.swift\b'
+regex = '(?<=[A-Za-z0-9_])\.(?:swift|SWIFT)\b'
 with = " dot swift"
 
 # Your own replacements go in config.toml as [[clean.replace]] tables, run first, in order, on the raw text:
