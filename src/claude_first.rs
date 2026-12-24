@@ -234,7 +234,7 @@ pub fn pass(settings: &Settings, store: &Store, now_s: i64) -> Vec<String> {
     if state == Status::Unknown {
         return lines;
     }
-    let Ok(tasks) = store.all() else { return lines };
+    let Ok(tasks) = store.not_done() else { return lines };
     for task in tasks {
         let Some(tool) = target(settings, &task, state) else {
             continue;

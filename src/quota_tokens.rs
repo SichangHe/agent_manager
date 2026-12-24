@@ -2,6 +2,7 @@
 // oak_main_manager.md, 2026-12-23: the priority pause held 126 workers on a burn fitted over 4.5 h of ticks, busy hours included, while the tokens showed a third of it; unused quota is lost at the refill.
 
 use std::path::Path;
+use std::rc::Rc;
 
 use rusqlite::{Connection, OpenFlags, params};
 
@@ -15,12 +16,14 @@ const GAP_S: i64 = 3600;
 const LEARN_PCT: f64 = 3.0;
 /// Without a sign of life of the collector for this long the log says nothing: all may be idle, or the collector is dead.
 const SILENT_S: i64 = 1200;
+/// `Log::read` adds only the new requests to the log it is given, until that was read whole this long ago (row numbers can change, e.g. by a `VACUUM`).
+const REREAD_S: i64 = 3600;
 /// The rate is never surer than this share of itself: token kinds do not weigh exactly as the provider counts them.
 const REL_UNCERTAINTY: f64 = 0.15;
 
 struct Row {
     t: i64,
-    account: String,
+    account: Rc<str>,
     units: f64,
 }
 
@@ -31,35 +34,60 @@ pub struct Log {
     /// Since when, and until when, the collector lost nothing (its table `up`). A silence in it is an idle account.
     // oak_main_manager.md, 2026-12-23: with nobody calling, a silent log counted as a dead one, so the pause let nobody back: it locked itself.
     up: Option<(i64, i64)>,
+    /// The number of the last request read, and when the log was last read whole.
+    last_row: i64,
+    whole_at: i64,
 }
 
 impl Log {
-    pub fn read(usage_db: &Path, now: i64) -> Result<Self, String> {
+    /// The log as of `now`; `kept` is the one read before, if any. Reading it whole takes ~240 MB of reads for ~60,000 requests, mostly their `raw`.
+    pub fn read(usage_db: &Path, now: i64, kept: Option<Self>) -> Result<Self, String> {
         let error = |e: rusqlite::Error| format!("token log {}: {e}", usage_db.display());
         let db = Connection::open_with_flags(usage_db, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(error)?;
+        // One snapshot for all reads, so no request is missed or taken twice.
+        let db = db.unchecked_transaction().map_err(error)?;
+        let last_row: i64 = db.query_row("SELECT coalesce(max(rowid), 0) FROM req", [], |r| r.get(0)).map_err(error)?;
+        let mut log = kept
+            .filter(|log| (0..REREAD_S).contains(&(now - log.whole_at)) && log.last_row <= last_row)
+            .unwrap_or(Self { rows: Vec::new(), up: None, last_row: 0, whole_at: now });
         // `ts` is text, in UTC or with an offset: the text comparison only narrows (a day of slack), the parsed time decides.
         let rough = chrono::DateTime::from_timestamp(now - LEARN_S - 86400, 0).unwrap_or_default().format("%Y-%m-%dT%H").to_string();
         let mut query = db
             .prepare(
                 "SELECT CAST(strftime('%s', ts) AS INTEGER) AS t, account,
                     coalesce(input_uncached, 0) + 0.1 * coalesce(cache_read, 0) + 1.25 * coalesce(cache_write, 0) + 0.75 * coalesce(json_extract(raw, '$.tokens.cache_creation_1h_tokens'), 0) + 5.0 * coalesce(output, 0)
-                 FROM req WHERE ts >= ?1 AND failed = 0 AND account IS NOT NULL AND t BETWEEN ?2 AND ?3 ORDER BY t",
+                 FROM req WHERE ts >= ?1 AND failed = 0 AND account IS NOT NULL AND t >= ?2 AND rowid > ?3 ORDER BY t",
             )
             .map_err(error)?;
-        let rows = query
-            .query_map(params![rough, now - LEARN_S, now], |r| Ok(Row { t: r.get(0)?, account: r.get(1)?, units: r.get(2)? }))
-            .map_err(error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(error)?;
+        log.rows.retain(|row| row.t >= now - LEARN_S);
+        let mut accounts: Vec<Rc<str>> = Vec::new();
+        for row in &log.rows {
+            if !accounts.contains(&row.account) {
+                accounts.push(row.account.clone());
+            }
+        }
+        // Also those dated after `now` (another clock): they would never be read later.
+        let mut new = query.query(params![rough, now - LEARN_S, log.last_row]).map_err(error)?;
+        while let Some(row) = new.next().map_err(error)? {
+            let name: String = row.get(1).map_err(error)?;
+            let account = accounts.iter().find(|known| ***known == *name).cloned().unwrap_or_else(|| {
+                accounts.push(name.into());
+                accounts[accounts.len() - 1].clone()
+            });
+            log.rows.push(Row { t: row.get(0).map_err(error)?, account, units: row.get(2).map_err(error)? });
+        }
+        // A long request is logged after shorter ones that began later.
+        log.rows.sort_by_key(|row| row.t);
+        log.last_row = last_row;
         // An older collector does not keep it.
-        let up = db.query_row("SELECT since, until FROM up ORDER BY until DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).ok();
-        Ok(Self { rows, up })
+        log.up = db.query_row("SELECT since, until FROM up ORDER BY until DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+        Ok(log)
     }
 
     /// Units that `of` used after `from` and up to `to`.
     fn units(&self, of: &[&str], from: i64, to: i64) -> f64 {
-        self.rows.iter().filter(|r| r.t > from && r.t <= to && of.contains(&r.account.as_str())).map(|r| r.units).sum()
+        self.rows.iter().filter(|r| r.t > from && r.t <= to && of.contains(&&*r.account)).map(|r| r.units).sum()
     }
 
     /// When the stretch without a silence began.
@@ -73,8 +101,8 @@ impl Log {
 
     /// The account of the log that `bucket`'s credential belongs to.
     fn account(&self, bucket: &Bucket) -> Option<&str> {
-        let name = |r: &&Row| !r.account.is_empty() && bucket.creds.iter().any(|c| c.contains(&r.account));
-        self.rows.iter().find(name).map(|r| r.account.as_str())
+        let name = |r: &&Row| !r.account.is_empty() && bucket.creds.iter().any(|c| c.contains(&*r.account));
+        self.rows.iter().find(name).map(|r| &*r.account)
     }
 
     /// Burn of these buckets (one provider's) over the last `window_s`, with its uncertainty, in % of one account per hour.
@@ -148,7 +176,7 @@ mod tests {
     /// One request a minute for `hours` before `NOW`: 1 unit each, but `last` in the last hour.
     fn log(hours: i64, last: f64) -> Log {
         let rows = (0..hours * 60).rev().map(|m| Row { t: NOW - m * 60, account: "a@x.org".into(), units: if m < 60 { last } else { 1.0 } });
-        Log { rows: rows.collect(), up: None }
+        Log { rows: rows.collect(), up: None, last_row: 0, whole_at: NOW }
     }
 
     /// 1 % per 60 units, read every 5 min in whole percents.
@@ -180,6 +208,40 @@ mod tests {
     }
 
     #[test]
+    fn a_log_read_in_steps_is_the_log_read_at_once() -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!("amh-token-log-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Connection::open(&path)?;
+        db.execute_batch("CREATE TABLE req(request_id TEXT PRIMARY KEY, ts TEXT, account TEXT, failed INT, input_uncached INT, cache_read INT, cache_write INT, output INT, raw TEXT);
+            CREATE INDEX req_ts ON req(ts); CREATE TABLE up(since INT, until INT)")?;
+        let add = |id: i64, t: i64, account: Option<&str>, failed: bool| {
+            let ts = chrono::DateTime::from_timestamp(t, 0).unwrap_or_default().to_rfc3339();
+            db.execute("INSERT INTO req VALUES (?1, ?2, ?3, ?4, ?1, 10, 2, 3, '{\"tokens\":{\"cache_creation_1h_tokens\":4}}')", params![id, ts, account, failed])
+        };
+        let shown = |log: &Log| log.rows.iter().map(|r| (r.t, r.account.to_string(), r.units)).collect::<Vec<_>>();
+        for i in 0..200 {
+            add(i, NOW - LEARN_S - 300 + i * 60, [Some("a@x.org"), Some("b@x.org"), None][i as usize % 3], i % 7 == 0)?;
+        }
+        add(3000, NOW + 90, Some("a@x.org"), false)?;
+        let mut kept = Log::read(&path, NOW, None)?;
+        for step in 1..5 {
+            let now = NOW + step * 60;
+            // The second began long before those already read.
+            add(1000 + step, now - 5, Some("c@x.org"), false)?;
+            add(2000 + step, NOW - 7000 * step, Some("a@x.org"), false)?;
+            db.execute("INSERT INTO up VALUES (?1, ?2)", [NOW - 9000, now])?;
+            kept = Log::read(&path, now, Some(kept))?;
+            let whole = Log::read(&path, now, None)?;
+            assert_eq!(shown(&kept), shown(&whole));
+            assert_eq!((kept.up, kept.whole_at), (whole.up, NOW), "read in steps");
+        }
+        let later = NOW + REREAD_S;
+        assert_eq!(Log::read(&path, later, Some(kept))?.whole_at, later);
+        std::fs::remove_file(&path)?;
+        Ok(())
+    }
+
+    #[test]
     fn silence_while_the_collector_runs_is_no_burn() {
         let b = bucket("claude-1-a@x.org.json");
         let mut idle = log(12, 1.0);
@@ -202,7 +264,7 @@ mod tests {
         let settings = crate::settings::load().unwrap();
         let state = crate::settings::state_dir();
         let now = chrono::Utc::now().timestamp();
-        let log = Log::read(&crate::quota_apikey::usage_db_path(&settings), now).unwrap();
+        let log = Log::read(&crate::quota_apikey::usage_db_path(&settings), now, None).unwrap();
         let snapshot = std::fs::read_to_string(state.join("quota-snapshot.json")).unwrap();
         let snapshot = crate::quota_core::Snapshot::from_json(&serde_json::from_str(&snapshot).unwrap());
         for pool in crate::quota_core::POOLS {
