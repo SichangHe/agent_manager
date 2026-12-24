@@ -81,7 +81,47 @@ crash() { # N TOOL MODEL; one Codex program serves all Codex agents, so killing 
     echo "Do not repeat the command. Tell your manager the result of 60+6, only the number." | "$amh" tell agent $task --task-file boss.md > /dev/null || fail "$task tell after the kill"
     within 45 "said $at 66" "$task did not work after its program was killed"
 }
-cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" question replace "crash 1 claude claude-haiku-5-5")
+# What a manager does with an agent: look, pause, compact, rotate, retire, close.
+manage() { # TOOL MODEL
+    task=$1_managed.md; at=$(begin $task $1 $2); id=${at#omnigent://}; within 45 "said $at READY" "$task did not start"
+    within 9 "state $task ready" "$task is not ready"
+    "$amh" agent list | grep -q "$task.*ready\|ready.*$task" || fail "$task list: $("$amh" agent list | grep $task)"
+    "$amh" agent tree --all | grep -q $task || fail "$task tree"
+    "$amh" agent org | grep -q ${task%.md} || fail "$task org"
+    "$amh" agent view $task | grep -q '^== tool' || fail "$task view without a terminal"
+    : > "$t/view_$1"
+    timeout 40 script -qfec "$t/bin/amh agent view $task --read-only" "$t/view_$1" > /dev/null 2>&1 & viewer=$!
+    within 9 "grep -q following '$t/view_$1'" "$task: view does not follow"
+    "$amh" agent hold $task --reason "a test" > /dev/null || fail "$task hold"
+    state $task paused || fail "$task is not held"
+    "$amh" agent release $task "Tell your manager the result of 70+7, only the number." > /dev/null || fail "$task release"
+    within 45 "said $at 77" "$task did not work after release"
+    within 9 "grep -q '70+7' '$t/view_$1'" "$task: view does not show new entries"
+    kill $viewer; within 9 "state $task ready" "$task is not ready"
+    "$amh" agent compact $task > "$t/compact_$1" 2>&1 || fail "$task compact: $(cat "$t/compact_$1")"
+    within 90 "\"$mh\" read $id 100 | grep -q 'shortened to a summary'" "$task was not compacted"
+    within 30 "state $task ready" "$task is not ready after compaction"
+    echo "Tell your manager the result of 80+8, only the number." | "$amh" tell agent $task --task-file boss.md > /dev/null
+    within 45 "said $at 88" "$task did not work after compaction"
+    "$amh" task close $task > "$t/closed_$1" 2>&1 || fail "$task close: $(cat "$t/closed_$1")"
+    "$amh" agent retire $at > "$t/retired_$1" 2>&1 || fail "$task retire: $(cat "$t/retired_$1")"
+    "$mh" status $id | grep -Eq '"archived": ?true' || fail "$task is not archived"
+}
+# With a terminal and no --read-only, the Neovim UI gets the conversation; a stand-in here says what it was given.
+ui() {
+    task=ui.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
+    mkdir "$t/ui"; printf '#!/bin/sh\necho "mh-ui $* MH_DIR=$MH_DIR"\n' > "$t/ui/mh-ui"; cp "$t/ui/mh-ui" "$t/ui/nvim"; chmod +x "$t"/ui/*
+    PATH=$t/ui:$PATH script -qec "$t/bin/amh view $task" "$t/opened" > /dev/null
+    grep -q "mh-ui ${at#omnigent://} MH_DIR=$t/mh" "$t/opened" || fail "$task view: $(cat "$t/opened")"
+}
+# A manager rotated on Meta Harness.
+rotate() {
+    task=rotated.md; old=$("$amh" task start $task --task-file boss.md --tool claude --model claude-haiku-5-5 --effort low --dir "$t/work" --prompt "$t/prompt" --as-manager) || fail "$task start"
+    within 45 "said $old READY" "$task did not start"
+    "$amh" manager rotate $task --model claude-haiku-5-5 --effort low > "$t/rotated" 2>&1 || fail "$task rotate: $(cat "$t/rotated")"
+    new=$(sed -n 's/^runat: //p' "$t/records/$task"); [ "$new" != "$old" ] || fail "$task has the old agent"
+}
+cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" question replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui rotate "crash 1 claude claude-haiku-5-5")
 [ $# -gt 2 ] && cases=("${@:3}")
 jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done
 wait "${jobs[@]}"; kill $watcher
@@ -89,4 +129,4 @@ wait "${jobs[@]}"; kill $watcher
 for id in $(ls "$t/mh/agents"); do "$mh" stop $id; done
 grep -ho '"pid":[0-9]*' "$t"/mh/agents/*/agent.json "$t/mh/codex/server.json" | cut -d: -f2 | xargs -r kill 2> /dev/null
 kill $service; [ -e "$t/bad" ] && { echo "kept $t"; exit 1; }
-rm -rf "$t"; echo "all passed"
+rm -rf "$t" "$HOME/.claude/projects/$(echo "$t/work" | tr /_. -)"; echo "all passed"
