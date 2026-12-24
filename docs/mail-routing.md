@@ -35,6 +35,9 @@
         the notification and the log name the route to fix
         - a destination on another machine is not checked:
             this machine cannot tell whether it is closed
+        - with the agents' channel on, a missing task counts as one on
+            another machine: the mail is posted there, and when
+            no machine takes it, the main manager is told
         - nobody can take it, or another error: the mail stays unread and
             is tried again, without blocking other routes
         - `amh task close` names the routes that

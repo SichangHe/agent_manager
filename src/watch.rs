@@ -781,8 +781,7 @@ fn route_mail(
                     crate::database::Database::open(&store.state_dir.join("amh.sqlite3"))?.receive_mail(&key, &[], &[])?;
                     return Ok(true);
                 }
-                let main_managers: Vec<String> =
-                    store.all()?.iter().filter(|task| crate::remote::is_main_manager(settings, task)).map(|task| task.name.clone()).collect();
+                let main_managers = crate::settings::main_managers(settings);
                 let open = |name: &str| Ok(crate::remote::here(settings, store, name)? && store.load(name)?.is_active());
                 receiver = crate::mail_routes::receiver(&matching, &main_managers, open)?.ok_or_else(|| {
                     format!("mail route {} names {receiver}, which is closed or missing, and no other task can take the mail", rule.name)
