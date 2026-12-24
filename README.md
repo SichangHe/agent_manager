@@ -87,7 +87,7 @@ modules
     - `send`: one message event; a multi-line message is followed by one typed line, because Claude Code treats multi-line input as pasted text and does not act on it alone
     - `classify`: pure; `running`, `ready` (idle, also when Omnigent has parked the runner), `stuck` (the tool waits on an unanswered prompt, so the session reads no messages), `error` (failed, with the harness error), `missing`
     - `launch`: needs exactly one `TOOL-native-ui` agent and one online host; every tool runs with no sandbox and no permission prompts; waits up to 90 s for the runner
-    - `approve_prompts`: answers yes to permission prompts a session waits on; the watcher calls it once a minute for `stuck` agents and tells the manager; other kinds of prompt stay `stuck` and are reported
+    - `approve_prompts`: answers yes to permission prompts a session waits on; the watcher calls it once a minute for `stuck` agents and tells the manager of deletions (`docs/permission-prompts.md`); other kinds of prompt stay `stuck` and are reported
         - 🧑 "Sounds good, but should not be the default, which is no question any time at all"
     - `stop`: when Omnigent refuses because the session's terminal has already vanished (no running terminal in its resources), that counts as stopped
     - `stop`, `saw_message` (did the session's history take the message), `own_address` (the caller's session variable), `launch_default` (model and effort per tool, `[launch.TOOL]` in `config.toml`)
@@ -174,7 +174,7 @@ modules
         - mail for a `missing` or `stuck` agent goes to its manager instead
         - reported keys live in `amh-problem-notices.txt`; a problem that goes away is forgotten, so a recurrence is reported again
         - nothing is reported while Omnigent is unreachable
-    - permission prompts: once a minute a `stuck` agent's permission prompts are answered yes and its manager is told
+    - permission prompts: once a minute a `stuck` agent's permission prompts are answered yes; its manager is told of deletions only
 - guest mailbox (`src/guest.rs`, pure; the watcher takes the mail in, `src/actions.rs` sends the answer)
     - 🧑 "guest@example.com Watch emails from this address too, another guest, and make sure to email back to the same address": `guest.address` lists several guests, separated by commas; all go to the one guest agent, each stored email keeps its `From:`, and `amh tell guest` replies to that sender (an email stored without `From:` goes to the first address)
     - 🧑 "They will need their own. Account. On Zulip. And. You need to use their. Email to Bootstrap": `guest.zulip_streams` names the guests' private channels; posts there (not the bot's or the human's) become guest items like emails, with linked uploads saved as images, stored with `From: zulip:CHANNEL`; `amh tell guest` answers in that channel and topic (no images yet)

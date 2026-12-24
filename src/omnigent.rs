@@ -896,10 +896,10 @@ fn read_status(settings: &Settings, address: &str, refresh: bool) -> (&'static s
     }
 }
 
-/// Answer yes to every permission prompt an agent waits on; returns what was approved. Other kinds of prompt are left alone.
+/// Answer yes to every permission prompt an agent waits on; returns what was approved, each with whether it deletes something. Other kinds of prompt are left alone.
 // 🧑 "make Omnigent run every harness without sandbox and with no permission asking"
 // 🧑 "Sounds good, but should not be the default, which is no question any time at all"
-pub fn approve_prompts(settings: &Settings, address: &str) -> Result<Vec<String>, String> {
+pub fn approve_prompts(settings: &Settings, address: &str) -> Result<Vec<(String, bool)>, String> {
     let id = session(address)?;
     let found = api(
         settings,
@@ -936,9 +936,22 @@ pub fn approve_prompts(settings: &Settings, address: &str) -> Result<Vec<String>
                 .chars()
                 .take(200)
                 .collect();
-            approved.push(format!(
-                "{}: {preview}",
-                shown(&params["message"]).replace("**", "")
+            // Omnigent before 0.26 gives only the first 1024 characters, so a deletion after them goes unseen.
+            let whole = match &params["tool_input"] {
+                Value::Null => shown(&params["content_preview"]),
+                input => input.to_string(),
+            };
+            let unseen = if params["tool_input"].is_null() && whole.chars().count() >= 1024 {
+                " (Omnigent cut the command off, so a deletion later in it would not show)"
+            } else {
+                ""
+            };
+            approved.push((
+                format!(
+                    "{}: {preview}{unseen}",
+                    shown(&params["message"]).replace("**", "")
+                ),
+                crate::decide::deletes(&whole),
             ));
         }
     }

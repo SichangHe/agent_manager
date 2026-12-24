@@ -1684,7 +1684,8 @@ impl Watcher {
     }
 }
 
-/// Answer yes to permission prompts that agents wait on, and tell each agent's manager what was approved.
+/// Answer yes to permission prompts that agents wait on, and tell each agent's manager which deletions were approved; the rest is only logged.
+// exxact_main_manager.md, 2026-12-24: "Could the notice to the manager go away when the watcher has answered by itself". Why Claude Code asks at all: `docs/permission-prompts.md`.
 // 🧑 "Sounds good, but should not be the default, which is no question any time at all"
 fn answer_prompts(settings: &Settings, store: &Store) -> Result<(), String> {
     for task in store.active()? {
@@ -1694,13 +1695,18 @@ fn answer_prompts(settings: &Settings, store: &Store) -> Result<(), String> {
         ask_human(settings, store, &task);
         omnigent::forget(task.address());
         let answered = omnigent::approve_prompts(settings, task.address()).and_then(|approved| {
-            for prompt in &approved {
+            for (prompt, _) in &approved {
                 log(&format!(
                     "answered yes for {} at {}: {prompt}",
                     task.name,
                     task.address()
                 ));
             }
+            let approved: Vec<String> = approved
+                .into_iter()
+                .filter(|(_, deletes)| *deletes)
+                .map(|(prompt, _)| prompt)
+                .collect();
             if approved.is_empty() {
                 return Ok(());
             }

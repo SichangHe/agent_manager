@@ -1232,7 +1232,20 @@ pub fn problems_text(texts: &[String]) -> String {
     )
 }
 
-/// The message telling a manager which permission prompts of its agent the watcher approved.
+/// Whether a tool call (its input as JSON) seems to delete files.
+pub fn deletes(call: &str) -> bool {
+    const DELETERS: [&str; 9] = [
+        "rm", "rmdir", "unlink", "shred", "-delete", "rmtree", "shutil.rmtree", "os.remove", "os.unlink",
+    ];
+    // JSON writes a line break as `\\n`, which would join the next word.
+    let call = call.replace("\\n", " ").replace("\\t", " ");
+    call.contains("git clean")
+        || call
+            .split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)))
+            .any(|word| DELETERS.contains(&word))
+}
+
+/// The message telling a manager which deletions of its agent the watcher approved.
 pub fn approved_text(task: &Task, approved: &[String]) -> String {
     format!(
         "The agent of {} waited on a permission prompt; the watcher answered yes: {}",
@@ -2304,6 +2317,20 @@ mod tests {
             text.contains("is stuck: its tool waits")
                 && text.ends_with("The prompt it waits on:\nAllow Bash: rm x\n")
         );
+        for call in [
+            r#"{"command": "d=/tmp/x; rm -f $d/*.pdf"}"#,
+            r#"{"command": "ls\nrm x"}"#,
+            r#"{"command": "find . -name a -delete"}"#,
+            r#"{"command": "python3 -c 'shutil.rmtree(d)'"}"#,
+        ] {
+            assert!(deletes(call), "{call}");
+        }
+        for call in [
+            r#"{"command": "cd /a; python3 - <<'E'\nfor x in $$('.a'): form(x)\nE"}"#,
+            r#"{"command": "ls farm.txt arm-rm.log"}"#,
+        ] {
+            assert!(!deletes(call), "{call}");
+        }
         assert_eq!(
             approved_text(
                 sub,
