@@ -12,6 +12,8 @@ src_state=$(realpath "$1"); src_logs=$(realpath "$2"); old_release=$(realpath "$
 here=$(dirname "$(realpath "$0")")
 # The live toolchain, so the fake home builds without downloading crates.
 cargo_home=${CARGO_HOME:-$HOME/.cargo}; rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
+# Where the caller's build finds OpenSSL, on machines without its development package.
+build_env=(); for v in OPENSSL_LIB_DIR OPENSSL_INCLUDE_DIR RUSTFLAGS; do [ -z "${!v:-}" ] || build_env+=("$v=${!v}"); done
 R=$(mktemp -d /tmp/amh-rehearse.XXXXXX)
 H=$R/home; S=$H/.local/state/amh; AMH=$H/.cargo/bin/amh
 mkdir -p "$H/.cargo/bin" "$H/.local/lib/amh" "$S" "$R/root" "$R/bin" "$R/units" "$R/work" "$R/tmp"
@@ -95,7 +97,7 @@ sysd --user start amh-watch.service
 smoke before
 
 step "2. release the daemon build (CLI mode, watcher restarts on it)"
-( cd "$checkout" && env -i HOME="$H" PATH="$R/bin:$here/bin:$cargo_home/bin:/usr/bin:/bin" CARGO_HOME="$cargo_home" RUSTUP_HOME="$rustup_home" REHEARSE_UNITS="$R/units" "$AMH" release --hotfix ) || fail "amh release"
+( cd "$checkout" && env -i HOME="$H" PATH="$R/bin:$here/bin:$cargo_home/bin:/usr/bin:/bin" CARGO_HOME="$cargo_home" RUSTUP_HOME="$rustup_home" REHEARSE_UNITS="$R/units" "${build_env[@]}" "$AMH" release --hotfix ) || fail "amh release"
 new=$(basename "$(dirname "$(readlink "$AMH")")")
 [ "$new" != "$old" ] || fail "release did not switch"
 sysd --user is-active amh-watch.service >/dev/null || fail "watcher not running after release"
