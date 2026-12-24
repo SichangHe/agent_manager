@@ -7,7 +7,7 @@
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {extname, resolve} from 'node:path';
-import {IDS, parseValue} from './fake-zulip.mjs';
+import {IDS, deadLinks, parseValue} from './fake-zulip.mjs';
 
 const pw = (await import(process.env.PLAYWRIGHT_MODULE || '/ssd1/sichangheagent/pw157/node_modules/playwright/index.js')).default;
 const SITE = 'https://zulip.test';
@@ -29,7 +29,8 @@ export async function serve(dist) {
     const path = req.url.split('?')[0].replace(/\/$/, '/index.html');
     const clip = /^\/_audio\/(\d+)\.wav$/.exec(path);
     try {
-      if (clip && Date.now() > Number(new URL(req.url, 'http://x').searchParams.get('until') ?? Infinity)) res.writeHead(403).end();   // an expired link
+      const q = new URL(req.url, 'http://x').searchParams;
+      if (clip && Number(q.get('n')) <= (deadLinks.get(q.get('world')) ?? 0)) res.writeHead(403).end();   // an expired link
       else if (clip) {
         const body = silentWav(Number(clip[1])), range = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
         const [a, b] = range ? [Number(range[1]), Math.min(body.length - 1, range[2] ? Number(range[2]) : Infinity)] : [0, body.length - 1];

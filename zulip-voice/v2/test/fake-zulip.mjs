@@ -13,10 +13,15 @@ export const parseValue = (k, v) => { if (RAW.has(k)) return v; try { return JSO
 const KEYWORDS = JSON.parse(readFileSync(new URL('./keywords.json', import.meta.url), 'utf8'));   // `amh keywords --json` (amh 77bf4c2)
 
 /** `keywords`: the relay's `keywords` answer (`[]` = a guest's relay; `null` = an older relay that never answers). */
-export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, linkMs = Infinity, audioUrl = ms => `/_audio/${ms}.wav` + (linkMs < Infinity ? `?until=${Date.now() + linkMs}` : ''), keywords = KEYWORDS} = {}) {
+let worlds = 0;
+/** World -> its links up to this number are dead (`expireLinks`); `serve` refuses them. */
+export const deadLinks = new Map();
+export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, keywords = KEYWORDS} = {}) {
   const messages = [], events = [], calls = [], polls = [];   // polls: every `events` request {at, queue}   // calls: every API call except events: {at, method, path}
   const pollers = new Set();
   const routing = {priorities: {}, closed: []};
+  const links = 'w' + ++worlds; let minted = 0;
+  audioUrl ??= ms => `/_audio/${ms}.wav?world=${links}&n=${++minted}`;
   let sttText = 'hello';   // what every speech-to-text request answers (`setStt`)
   const held = [];   // relay answers kept back while `holdRelay(true)`
   const queues = new Set();   // one per tab or page load
@@ -154,6 +159,8 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, linkMs = In
     /** While held, the relay answers no request (a slow or dead relay); `holdRelay(req => bool)` holds only the requests it picks; `holdRelay(false)` delivers the kept answers. */
     setStt: text => { sttText = text; },
     holdRelay: on => { holding = on; if (!on) for (const req of held.splice(0)) relayAnswer(req); },
+    /** Every link to a clip given so far is dead (the real server's live about a minute); a new one can be asked for. */
+    expireLinks: () => { deadLinks.set(links, minted); },
     expireQueue: () => { queues.clear(); },
     setPriorities: (priorities, closed = []) => { routing.priorities = priorities; routing.closed = closed; },
     isRead: id => byId(id).flags.includes('read'),

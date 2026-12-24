@@ -256,6 +256,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
 
   /** Once the playing bundle is fully buffered, loads the next bundle into the idle slot so the hand-over is instant and survives a dead network. */
   let warming = false, pausedMs = null;
+  const unloadable = new Set();   // bundles that failed to load ahead: not tried again at every tick (25 times a second), only when they are played
   async function warmNext() {
     if (warming || !active || status !== 'playing') return;
     const el = active.el;
@@ -264,7 +265,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     warming = true;
     for (const at of pace.warm(keysFrom(from))) {
       const i = from + at, bundle = items[i] && bundleOf(items[i]);
-      if (!bundle || slots.some(s => s.bundleId === variantId(bundle.part) && s.ready)) continue;
+      if (!bundle || unloadable.has(bundle.part.id) || slots.some(s => s.bundleId === variantId(bundle.part) && s.ready)) continue;
       // 🧑 "The speech now. Repeats the first half of agent messages. And then ... it just cuts off": pre-loading picked its slot before an await, and playback could load another
       // bundle into the same slot meanwhile; pre-loading then labelled the slot with its own bundle, so playback later seeked inside the wrong audio. It now picks the slot after the
       // wait, skips slots mid-load, and labels the slot only if its own URL is still the one loaded there.
@@ -274,7 +275,9 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       // 🧑 log 2026-11-22 21:14 (same complaint): clipFor(i) is cached, so r.url can be an older bundle (a local batch) while bundleOf(items[i]) is now the service's newer one; the slot was
       // labelled with the newer bundle but held the older audio, so playback seeked with the wrong timeline. The label now always comes from the bundle whose URL was loaded.
       if (!r.ok || slots.some(s => s.bundleId === variantId(r.bundle.part) && s.ready)) continue;
-      if (idle && await load(idle, r.url) === true && idle.loadingUrl === r.url && idle !== active) { idle.ready = true; idle.bundleId = variantId(r.bundle.part); idle.used = Date.now(); log('audio', `warmed ${r.bundle.part.id.slice(-18)}`); }
+      const loaded = idle ? await load(idle, r.url) : null;
+      if (loaded === false) { unloadable.add(r.bundle.part.id); if (unloadable.size > 50) unloadable.delete(unloadable.values().next().value); }
+      if (loaded === true && idle.loadingUrl === r.url && idle !== active) { idle.ready = true; idle.bundleId = variantId(r.bundle.part); idle.used = Date.now(); log('audio', `warmed ${r.bundle.part.id.slice(-18)}`); }
     }
     warming = false;
   }

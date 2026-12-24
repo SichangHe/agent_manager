@@ -514,18 +514,22 @@ scenarios.lookAheadRequestIsMarked = async ctx => {
 // 🧑 2026-12-19 "Sometimes the web app takes forever to. Play a play playback." (reports 2026-12-23 21:23, 21:36, 21:48): a clip prepared minutes before it was played had a dead link ("load error
 // code=4" after 0.5 s), and its speech was made again (3-4 s and the relay's queue). A link too old is renewed when the clip is loaded: no error, no speech made twice.
 scenarios.preparedClipPlaysAfterItsLinkExpired = async ctx => {
-  const {fake, app} = await world(ctx, {fakeOpts: {linkMs: 1500, ttsMsPerChunk: 4000}});
+  const {fake, app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 4000}});
   await app.unlock();
+  fake.holdRelay(req => req.op === 'tts' && req.ahead === true);
   fake.post({topic: 'alpha', content: report('Prepared early')});
   await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
-  await sleep(800);   // what follows is prepared
+  await app.page.click('#play', {force: true});   // paused: nothing is loaded ahead, as on a phone whose page is hidden
+  await app.waitFor('paused', () => window.__voice.player.snapshot().status === 'paused', undefined, 3000);
+  fake.holdRelay(false);   // the next chunks are prepared now, with their link
+  await sleep(1000);
+  fake.expireLinks();
   await app.page.evaluate(() => { const real = Date.now; Date.now = () => real() + 40000; });
-  await sleep(1500);
-  const texts = () => fake.relayRequests.filter(r => r.op === 'tts').flatMap(r => r.texts);
-  await app.waitFor('the next chunks play', () => window.__voice.player.snapshot().index >= 3, undefined, 30000);
-  const log = await app.page.evaluate(() => window.__voice.log.text());
-  assert.doesNotMatch(log, /load error/);
-  assert.equal(new Set(texts()).size, texts().length, 'speech made twice: ' + JSON.stringify(texts().map(t => t.slice(0, 20))));
+  await app.page.click('#play', {force: true});
+  await app.waitFor('the prepared chunk plays', () => { const p = window.__voice.player.snapshot(); return p.status === 'playing' && p.index >= 1; }, undefined, 15000);
+  assert.doesNotMatch(await app.page.evaluate(() => window.__voice.log.text()), /load error/);
+  const texts = fake.relayRequests.filter(r => r.op === 'tts').flatMap(r => r.texts);
+  assert.equal(new Set(texts).size, texts.length, 'speech made twice: ' + JSON.stringify(texts.map(t => t.slice(0, 20))));
 };
 
 // 🧑 2026-12-19 "Sometimes the web app takes forever to. Play a play playback." (reports 2026-12-22 19:01, 19:26): the next chunk was inside a look-ahead request still rendering;
