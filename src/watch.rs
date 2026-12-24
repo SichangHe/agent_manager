@@ -2351,7 +2351,8 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
                 continue;
             }
             // An ownership attestation is read on demand by `amh mail guest-files`, not delivered to an agent.
-            if text.starts_with(crate::guest_files::ATTEST_MARK) {
+            // Nor is an opening post on its way to the human's channel.
+            if text.starts_with(crate::guest_files::ATTEST_MARK) || topic == crate::topics::STAGING {
                 store.set_record(CURSOR, &id.to_string())?;
                 continue;
             }
@@ -2701,6 +2702,7 @@ pub fn run() -> u8 {
     let mut last_zulip_cleanup: Option<Instant> = None;
     let mut last_state_profile: Option<Instant> = None;
     let mut last_state_post: Option<Instant> = None;
+    let mut topics_due = Instant::now();
     let mut state_post: (Option<u64>, String) = (None, String::new());
     // Only one watcher may run: request notifications are read and sent without the amh lock, so a second watcher would send them twice.
     let _single = match watcher_lock(&settings::state_dir()) {
@@ -2894,6 +2896,24 @@ pub fn run() -> u8 {
                 Err(error) => log(&format!("amh-state message not updated: {error}")),
             }
             log_elapsed("amh-state message", phase);
+        }
+        // Every machine opens the topics of its own agents; after a failure it waits an hour.
+        if topics_due <= Instant::now() {
+            let phase = Instant::now();
+            let wait_s = match crate::topics::open_missing(&settings, &store) {
+                Ok(opened) => {
+                    if !opened.is_empty() {
+                        log(&format!("Zulip topics opened: {}", opened.join(", ")));
+                    }
+                    60
+                }
+                Err(error) => {
+                    log(&format!("Zulip topics not opened: {error}"));
+                    3600
+                }
+            };
+            topics_due = Instant::now() + Duration::from_secs(wait_s);
+            log_elapsed("Zulip topics", phase);
         }
         let phase = Instant::now();
         // Scheduled jobs and standing agents in the shared config run only on the main machine.
