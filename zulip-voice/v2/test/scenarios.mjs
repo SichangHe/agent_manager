@@ -746,7 +746,7 @@ scenarios.endSoundEndsTheSessionForGood = async ctx => {
   assert.ok(fake.messages.some(m => m.sender_id === HUMAN && m.subject === 'alpha' && /weather is nice/.test(m.content)), 'the reply was not posted');
 };
 
-// Full stops in the middle of dictated sentences: with `voice2-join` on, parts cut at pauses are transcribed again as one recording and the draft takes that text; off, nothing is asked again.
+// Full stops in the middle of dictated sentences: unless `voice2-join` is false, parts cut at pauses are transcribed again as one recording and the draft takes that text; off, nothing is asked again.
 // Only while the human talks on: after an end word alone the recognizer is free for the last words.
 for (const [name, on, talksOn] of [['partsHeardAgainAsOne', true, true], ['partsHeardOnceWhenJoiningIsOff', false, true], ['partsHeardOnceWhenNothingFollows', true, false]]) scenarios[name] = async ctx => {
   const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false, 'voice2-join': on}});
