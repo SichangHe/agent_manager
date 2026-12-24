@@ -776,10 +776,10 @@ fn the_humans_messages_survive_and_a_stop_is_true() -> Result<(), Box<dyn std::e
         )?;
     }
     workspace.run(&["task", "check"])?;
-    let sent: Vec<_> = (0..12).map(|n| workspace.command(&["say", "worker", &format!("message {n}.")]).stdout(std::process::Stdio::piped()).spawn()).collect::<Result<_, _>>()?;
+    let sent: Vec<_> = (0..12).map(|n| workspace.command(&["say", "worker", &format!("message {n}.")]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()).collect::<Result<_, _>>()?;
     for one in sent {
         let output = one.wait_with_output()?;
-        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("queued for the agent of worker.md"));
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("queued for the agent of worker.md"), "{output:?}");
     }
     let texts: Vec<String> = fs::read_dir(root.join("manager_mail"))?.map(|entry| fs::read_to_string(entry?.path())).collect::<Result<_, _>>()?;
     assert_eq!(texts.len(), 12);
