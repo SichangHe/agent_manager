@@ -1,6 +1,6 @@
 #!/bin/bash
 # Try amh with real agents on Meta Harness, apart from the live records: about 1 minute and a little quota.
-#   tests/meta_harness.sh PATH_OF_AMH PATH_OF_MH
+#   tests/meta_harness.sh PATH_OF_AMH PATH_OF_MH [CASE...]    a CASE is a function below with its arguments
 amh=$(realpath "$1") mh=$(realpath "$2")
 t=$(mktemp -d /tmp/amh_mh.XXXX); mkdir -p "$t"/{state,config,records,work,bin}
 ln -s "$amh" "$t/bin/amh"; export PATH=$t/bin:$PATH
@@ -10,14 +10,18 @@ cat > "$t/state/env.toml" <<X
 work_logs = "$t/records"
 omnigent.url = "http://127.0.0.1:9"
 launch.harness = "meta_harness"
-launch.starts_per_minute = 9
+launch.starts_per_minute = 30
 meta_harness.dir = "$t/mh"
+mail.human_mailbox_config = "/dev/null"
+human.writers = "nobody"
 X
 printf 'current:\nboss.md\n\nprevious:\n' > "$t/records/TODO.md"
 echo "Tell your manager the one word READY with \`$t/bin/amh tell manager\`. Do nothing else." > "$t/prompt"
 setsid "$mh" serve 5 & service=$!; sleep .5
 boss=$("$mh" start claude "$t/work" boss claude-haiku-5-5 low)
 printf -- "---\nstatus: long_running\nrunat: omnigent://$boss\nis_manager: true\npending_task_items: []\n---\n" > "$t/records/boss.md"
+# Forwards replies and wakes agents. Its own HOME: it would otherwise read the human's mailbox.
+mkdir "$t/home"; HOME=$t/home "$amh" manager watch > "$t/watch.log" 2>&1 & watcher=$!
 fail() { echo "FAILED: $*"; touch "$t/bad"; }
 within() { for _ in $(seq $(($1 * 5))); do eval "$2" && return; sleep .2; done; fail "$3"; }
 
@@ -27,11 +31,59 @@ one() { # TOOL MODEL
     echo "$1: $at"
     within 45 "\"$mh\" read $boss 50 | grep -A3 'from=\"$at' | grep -q READY" "$1 did not tell its manager"
     within 9 "\"$amh\" agent status $task | grep -q ^ready" "$1 is not ready: $("$amh" agent status $task)"
-    printf "With $t/bin/amh, tell your manager only this sum: 20+22\nNothing else." | "$amh" tell agent $task --task-file boss.md > "$t/told_$1" 2>&1 || fail "$1 tell: $(cat "$t/told_$1")"
+    printf "With $t/bin/amh, tell your manager the result of 20+22, only the number." | "$amh" tell agent $task --task-file boss.md > "$t/told_$1" 2>&1 || fail "$1 tell: $(cat "$t/told_$1")"
     within 45 "\"$mh\" read $boss 50 | grep -A3 'from=\"$at' | grep -q 42" "$1 did not answer a message"
     "$amh" agent stop $task > /dev/null || fail "$1 stop"
 }
-one claude claude-haiku-5-5 & a=$!; one codex gpt-6.3-astra & wait $a $!
+seconds=$(($$ % 9000 * 100 + 9000)) # tells the `sleep`s of this run apart
+said() { "$mh" read $boss 200 | grep -A3 "from=\"$1" | grep -q "$2"; }
+state() { "$amh" agent status $1 | grep -q "^$2"; }
+begin() { # TASK TOOL MODEL
+    "$amh" task start $1 --task-file boss.md --tool $2 --model $3 --effort low --dir "$t/work" --prompt "$t/prompt" || fail "$1 start"
+}
+# The end of a turn that the human began goes on, here to the manager, as no human is set up; an interrupt ends the turn at once.
+turns() { # TOOL MODEL
+    secs=$((seconds + ${#1})); task=$1_turns.md; at=$(begin $task $1 $2); within 45 "said $at READY" "$task did not start"
+    echo "What is 30+3? Do not run any command, amh neither: end your turn with only the number." | "$amh" tell agent $task --task-file boss.md --human > /dev/null || fail "$task tell"
+    within 45 "said $at 'end of turn.*33'" "$task: the reply did not go on"
+    echo "Run \`sleep $secs\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
+    within 30 "pgrep -f '^sleep $secs$' > /dev/null && state $task running" "$task does not run the command"
+    sleep 1; "$amh" agent interrupt $task --task-file boss.md "Stop that. Tell your manager the result of 50+5, only the number." > /dev/null || fail "$task interrupt"
+    within 45 "said $at 55" "$task did not read the message after the interrupt"
+    within 9 "state $task ready" "$task is not ready after the interrupt"
+    pkill -f "^sleep $secs$" # Codex lets the command of an interrupted turn go on
+}
+# A question makes the agent `stuck` until it is answered, in the form in which amh passes on the human's answer.
+question() {
+    task=question.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
+    echo "With your AskUserQuestion tool ask the one question 'Tea or coffee?' with the choices Tea and Coffee. Then tell your manager with $t/bin/amh only: CHOSEN and the choice, in capitals." | "$amh" tell agent $task --task-file boss.md > /dev/null
+    within 45 "state $task 'stuck.*Tea or coffee'" "$task: the question is not seen: $("$amh" agent status $task)"
+    "$mh" answer ${at#omnigent://} '{"Tea or coffee?": "Coffee"}' || fail "$task answer"
+    within 45 "said $at 'CHOSEN.*COFFEE'" "$task did not get the answer"
+}
+# A replacement gets the request again; the old agent is put away.
+replace() {
+    task=replaced.md; old=$(begin $task claude claude-haiku-5-5); within 45 "said $old READY" "$task did not start"
+    "$amh" agent replace $task --task-file boss.md "a test of replacing" > "$t/replaced" 2>&1 || fail "$task replace: $(cat "$t/replaced")"
+    new=$(sed -n 's/^runat: //p' "$t/records/$task"); [ "$new" != "$old" ] || fail "$task has the old agent"
+    within 45 "said $new READY" "$task: the new agent did not work"
+    within 9 "\"$mh\" status ${old#omnigent://} | grep -Eq '\"archived\": ?true|archived'" "$task: the old agent is not put away"
+}
+# An agent whose program is killed fails, and works again with the next message; killed before it began on a message, it gets that one again.
+crash() { # N
+    secs=$((seconds + 10 + $1)); task=crash$1.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
+    echo "Run \`sleep $secs\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
+    within 30 "pgrep -f '^sleep $secs$' > /dev/null" "$task does not run the command"
+    kill -9 $(grep -o '"pid":[0-9]*' "$t/mh/agents/${at#omnigent://}/agent.json" | cut -d: -f2); sleep 1
+    pkill -f "^sleep $secs$"; echo "after the kill: $("$amh" agent status $task)"
+    echo "Do not repeat the command. Tell your manager the result of 60+6, only the number." | "$amh" tell agent $task --task-file boss.md > /dev/null || fail "$task tell after the kill"
+    within 45 "said $at 66" "$task did not work after its program was killed"
+}
+cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" question replace "crash 1")
+[ $# -gt 2 ] && cases=("${@:3}")
+jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done
+wait "${jobs[@]}"; kill $watcher
+[ -e "$t/bad" ] && cp -r "$t/mh" "$t/mh_before_stop"
 for id in $(ls "$t/mh/agents"); do "$mh" stop $id; done
 grep -ho '"pid":[0-9]*' "$t"/mh/agents/*/agent.json "$t/mh/codex/server.json" | cut -d: -f2 | xargs -r kill 2> /dev/null
 kill $service; [ -e "$t/bad" ] && { echo "kept $t"; exit 1; }
