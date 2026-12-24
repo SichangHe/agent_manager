@@ -1,6 +1,6 @@
 //! SQLite records with recoverable markdown exports, under the one lock every writer takes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
@@ -1392,6 +1392,48 @@ impl Store {
         self.markdown_tasks()
     }
 
+    /// The tasks of any status whose agent runs at `address`, by file name; the others are not read.
+    pub fn at(&self, address: &str) -> Result<Vec<Task>, String> {
+        let tasks = match self.database()? {
+            Some(database) => database
+                .names_at(address)?
+                .iter()
+                .map(|name| self.load_whole(name))
+                .collect::<Result<Vec<_>, _>>()?,
+            None => self.all()?,
+        };
+        Ok(tasks.into_iter().filter(|task| task.address() == address).collect())
+    }
+
+    /// The tasks named `names`, by file name; a name without a task is left out.
+    pub fn named(&self, names: &BTreeSet<&str>) -> Result<Vec<Task>, String> {
+        let Some(database) = self.database()? else {
+            return Ok(self.all()?.into_iter().filter(|task| names.contains(task.name.as_str())).collect());
+        };
+        let mut tasks = Vec::new();
+        for name in names.iter().filter(|name| **name != "TODO.md") {
+            if let Some(text) = database.task(name)? {
+                tasks.push(Task::parse(name, &text)?);
+            }
+        }
+        Ok(tasks)
+    }
+
+    /// Where the agents of tasks that are not done run (`decide::agent_addresses`), without reading the done tasks.
+    pub fn agent_addresses(&self) -> Result<BTreeSet<String>, String> {
+        let Some(database) = self.database()? else {
+            return Ok(crate::decide::agent_addresses(&self.all()?).into_iter().map(str::to_owned).collect());
+        };
+        let mut addresses = BTreeSet::new();
+        for written in database.addresses_not_done()? {
+            let address = taskfile::unscalar(&written)?;
+            if address != "retired" {
+                addresses.insert(address);
+            }
+        }
+        Ok(addresses)
+    }
+
     fn markdown_tasks(&self) -> Result<Vec<Task>, String> {
         let entries = fs::read_dir(&self.root)
             .map_err(|error| format!("amh: cannot read {}: {error}", self.root.display()))?;
@@ -2157,6 +2199,62 @@ mod tests {
         store.drop_queued_mail("t.md")?;
         assert!(store.queued_mail("t.md")?.is_empty());
         fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    /// `at`, `named` and `agent_addresses` give what reading every task gives.
+    fn same_as_reading_all(store: &Store) -> Result<usize, Box<dyn std::error::Error>> {
+        let all = store.all()?;
+        let shown = |tasks: Vec<&Task>| tasks.iter().map(|t| (t.name.clone(), t.render())).collect::<Vec<_>>();
+        let mut addresses: BTreeSet<&str> = all.iter().map(Task::address).collect();
+        addresses.insert("omnigent://nobody");
+        for address in &addresses {
+            let found = store.at(address)?;
+            assert_eq!(shown(found.iter().collect()), shown(all.iter().filter(|t| t.address() == *address).collect()), "{address}");
+        }
+        let mut names: BTreeSet<&str> = all.iter().map(|t| t.name.as_str()).collect();
+        names.extend(["no such task.md", "TODO.md"]);
+        assert_eq!(shown(store.named(&names)?.iter().collect()), shown(all.iter().collect()));
+        let expected: BTreeSet<String> = crate::decide::agent_addresses(&all).into_iter().map(str::to_owned).collect();
+        assert_eq!(store.agent_addresses()?, expected);
+        Ok(all.len())
+    }
+
+    #[test]
+    fn tasks_found_by_address_or_name_are_those_among_all() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("amh-store-at-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir(&root)?;
+        let store = Store { root: root.clone(), state_dir: root.join("state") };
+        let long = "an old line\n".repeat(20_000);
+        for (name, status, runat, body) in [
+            ("a.md", "running", "omnigent://a", "runat: omnigent://b\n"),
+            ("b.md", "done", "omnigent://a", "closed"),
+            ("c.md", "blocked", "'it''s: quoted'", ""),
+            ("d.md", "long_running", "\"double: quoted\"", ""),
+            ("e.md", "closed", "omnigent://e", ""),
+            ("f.md", "running", "retired", ""),
+            ("g.md", "done", "omnigent://g", "status: running\n"),
+            ("h.md", "running", "omnigent://h", long.as_str()),
+            ("i.md", "running", "''", "mentions omnigent://a"),
+        ] {
+            taskfile::write(&root.join(name), &format!("---\nstatus: {status}\nrunat: {runat}\n---\n\n{body}"))?;
+        }
+        taskfile::write(&root.join("TODO.md"), "current:\n\nprevious:\n")?;
+        drop(store.lock()?);
+        store.compact_rows(9)?;
+        assert_eq!(same_as_reading_all(&store)?, 9);
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    /// The same on a copy of a real store: `AMH_STORE_COPY=FOLDER_WITH_amh.sqlite3 cargo test --release real_store -- --ignored`.
+    #[test]
+    #[ignore = "needs a copy of a real store"]
+    fn a_copy_of_a_real_store_reads_the_same() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = PathBuf::from(std::env::var("AMH_STORE_COPY")?);
+        let n = same_as_reading_all(&Store { root: folder.join("root"), state_dir: folder })?;
+        eprintln!("{n} tasks compared");
         Ok(())
     }
 

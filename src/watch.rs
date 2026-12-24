@@ -1456,12 +1456,18 @@ impl Watcher {
         if self.pending_events == Some(through) && self.failed_at.is_empty() {
             return Ok(());
         }
-        let tasks = store.all()?;
-        let agent_at = decide::agent_addresses(&tasks);
-        let retry = Duration::from_secs(decide::RETRY_S);
         let mut queued = database.pending_messages("block")?;
         queued.extend(database.pending_messages("human")?);
-        let gated = guest::paused_tasks(settings, &tasks);
+        if queued.is_empty() {
+            self.failed_at.clear();
+            self.pending_events = Some(through);
+            return Ok(());
+        }
+        let tasks = store.named(&queued.iter().filter_map(|message| message["target"].as_str()).collect())?;
+        let agents = store.agent_addresses()?;
+        let agent_at: BTreeSet<&str> = agents.iter().map(String::as_str).collect();
+        let retry = Duration::from_secs(decide::RETRY_S);
+        let gated = guest::paused_tasks(settings, store)?;
         // `tasks` holds the old address of a task replaced in this pass: its later messages go to the new agent in the next pass.
         // 2026-12-24: "Answer immediately", queued behind a replace order, went to the stopped agent and then waited 10 min.
         let mut replaced_now = BTreeSet::new();
@@ -1528,9 +1534,9 @@ impl Watcher {
                 };
                 let manager = (!managerat.is_empty()).then(|| {
                     store
-                        .all()
+                        .at(managerat)
                         .ok()
-                        .and_then(|all| all.into_iter().find(|other| other.address() == managerat && other.name != task.name))
+                        .and_then(|all| all.into_iter().find(|other| other.name != task.name))
                         .map_or_else(|| managerat.to_owned(), |other| other.tag().to_owned())
                 });
                 let facts = decide::StatusFacts {

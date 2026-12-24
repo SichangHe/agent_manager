@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::tasks::Task;
+
 pub const PREFIX: &str = "omnigent://";
 /// Ends a multi-line message to Claude Code, which shows such a message as pasted text and acts on it only when told to.
 // 🧑 "I think you just shorten the notice and append it to the message itself."
@@ -471,7 +473,7 @@ pub fn superseded(settings: &Settings, address: &str) -> Option<String> {
 /// `superseded` in `store`.
 pub fn superseded_in(store: &crate::store::Store, address: &str) -> Option<String> {
     let new = store.record(&format!("superseded:{address}")).ok().filter(|new| !new.trim().is_empty())?;
-    let current = store.all().ok()?.iter().any(|task| task.is_active() && task.address() == address);
+    let current = store.at(address).ok()?.iter().any(Task::is_active);
     (!current).then(|| new.trim().to_owned())
 }
 
@@ -532,8 +534,7 @@ fn send_checked(
     };
     // The human's own messages (sent without a slot check) reach a closed task's agent.
     if slot_checked && current["archived"] == true {
-        let tasks = crate::store::Store::new(settings).all()?;
-        let active = tasks.iter().any(|task| task.is_active() && task.address() == address);
+        let active = crate::store::Store::new(settings).at(address)?.iter().any(Task::is_active);
         if let Some(why) = archived(address, &current, active) {
             return Err(why);
         }
