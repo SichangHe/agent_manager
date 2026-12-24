@@ -9,6 +9,8 @@ One copy of the rules for both apps. 🧑 2026-12-23 "I think we've been having 
 - input: `wtts-config.default.toml` and `speech-clean-words.txt` (built in), over them the user's config text; config format: works-tts README
 - rules, in this order:
     - the user's `[[clean.replace]]` rules, on the raw text.
+        - `with_han` replaces `with` for a match next to Han (blanks and marks between do not count), or when the text outside the rule's matches is Chinese: at least as many Han characters as Latin words (the whole text when no word is outside)
+        - quotes use it: `他说“你好”` is read without "quote" and "unquote", two English words in another voice; a Chinese block quote is `引用：…，引用完`; `The word "你好"` keeps the English words
     - `drop` characters are removed; `space` characters (Unicode spaces, bullets, dingbats, `·`, CJK brackets) become spaces.
     - fullwidth digits, letters, `％`, `．` become ASCII; the Chinese pause marks `，。！？；：、` stay (see pauses below).
     - `‐‑‒` become `-`; a dash between digits is `range` (` to `); other dashes (`—–―`) become `dash` (`dash_han` beside Han).
@@ -20,5 +22,6 @@ One copy of the rules for both apps. 🧑 2026-12-23 "I think we've been having 
     - `quotes` are dropped (apostrophes inside words stay) and whitespace is collapsed.
 - pauses and joining, `src/pace.rs`: the text is cut into English and Chinese runs, Chinese runs into clauses, runs into questions; the engine speaks each piece, the silence it
   makes around each is trimmed, and fixed pauses are put between (350 ms between sentences, `question_ms` after a question, 40 to 200 ms more after Chinese marks, 450 ms or `paragraph_ms` at the end)
+    - an English run beside Chinese gets its Chinese marks in ASCII and the pause of its last mark (`Rust，` 70 ms, `server。` 200 ms more)
 - C interface: `src/ffi.rs`
 - tests (CI, Linux and Mac): `cargo test --release` runs the shared vectors, `../speech-clean-test.py` runs them the way the speech server calls it
