@@ -116,6 +116,8 @@ export function createVoiceControl(ctx) {
       // 🧑 2026-12-25 "optimize it such that the things after the start keyword is very accurately preserved": the clip was cut here, in the middle of a command said straight through the word
       recorder.setPieceMode(false); recorder.keepRecent(COMMAND_WORD_KEEP_MS);
     }
+    // the reply is said: what waits unread is read now, also when nothing had been read before it (the core then knows of nothing to resume)
+    if (!(before & STATE.tail) && (after & STATE.tail)) setTimeout(() => ctx.maybeAutoplay(), 0);
     recorder.setReplyMode(!!(after & STATE.session)); if (!(after & STATE.session) || (after & STATE.command)) recorder.setPieceMode(false); else if (!(before & STATE.session)) recorder.setPieceMode(true);
     if (!(after & STATE.session)) { blobs.clear(); pieceUtt.clear(); if (closing) endClosing(); if (before & STATE.session) { lastText = ''; saveOpen(); } }
     vcUi();
@@ -284,7 +286,7 @@ export function createVoiceControl(ctx) {
   }
   /** The recorder dropped the clip of the speech just reported (under 250 ms of speech): the core hears that it is over, else it counts the human as speaking (no waiting sound, reading held). */
   function onDropped() {
-    if (lastOnsetUtt === null || lastOnsetUtt === undefined || (bits() & (STATE.session | STATE.choice))) return;
+    if (lastOnsetUtt === null || lastOnsetUtt === undefined || holdsReading() || (bits() & STATE.choice)) return;
     const utt = lastOnsetUtt; lastOnsetUtt = null;
     log('vc', `speech ${utt} was too short for a clip: over`);
     vs(TAG.failed, '', utt); utteranceDone();

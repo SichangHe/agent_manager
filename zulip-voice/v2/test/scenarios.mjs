@@ -944,7 +944,7 @@ scenarios.readingGoesOnAtTheEndWord = async ctx => {
   fake.holdRelay(req => req.op === 'stt');
   await app.page.evaluate(() => { window.__micGain.gain.value = 0.0002; window.__voice.vctl.hear.keyword('TOMATO'); });   // the human is silent then (reading waits for a quiet microphone)
   await app.waitFor('reading while the transcript is held', () => window.__voice.player.position().status === 'playing', undefined, 5000);
-  const mine = () => fake.messages.filter(m => m.sender_id === HUMAN && /weather is nice/.test(m.content));
+  const mine = () => fake.messages.filter(m => m.sender_id === HUMAN && m.stream_id === IDS.AMH && /weather is nice/.test(m.content));
   assert.equal(mine().length, 0, 'the transcript was not held: the test shows nothing');
   fake.holdRelay(false);
   await app.waitFor('sent', () => /sending now/.test(window.__voice.log.text()), undefined, 25000);
