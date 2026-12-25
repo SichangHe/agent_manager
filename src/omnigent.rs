@@ -1055,8 +1055,31 @@ pub fn answer_question(
 
 /// Interrupt an agent's running turn, as Ctrl+C or Esc does in its terminal; the session stays and takes the next message.
 // 🧑 "We need a way to interrupt agents ... It's ctrl c in some harnesses and I'm sure Omnigent has something"
+///
+/// A prompt the turn waited on is declined, never approved: Omnigent keeps it open after the turn ends, and the agent then counts as stuck.
+// Dec 25 2026: hees_8556_t43da08.md worked on after an interrupt, but was reported stuck on its old prompt to create a scheduled task.
 pub fn interrupt(settings: &Settings, address: &str) -> Result<(), String> {
-    post_event(settings, address, "interrupt", json!({})).map(|_| ())
+    let open = || -> Result<Vec<String>, String> {
+        let path = format!("/v1/sessions/{}?include_items=false&include_usage=false", session(address)?);
+        Ok(left_by_interrupt(&api(settings, "GET", &path, None)?))
+    };
+    let before = open().unwrap_or_default();
+    post_event(settings, address, "interrupt", json!({}))?;
+    if before.is_empty() {
+        return Ok(());
+    }
+    // The tool may close its prompt itself.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    for prompt in open()?.iter().filter(|prompt| before.contains(prompt)) {
+        post_event(settings, address, "approval", json!({"elicitation_id": prompt, "action": "decline"}))?;
+    }
+    Ok(())
+}
+
+/// The open prompts of a session that end with its turn: all but questions with choices, which the human may still answer. Pure.
+fn left_by_interrupt(session: &Value) -> Vec<String> {
+    let prompts = session["pending_elicitations"].as_array().into_iter().flatten();
+    prompts.filter(|prompt| prompt["params"]["ask_user_question"].is_null()).filter_map(|prompt| prompt["elicitation_id"].as_str().map(str::to_owned)).collect()
 }
 
 /// Whether a message asks to interrupt the agent first: it starts with "answer immediately" (any case, leading punctuation and spaces ignored) or 立即回答/马上回答.
@@ -1345,6 +1368,16 @@ pub fn launch_default(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_interrupt_ends_prompts_but_not_questions() {
+        let session = json!({"pending_elicitations": [
+            {"elicitation_id": "e1", "params": {"policy_name": "__ask_on_scheduled_task_change"}},
+            {"elicitation_id": "e2", "params": {"ask_user_question": {"questions": []}}},
+        ]});
+        assert_eq!(left_by_interrupt(&session), ["e1"]);
+        assert!(left_by_interrupt(&json!({})).is_empty());
+    }
+
     #[test]
     fn prompts_of_codex_are_left_to_a_person() {
         let may = |phase: &str, name: &str| may_answer(&json!({"phase": phase, "policy_name": name}));

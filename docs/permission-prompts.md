@@ -33,3 +33,5 @@
         whose workspace allows neither approval `never` nor
         full access ("disallowed by requirements" in Codex's log);
         such a policy is not to be worked around
+- `amh agent interrupt` declines the prompts its turn waited on (`omnigent::interrupt`), as Omnigent keeps them open after the turn;
+    questions with choices stay for the human
