@@ -1,0 +1,126 @@
+//! The utterance tracker and the voice core together, as Neovim runs them: a reply says what the recognizer finally heard, not its first guess at each pause.
+//! `take_traces/*.tsv`: what a real `wstt record` wrote for made-up sentences read by a computer voice and for public-domain LibriSpeech (oak_max_stt.md, 2026-12-25).
+//! Lines: ms, `P` (partial) or `S` (committed segment), segment index, text.
+use voice_core::stream::{Out, Tracker};
+use voice_core::voice::{Act, Core, Ev, Kw};
+
+struct Nvim { t: Tracker, c: Core, now: u64, seen: u64, draft: String, sent: Vec<String>, timers: Vec<(u64, voice_core::voice::Timer)> }
+impl Nvim {
+    fn new() -> Nvim {
+        let mut n = Nvim { t: Tracker::new(0), c: Core::new(), now: 0, seen: 0, draft: String::new(), sent: vec![], timers: vec![] };
+        n.ev(Ev::VoiceOn(true)); n
+    }
+    fn ev(&mut self, e: Ev) {
+        for a in self.c.step(e, self.now) { match a {
+            Act::Draft(t) => self.draft = t,
+            Act::Send(text, _) => self.sent.push(text),
+            Act::StartTimer(t, ms) => { self.timers.retain(|x| x.1 != t); self.timers.push((self.now + ms, t)); }
+            Act::CancelTimer(t) => self.timers.retain(|x| x.1 != t),
+            _ => {}
+        } }
+    }
+    fn heard(&mut self, out: Vec<Out>) {
+        for o in out { match o {
+            Out::Utterance { id, text, quiet } => {
+                if id > self.seen { self.seen = id; self.ev(Ev::Onset { utt: id }); }
+                self.ev(if quiet { Ev::Final { utt: id, text, speech_ms: 1000, no_speech: 0.0, logprob: 0.0 } } else { Ev::Partial { utt: id, text } });
+            }
+            Out::Revised { id, old, text } => self.ev(Ev::Revised { utt: id, old, new: text }),
+            Out::Log(_) => {}
+        } }
+    }
+    /// The plugin's 250 ms tick up to `to`.
+    fn until(&mut self, to: u64) {
+        while self.now + 250 <= to {
+            self.now += 250;
+            let o = self.t.tick(self.now); self.heard(o);
+            while let Some(i) = self.timers.iter().position(|x| x.0 <= self.now) { let (_, t) = self.timers.remove(i); self.ev(Ev::TimerFired(t)); }
+        }
+        self.now = to;
+    }
+    fn partial(&mut self, text: &str, after: u64) { self.until(self.now + after); let o = self.t.partial(text, self.now); self.heard(o); }
+    fn segment(&mut self, index: u64, text: &str) { let o = self.t.commit(index, text); self.heard(o); self.ev(Ev::Segment { start_ms: 0, text: text.into() }); }
+    fn start(&mut self) { self.ev(Ev::Keyword { word: Kw::Attention, end_ms: 0 }); }
+}
+fn words(t: &str) -> Vec<String> { t.split_whitespace().map(|w| w.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>()).filter(|w| !w.is_empty()).collect() }
+
+/// 🧑 full stops inside dictated sentences (2026-12-24): the full stop the recognizer puts after every partial goes when the sentence goes on.
+#[test]
+fn a_pause_leaves_no_full_stop() {
+    for start in ["", "Attention. "] {
+        let mut n = Nvim::new(); n.start();
+        for p in ["We should have.", "We should have.", "We should have the window seat.", "We should have the window seat.", "We should have the window seat and the back seat."] { n.partial(&format!("{start}{p}"), 1500); }
+        n.until(n.now + 5000);
+        assert_eq!(n.draft, "We should have the window seat and the back seat.");
+        n.partial(&format!("{start}We should have the window seat and the back seat. Tomato."), 500); n.until(n.now + 8000);
+        assert_eq!(n.sent, ["We should have the window seat and the back seat."]);
+    }
+}
+/// The first words of a reply, heard from too little audio, become quite different ones: the later wording stands alone.
+#[test]
+fn a_wrong_first_hearing_goes() {
+    // said twice (the utterance ended on it) or once (it is still open), with the segment's own line or without
+    for (twice, segment) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut n = Nvim::new(); n.start();
+        n.partial("Vocal mill.", 1500); if twice { n.partial("Vocal mill.", 1500); }
+        n.partial("Why do we want to paint the number of doors?", 1500);
+        if segment { n.segment(0, "Why do we want to paint the number of doors?"); }
+        n.until(n.now + 5000);
+        assert_eq!(n.draft, "Why do we want to paint the number of doors?");
+    }
+}
+/// A reply that went stays as it went, and none of its words come again in the next one, however the recognizer words them later.
+#[test]
+fn a_sent_reply_does_not_change() {
+    let mut n = Nvim::new(); n.start();
+    for p in ["Please go and fix a build.", "Please go and fix a build.", "Please go and fix a build on the server now. Tomato."] { n.partial(p, 1500); }
+    n.until(n.now + 6000); assert_eq!(n.sent, ["Please go and fix a build on the server now."]);
+    n.start();
+    for p in ["Please go and fix the build on the server now. Tomato. Attention. Then.", "Please go and fix the build on the server now. Tomato. Attention. Then.", "Please go and fix the build on the server now. Tomato. Attention. Then rest."] { n.partial(p, 1500); }
+    n.segment(0, "Please go and fix the build on the server now. Tomato. Attention. Then rest.");
+    n.until(n.now + 5000);
+    assert_eq!((n.sent.len(), n.draft.as_str()), (1, "Then rest."));
+}
+/// Real takes, with a pause wherever the recognizer said the same twice or nothing for 4 s: the reply is the recognizer's final text, words and marks.
+#[test]
+fn real_takes() {
+    for f in ["t1_Samantha", "t2_Daniel", "public60"] {
+        let trace = std::fs::read_to_string(format!("{}/tests/take_traces/{f}.tsv", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let mut n = Nvim::new(); n.start();
+        let mut segments = vec![];
+        for l in trace.lines() {
+            let c: Vec<&str> = l.splitn(4, '\t').collect();
+            n.until(c[0].parse().unwrap());
+            if c[1] == "S" { n.segment(c[2].parse().unwrap(), c[3]); segments.push(c[3]); } else { let o = n.t.partial(c[3], n.now); n.heard(o); }
+        }
+        // a running recognizer goes on with the whole take in every partial
+        let take = segments.join(" "); n.partial(&take, 1500); n.partial(&take, 1500);
+        assert_eq!(n.draft, segments.join(" ").trim(), "{f}");
+    }
+}
+/// Any take whose words change behind the running utterance: once it is quiet the reply is the whole take, no word lost or twice.
+#[test]
+fn random_takes() {
+    let mut x = 88172645463325252u64;
+    let mut rnd = |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize };
+    const W: [&str; 12] = ["build", "the", "queue", "holds", "a", "red", "task", "then", "ghost", "steals", "from", "it"];
+    for run in 0..3000 {
+        let mut n = Nvim::new(); n.start();
+        let (mut head, mut tail, mut index, mut log): (Vec<&str>, Vec<&str>, u64, Vec<String>) = (vec![], vec![], 0, vec![]);
+        for _ in 0..4 + rnd(12) {
+            match rnd(6) {
+                0 if !tail.is_empty() => { let i = rnd(tail.len()); tail[i] = W[rnd(12)]; }
+                1 if !tail.is_empty() => { let i = rnd(tail.len()); tail.insert(i, W[rnd(12)]); }
+                2 if tail.len() > 6 => { log.push(format!("S {}", tail.join(" "))); n.segment(index, &tail.join(" ")); index += 1; head.append(&mut tail); }
+                _ => {}
+            }
+            for _ in 0..rnd(4) { tail.push(W[rnd(12)]); }
+            let take = head.iter().chain(&tail).copied().collect::<Vec<_>>().join(" ");
+            if take.is_empty() { continue; }
+            for _ in 0..1 + rnd(2) { log.push(format!("P {take}")); n.partial(&take, 1500); }
+        }
+        n.until(n.now + 5000);
+        let take: Vec<&str> = head.iter().chain(&tail).copied().collect();
+        assert_eq!(words(&n.draft), take, "run {run}\n{}", log.join("\n"));
+    }
+}

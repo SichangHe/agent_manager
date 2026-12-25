@@ -290,3 +290,10 @@ Each entry: symptom (human's words), date, cause, fix, what keeps it fixed.
 - fix: questions bypass the gate; a refusal echoes the refused text; `--replaces` and the merge reminder never touch a message that asks something
 - test: `zulip::tests::questions_are_detected_outside_quotes` (full suite passes)
 - kept fixed by: amh `actions::question_tests::a_question_skips_the_unread_gate` (the gate at `tell human` is `gate_applies`), `actions::question_tests::a_refusal_echoes_the_refused_text`, `zulip::tests::replaces_and_the_merge_reminder_never_take_a_question`
+
+### Full stops inside dictated sentences, and replies that begin with words nobody said (Neovim, 2026-12-24)
+
+- symptom: about 50-70 full stops followed by a small letter in 1000 dictated words; about half of the longer replies opened with a scrap of 1-3 wrong words. The web app had neither
+- cause (found by oak_max_stt.md): the recognizer ends every partial with a full stop and words the take anew as it hears more; the tracker ended an utterance at a quiet moment and froze that hearing, then gave only the words after it. `piece_set` also kept a wrong first guess beside the unrelated wording that replaced it
+- fix: `stream.rs` remembers the ended utterances and gives `Out::Revised` when a later partial or segment words them differently; `voice.rs` `revised` puts that into the open reply. Up to 3 words are no longer kept against other wording. When an utterance ends is unchanged, so the end word and commands are as fast as before
+- kept fixed by: `tests/revised.rs` (real takes give exactly the recognizer's segments; 3000 random takes lose and repeat no word), nvim e2e `a_reply_takes_the_last_wording`

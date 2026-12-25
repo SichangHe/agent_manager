@@ -110,6 +110,8 @@ pub enum Ev {
     Joined { first: u64, last: u64, text: String },
     /// The same from a recognizer that cuts the take into its own segments, not the core's utterances (`wstt record --join`): `old` is what those segments said, `new` the text heard as one.
     JoinedText { old: String, new: String },
+    /// The recognizer changed its wording of utterance `utt` after its final (`stream.rs`): `old` is what the final said.
+    Revised { utt: u64, old: String, new: String },
     /// An urgent message arrived in `topic` (any thread but the one shown).
     Urgent { topic: String },
     /// The log upload the core asked for (`UploadLog`) ended; a failure is said through the same sound queue as everything else (it never overlaps reading or another sound).
@@ -198,6 +200,8 @@ pub const STANDBY_SPEECH_MAX_MS: u64 = 12_000;
 /// The waiting sound holds off this long after speech began (an onset cuts it at once), then plays again unless a session opened.
 pub const WAIT_SPEECH_HOLD_MS: u64 = 3000;
 const DUP_MS: u64 = 120_000;
+/// Up to this many words can be a recognizer's wrong first guess; more are kept when unrelated words replace them (`piece_set`).
+const FIRST_GUESS_WORDS: usize = 3;
 const MIN_SPEECH_MS: u64 = 250;
 const MAX_NO_SPEECH: f64 = 0.6;
 const MIN_LOGPROB: f64 = -1.0;
@@ -295,6 +299,8 @@ pub struct Core {
     restarted: bool,
     /// Since the spotter heard the end word, a transcript carrying it arrived.
     end_heard: bool,
+    /// An ended utterance of the reply was just given other words (`revised`): the running one may have lost them to it, so its old wording is not kept beside the new.
+    words_moved: bool,
     /// Since when the reading's audio is loading (`Waiting(true)`), `None` when it is not.
     loading_since: Option<u64>,
     /// The connection is offline: no waiting sound (offline is not loading).
@@ -452,6 +458,7 @@ impl Core {
             // a shell may tell the announce of every switch, also one the core announces itself (a voice switch: web `announceSwitch`): an announce of the same thread already queued or playing is it
             Ev::Joined { first, last, text } => self.rejoin(first, last, &text),
             Ev::JoinedText { old, new } => self.rejoin_text(&old, &new),
+            Ev::Revised { utt, old, new } => self.revised(utt, &old, &new),
             Ev::Here(name) => { if self.cur_thread.is_empty() && !name.is_empty() { self.cur_thread = name; if !self.all_threads.is_empty() { self.topics = rank_threads(&self.all_threads, &self.cur_thread); } } }
             Ev::Announce(name) => { if !self.on { self.log(&format!("announce of {name} not said: voice control is off")); } else if self.announcing(&name) { self.log(&format!("announce of {name}: already said")); } else if !(self.dictating || self.s.is_some() || self.speaking()) { self.sound(Sound::Announce(name)); } }
             Ev::Waiting(on) => {
@@ -1246,7 +1253,10 @@ impl Core {
             if let Some((old, _)) = s.pieces.get(&utt).filter(|p| !p.0.is_empty() && !t.is_empty()) {
                 let (o, n): (Vec<String>, Vec<String>) = (normalize(old).split(' ').map(String::from).collect(), new.split(' ').map(String::from).collect());
                 let shared = n.iter().filter(|w| o.contains(w)).count();
-                if !self.restarted && !new.starts_with(&normalize(old)) && shared * 3 < n.len() && !s.stash.iter().any(|x| x.1 == *old) { s.stash.push((utt, old.clone())); }
+                // a few words that become other words were a first guess from too little audio ("Vocal mill." for "Why do we want ..."): half of the replies dictated in Neovim
+                // began with such a scrap (2026-12-25, oak_max_stt.md)
+                let guess = o.len() <= FIRST_GUESS_WORDS || std::mem::take(&mut self.words_moved);
+                if !guess && !self.restarted && !new.starts_with(&normalize(old)) && shared * 3 < n.len() && !s.stash.iter().any(|x| x.1 == *old) { s.stash.push((utt, old.clone())); }
             }
             s.pieces.insert(utt, (t, fin));
         }
@@ -1290,6 +1300,34 @@ impl Core {
             s.pieces.insert(u, (text, true));
         }
         self.log(&format!("{} words heard again as one: taken", o.len()));
+        self.show();
+    }
+
+    /// A final part of the open reply takes the recognizer's later wording (an open part only loses all its words, to the part before). Words only: no control word acts from here, no timer moves, and a reply that went is not touched.
+    fn revised(&mut self, utt: u64, old: &str, new: &str) {
+        let words = |t: &str| normalize(t).split(' ').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+        let strip = |t: &str| after_start(t, &self.cfg.start);
+        let Some(s) = self.s.as_ref().filter(|_| self.mode == Mode::Input) else { return };
+        let Some((piece, fin)) = s.pieces.get(&utt).cloned().filter(|p| p.1 || new.is_empty()) else { return };
+        let (o, p) = (words(&strip(old).unwrap_or_else(|| old.to_string())), words(&piece));
+        // the part holds the utterance's words, or its last ones: what came before was used otherwise (the start word, a reply that went)
+        let used = o.len().checked_sub(p.len()).filter(|&k| (!p.is_empty() || o.is_empty()) && o[k..] == p[..]);
+        let rest = used.and_then(|k| match strip(new) {
+            Some(r) if k > 0 => Some(r),   // the words before were a hearing of the start word
+            r => {
+                let (r, mut n) = (r.unwrap_or_else(|| new.to_string()), 0);
+                let ws: Vec<&str> = r.split_whitespace().collect();
+                let skip = if k == 0 { 0 } else { ws.iter().position(|w| { n += words(w).len(); n >= k })? + 1 };
+                (words(&ws[..skip].join(" ")) == o[..k]).then(|| ws[skip..].join(" "))
+            }
+        });
+        let taken = rest.map(|r| (clean(&r, &self.cfg), r)).filter(|(t, r)| {
+            // also words that do not resemble the old ones: the first hearing of a sentence is often wrong ("Vocal mill." for "Why do")
+            normalize(t) == normalize(r) && !has_cancel_word(t, &self.cfg.cancel) && !ends_with_cancel(t, &self.cfg.cancel)
+        });
+        let Some((t, _)) = taken else { self.log(&format!("utterance {utt} worded differently later: not taken")); return };
+        self.words_moved |= normalize(&t) != normalize(&piece);
+        if let Some(s) = self.s.as_mut() { s.pieces.insert(utt, (t, fin)); }
         self.show();
     }
 

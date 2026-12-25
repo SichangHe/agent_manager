@@ -360,7 +360,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
         11 => voice::Ev::MessageArrived { here: a >= 1.0, own: a == 2.0, id: b as u64, sender: c as u64 }, 26 => voice::Ev::MessageDeleted { id: a as u64, sender: b as u64, chunk: (c >= 0.0).then_some(c as u32) }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
         13 => voice::Ev::Tap(match a as u32 { 0 => Tap::SendDraft, 2 => Tap::Hold(true), 3 => Tap::Hold(false), _ => Tap::TogglePause }),
         18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" }).collect()),
-        14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 | 27 => voice::Ev::Waiting(a == 1.0), 28 => voice::Ev::Conn(match a as u32 { 2 => voice::ConnState::Offline, 1 => voice::ConnState::Retrying, _ => voice::ConnState::Live }), 29 => voice::Ev::QueueEnd, 22 => voice::Ev::Announce(text), 30 => voice::Ev::Here(text), 31 => voice::Ev::Joined { first: utt, last: b as u64, text }, 32 => { let (old, new) = text.split_once('\x1f').unwrap_or_default(); voice::Ev::JoinedText { old: old.into(), new: new.into() } }, 23 => voice::Ev::ClipEnd { utt }, 24 => voice::Ev::MicLost { reason: text }, 25 => voice::Ev::MicBack, _ => voice::Ev::SoundDone(utt),
+        14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 | 27 => voice::Ev::Waiting(a == 1.0), 28 => voice::Ev::Conn(match a as u32 { 2 => voice::ConnState::Offline, 1 => voice::ConnState::Retrying, _ => voice::ConnState::Live }), 29 => voice::Ev::QueueEnd, 22 => voice::Ev::Announce(text), 30 => voice::Ev::Here(text), 31 => voice::Ev::Joined { first: utt, last: b as u64, text }, 32 => { let (old, new) = text.split_once('\x1f').unwrap_or_default(); voice::Ev::JoinedText { old: old.into(), new: new.into() } }, 33 => { let (old, new) = text.split_once('\x1f').unwrap_or_default(); voice::Ev::Revised { utt, old: old.into(), new: new.into() } }, 23 => voice::Ev::ClipEnd { utt }, 24 => voice::Ev::MicLost { reason: text }, 25 => voice::Ev::MicBack, _ => voice::Ev::SoundDone(utt),
     };
     let acts = VOICES.with_borrow_mut(|l| l.get_mut(h as usize).map(|c| c.step(ev, now as u64))).unwrap_or_default();
     let out = acts.iter().map(|x| act_fields(x).join("\u{1f}")).collect::<Vec<_>>().join("\u{1e}");
@@ -373,7 +373,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
 pub extern "C" fn st_new(now: f64) -> u32 { STREAMS.with(|s| add(s, Tracker::new(now as u64))) }
 #[no_mangle]
 pub extern "C" fn st_out() -> *const u8 { ST_OUT.with_borrow(|o| o.as_ptr()) }
-/// One event for tracker `h`; returns the output length (`st_out`): records separated by 0x1e, fields by 0x1f: `u`, id, quiet (0/1), text (an utterance), or `l`, text (a log line).
+/// One event for tracker `h`; returns the output length (`st_out`): records separated by 0x1e, fields by 0x1f: `u`, id, quiet (0/1), text (an utterance), `r`, id, old text, new text (an utterance that ended is worded differently now: for `vs_step` tag 33), or `l`, text (a log line).
 /// Tags: 0 partial (text: the whole take), 1 commit segment (`a` index, text), 2 tick, 3 done (`a`: the id of the utterance whose reply ended), 4 seed (`a` id, text: a take already running).
 /// # Safety
 /// `p` points at `len` readable bytes (or `len` is 0).
@@ -383,13 +383,14 @@ pub unsafe extern "C" fn st_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
     let now = now as u64;
     let out = STREAMS.with_borrow_mut(|l| l.get_mut(h as usize).map(|t| match tag {
         0 => t.partial(&text, now),
-        1 => { t.commit(a as u64, &text); vec![] }
+        1 => t.commit(a as u64, &text),
         2 => t.tick(now),
         3 => t.done(a as u64, now),
         _ => { t.seed(&text, a as u64, now); vec![] }
     })).unwrap_or_default();
     let out = out.iter().map(|o| match o {
         StOut::Utterance { id, text, quiet } => format!("u\u{1f}{id}\u{1f}{}\u{1f}{text}", *quiet as u8),
+        StOut::Revised { id, old, text } => format!("r\u{1f}{id}\u{1f}{old}\u{1f}{text}"),
         StOut::Log(t) => format!("l\u{1f}{t}"),
     }).collect::<Vec<_>>().join("\u{1e}");
     ST_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })

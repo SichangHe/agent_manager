@@ -3,6 +3,8 @@
 //!
 //! Input: `partial(text)` (the whole take), `commit(index, text)` (a segment the recognizer will no longer change), `tick`, `done(id)` (the reply of that utterance ended), `seed` (a take that was already running).
 //! Output: `Out::Utterance{id, text, quiet}` (the words said since the last quiet each time they change, `quiet` once more when the speech stopped) and `Out::Log`.
+//! `Out::Revised{id, old, text}`: the recognizer now words or punctuates an utterance that already ended differently. An utterance ends at a quiet moment, on a hearing the recognizer
+//! still changes: it closes every partial with a full stop ("We should have.") and takes it back when the sentence goes on (found by oak_max_stt.md, 2026-12-25: 50-70 such stops in 1000 words).
 //! An utterance ends when some words are followed by a repeated partial or by `STALL_MS` without change.
 //! Without segments the new words are found by aligning the take with the last `WINDOW` words of the previous take (longest common subsequence); with them, by word position.
 
@@ -17,7 +19,7 @@ const TAKE_WINDOW: usize = 600;
 pub struct Tok { raw: String, norm: String }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Out { Utterance { id: u64, text: String, quiet: bool }, Log(String) }
+pub enum Out { Utterance { id: u64, text: String, quiet: bool }, Revised { id: u64, old: String, text: String }, Log(String) }
 
 /// Words of `text`: `norm` is lower case ASCII without punctuation (non-ASCII kept) and never empty.
 fn tokens(text: &str) -> Vec<Tok> {
@@ -82,8 +84,41 @@ fn utterance(base: &[Tok], text: &str) -> String {
     join(&words[from.min(m)..])
 }
 
+/// An utterance that ended: its words are `from..to` of the take, and `text` is what was last given for it.
+struct Span { id: u64, from: usize, to: usize, text: String }
+/// Ended utterances whose words may still change. With segments one is dropped once its words are committed; an older recognizer reports none.
+const MAX_SPANS: usize = 64;
+/// Changed parts longer than this are not aligned (the cost is quadratic).
+const MAX_ALIGN: usize = 400;
+
+/// Where each boundary of `at` (ascending word positions in `old`) lies in `new`, by the alignment with the fewest changed words; `None` when too much changed.
+fn moved(old: &[Tok], new: &[Tok], at: &[usize]) -> Option<Vec<usize>> {
+    let same = |a: &Tok, b: &Tok| a.norm == b.norm;
+    let pre = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
+    let post = old[pre..].iter().rev().zip(new[pre..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
+    let (o, n) = (&old[pre..old.len() - post], &new[pre..new.len() - post]);
+    if o.len() > MAX_ALIGN || n.len() > MAX_ALIGN { return None; }
+    let mut cost = vec![vec![0usize; n.len() + 1]; o.len() + 1];   // of making `n[j..]` of `o[i..]`
+    for i in (0..=o.len()).rev() {
+        for j in (0..=n.len()).rev() {
+            cost[i][j] = if i == o.len() { n.len() - j } else if j == n.len() { o.len() - i }
+                else { (cost[i + 1][j + 1] + !same(&o[i], &n[j]) as usize).min(cost[i + 1][j] + 1).min(cost[i][j + 1] + 1) };
+        }
+    }
+    let mut to = vec![0; o.len() + 1];   // the first place reached: words put in at a boundary belong to what follows it
+    let (mut i, mut j) = (0, 0);
+    while i < o.len() {
+        if j < n.len() && cost[i][j] == cost[i + 1][j + 1] + !same(&o[i], &n[j]) as usize { i += 1; j += 1; to[i] = j; }
+        else if cost[i][j] == cost[i + 1][j] + 1 { i += 1; to[i] = j; } else { j += 1; }
+    }
+    Some(at.iter().map(|&b| if b <= pre { b } else if b - pre <= o.len() { pre + to[b - pre] } else { b - old.len() + new.len() }).collect())
+}
+
 #[derive(Default)]
 pub struct Tracker {
+    /// The utterances that ended, oldest first, and the words of the take they were last compared with.
+    spans: Vec<Span>,
+    seen: Vec<Tok>,
     base: Vec<Tok>,
     text: String,
     utt: String,
@@ -114,7 +149,7 @@ impl Tracker {
 
     /// A segment was committed (`seg: INDEX START TEXT`): its text can no longer change. What was consumed stays consumed:
     /// a position inside the unfinished tail moves with that tail into the committed segment.
-    pub fn commit(&mut self, index: u64, text: &str) {
+    pub fn commit(&mut self, index: u64, text: &str) -> Vec<Out> {
         if !self.segmented {
             // positions start here: every word of the take before the running utterance was used by an earlier one (at 0, the first segment brought back everything said before
             // it: words of a sent reply came again in the next one; playtest 2026-12-23 `first_segment_during_second_reply`)
@@ -122,11 +157,37 @@ impl Tracker {
             self.words = tokens(&self.text);
             self.pos = self.words.len().saturating_sub(tokens(&self.utt).len());
         }
-        if self.segs.contains_key(&index) { return; }
+        if self.segs.contains_key(&index) { return vec![]; }
         let (before, k) = (self.head.len(), self.head_n);
         self.segs.insert(index, text.to_string());
         while let Some(s) = self.segs.get(&self.head_n) { self.head.extend(tokens(s)); self.head_n += 1; }
         if index == k && self.pos > before { self.pos = before + (self.pos - before).min(tokens(text).len()); }
+        // the last segment of a take may have no partial after it; what follows the segment comes with the next partial
+        let head = self.head.clone();
+        let mut out = vec![];
+        if index == k && self.pos <= head.len() { self.revise(&head, self.pos, &mut out); }
+        self.spans.retain(|s| s.to > self.head.len());
+        out
+    }
+
+    /// The take now says `words`, and the running utterance starts at `start`: ended utterances worded or punctuated differently are given again.
+    fn revise(&mut self, words: &[Tok], start: usize, out: &mut Vec<Out>) {
+        let Some(last) = self.spans.last() else { return };
+        // a take that lacks words for a moment (a segment being transcribed) says nothing about them
+        if words.len() + 1 < last.to || start > words.len() { return; }
+        let at: Vec<usize> = self.spans.iter().map(|s| s.from).collect();
+        let Some(mut at) = moved(&self.seen, words, &at) else { return };
+        at.push(start);   // the words before the running utterance are the ended ones': together they are the take, no word twice and none lost
+        for i in (0..at.len() - 1).rev() { at[i] = at[i].min(at[i + 1]); }
+        for (s, w) in self.spans.iter_mut().zip(at.windows(2)) {
+            (s.from, s.to) = (w[0], w[1]);
+            let text = join(&words[s.from..s.to]);
+            // nothing left: the first words, heard from too little audio ("Vocal mill."), became others that the running utterance holds ("Why do we want ...")
+            if text == s.text || (text.is_empty() && start >= words.len()) { continue; }
+            out.push(Out::Log(format!("utterance {} is now {text:?} (was {:?})", s.id, s.text)));
+            out.push(Out::Revised { id: s.id, old: std::mem::replace(&mut s.text, text.clone()), text });
+        }
+        self.seen = words.to_vec();
     }
 
     /// The words of the take: the committed segments, then what the partial holds after them. `None` when the partial lacks a committed segment
@@ -154,6 +215,15 @@ impl Tracker {
     /// Close the utterance: what the take says now is the base of the next one (by position when the recognizer reports segments).
     fn close(&mut self, now: u64) -> (String, u64) {
         let (utt, id) = (std::mem::take(&mut self.utt), self.id);
+        let words = if self.segmented { self.words.clone() } else { tokens(&self.text) };
+        let from = if self.segmented { self.pos.min(words.len()) } else { words.len().saturating_sub(tokens(&utt).len()) };
+        if from < words.len() && !utt.is_empty() {
+            // words between the last ended utterance and this one belong to neither: the ones before can no longer be told apart
+            if self.spans.last().is_some_and(|s| s.to != from) { self.spans.clear(); }
+            self.spans.push(Span { id, from, to: words.len(), text: utt.clone() });
+            if self.spans.len() > MAX_SPANS { self.spans.remove(0); }
+            self.seen = words;
+        }
         if self.segmented {
             self.pos = self.words.len();
             self.ended_with = self.words.last().filter(|w| !utt.is_empty() && CONTROL.contains(&w.norm.as_str())).map(|w| (self.pos - 1, w.norm.clone()));
@@ -176,10 +246,19 @@ impl Tracker {
         let mut out = vec![];
         let utt = if self.segmented {
             if let Some(w) = self.take_words(text) { let old = std::mem::replace(&mut self.words, w); self.give_back(&old, &mut out); }
+            let (words, pos) = (std::mem::take(&mut self.words), self.pos);
+            self.revise(&words, pos, &mut out);
+            self.words = words;
             join(&self.words[self.pos.min(self.words.len())..])
-        } else { utterance(&self.base, text) };
+        } else {
+            let (utt, words) = (utterance(&self.base, text), tokens(text));
+            self.revise(&words, words.len() - tokens(&utt).len(), &mut out);
+            utt
+        };
         self.text = text.to_string();
         let changed = utt != self.utt;
+        // the running words all went to the utterance before: they are not to stand in both
+        if utt.is_empty() && changed && out.iter().any(|o| matches!(o, Out::Revised { .. })) { out.push(Out::Revised { id: self.id, old: self.utt.clone(), text: String::new() }); }
         if changed { self.utt = utt; self.same = 0; self.changed_ms = now; } else { self.same += 1; }
         let shown: String = text.chars().rev().take(200).collect::<Vec<_>>().into_iter().rev().collect();
         out.push(Out::Log(format!("partial {shown:?} -> utterance {} {:?}{}", self.id, self.utt, if changed { "" } else { " (same)" })));
