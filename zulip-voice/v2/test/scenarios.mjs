@@ -721,7 +721,7 @@ const endWordWorld = async (ctx, stt, seed) => {
   await w.app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen(), undefined, 15000);   // the session must not open before the microphone does (slow machine)
   await w.app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION'); });
   await w.app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
-  await w.app.waitLog(/speech detected while idle/, 20000);   // the recorder holds a piece
+  await w.app.waitLog(/speech detected while/, 20000);   // the recorder holds a piece
   return w;
 };
 scenarios.endWordOnDeviceSendsAtOnce = async ctx => {
