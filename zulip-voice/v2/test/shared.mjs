@@ -24,7 +24,7 @@ async function play(ctx, s) {
   };
   const w = await world(ctx, {topic: s.open ?? 'alpha', live: s.steps.some(x => x.update), fakeMic: 'silent', fakeOpts: {ttsMsPerChunk: 1000},
     prefs: {'voice2-vc': s.voice !== false, 'voice2-kws': false, 'voice2-autoplay': s.autoplay !== false},
-    seed: f => { fake = f; f.post({topic: 'alpha', content: 'Hello.', unread: false}); (s.seed ?? []).forEach(post); }});
+    seed: f => { fake = f; f.post({topic: 'alpha', content: 'Hello.', unread: false}); (s.seed ?? []).forEach(post); if (s.retired) f.setPriorities({}, s.retired); }});
   const {app} = w, {page} = app;
   const spy = () => page.evaluate(() => {
     if (window.__spied === window.__voice.player) return;

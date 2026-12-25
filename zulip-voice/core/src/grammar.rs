@@ -526,21 +526,30 @@ pub fn parse_commands(text: &str, command: &str, cancel: &str) -> Vec<Cmd> {
     out
 }
 
-pub fn positive(w: &str) -> bool { matches!(w, "positive" | "yes" | "yeah" | "yep" | "sure" | "ok" | "okay" | "correct" | "do it" | "对" | "是" | "对的" | "好的") }
+pub fn positive(w: &str) -> bool { matches!(w.trim_end_matches(" please"), "positive" | "yes" | "yeah" | "yep" | "sure" | "ok" | "okay" | "correct" | "do it" | "对" | "是" | "对的" | "好的") }
+/// What was said after our own question ("Which agent?", in either language) where the microphone heard both; `None`: only the question.
+pub fn said_after_question(w: &str) -> Option<String> {
+    let mut rest = w;
+    for q in ["which agent", "哪个智能体"] { if let Some(i) = rest.find(q) { if i == 0 || rest.starts_with("no agent called") { rest = rest[i + q.len()..].trim_start(); } } }
+    if rest.is_empty() { None } else { Some(rest.to_string()) }
+}
+/// An answer without the words around the name: "the paper one please" -> "paper".
+pub fn bare_answer(w: &str) -> String {
+    w.split(' ').filter(|x| !["the", "one", "please", "agent", "uh", "um", "i", "said", "mean", "want", "it", "is", "s", "called", "named", "switch", "go", "to", "thread"].contains(x)).collect::<Vec<_>>().join(" ")
+}
 pub fn negative(w: &str) -> bool { matches!(w, "negative" | "no" | "nope" | "cancel" | "cancel that" | "none" | "never mind" | "scratch that" | "stop") }
 
 // ---- agent names ----
 #[derive(Clone, Debug, Default)]
-pub struct Topic { pub name: String, pub max_id: u64, pub unread: u32, pub prio: Option<u32>, pub closed: bool, pub urgent: bool,
-    /// Its newest message is older than `retire::RECENT_DAYS`.
-    pub old: bool }
+pub struct Topic { pub name: String, pub max_id: u64, pub unread: u32, pub prio: Option<u32>, pub closed: bool, pub urgent: bool }
 /// 🧑 "clients should sort unread threads above read ones", "How come the unread urgent channels not have higher priority?": the order of the thread list, one for every shell.
-/// Unread urgent-channel threads, other unread, read; inside a group by the human manager's priority (lower first, unset last), then newest first (stable). A closed or an old thread is left out unless it has unread messages or is the one shown (`cur`).
+/// Unread urgent-channel threads, other unread, read; inside a group by the human manager's priority (lower first, unset last), then newest first (stable). A closed (retired) thread is left out unless it has unread messages or is the one shown (`cur`).
 pub fn rank_threads(raw: &[Topic], cur: &str) -> Vec<Topic> {
-    let mut v: Vec<Topic> = raw.iter().filter(|t| !(t.closed || t.old) || t.unread > 0 || t.name == cur).cloned().collect();
+    let mut v: Vec<Topic> = raw.iter().filter(|t| !t.closed || t.unread > 0 || t.name == cur).cloned().collect();
     v.sort_by_key(|t| (if t.unread == 0 { 2 } else if t.urgent { 0 } else { 1 }, t.prio.unwrap_or(u32::MAX), std::cmp::Reverse(t.max_id)));
     v
 }
+/// Only an explicit close retires a thread. 🧑 2026-12-25 "A thread should only be retired if we explicitly retire it. Or explicitly close that agent".
 /// 🧑 "make the urgent channels just redirect the human to the real channels": opening `urgent · X` opens the agents' thread `X` when it exists, named `X` (web)
 /// or `AMH > X` (nvim), case aside (nvim's rule; DESIGN step 5, item 10). Returns that thread's name as listed.
 pub fn redirect_of(name: &str, all: &[Topic]) -> Option<String> {
@@ -565,8 +574,32 @@ pub fn token_score(query: &str, name: &str) -> f64 {
     let cover = ns.iter().filter(|y| qs.iter().any(|x| same(x, y))).count() as f64 / ns.len() as f64;
     if matched == 1.0 { 0.7 + 0.3 * cover } else { matched * 0.7 }
 }
+/// Letters said by name before a number, as in "em one": "m1".
+fn join_letters(q: &str) -> String {
+    let ws: Vec<&str> = q.split(' ').filter(|w| !w.is_empty()).collect();
+    let (mut out, mut i): (Vec<String>, usize) = (vec![], 0);
+    while i < ws.len() {
+        let letter = if ws[i] == "em" { "m" } else { ws[i] };
+        let digit = ws.get(i + 1).and_then(|n| match *n { "one" | "1" => Some("1"), "two" | "2" => Some("2"), "three" | "3" => Some("3"), "four" | "4" => Some("4"), _ => None });
+        match digit { Some(d) if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_lowercase()) && letter != "a" => { out.push(format!("{letter}{d}")); i += 2; } _ => { out.push(ws[i].to_string()); i += 1; } }
+    }
+    out.join(" ")
+}
+/// 🧑 2026-12-25 "when I say switch to M1, terminal vids, it also asks me whether to switch to terminal vids. That is totally unnecessary": the one name of which every word was said, and
+/// with no word said beside it. The name as said comes first, then words that are nearly the same, then words that only begin alike ("vids" for "viz").
+fn said_in_full(r: &[(Topic, f64)], q: &str) -> Option<usize> {
+    let flat = |t: &str| t.replace(' ', "");
+    let loose = |a: &str, b: &str| same(a, b) || (a.len() >= 3 && b.len() >= 3 && a.is_char_boundary(2) && b.starts_with(&a[..2]) && edit_distance(a, b) <= 2);
+    let qs: Vec<&str> = q.split(' ').filter(|s| !s.is_empty()).collect();
+    let full = |name: &str, eq: &dyn Fn(&str, &str) -> bool| { let n = name_words(name); let ns: Vec<&str> = n.split(' ').filter(|s| !s.is_empty()).collect();
+        !ns.is_empty() && qs.iter().all(|x| ns.iter().any(|y| eq(x, y))) && ns.iter().all(|y| qs.iter().any(|x| eq(x, y))) };
+    let only = |ok: &dyn Fn(&str) -> bool| { let mut hits = r.iter().enumerate().filter(|(_, x)| ok(&x.0.name)).map(|(i, _)| i); let first = hits.next(); (first.is_some(), first.filter(|_| hits.next().is_none())) };
+    for step in [only(&|n| flat(&name_words(n)) == flat(q)), only(&|n| full(n, &same)), only(&|n| full(n, &loose))] { if step.0 { return step.1; } }
+    None
+}
 /// Topics ranked by how well they match `query`; urgent-channel threads count only when "urgent" was said or nothing else matches (🧑 "it shouldn't give me the option of urgent paper writeup").
 pub fn rank_topics(topics: &[Topic], query: &str) -> Vec<(Topic, f64)> {
+    let (all, query) = (query, &join_letters(&normalize(query))[..]);
     let q = normalize(query);
     let q_flat = q.replace(' ', "");
     if q_flat.is_empty() { return topics.iter().map(|t| (t.clone(), 1.0)).collect(); }
@@ -580,9 +613,14 @@ pub fn rank_topics(topics: &[Topic], query: &str) -> Vec<(Topic, f64)> {
     }).filter(|x| x.1 >= 0.4).collect();
     r.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(b.0.max_id.cmp(&a.0.max_id)));
     let urgent = |n: &str| n.starts_with("urgent · ");
-    let said_urgent = q.contains("urgent") || query.contains("紧急");
+    let said_urgent = q.contains("urgent") || all.contains("紧急");
     let any_plain = r.iter().any(|x| !urgent(&x.0.name));
     r.retain(|x| !urgent(&x.0.name) || said_urgent || !any_plain);
+    if let Some(i) = said_in_full(&r, &q) {
+        let mut one = r.remove(i); one.1 = 1.0;
+        for x in &mut r { x.1 = x.1.min(0.84); }   // a clear winner (`clear_winner`)
+        r.insert(0, one);
+    }
     r
 }
 /// The top match is clearly better than the next.

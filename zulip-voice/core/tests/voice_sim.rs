@@ -2406,15 +2406,56 @@ fn a_stream_exit_does_not_wait_for_the_silence() {
     e.after(1800); assert_eq!(e.sent.len(), 1, "{}", e.acts());
 }
 
-/// 🧑 2026-12-25 "some old sessions are not retired ... two separate lists": old threads are out of "switch next" and of the names offered; saying the name of one still opens it.
+/// 🧑 2026-12-25 "some old sessions are not retired ... two separate lists", "A thread should only be retired if we explicitly retire it": retired threads are out of "switch next" and of the names offered; saying the name of one still opens it.
 #[test]
-fn old_threads_are_switched_to_only_by_name() {
-    let t = |name: &str, max_id, old| Topic { name: name.into(), max_id, old, ..Default::default() };
+fn retired_threads_are_switched_to_only_by_name() {
+    let t = |name: &str, max_id, closed| Topic { name: name.into(), max_id, closed, ..Default::default() };
     let mut e = env(); e.start();
     e.ev(Ev::Threads(vec![t("human_mgr", 9, false), t("voice_core", 8, false), t("voice_tests", 3, true), t("paper_writeup", 2, true)]));
     assert_eq!(e.core.thread_names(), ["human_mgr", "voice_core"]);
     let (c, _) = Core::load(&e.core.save(), e.now).expect("loads"); e.core = c;
     let mut say = |text: &str| { e.acts.clear(); e.kw(Kw::Potato); e.speak(text); e.after(2500); e.acts.iter().filter_map(|(_, a)| match a { Act::SwitchThread(n) => Some(n.clone()), _ => None }).collect::<Vec<_>>() };
     assert_eq!(say("switch to paper writeup"), ["paper_writeup"]);
-    assert_eq!(say("switch to voice"), ["voice_core"], "the old one is not offered beside the recent one");
+    assert_eq!(say("switch to voice"), ["voice_core"], "the retired one is not offered beside the open one");
+}
+
+/// 🧑 2026-12-25 "sometimes it says which agent, and then even if I say something, it doesn't do anything. And pretty much, I need to start from the beginning again".
+#[test]
+fn an_answer_to_which_agent_always_gets_a_response() {
+    let asked = || { let mut e = Env::new(Cfg::default(), &["paper_review", "terminal_viz", "human_mgr"]); e.start(); hit_in(&mut e, Kw::Potato, "Potato. Switch to."); e.after(8000); assert!(asked_which(&e), "{}", e.acts()); e.acts.clear(); e };
+    for (name, to) in [("The terminal one please.", "terminal_viz"), ("Which agent? Terminal viz.", "terminal_viz"), ("I said terminal viz.", "terminal_viz")] {
+        let mut e = asked(); e.speak(name); e.after(3000); assert_eq!(switches(&e), [to], "{name}: {}", e.acts()); e.ok();
+    }
+    // a name that fits nothing: said so, and the next name still counts, without the command word
+    let mut e = asked(); e.speak("Banana bread."); e.after(4000);
+    assert!(sounds(&e).iter().any(|s| s.contains("NoAgent") && s.contains("Which")), "{}", e.acts());
+    let (c, _) = Core::load(&e.core.save(), e.now).expect("loads"); e.core = c;
+    e.speak("Terminal viz."); e.after(3000); assert_eq!(switches(&e), ["terminal_viz"], "{}", e.acts()); e.ok();
+    // the same right after "switch to" with an unknown name
+    let mut e = Env::new(Cfg::default(), &["paper_review", "terminal_viz", "human_mgr"]); e.start();
+    hit_in(&mut e, Kw::Potato, "Potato. Switch to banana bread."); e.after(5000); e.speak("Terminal viz."); e.after(3000); assert_eq!(switches(&e), ["terminal_viz"], "{}", e.acts());
+    // our own question heard, or a faint noise: no answer, no second question
+    let mut e = asked(); e.speak("Which agent?"); e.after(1000); assert!(sounds(&e).is_empty() && e.core.choice_open(), "{}", e.acts());
+    // it ends: three answers that fit nothing, or silence
+    let mut e = asked(); for _ in 0..3 { e.speak("Banana bread."); e.after(4000); } assert!(!e.core.choice_open(), "{}", e.acts());
+    // an answer begun as the time runs out is waited for
+    let mut e = asked(); e.after(14_000); e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(1000); e.ev(Ev::ClipEnd { utt }); e.after(6000);
+    e.ev(Ev::Final { utt, text: "Terminal viz.".into(), speech_ms: 900, no_speech: 0.0, logprob: -0.2 }); e.after(2000); assert_eq!(switches(&e), ["terminal_viz"], "{}", e.acts());
+}
+
+/// 🧑 2026-12-25 "when I say switch to M1, terminal vids, it also asks me whether to switch to terminal vids. That is totally unnecessary."
+#[test]
+fn a_name_said_in_full_asks_nothing() {
+    for (said, to) in [("M1, terminal vids.", "m1_terminal_viz"), ("M1 terminal viz", "m1_terminal_viz"), ("em one terminal viz", "m1_terminal_viz"), ("terminal viz", "terminal_viz"), ("terminal vids", "terminal_viz"), ("voice M1", "voice_m1")] {
+        for first in [true, false] {
+            let names = ["m1_terminal_viz", "terminal_viz", "voice_m1", "voice_core", "human_mgr"];
+            let mut e = Env::new(Cfg::default(), &if first { names.to_vec() } else { names.iter().rev().copied().collect::<Vec<_>>() }); e.start();
+            hit_in(&mut e, Kw::Potato, &format!("Potato. Switch to {said}")); e.after(4000);
+            assert_eq!(switches(&e), [to], "{said}: {}", e.acts()); e.ok();
+        }
+    }
+    // a word that several names share still asks
+    let mut e = Env::new(Cfg::default(), &["m1_terminal_viz", "terminal_viz", "human_mgr"]); e.start();
+    hit_in(&mut e, Kw::Potato, "Potato. Switch to terminal."); e.after(4000);
+    assert!(switches(&e).is_empty() && sounds(&e).iter().any(|s| s.contains("Choices")), "{}", e.acts());
 }

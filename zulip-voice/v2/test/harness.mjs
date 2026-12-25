@@ -36,13 +36,14 @@ export async function serve(dist) {
         const [a, b] = range ? [Number(range[1]), Math.min(body.length - 1, range[2] ? Number(range[2]) : Infinity)] : [0, body.length - 1];
         res.writeHead(range ? 206 : 200, {'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': b - a + 1, ...(range ? {'Content-Range': `bytes ${a}-${b}/${body.length}`} : {})}).end(body.subarray(a, b + 1));
       } else {
+        if (server.pageMs && path === '/index.html') await sleep(server.pageMs);
         const body = await readFile(resolve(dist, '.' + path));   // before the headers: a missing file is a 404, not a crash of the whole test run
         res.writeHead(200, {'Content-Type': TYPES[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-store'}).end(body);
       }
     } catch { res.writeHead(404).end(); }
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
-  return {url: `http://127.0.0.1:${server.address().port}/`, close: () => new Promise(r => server.close(r))};
+  return {url: `http://127.0.0.1:${server.address().port}/`, slowPage: ms => { server.pageMs = ms; }, close: () => new Promise(r => server.close(r))};
 }
 
 const CORS = {'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, DELETE', 'access-control-expose-headers': 'x-ratelimit-remaining, retry-after'};

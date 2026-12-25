@@ -283,21 +283,6 @@ pub unsafe extern "C" fn vs_redirect(h: u32, p: *const u8, len: u32) -> u32 {
     VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
 }
 
-/// One step of finding which threads are old (`retire.rs`): lines `I id` (a thread's newest message id) and `T id time` (a message's time in seconds, `x`: none to be had), fields parted by tabs;
-/// `now_s`: seconds. At `vs_out()`: `A id` (ask when message `id` was sent, call again with it added) or `B id` (threads whose newest id is below are old). Returns the length.
-/// # Safety
-/// `p` points at `len` readable bytes.
-#[no_mangle]
-pub unsafe extern "C" fn vs_retire(p: *const u8, len: u32, now_s: f64) -> u32 {
-    let text = String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned();
-    let (mut ids, mut known): (Vec<u64>, Vec<(u64, Option<u64>)>) = (vec![], vec![]);
-    for l in text.lines() {
-        match l.split('\t').collect::<Vec<_>>()[..] { ["I", id] => ids.extend(id.parse::<u64>().ok()), ["T", id, t] => known.extend(id.parse().ok().map(|i: u64| (i, t.parse().ok()))), _ => {} }
-    }
-    let out = match crate::retire::next(&ids, &known, now_s as u64) { crate::retire::Next::Ask(i) => format!("A\t{i}"), crate::retire::Next::Before(i) => format!("B\t{i}") };
-    VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
-}
-
 fn prompt_fields(p: &Prompt) -> String {
     let join = |k: &str, xs: &[String]| std::iter::once(k.to_string()).chain(xs.iter().cloned()).collect::<Vec<_>>().join("\u{1d}");
     match p {
@@ -374,7 +359,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
         8 => voice::Ev::Failed { utt }, 9 => voice::Ev::ChunkStarted, 10 => voice::Ev::ChunkEnded { more: a == 1.0 },
         11 => voice::Ev::MessageArrived { here: a >= 1.0, own: a == 2.0, id: b as u64, sender: c as u64 }, 26 => voice::Ev::MessageDeleted { id: a as u64, sender: b as u64, chunk: (c >= 0.0).then_some(c as u32) }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
         13 => voice::Ev::Tap(match a as u32 { 0 => Tap::SendDraft, 2 => Tap::Hold(true), 3 => Tap::Hold(false), _ => Tap::TogglePause }),
-        18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1", old: f.get(6) == Some(&"1") }).collect()),
+        18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" }).collect()),
         14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 | 27 => voice::Ev::Waiting(a == 1.0), 28 => voice::Ev::Conn(match a as u32 { 2 => voice::ConnState::Offline, 1 => voice::ConnState::Retrying, _ => voice::ConnState::Live }), 29 => voice::Ev::QueueEnd, 22 => voice::Ev::Announce(text), 30 => voice::Ev::Here(text), 31 => voice::Ev::Joined { first: utt, last: b as u64, text }, 32 => { let (old, new) = text.split_once('\x1f').unwrap_or_default(); voice::Ev::JoinedText { old: old.into(), new: new.into() } }, 33 => { let (old, new) = text.split_once('\x1f').unwrap_or_default(); voice::Ev::Revised { utt, old: old.into(), new: new.into() } }, 23 => voice::Ev::ClipEnd { utt }, 24 => voice::Ev::MicLost { reason: text }, 25 => voice::Ev::MicBack, _ => voice::Ev::SoundDone(utt),
     };
     let acts = VOICES.with_borrow_mut(|l| l.get_mut(h as usize).map(|c| c.step(ev, now as u64))).unwrap_or_default();

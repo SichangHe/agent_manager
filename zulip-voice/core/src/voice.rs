@@ -180,6 +180,9 @@ const SPEECH_MS_PER_CHAR: u64 = 70;
 /// The best agent name must score this to be offered as "did you mean switch to NAME".
 const SUGGEST_MIN: f64 = 0.6;
 const CHOICE_MS: u64 = 20_000;
+const CHOICE_TRIES: u8 = 3;
+/// An answer said this recently is waited for when the question's time is up.
+const CHOICE_ANSWER_MS: u64 = 10_000;
 const VERIFY_MS: u64 = 8000;
 /// The longest the reply waits after the end word for the transcript of a clip of its own that has ended (an upload retried twice, `voicecontrol.mjs`), within `PENDING_MAX_MS`.
 const TRANSCRIBE_WAIT_MS: u64 = 25_000;
@@ -239,7 +242,8 @@ struct Lost { s: Session, wait: Vec<(u64, usize)>, back: Option<u64> }
 #[derive(Clone, Debug)]
 struct Late { s: Session, to: String, wait: Vec<u64>, at: u64 }
 #[derive(Clone, Debug)]
-struct Choice { names: Vec<String>, confirm: bool }
+/// `tries`: answers that fitted nothing so far.
+struct Choice { names: Vec<String>, confirm: bool, tries: u8 }
 /// One queue owns all audio: a sound, a reading (message chunks: `Play`), or an action that waits its turn.
 enum Job { Sound(Sound), Chunk, Then(Act) }
 /// The answer to a control word: the start, command, done and cancel tones. The human's speech neither cuts nor drops them.
@@ -1051,6 +1055,8 @@ impl Core {
             }
             Timer::Command if self.name_due && !self.has_pending() && self.now.saturating_sub(self.cmd_heard.2) >= EMPTY_RETRY_MS => { self.close_session(); self.drop_command_earcon(); self.switch_to(""); }
             Timer::Command => { if self.s.is_some() && (!self.pending.is_empty() || (self.now.saturating_sub(self.cmd_heard.2) < EMPTY_HOLD_MS && self.s.as_ref().is_some_and(|s| self.now.saturating_sub(s.opened) < 30_000))) { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
+            // the answer is being said or transcribed
+            Timer::Choice if self.pending.values().any(|t| self.now.saturating_sub(*t) < CHOICE_ANSWER_MS) => self.arm(Timer::Choice, EMPTY_RETRY_MS),
             Timer::Choice => self.cancel_choice(),
             Timer::Verify => self.end_check_done(),
             // guarantee: reading never stays stuck: a `Play` nothing answered is not reading; with something to read and nobody holding it, it is asked again (up to `PLAY_TRIES`; a `Resume` always asks)
@@ -1196,7 +1202,9 @@ impl Core {
         }
         // A transcript that starts with the command word or the start word is not noise whatever its confidence ("Potato." alone scores low): the keyword spotter may have missed it, and this is the fallback.
         let control_first = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command)) || after_start(&heard, &self.cfg.start).is_some();
-        if let Some((sp, ns, lp)) = q { if self.s.is_none() && !control_first && !normalize(&heard).is_empty() && (sp < MIN_SPEECH_MS || ns > MAX_NO_SPEECH || lp < MIN_LOGPROB) { return; } }
+        let weak = q.is_some_and(|(sp, ns, lp)| sp < MIN_SPEECH_MS || ns > MAX_NO_SPEECH || lp < MIN_LOGPROB);
+        // (a short name is a whole answer: `answer_choice` decides)
+        if weak && self.s.is_none() && self.choice.is_none() && !control_first && !normalize(&heard).is_empty() { return; }
         if fin { if normalize(&heard).is_empty() { self.empty_run += 1; } else { self.empty_run = 0; } }
         if normalize(&heard).is_empty() {
             if let (Some(s), Mode::Input) = (&mut self.s, self.mode) { s.pieces.insert(utt, (String::new(), fin)); }
@@ -1204,7 +1212,7 @@ impl Core {
             self.show();
             return;
         }
-        if self.choice.is_some() && fin && self.answer_choice(&heard) { return; }
+        if self.choice.is_some() && fin && self.answer_choice(&heard, weak) { return; }
         if self.s.is_none() { if fin { self.standby_final(&heard, onset); } return; }
         let (mode, unconfirmed) = (self.mode, self.s.as_ref().is_some_and(|s| s.unconfirmed));
         if fin { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
@@ -1592,44 +1600,63 @@ impl Core {
     }
 
     // ---- switching ----
-    fn old_threads(&self) -> Vec<Topic> { self.all_threads.iter().filter(|t| t.old && !t.closed).cloned().collect() }
-    /// The threads that fit a spoken name: the recent ones; the old ones only when no recent one fits well and an old one does (`retire.rs`).
+    fn retired(&self) -> Vec<Topic> { self.all_threads.iter().filter(|t| t.closed).cloned().collect() }
+    /// The threads that fit a spoken name: the open ones; the retired ones (closed by the human or their manager, never by age) only when no open one fits well and a retired one does.
     fn match_threads(&self, name: &str) -> Vec<(Topic, f64)> {
         let recent = rank_topics(&self.topics, name);
-        if recent.first().is_some_and(|r| r.1 >= 0.8) { return recent; }
-        let old = rank_topics(&self.old_threads(), name);
+        if recent.first().is_some_and(|r| r.1 >= 1.0) { return recent; }
+        let old = rank_topics(&self.retired(), name);
+        // a retired thread said in full is meant, not the open one that only has its words ("terminal viz", "m1_terminal_viz")
+        if recent.first().is_some_and(|r| r.1 >= 0.8) { return if old.first().is_some_and(|r| r.1 >= 1.0) { old } else { recent }; }
         if old.first().is_some_and(|r| r.1 >= 0.8) { old } else { recent }
     }
     fn switch_to(&mut self, spoken: &str) {
         if normalize(spoken).is_empty() {
             let names = self.topics.iter().take(3).map(|t| t.name.clone()).collect();
-            self.choice = Some(Choice { names, confirm: false }); self.arm(Timer::Choice, CHOICE_MS); self.say(Prompt::Which); return;
+            self.ask(Prompt::Which, names, false, 0); return;
         }
         let ranked = self.match_threads(spoken);
-        if ranked.is_empty() { self.say(Prompt::NoAgent(spoken.to_string())); return; }
+        if ranked.is_empty() {
+            // the name can be said again at once, without the command word
+            let names = self.topics.iter().take(3).map(|t| t.name.clone()).collect();
+            self.ask(Prompt::Many(vec![Prompt::NoAgent(spoken.to_string()), Prompt::Which]), names, false, 1); return;
+        }
         let clear = clear_winner(&ranked);
         // 🧑 2026-12-05 "If there's only one option to switch. Then just directly switch": one candidate switches at once, like a clear winner
         let one = clear || ranked.len() == 1;
         let names: Vec<String> = if one { vec![ranked[0].0.name.clone()] } else { ranked.iter().take(3).map(|x| x.0.name.clone()).collect() };
         if one && !self.cfg.switch_confirm { self.voice_switch = Some(self.now); self.switching = true; self.drop_command_earcon(); self.out.push(Act::SwitchThread(names[0].clone())); return; }
-        self.say(if one { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) });
-        self.choice = Some(Choice { names, confirm: one });
-        self.arm(Timer::Choice, CHOICE_MS);
+        self.ask(if one { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) }, names, one, 0);
     }
-    fn answer_choice(&mut self, heard: &str) -> bool {
+    /// Asks which thread; the next words are the answer.
+    fn ask(&mut self, p: Prompt, names: Vec<String>, confirm: bool, tries: u8) { self.choice = Some(Choice { names, confirm, tries }); self.arm(Timer::Choice, CHOICE_MS); self.say(p); }
+    /// `weak`: so faint or unsure that outside a question it would count as noise; it answers only when it fits.
+    fn answer_choice(&mut self, heard: &str, weak: bool) -> bool {
         let Some(ch) = self.choice.clone() else { return false };
         let w = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
-        if let Some(name) = choice_answer(&w, &ch.names, ch.confirm, &self.topics).or_else(|| choice_answer(&w, &[], ch.confirm, &self.old_threads())) {
+        // said over the question, the microphone may have heard the question too
+        let Some(w) = said_after_question(&w) else { self.log(&format!("the question itself was heard: {heard:?}")); return self.s.is_none() };
+        let fits = |w: &str| choice_answer(w, &ch.names, ch.confirm, &self.topics).or_else(|| choice_answer(w, &[], ch.confirm, &self.retired()))
+            .or_else(|| if ch.confirm { choice_answer(w, &[], false, &self.topics) } else { None });   // "Switch to X?" answered with another name
+        if let Some(name) = fits(&w).or_else(|| fits(&bare_answer(&w))) {
             self.choice = None; self.disarm(Timer::Choice); self.close_session();
             self.voice_switch = Some(self.now); self.switching = true; self.drop_command_earcon(); self.out.push(Act::SwitchThread(name)); return true;
         }
         if negative(&w) || is_cancel(&w, &self.cfg.cancel) { self.cancel_choice(); self.close_session(); return true; }
-        if !ch.confirm && self.s.is_none() {
+        if self.s.is_none() {
             // web 2026-12-25 19:57: the name was said twice after "Which agent?", fitted more than one thread, and nothing happened: those threads are offered
             let q = ["switch to ", "go to ", "to ", "agent "].iter().fold(w.clone(), |q, p| q.strip_prefix(p).map(str::to_string).unwrap_or(q));
             let names: Vec<String> = self.match_threads(&q).iter().filter(|r| r.1 >= SUGGEST_MIN).take(3).map(|r| r.0.name.clone()).collect();
-            if !q.is_empty() && !names.is_empty() && names != ch.names { let one = names.len() == 1; self.say(if one { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) }); self.choice = Some(Choice { names, confirm: one }); self.arm(Timer::Choice, CHOICE_MS); }
-            else { self.log(&format!("no answer to the question: {heard:?}")); self.out.push(Act::Notify(Prompt::Unrecognized(heard.to_string()))); }
+            if !q.is_empty() && !names.is_empty() && names != ch.names { let one = names.len() == 1; self.ask(if one { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) }, names, one, ch.tries); }
+            else if weak { self.log(&format!("no answer to the question, too faint to ask again: {heard:?}")); }
+            // 🧑 2026-12-25 "it says which agent, and then even if I say something, it doesn't do anything. And pretty much, I need to start from the beginning again": it was only shown.
+            // The question is asked again, up to `CHOICE_TRIES` answers (a noisy room would keep it open for ever)
+            else if ch.tries + 1 >= CHOICE_TRIES { self.log(&format!("no answer to the question, {CHOICE_TRIES} times: {heard:?}")); self.out.push(Act::Notify(Prompt::Unrecognized(heard.to_string()))); self.cancel_choice(); }
+            else {
+                self.log(&format!("no answer to the question, asked again: {heard:?}"));
+                let again = if ch.confirm { Prompt::SwitchTo(ch.names[0].clone()) } else { Prompt::Which };
+                self.ask(Prompt::Many(vec![Prompt::NoAgent(q), again]), ch.names, ch.confirm, ch.tries + 1);
+            }
         }
         self.s.is_none()   // while the question is open, speech outside a session is not a start
     }
@@ -1872,7 +1899,7 @@ const KWS: [Kw; 4] = [Kw::Attention, Kw::Potato, Kw::Tornado, Kw::Tomato];
 fn mode_u(m: Mode) -> u64 { match m { Mode::Standby => 0, Mode::Input => 1, Mode::Command => 2 } }
 fn u_mode(u: u64) -> Mode { match u { 1 => Mode::Input, 2 => Mode::Command, _ => Mode::Standby } }
 fn w_topic(w: &mut W, t: &Topic) { w.s(&t.name); w.u(t.max_id); w.u(t.unread as u64); w.o(t.prio.map(|p| p as u64)); w.b(t.closed); w.b(t.urgent); }
-fn r_topic(r: &mut R) -> Option<Topic> { Some(Topic { name: r.s()?, max_id: r.u()?, unread: r.u()? as u32, prio: r.o()?.map(|p| p as u32), closed: r.b()?, urgent: r.b()?, old: false }) }
+fn r_topic(r: &mut R) -> Option<Topic> { Some(Topic { name: r.s()?, max_id: r.u()?, unread: r.u()? as u32, prio: r.o()?.map(|p| p as u32), closed: r.b()?, urgent: r.b()? }) }
 
 impl Core {
     /// The state a swap must keep: configuration, thread list, the open session and question, what was heard and done. Not kept: sounds queued or playing (a swap cuts them), the actions not yet taken. Whether reading plays is kept: the next shell carries on the reading, or reports it ended.
@@ -1926,7 +1953,8 @@ impl Core {
         w.b(self.name_due); w.b(self.cmd_end.is_some()); let (at, newest, heard) = self.cmd_end.unwrap_or_default(); w.u(at); w.u(newest); w.b(heard);
         w.list(&self.late, |w, l| { w_session(w, &l.s); w.s(&l.to); w.list(&l.wait, |w, u| w.u(*u)); w.u(l.at); });
         w.b(self.end_misheard);
-        w.list(&self.all_threads.iter().filter(|t| t.old).collect::<Vec<_>>(), |w, t| w.s(&t.name));
+        w.list(&[] as &[u64], |w, u| w.u(*u));   // was: the old threads, by age
+        w.u(self.choice.as_ref().map_or(0, |c| c.tries) as u64);
         w.0.join("\x1f")
     }
 
@@ -1941,7 +1969,7 @@ impl Core {
         c.on = r.b()?; c.dictating = r.b()?; c.playing = r.b()?; c.content = r.b()?; c.resume_pending = r.b()?; c.user_held = r.b()?; c.suspended = r.b()?; c.voice_switch = r.o()?; c.switching = r.b()?; c.want_play = r.b()?;
         c.mode = match r.u()? { 1 => Mode::Input, 2 => Mode::Command, _ => Mode::Standby };
         if r.b()? { c.s = Some(r_session(&mut r)?); }
-        if r.b()? { c.choice = Some(Choice { names: r.list(|r| r.s())?, confirm: r.b()? }); }
+        if r.b()? { c.choice = Some(Choice { names: r.list(|r| r.s())?, confirm: r.b()?, tries: 0 }); }
         let (sug, has) = (r.s()?, r.b()?); c.suggest = has.then_some(sug); c.hinted = r.b()?;
         c.next_id = r.u()?; c.urgent = r.list(|r| r.s())?; c.last_urgent = r.o()?;
         for i in 0..match ver { SNAPSHOT_V2 => 6, SNAPSHOT_V3 => 7, _ => 8 } { c.armed[i] = r.b()?; c.armed_at[i] = r.u()?; c.armed_ms[i] = r.u()?; }
@@ -1996,8 +2024,8 @@ impl Core {
             if let (Some(true), Some(at), Some(newest), Some(heard)) = (r.b(), r.u(), r.u(), r.b()) { c.cmd_end = Some((at, newest, heard)); }
             c.late = r.list(|r| Some(Late { s: r_session(r)?, to: r.s()?, wait: r.list(|r| r.u())?, at: r.u()? })).unwrap_or_default();
             c.end_misheard = r.b().unwrap_or(false);
-            let old = r.list(|r| r.s()).unwrap_or_default();
-            for t in c.topics.iter_mut().chain(c.all_threads.iter_mut()) { t.old = old.contains(&t.name); }
+            r.list(|r| r.s());
+            if let (Some(c), Some(n)) = (&mut c.choice, r.u()) { c.tries = n as u8; }
         }
         // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
         let l = &c.ledger;

@@ -124,6 +124,7 @@ export function createVoiceControl(ctx) {
     const taking = b => (b & STATE.session) && !(b & STATE.tail);
     recorder.setReplyMode(!!taking(after)); if (!taking(after) || (after & STATE.command)) recorder.setPieceMode(false); else if (!taking(before)) recorder.setPieceMode(true);
     if (!(after & STATE.session)) { blobs.clear(); pieceUtt.clear(); if (closing) endClosing(); if (before & STATE.session) { lastText = ''; saveOpen(); } }
+    if (!(after & STATE.choice)) recorder.setAnswering(false);
     vcUi();
     // speech that goes on from before the start word, whose onset went with an earlier clip (cut at 10 s): the core learns that the reply has words coming, else the end word found nothing
     // said and the reply went, or was dropped, without waiting for them
@@ -198,6 +199,7 @@ export function createVoiceControl(ctx) {
   /** One sound at a time (the core serializes them); the microphone ignores speech while it plays, a keyword still interrupts it. */
   function playSound({id, earcon, say: prompt, announce, urgent, waiting}) {
     currentSound = id;
+    recorder.setAnswering(prompt?.key === 'which' || !!(prompt?.key === 'many' && prompt.args.some(p => p.key === 'which')));
     // 🧑 2026-12-13 "it doesn't play. starting indicator sound some of the times": every sound is logged when the core asks for it and when it ends, so a missing one shows
     log('audio', `sound ${id}: ${waiting ? 'waiting' : earcon ? 'earcon ' + earcon : urgent ? 'urgent ' + urgent.topic : announce ? 'announce ' + announce : 'say ' + (prompt?.key ?? '')}`);
     if (waiting) { log('audio', 'waiting sound on'); player.ambient(true); return; }   // plays until the core's `stop_sound`
@@ -310,7 +312,7 @@ export function createVoiceControl(ctx) {
     if (meta.early) clipUtt = {clip: meta.clip, utt};
     return utt;
   }
-  const threadLines = () => model.threads().map(t => [t.name, t.maxId, t.unread, t.prio ?? '', +t.closed, +t.urgent, +t.old].join('\t')).join('\n');   // the core orders and filters them
+  const threadLines = () => model.threads().map(t => [t.name, t.maxId, t.unread, t.prio ?? '', +t.closed, +t.urgent].join('\t')).join('\n');   // the core orders and filters them
   function finalText(utt, text, speechMs, noSpeech, logprob) { vs(TAG.threads, threadLines()); vs(TAG.final, text, utt, speechMs, noSpeech, logprob); }
 
   /** Every start-word clip costs a Zulip upload plus messages: cap them, and back off in a noisy room instead of exhausting the rate limit. */
@@ -475,7 +477,6 @@ export function createVoiceControl(ctx) {
 
   return {
     recorder, kws: kwsSpotter, userSpeaking, prebuildCommands, cancelWord, commandWord, zhWords, shownWord,
-    retireBefore: (ids, timeOf) => vcore.retireBefore(ids, timeOf),
     /** Where opening `name` goes (urgent-channel threads redirect to the agent's thread): the core's answer, or null. */
     redirect(name) { vs(TAG.threads, threadLines()); return vcore.redirect(name); },
     /** A switch happened (any way): the core clicks or says "Now on X", then reading follows. */

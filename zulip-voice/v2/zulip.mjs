@@ -74,13 +74,15 @@ export function createZulip({site, email, key}, log, fetchFn = (...a) => fetch(.
     lowBudget: () => (remaining !== null && Date.now() - remainingAtMs < 15000 && remaining < 40) || (() => { while (callTimes[0] < Date.now() - 60000) callTimes.shift(); return callTimes.length > 70; })()};
 }
 
+const compiled = {};
+const compile = url => WebAssembly.compileStreaming(fetch(url)).catch(e => { delete compiled[url.href]; throw e; });
 /** Loads the Rust core (`../core`, built to WASM by build.mjs); one instance per connection. */
 export async function loadCore(url = new URL('./voice_core.wasm', import.meta.url)) {
   if (url.protocol === 'file:') {   // Node (unit tests): the cargo output that build.mjs makes
     const {readFile} = await import('node:fs/promises');
     return (await WebAssembly.instantiate(await readFile(new URL('../core/target/wasm32-unknown-unknown/release/voice_core.wasm', import.meta.url)))).instance.exports;
   }
-  return (await WebAssembly.instantiateStreaming(fetch(url))).instance.exports;
+  return (await WebAssembly.instantiate(await (compiled[url.href] ??= compile(url)))).exports;   // compiled once: the connection and the page each have an instance
 }
 
 /**

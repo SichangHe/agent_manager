@@ -15,7 +15,7 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
   - web: done (app.mjs `playFrom`, `togglePlay`)
   - nvim: done (conversation.lua, player.lua `toggle_pause`; keys `i`, `r`, `x`)
 - Previous and next chunk, previous and next message, presses in quick succession add up; previous chunk always leaves the current chunk; previous message from the middle of a message goes to its beginning first (keys, buttons and voice alike).
-- Two thread lists: the recent ones (last 3 days, unread, or shown; `core/src/retire.rs`), which switching goes among, and the older ones, one tap or `o` away and still opened by name.
+- Two thread lists: the open ones (also unread or shown ones), which switching goes among, and the retired ones (explicitly closed in amh, never by age), one tap or `o` away and still opened by name.
   - web: done (app.mjs `jump`, `navigate`)
   - nvim: done (player.lua, keys `o O a A`)
 - Autoplay of unread messages from others when a conversation is open or a message arrives.

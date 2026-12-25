@@ -38,6 +38,7 @@ const BACKOFF_MARGIN = 5;   // after repeated empty results the room is noisy: o
 const BARGE_MS = 180;
 const EARLY_ONSET_MS = 60;   // speech this long restarts the keyword spotters (cheap; no clip)
 const LISTEN_PREROLL_MS = 1200;
+const ANSWER_PREROLL_MS = 6000, ANSWER_MIN_MS = 250;   // speech over the question "Which agent?"
 const REPLY_PREROLL_MS = 2500;   // 🧑 2026-11-30 'switch back' heard as 'back': "potato, switch back" said straight through the chime; its first word was over 1.2 s before the clip began
 export const EARCON_NOTE_S = 0.1;   // 🧑 2026-12-23 "notification sounds should be as fast as possible to not mask. Things I would say." (0.14 before; the same in nvim_zulip)
 const BACKOFF_BARGE_MS = 300;
@@ -97,7 +98,7 @@ export const EARCON_NOTES = {disconnected: [[880, 220]], ready: [880, 1320], don
 export function createRecorder({kept, log, partialReady = () => true, pieceMsPerAudioS = () => 100, pieceTight = () => false, onClip, onLevel, onBarge, onCommandClip, onEarcon, onKwsAudio, onSpeechOnset, onDropped}) {
   /** Every change of the iOS audio session type goes through here and is logged (`route ...`): changes make the output volume jump. */
   const setSession = type => { try { if (navigator.audioSession.type !== type) { navigator.audioSession.type = type; log('route', `audioSession.type -> ${type}`); } } catch { /* unsupported */ } };
-  let epoch = 0, ctx = null, stream = null, node = null, sourceNode = null, warm = null, capturing = false, listening = false, replyMode = false, backoff = false, earconUntilMs = 0, speechMuteUntilMs = 0, overPromptFired = false, earlyOnset = false, sustainMs = 0, idleTimer = 0;
+  let epoch = 0, ctx = null, stream = null, node = null, sourceNode = null, warm = null, capturing = false, listening = false, replyMode = false, backoff = false, earconUntilMs = 0, speechMuteUntilMs = 0, overPromptFired = false, answering = false, overPromptMs = 0, earlyOnset = false, sustainMs = 0, idleTimer = 0;
   let flowWaiters = [], framesSeen = 0;
   let lastSpeechAt = 0;
   let frames = [], preroll = [], speechMs = 0, silentMs = 0, clipMs = 0, noise = 0.004, clipsOut = 0;
@@ -150,7 +151,14 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
         if (performance.now() >= speechMuteUntilMs && speaking) { sustainMs += ms; if (sustainMs >= BARGE_MS && !overPromptFired) { overPromptFired = true; log('mic', 'speech over our own prompt: spotters restarted'); onSpeechOnset?.(1); } } else { sustainMs = 0; if (!speaking) overPromptFired = false; }   // but the keyword spotters still restart on a start word spoken over it
         // 🧑 "the command mode. Not really worked well. It keeps saying 'command not recognized.' ... As soon as the command mode start word ends, whatever it is. After it, should be considered the command."
         // Inside a session the audio is kept (not heard as speech yet, not dropped): "potato switch to ..." is said straight through the 0.7 s command chime, and its first words used to vanish.
-        if (replyMode) { preroll.push(frame); while (preroll.length * ms > REPLY_PREROLL_MS) preroll.shift(); } else preroll = [];
+        if (answering) { preroll.push(frame); if (speaking) overPromptMs += ms; while (preroll.length * ms > ANSWER_PREROLL_MS) preroll.shift(); }
+        else if (replyMode) { preroll.push(frame); while (preroll.length * ms > REPLY_PREROLL_MS) preroll.shift(); } else preroll = [];
+        return;
+      }
+      // 🧑 2026-12-25 "it says which agent, and then even if I say something, it doesn't do anything": an answer said over the question is taken as soon as the question is over
+      if (answering && overPromptMs >= ANSWER_MIN_MS) {
+        log('mic', `an answer over the question: ${Math.round(overPromptMs)}ms of speech`); overPromptMs = sustainMs = 0; onBarge?.();
+        frames = [...preroll, frame]; preroll = []; clipMs = frames.length * ms; speechMs = ANSWER_MIN_MS; silentMs = 0;
         return;
       }
       if (!speaking && sustainMs >= 80 && sustainMs < BARGE_MS) log('mic', `near miss: speech ${Math.round(sustainMs)}ms < ${BARGE_MS}ms (level ${level.toFixed(3)}, floor ${noise.toFixed(3)})`);
@@ -305,6 +313,8 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
     // 🧑 2026-12-10 "it randomly got rid of my input": echo of our own playback set the noisy-room backoff, the stricter detection then missed the human's reply and the
     // empty session timed out. The backoff only guards standby (start-word clips); an open session always listens at the normal margin.
     setBackoff(on) { backoff = on; },
+    /** The app asks "Which agent?": what is said over the question is kept as the answer. Not over a question that says thread names, which the microphone could hear as the answer. */
+    setAnswering(on) { if (on === answering) return; answering = on; overPromptMs = 0; },
     /** True while an utterance is being recorded (speech since the last clip cut): the user is talking right now. */
     /** A clip is open and had speech within `ms`: an empty session must not close over it (a pause in a piece is not the end of speech). */
     spokeWithin: ms => frames.length > 0 && silentMs < ms,

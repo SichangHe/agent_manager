@@ -47,7 +47,7 @@ const en = {
   'msg.switching': 'Switching to {name}', 'msg.empty': '(empty)', 'msg.items': p => `· ${p.n} item${p.n === 1 ? '' : 's'}`, 'msg.markRead': 'Mark read',
   'att.tapShow': ' · tap to show', 'att.hide': 'Hide', 'out.sending': 'Sending…', 'out.queued': 'Waiting for connection…', 'out.failed': 'Not sent', 'out.retry': 'Retry', 'out.delete': 'Delete',
   'you.prefix': 'You: ',
-  'picker.showOld': 'Show {n} older', 'picker.hideOld': 'Hide {n} older',
+  'picker.showOld': 'Show {n} retired', 'picker.hideOld': 'Hide {n} retired',
   'ago.now': 'now', 'ago.m': '{n}m', 'ago.h': '{n}h', 'ago.d': '{n}d',
   'media.title': 'Voice', 'media.artist': 'Agent', 'media.album': 'Zulip voice',
   // toasts and banners
@@ -133,7 +133,7 @@ const zh = {
   'msg.switching': '正在切换到 {name}', 'msg.empty': '（空）', 'msg.items': p => `· ${p.n} 项`, 'msg.markRead': '标为已读',
   'att.tapShow': ' · 点按显示', 'att.hide': '隐藏', 'out.sending': '发送中…', 'out.queued': '等待连接…', 'out.failed': '未发送', 'out.retry': '重试', 'out.delete': '删除',
   'you.prefix': '你：',
-  'picker.showOld': '显示较早的 {n} 个', 'picker.hideOld': '隐藏较早的 {n} 个',
+  'picker.showOld': '显示已停用的 {n} 个', 'picker.hideOld': '隐藏已停用的 {n} 个',
   'ago.now': '刚刚', 'ago.m': '{n}分钟', 'ago.h': '{n}小时', 'ago.d': '{n}天',
   'media.title': '语音', 'media.artist': '智能体', 'media.album': 'Zulip 语音',
   'toast.markedRead': '已标为已读', 'toast.tapListen': '点按开始收听', 'toast.tapListenN': '点按开始收听（{n} 条未读）', 'toast.end': '消息已读完',

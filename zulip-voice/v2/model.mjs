@@ -23,7 +23,7 @@ export function itemsOf(message, fromIdx = 0) {
 export function createModel({botId, humanId}) {
   const authoritativeSkip = false;
   const byTopic = new Map();
-  const topics = new Map(); let priorities = {}, closed = new Set(), keep = () => false, oldBefore = 0;
+  const topics = new Map(); let priorities = {}, closed = new Set(), keep = () => false;
   const loaded = new Set();
   const unreadIds = new Map();   // topic -> ids the server listed as unread at registration, kept current by flag events (counts for topics whose history is not loaded)
   // Every sender but the human is an agent: each machine posts with its own bot (oak's bot was shown as the human's).
@@ -82,17 +82,14 @@ export function createModel({botId, humanId}) {
     setPriorities(map) { priorities = map ?? {}; },
     /** 🧑 "I'm still seeing old threads on the web interface, and agent switching also gives them as options": closed tasks' topics are hidden unless they have unread messages or `keepFn(name)` (the open topic). */
     setClosed(names, keepFn) { closed = new Set(names ?? []); if (keepFn) keep = keepFn; },
-    /** 🧑 2026-12-25 "we should have two separate lists": threads whose newest message id is below `id` are old: out of `topics()`, in `topics(true)`. */
-    setOldBefore(id, keepFn) { oldBefore = id; if (keepFn) keep = keepFn; },
-    /** The recent threads; `all`: the old ones too. */
+    /** The open threads; `all`: the retired ones too (🧑 2026-12-25 "we should have two separate lists"). Only an explicit close retires one, never its age. */
     topics(all = false) {
-      const old = t => !all && t.maxId > 0 && t.maxId < oldBefore;
       const tier = t => t.unread > 0 ? (/^urgent · /.test(t.name) ? 0 : 1) : 2;   // unread urgent-channel threads (keys are "channel · topic"), other unread, read
       for (const t of topics.values()) { if (loaded.has(t.name)) t.unread = this.unreadAgentMessages(t.name).length; else if (unreadIds.has(t.name)) t.unread = unreadIds.get(t.name).size; }
-      return this.allTopics().filter(t => !(closed.has(t.name) || old(t)) || t.unread > 0 || keep(t.name)).sort((a, b) => tier(a) - tier(b));   // 🧑 "clients should sort unread threads above read ones": stable, so each group keeps priority-then-newest
+      return this.allTopics().filter(t => all || !closed.has(t.name) || t.unread > 0 || keep(t.name)).sort((a, b) => tier(a) - tier(b));   // 🧑 "clients should sort unread threads above read ones": stable, so each group keeps priority-then-newest
     },
     /** The thread list with what the core needs to order it (`rank_threads`): unread count, priority, closed, urgent channel. */
-    threads() { this.topics(); return this.allTopics().map(t => ({name: t.name, maxId: t.maxId ?? 0, unread: t.unread ?? 0, prio: priorities[t.name], closed: closed.has(t.name), urgent: /^urgent · /.test(t.name), old: t.maxId > 0 && t.maxId < oldBefore})); },
+    threads() { this.topics(); return this.allTopics().map(t => ({name: t.name, maxId: t.maxId ?? 0, unread: t.unread ?? 0, prio: priorities[t.name], closed: closed.has(t.name), urgent: /^urgent · /.test(t.name)})); },
     /** Every topic, closed ones too. */
     allTopics() {
       const rank = n => priorities[n] ?? Infinity;   // Infinity - Infinity is NaN: compare explicitly
@@ -101,9 +98,9 @@ export function createModel({botId, humanId}) {
     hasTopic: name => topics.has(name),
     lastMessage(topic) { return this.messages(topic).at(-1); },
     /** Compact copy for the offline cache. */
-    snapshot(current) {
+    snapshot(current, budget = 600) {
       const msgs = {};
-      let budget = 600;   // bounded: the newest 50 of the open topic, 20 of every other, 600 messages in all
+      // bounded: the newest 50 of the open topic, 20 of every other, 600 messages in all
       const names = [current, ...this.topics(true).map(t => t.name).filter(n => n !== current)];
       for (const name of names) {
         if (budget <= 0) break;

@@ -90,9 +90,11 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
     });
   }
 
+  let answerMs = 0;   // every answer takes this long (`setAnswerMs`), as on a phone
   const holds = [];   // {pred, after, gate}: `hold()`
   /** One API call from the page. `p` holds the decoded fields. A held call waits for its release: before it is handled (`after: false`), or handled now and answered on release (`after: true`: a stale answer). */
-  function handle(method, path, p) {
+  async function handle(method, path, p) {
+    if (answerMs && path !== 'events') await new Promise(res => setTimeout(res, answerMs));
     const h = holds.find(x => x.pred(method, path, p));
     if (h) return h.after ? (r => h.gate.then(() => r))(answer(method, path, p)) : h.gate.then(() => answer(method, path, p));
     return answer(method, path, p);
@@ -164,6 +166,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
     /** Every link to a clip given so far is dead (the real server's live about a minute); a new one can be asked for. */
     expireLinks: () => { deadLinks.set(links, minted); },
     expireQueue: () => { queues.clear(); },
+    setAnswerMs: ms => { answerMs = ms; },
     setPriorities: (priorities, closed = []) => { routing.priorities = priorities; routing.closed = closed; },
     isRead: id => byId(id).flags.includes('read'),
     /** Greatest number of non-event calls started within any 60 s window. */

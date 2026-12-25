@@ -889,7 +889,7 @@ for (const end of [false, true]) scenarios['commandIsOneClip' + (end ? 'CutAtThe
   assert.ok(t.ms < (end ? 700 : 1000), `the switch came ${t.ms} ms after the last word\n` + log.slice(-3000));
 };
 // 🧑 2026-12-25 "The web app should be a progressive web app": a phone or a desktop browser can install it, and the installed app opens with no connection at all, from the files of its last version;
-// with a connection the page always comes from the network, so a new version is never held back by the kept one
+// a newer version arrives through the live update, as in any open page
 scenarios.installedAppOpensOffline = async ctx => {
   const w = await world(ctx, {live: true, installed: true}), {page} = w.app;
   const m = await page.evaluate(async () => {
@@ -900,9 +900,34 @@ scenarios.installedAppOpensOffline = async ctx => {
   assert.ok(m.display === 'standalone' && m.start_url && m.name && m.icons.every(i => m.size[i.src] === i.sizes), JSON.stringify(m));
   await w.app.waitFor('the service worker keeps the app', async () => !!navigator.serviceWorker?.controller && !!(await (await caches.open((await caches.keys()).find(k => k.startsWith('shell-')))).match('./')), undefined, 20000);
   const build = await page.evaluate(() => window.__voice.build);
+  // 🧑 2026-12-25 "I want faster opening", "sometimes a blank screen": with a slow site too the page opens from the kept files
+  w.srv.slowPage(15000); await page.goto(w.srv.url); await page.waitForFunction(b => window.__voice?.build === b, build, {timeout: 8000}); w.srv.slowPage(0);
   await w.srv.close();   // the site is gone
   await page.reload();
   await page.waitForFunction(b => window.__voice?.build === b, build, {timeout: 20000});
+};
+// 🧑 2026-12-25 "It takes forever to connect": opening asked about 12 things one after another here, 20 on the phone; now a few rounds. Each answer takes 0.7 s here: the old way needs 8 s
+scenarios.openingTakesFewRounds = async ctx => {
+  const {app} = await world(ctx, {prefs: {'voice2-channels': [IDS.URGENT]}, seed: f => { f.setAnswerMs(700); f.post({topic: 'alpha', content: 'Something unread.'}); f.post({topic: 'late', stream: IDS.URGENT, content: 'x'}); }});
+  await app.waitFor('live', () => window.__voice.events.info().state === 'live', undefined, 25000);
+  const ms = await app.page.evaluate(() => { const at = re => { const m = window.__voice.log.text().split('\n').find(l => re.test(l)).match(/(\d+):(\d+):(\d+)\.(\d+)/); return ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + +m[4]; }; return at(/connecting -> live/) - at(/session start/); });
+  if (process.env.SCENARIO_TIMES) console.log(`opening -> live: ${ms} ms`);
+  assert.ok(ms < 5500, `live after ${ms} ms`);
+  assert.deepEqual(await app.page.evaluate(() => window.__voice.model.topics().map(t => t.name).sort()), ['alpha', 'urgent · late']);
+};
+// 🧑 2026-12-25 "Just the decorations around the app. And no actual content inside it": long messages did not fit the browser's storage, nothing was kept, and the next opening was empty until the network answered
+scenarios.opensWithTheMessagesThoughStorageIsNearlyFull = async ctx => {
+  const {app, fake} = await world(ctx, {seed: f => { for (let i = 0; i < 45; i++) f.post({topic: 'alpha', content: `Line ${i}. ` + 'words '.repeat(1000), unread: false}); }});
+  await app.waitFor('loaded', () => window.__voice.events.info().state === 'live');
+  await app.page.evaluate(async () => { await new Promise(r => setTimeout(r, 1200)); localStorage.removeItem('voice2-cache');
+    let n = 1 << 20, i = 0; while (n > 1000) { try { localStorage.setItem('filler' + i, 'x'.repeat(n)); i++; } catch { n >>= 1; } }   // full
+    localStorage.removeItem('filler0'); localStorage.setItem('filler0', 'x'.repeat((1 << 20) - 330000)); });   // room for some of the 45 messages, not for all
+  fake.post({topic: 'alpha', content: 'The newest.', unread: false});
+  await sleep(2500);
+  await app.page.evaluate(() => window.__voice.saveCache());
+  fake.hold((method, path) => path === 'register');   // the network does not answer
+  await app.page.reload();
+  await app.waitFor('the messages', () => /The newest/.test(document.getElementById('feed').textContent), undefined, 10000);
 };
 // 🧑 2026-12-25 "Latency for switching agents is too high": the new thread's speech is asked for at the switch, not when "Now on beta" has ended.
 scenarios.switchAsksForTheSpeechAtOnce = async ctx => {
@@ -927,12 +952,22 @@ scenarios.newChatOpensAThreadNotYetKnown = async ctx => {
   assert.equal(await app.page.evaluate(() => window.__voice.current()), 'alpha', 'redirected twice');
   assert.ok(fake.isRead(id));
 };
-// 🧑 2026-12-25 "some old sessions are not retired. I think, we should have two separate lists": the list shows the recent threads; its last row shows the older ones; a search finds both
-scenarios.oldThreadsAreInTheSecondList = async ctx => {
-  const {app} = await world(ctx, {seed: f => { f.post({topic: 'gone', content: 'x', unread: false, daysAgo: 9}); f.post({topic: 'waiting', content: 'x', daysAgo: 8}); f.post({topic: 'alpha', content: 'x', unread: false}); f.post({topic: 'beta', content: 'x', unread: false}); }});
+// 🧑 2026-12-25 "it says which agent, and then even if I say something, it doesn't do anything": what was said over the question was thrown away
+scenarios.answerOverTheQuestionCounts = async ctx => {
+  const {fake, app} = await commandWorld(ctx, {fakeMic: 'silent'});
+  fake.setStt('Beta.');
+  await app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen(), undefined, 15000);
+  await inCommand(app, 'Switch to.');
+  await app.waitFor('the question', () => window.__voice.player.saying() && /sound \d+: say which/.test(window.__voice.log.text()), undefined, 15000);
+  await app.page.evaluate(() => new Promise(done => { window.__micGain.gain.value = 1; setTimeout(() => { window.__micGain.gain.value = 0.0002; done(); }, 600); }));
+  await app.waitFor('switched to beta', () => window.__voice.current() === 'beta', undefined, 12000);
+};
+// 🧑 2026-12-25 "some old sessions are not retired. I think, we should have two separate lists": the list shows the open threads, however quiet; its last row shows the retired ones; a search finds both
+scenarios.retiredThreadsAreInTheSecondList = async ctx => {
+  const {app} = await world(ctx, {seed: f => { f.post({topic: 'gone', content: 'x', unread: false}); f.post({topic: 'waiting', content: 'x'}); f.post({topic: 'alpha', content: 'x', unread: false}); f.post({topic: 'beta', content: 'x', unread: false, daysAgo: 30}); f.setPriorities({}, ['gone', 'waiting']); }});
   await app.page.setViewportSize({width: 1200, height: 800});
   const names = () => app.page.evaluate(() => [...document.querySelectorAll('#picker #topics li .name')].map(x => x.textContent).sort().join());
-  await app.waitFor('the older ones are a row', () => /1 older/.test(document.getElementById('old-threads')?.textContent ?? ''));
+  await app.waitFor('the retired ones are a row', () => /1 retired/.test(document.getElementById('old-threads')?.textContent ?? ''));
   assert.equal(await names(), 'alpha,beta,waiting', 'the unread one stays');
   await app.page.click('#old-threads'); assert.equal(await names(), 'alpha,beta,gone,waiting');
   await app.page.click('#old-threads'); assert.equal(await names(), 'alpha,beta,waiting');

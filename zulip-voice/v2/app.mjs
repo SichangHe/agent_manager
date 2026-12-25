@@ -39,13 +39,14 @@ addEventListener('error', e => log('err', `${e.message} @${e.filename?.split('/'
 addEventListener('unhandledrejection', e => log('err', `unhandled: ${e.reason?.message ?? e.reason} @ ${String(e.reason?.stack ?? '').split('\n').slice(0, 3).join(' | ')}`));   // the stack says where, for the next report
 
 // ---- boot ----
-let cfg = store.get(ACCOUNT_KEY, null) ?? await login(store, log);
+let cfg = store.get(ACCOUNT_KEY, null);
+if (!cfg) { $('opening')?.remove(); cfg = await login(store, log); }
 if (new URL(cfg.site).protocol !== 'https:') throw Error('Zulip must use HTTPS');
 const zulip = createZulip(cfg, log);
 const core = await loadCore();
 useCore(core);   // message chunking and speech text are the core's
 const snd = createSender(core);   // the Rust core (WASM): connection, outbox and playback decisions
-$('app').hidden = false;
+$('app').hidden = false; $('opening')?.remove();
 cfg = await completeAccount(cfg, zulip, store);
 
 const model = createModel(cfg);
@@ -111,6 +112,8 @@ if (cache) {   // an older build cached channel-topic messages twice (also witho
   }
   for (const list of Object.values(cache.msgs ?? {})) for (const m of list) if (m.t0 !== undefined) keyInfo.set(m.subject, {streamId: m.stream_id, topic: m.t0}); model.restore(cache); current ??= cache.current; }
 
+{ const r = store.get('voice2-routing', null); if (r) useRouting(r); }   // the order and the retired threads as last told: the list is right from the first draw
+
 const turn = kept.turn ??= createTurn({log});   // one tab speaks or listens at a time
 const player = createPlayer({core, kept,
   log, voice, mayPlay: () => policy.mayPlay({saying: player.saying(), sessionOpen: vctl.holdsReading(), dictating: dictation.active(), tapForce: tap.force(), midMessage, speaking: vctl.userSpeaking()}),   // the core decides (`app.rs`): 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is made or spoken; 🧑 "it randomly stops in the middle of agent playback": background speech holds only the start of a new message; a play tap overrides it
@@ -141,7 +144,7 @@ function renderFeed() {
   hasEarlier = hasEarlier && !!current;
   if (hasEarlier) { const b = document.createElement('button'); b.className = 'notice'; b.id = 'earlier'; b.textContent = t('feed.earlier'); b.onclick = loadEarlier; feed.append(b); }
   const messages = model.messages(current);
-  if (!messages.length) { const d = document.createElement('div'); d.className = 'empty'; d.id = 'empty'; d.textContent = !current ? t('feed.choose') : loading === current ? t('feed.loading') : t('feed.none'); feed.append(d); }
+  if (!messages.length) { const d = document.createElement('div'); d.className = 'empty'; d.id = 'empty'; d.textContent = loading === current || !events.info().queueId ? t('feed.loading') : !current ? t('feed.choose') : t('feed.none'); feed.append(d); }
   for (const m of messages) appendMessage(m);
   for (const l of locals.get(current) ?? []) feed.append(localEl(l));
   drawClosing();
@@ -255,8 +258,9 @@ function renderUnread() {
 const topicQuery = key => [{operator: 'stream', operand: streamOf(key)}, {operator: 'topic', operand: topicOf(key)}];
 
 /** Loads recent messages of `topic`; returns `{fresh, arrived}`: the messages newly seen, and the ones the core counts as arrived (`reads::reload`). */
-async function loadTopic(topic) {
-  const r = await zulip.call('GET', 'messages', {narrow: topicQuery(topic), anchor: 'newest', num_before: 40, num_after: 0, apply_markdown: false});
+const askTopic = topic => zulip.call('GET', 'messages', {narrow: topicQuery(topic), anchor: 'newest', num_before: 40, num_after: 0, apply_markdown: false});
+async function loadTopic(topic, asked = askTopic(topic)) {
+  const r = await asked;
   if (!r.ok) return {fresh: [], arrived: []};
   const had = model.messages(topic).filter(m => !m.local).map(m => m.id), got = r.data.messages.map(m => m.id);
   const fresh = r.data.messages.map(ing).filter(addFetched);
@@ -282,14 +286,13 @@ async function loadEarlier() {
 }
 
 /** Latest messages of the whole channel, so the agent list can show a snippet per agent. */
-async function loadRecent() {
-  const r = await zulip.call('GET', 'messages', {narrow: [{operator: 'stream', operand: cfg.streamId}], anchor: 'newest', num_before: 800, num_after: 0, apply_markdown: false});   // one call buckets every topic, so a switch never waits for the network
-  if (r.ok) for (const m of r.data.messages) addFetched(ing(m));
-  for (const id of includedChannels()) {   // one call per extra channel buckets all its topics
-    if (!channelNames.has(id)) continue;
-    const x = await zulip.call('GET', 'messages', {narrow: [{operator: 'stream', operand: id}], anchor: 'newest', num_before: 300, num_after: 0, apply_markdown: false});
-    if (x.ok) for (const m of x.data.messages) addFetched(ing(m));
-  }
+const askChannel = (id, num_before) => zulip.call('GET', 'messages', {narrow: [{operator: 'stream', operand: id}], anchor: 'newest', num_before, num_after: 0, apply_markdown: false});
+const askRecent = () => askChannel(cfg.streamId, 800);   // one call buckets every topic, so a switch never waits for the network
+async function loadRecent(asked = askRecent(), after = null) {
+  const others = includedChannels().filter(id => channelNames.has(id)).map(id => askChannel(id, 300));   // one call per extra channel buckets all its topics
+  const all = await Promise.all([asked, ...others]);
+  await after;   // the shown thread's own answer first: what arrived in it is told from what was here before
+  for (const r of all) if (r.ok) for (const m of r.data.messages) addFetched(ing(m));
   model.markRead(reads.pending());
 }
 
@@ -302,45 +305,25 @@ async function loadChannels() {
   for (const sub of r.data.subscriptions) { channelNames.set(sub.stream_id, sub.name); if (sub.is_muted) mutedChannels.add(sub.stream_id); }
   store.set('voice2-subs', Object.fromEntries(channelNames)); store.set('voice2-muted-subs', [...mutedChannels]);
 }
-async function loadTopics(unreadByTopic) {
-  const r = await zulip.call('GET', `users/me/${cfg.streamId}/topics`);
+const askTopics = id => zulip.call('GET', `users/me/${id}/topics`);
+async function loadTopics(unreadByTopic, asked = askTopics(cfg.streamId)) {
+  const ids = includedChannels().filter(id => channelNames.has(id));
+  const [r, ...others] = await Promise.all([asked, ...ids.map(askTopics)]);
   const list = r.ok ? [...r.data.topics] : [];
-  for (const id of includedChannels()) {
-    if (!channelNames.has(id)) continue;
-    const x = await zulip.call('GET', `users/me/${id}/topics`);
-    if (x.ok) for (const t of x.data.topics) list.push({name: keyFor(id, t.name), max_id: t.max_id});
-  }
+  for (const [i, x] of others.entries()) if (x.ok) for (const t of x.data.topics) list.push({name: keyFor(ids[i], t.name), max_id: t.max_id});
   if (r.ok) model.setTopics(list, unreadByTopic ?? new Map(model.topics(true).map(t => [t.name, t.unread])));
-  if (r.ok) findOld();
 }
-/** Which threads are old, found again every 6 hours: about 8 small requests. */
-const OLD_CHECK_MS = 6 * 3600_000;
-let findingOld = false;
-async function findOld() {
-  const kept = store.get('voice2-old-before', null);
-  if (kept) model.setOldBefore(kept.id, name => name === current);
-  if (findingOld || (kept && Date.now() - kept.at < OLD_CHECK_MS)) return;
-  findingOld = true;
-  try {
-    const id = await vctl.retireBefore(model.topics(true).map(t => t.maxId).filter(Boolean), async id => {
-      const r = await zulip.call('GET', 'messages', {anchor: id, num_before: 0, num_after: 1, apply_markdown: false});
-      if (!r.ok) throw new Error(r.error ?? 'request failed');
-      return r.data.messages[0]?.timestamp;
-    });
-    model.setOldBefore(id, name => name === current); store.set('voice2-old-before', {id, at: Date.now()});
-    log('app', `${model.topics(true).length - model.topics().length} old threads are out of the list`);
-    renderUnread();
-  } catch (e) { log('app', `which threads are old could not be found: ${e.message}`); } finally { findingOld = false; }
-}
-
 async function onInit(state, isResync) {
   if (cfg.relayStreamId) { voice.backfill(); voice.catchUp(); }   // results posted while the queue was being re-registered
   const unread = new Map(), idsByTopic = new Map();
+  // 🧑 2026-12-25 "It takes forever to connect": about 20 requests went one after another (4-10 s on the phone). What needs no other answer is asked at once; the answers are still taken in the order below.
+  const shown = current, asked = {topic: shown && askTopic(shown), topics: askTopics(cfg.streamId), recent: askRecent()}, ownAsked = (state.unread_msgs?.streams ?? []).length
+    ? zulip.call('GET', 'messages', {anchor: 'newest', num_before: 1000, num_after: 0, narrow: [{operator: 'sender', operand: cfg.humanId}, {operator: 'is', operand: 'unread'}], apply_markdown: false}) : null;
   await loadChannels();
   // the human's own messages are never unread: Zulip lists them as unread when posted through the API without read_by_sender; ids carry no sender, so ask for them when a topic's sender_ids includes the human
   let own = new Set();
-  if ((state.unread_msgs?.streams ?? []).length) {   // was: only when a topic's sender_ids named the human; Zulip omits sender_ids, so own unread messages counted as unread and sorted their threads up (🧑 2026-11-29)
-    const r = await zulip.call('GET', 'messages', {anchor: 'newest', num_before: 1000, num_after: 0, narrow: [{operator: 'sender', operand: cfg.humanId}, {operator: 'is', operand: 'unread'}], apply_markdown: false});
+  if (ownAsked) {   // was: only when a topic's sender_ids named the human; Zulip omits sender_ids, so own unread messages counted as unread and sorted their threads up (🧑 2026-11-29)
+    const r = await ownAsked;
     if (r.ok) { own = new Set(r.data.messages.map(m => m.id)); if (own.size) { log('read', `${own.size} of the human's own messages were unread: marking read`); zulip.call('POST', 'messages/flags', {messages: [...own], op: 'add', flag: 'read'}); } }
   }
   for (const s of state.unread_msgs?.streams ?? []) if (s.stream_id === cfg.streamId || isOurChannel(s.stream_id)) { const ids = s.unread_message_ids.filter(id => !own.has(id)); unread.set(keyFor(s.stream_id, s.topic), ids.length); idsByTopic.set(keyFor(s.stream_id, s.topic), ids); }
@@ -349,14 +332,16 @@ async function onInit(state, isResync) {
     if (changed.length) log('read', `${changed.length} cached messages were already read on the server`); }
   model.setUnreadIds(idsByTopic);
   reads.flush();   // our own unconfirmed reads go out first
-  const topicsLoaded = loadTopics(unread);
+  const topicsLoaded = loadTopics(unread, asked.topics),
+    topicDone = {}, recentLoaded = loadRecent(asked.recent, new Promise(done => { topicDone.resolve = done; }));
   if (!current) { await topicsLoaded; current = model.topics()[0]?.name ?? null; }
   if (current) {
-    const [{arrived}] = await Promise.all([loadTopic(current), topicsLoaded]);
+    const [{arrived}] = await Promise.all([current === shown ? loadTopic(shown, asked.topic) : loadTopic(current), topicsLoaded]);
     for (const m of arrived) if (isResync && model.isAgent(m) && !m.flags?.includes('read')) onNewAgentMessage(m);   // read already: read elsewhere, or the replacement of a read message whose deletion was missed
     if (!isResync) renderFeedKeepingScroll();
   }
-  await loadRecent();
+  topicDone.resolve();
+  await recentLoaded;
   if (current) catchUpReadMark(unread.get(current) ?? 0);
   renderUnread();
   maybeAutoplay();
@@ -1159,7 +1144,7 @@ onLangChange(() => {
 });
 $('set-rate').oninput = e => setRate(+e.target.value);
 $('settings').onclick = () => { $('account-text').textContent = `${cfg.email} · ${cfg.site} · ${BUILD}`; $('settings-sheet').showModal(); };
-$('reload').onclick = () => location.reload();
+$('reload').onclick = () => reloadNewest();
 // ---- stored keyword models ----
 const renderModels = async () => { const {storedModels} = await import('./kws.mjs'); const m = await storedModels(); $('models-info').textContent = t('models.info', {en: m.en.toFixed(1), zh: m.zh.toFixed(1), shared: m.shared.toFixed(1)}); };
 $('del-model').onclick = async () => { const {deleteModels} = await import('./kws.mjs'); const lang = getLang() === 'zh' ? 'zh' : 'en'; await deleteModels(lang); log('app', `deleted the stored ${lang} keyword model`); toast(t('models.deleted')); renderModels(); };
@@ -1175,6 +1160,13 @@ for (const dialog of document.querySelectorAll('dialog')) {
 let lastState = 'connecting', lastAutoLogMs = 0, wasLimited = false, wasDown = false, connSent = null;
 /** Every problem has its own sound (600-1600 Hz, played on the app's audio element): empty = nothing was sent, error = gave up, limited = Zulip rate limit. */
 function cue(kind) { vctl.cue(kind); }   // the core drops it while the human is in an input session (shown on screen instead)
+/** How the opening went, for the log: when the page, its files and the core were there, and when the first thread was drawn; ms since the page was asked for. */
+function logOpening() {
+  try {
+    const n = performance.getEntriesByType('navigation')[0], files = performance.getEntriesByType('resource').filter(r => new URL(r.name).origin === location.origin), core = files.find(r => /voice_core/.test(r.name)), ms = x => Math.round(x ?? 0);
+    log('app', `opened: page +${ms(n?.responseEnd)}, ${files.length} files +${ms(Math.max(0, ...files.map(r => r.responseEnd)))} (${files.filter(r => r.transferSize > 0).length} from the network), core +${ms(core?.responseEnd)}, drawn +${ms(performance.now())} with ${current ? model.messages(current).length : 0} kept messages, ${navigator.serviceWorker?.controller ? 'service worker' : 'no service worker'}, ${matchMedia('(display-mode: standalone)').matches || navigator.standalone ? 'installed' : 'in a tab'}`);
+  } catch (e) { log('app', `opening not measured: ${e.message}`); }
+}
 function renderConn(info) {
   // After an outage the timeline is the evidence; send it once (at most every 2 min).
   if (info.state === 'live' && lastState !== 'live' && lastState !== 'connecting' && Date.now() - lastAutoLogMs > 120000 && cfg.relayStreamId) { lastAutoLogMs = Date.now(); sendLog('reconnected after ' + lastState); }
@@ -1294,15 +1286,18 @@ $('dbg-clear').onclick = () => { log.clear(); renderDebug(); };
 $('dbg-kick').onclick = () => events.kick('manual');
 $('dbg-ping').onclick = async () => { const r = await checkVoice(); toast(r.text); renderDebug(); };
 
+function useRouting(r) { model.setPriorities(r.priorities); model.setClosed(r.closed, name => name === current); }
 async function checkVoice() {
   const r = await voice.ping();
   voiceState = r.ok ? {ok: true, text: `ok rtt=${r.totalMs}ms stt=${r.workers?.stt} tts=${r.workers?.tts} active=${r.active} up=${r.uptimeS}s`} : {ok: false, text: `NOT responding: ${r.error}`};
-  if (r.ok && r.priorities) { model.setPriorities(r.priorities); model.setClosed(r.closed, name => name === current); renderUnread(); }   // human-manager order of the agent list
+  if (r.ok && r.priorities) { useRouting(r); store.set('voice2-routing', {priorities: r.priorities, closed: r.closed}); renderUnread(); }   // human-manager order of the agent list
   log('voice', voiceState.text);
   return voiceState;
 }
 
-function persist() { vctl.prebuildCommands(); clearTimeout(persist.t); persist.t = setTimeout(() => store.set('voice2-cache', model.snapshot(current)), 800); }
+function persist() { vctl.prebuildCommands(); clearTimeout(persist.t); persist.t = setTimeout(saveCache, 800); }
+/** What the next opening shows at once. A browser gives a page about 5 MB: with long messages the whole did not fit, nothing was kept, and the page opened empty. */
+function saveCache() { if (![600, 300, 120, 40].some(n => store.set('voice2-cache', model.snapshot(current, n)))) log('app', 'no room to keep messages for the next opening'); }
 
 const events = createEvents({core, zulip, log, eventTypes: ['message', 'update_message_flags', 'update_message', 'delete_message'], onInit, onEvent, onState: renderConn});
 
@@ -1432,6 +1427,8 @@ async function checkForUpdate() {
   swapWhenIdle();
 }
 /** 🧑 "The web app should not refresh itself. It should live reload the script it's running." and "when the browser page reloads ... the pad loses its ability to get voice ... in voice control, the user does not click": swaps the app code in place (`boot.mjs`), also while voice control is on. A refused or failed swap keeps this version running. */
+/** Reload into the newest version: the kept page would open the version before. */
+async function reloadNewest() { try { for (const k of await caches.keys()) if (k.startsWith('shell-')) await caches.delete(k); } catch { /* no Cache Storage */ } location.reload(); }
 async function swapWhenIdle() {
   if (!latestBuild || swapping || failedBuild === latestBuild) return;
   swapping = true;
@@ -1441,11 +1438,12 @@ async function swapWhenIdle() {
   swapping = false;
   if (r.busy || r.retry) { log('app', `swap to ${latestBuild} not done yet (${r.error ?? 'busy'}), trying again`); swapWhenIdle.t = setTimeout(swapWhenIdle, r.busy ? 1000 : 5000); return; }
   failedBuild = latestBuild; log('app', `swap not done, still on ${BUILD}: ${r.error}`);
-  showBanner(t('banner.update'), 'tap', () => location.reload());   // the new version cannot start in place: only then a reload (a tap is a gesture, so the microphone can be asked again)
+  showBanner(t('banner.update'), 'tap', reloadNewest);   // the new version cannot start in place: only then a reload (a tap is a gesture, so the microphone can be asked again)
 }
 // an installed app opens without a connection from what the service worker keeps (`sw.js`); an old version opened under v/ keeps nothing. A new version's worker is fetched here too, after the live update
 if ('serviceWorker' in navigator && BUILD.includes('-') && !/\/v\/[0-9a-f]{10}\//.test(location.pathname)) setTimeout(() => navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => log('app', `service worker ${r?.active ? 'on' : 'installing'}`), error => log('app', `service worker: ${error.message}`)), 3000);
-setTimeout(checkForUpdate, 8000); setInterval(checkForUpdate, 15000);
+setTimeout(checkForUpdate, 3000);   // the page opens from its kept copy, so a newer version is looked for soon
+ setInterval(checkForUpdate, 15000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 
 // ---- start ----
@@ -1454,8 +1452,10 @@ renderRate(); renderAuto(); renderPrevButton(); $('prev-agent').onclick = switch
 vctl.start();
 { const open = store.get('voice2-open-reply', null);   // the page was reloaded in the middle of a spoken reply: its words wait in its thread's box, unsent (a swap of the version goes on with it)
   if (open && !handoff) { store.set('voice2-open-reply', null); if (open.topic && open.text) { store.set('voice2-draft:' + open.topic, open.text); log('app', 'words of a spoken reply cut off by a reload are back in the box'); } } }
-if (current) { draftEl.value = store.get('voice2-draft:' + current, ''); renderFeed(); renderUnread(); }
+if (current) draftEl.value = store.get('voice2-draft:' + current, '');
+renderFeed(); renderUnread();
 autosize();
+if (!handoff) logOpening();
 renderConn(events.info());
 events.start();
 restoreOutbox();
@@ -1474,14 +1474,14 @@ if (handoff) {
   if (handoff.wasPlaying) setTimeout(resumeAfterPause, 300);   // playback carries on from the chunk it was in
   log('app', handoff.restored ? `swap not done, still on ${BUILD}: ${handoff.restored}` : `swapped in from ${handoff.build}${navCut() ? `; cut off at ${navCut().msgId}:${navCut().idx}` : ''}`);
 }
-window.__voice = {sendLocal: (text, items) => sendLocal(text, items), sendTick: () => sendStep(1, [], Number(zulip.isOnline())), resumeAfterPause: () => resumeAfterPause(), model, player, events, voice, zulip, log, vctl, build: BUILD, cfg: () => ({...cfg, key: '…'}), current: () => current, switchTopic: (to, manual) => switchTopic(to, manual)};
+window.__voice = {saveCache, sendLocal: (text, items) => sendLocal(text, items), sendTick: () => sendStep(1, [], Number(zulip.isOnline())), resumeAfterPause: () => resumeAfterPause(), model, player, events, voice, zulip, log, vctl, build: BUILD, cfg: () => ({...cfg, key: '…'}), current: () => current, switchTopic: (to, manual) => switchTopic(to, manual)};
 /** Tears this version down for a swap and returns what the next one resumes from. Each step is isolated: a failure is logged and the rest still runs. */
 function stop() {
   const wasPlaying = ['playing', 'loading'].includes(player.position().status) && !tap.hold();
   const handoff = {userHold: tap.hold(), follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD, wasPlaying, vc: vctl.snapshot(), dict: dictation.snapshot()};
   const step = (what, fn) => { try { fn(); } catch (error) { log('app', `stop ${what}: ${error.message}`); } };
   step('events', () => events.stop());   // the next version registers a fresh queue
-  step('cache', () => { clearTimeout(persist.t); store.set('voice2-cache', model.snapshot(current)); });
+  step('cache', () => { clearTimeout(persist.t); saveCache(); });
   step('draft', saveDraft);
   step('voice control', () => vctl.detach());   // the microphone stays open in `kept`
   step('player', () => player.detach());

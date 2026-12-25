@@ -20,6 +20,7 @@ button:disabled { opacity: .35; }
 .error { color: var(--danger); min-height: 1.4em; }
 .i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; }
 
+#opening { position: absolute; inset: 0; margin: auto; height: 1.5em; text-align: center; color: var(--muted); }
 #app { height: 100dvh; display: flex; flex-direction: column; position: relative; }
 
 #bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px 0 12px;

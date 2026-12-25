@@ -157,13 +157,23 @@
  "steps": [{"say": "{command} switch to"}, {"pause": 1200}, {"say": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
  "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
 
-{"name": "old_threads_are_not_switched_to_by_default", "why": "2026-12-25 the human: \"some old sessions are not retired. I think, we should have two separate lists\"",
- "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false, "days_ago": 5}, {"as": "a", "text": "Plums are ripe.", "unread": false}],
+{"name": "an_unknown_name_can_be_said_again", "why": "2026-12-25 the human: \"it says which agent, and then even if I say something, it doesn't do anything. And pretty much, I need to start from the beginning again\"",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"say": "{command} switch to banana bread"}, {"pause": 6000}, {"say": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
+ "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
+
+{"name": "retired_threads_are_not_switched_to_by_default", "why": "2026-12-25 the human: \"some old sessions are not retired. I think, we should have two separate lists\"",
+ "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false}, {"as": "a", "text": "Plums are ripe.", "unread": false}], "retired": ["beta"],
  "steps": [{"pause": 3000}, {"say": "{command} switch next"}, {"pause": 2500}],
  "expect": {"thread": "alpha", "posted": []}},
 
-{"name": "an_old_thread_opens_by_name", "why": "the same request: the old ones stay in the other list",
- "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false, "days_ago": 5}, {"as": "a", "text": "Plums are ripe.", "unread": false}],
+{"name": "a_quiet_thread_is_not_retired", "why": "2026-12-25 the human: \"A thread should only be retired if we explicitly retire it. Or explicitly close that agent\"",
+ "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false, "days_ago": 30}, {"as": "a", "text": "Plums are ripe.", "unread": false}],
+ "steps": [{"pause": 3000}, {"say": "{command} switch next"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
+ "expect": {"thread": "beta", "posted": []}},
+
+{"name": "a_retired_thread_opens_by_name", "why": "the same request: the retired ones stay in the other list",
+ "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false}, {"as": "a", "text": "Plums are ripe.", "unread": false}], "retired": ["beta"],
  "steps": [{"pause": 3000}, {"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
  "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
 

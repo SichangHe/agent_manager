@@ -40,6 +40,8 @@ await mkdir(resolve(output, kwsDir), {recursive: true});
 await writeFile(resolve(output, kwsDir, 'sherpa-onnx-wasm-web.js'), wasmJs);
 for (const [i, [, to]] of kwsFiles.entries()) await writeFile(resolve(output, kwsDir, to), kwsBlobs[i]);
 await mkdir(output, {recursive: true});
+const early = [], follow = name => { if (early.includes(name)) return; early.push(name); for (const [, next] of sources[name].matchAll(/^(?:import|export)[^;]*? from '\.\/([\w-]+\.mjs)'/gm)) follow(next); };
+follow('boot.mjs'); follow('app.mjs');
 for (const name of files) {
   let text = sources[name];
   if (name.endsWith('.mjs')) text = text.replace(/(from '\.\/[\w-]+\.mjs)'/g, `$1?v=${version}'`).replace(/(import\('\.\/[\w-]+\.mjs)'\)/g, `$1?v=${version}')`);
@@ -48,6 +50,8 @@ for (const name of files) {
   if (name === 'zulip.mjs') text = text.replace("'./voice_core.wasm'", `'./voice_core.wasm?v=${version}'`);
   if (name === 'kws.mjs') text = text.replace("const KWS_BASE = './kws/';", `const KWS_BASE = './${kwsDir}/';`);
   if (name === 'app.mjs') text = text.replace("const BUILD = 'v2.0'", `const BUILD = 'v2.0-${version}'`);
+  // every script and the core are asked for with the page, not one import level after another
+  if (name === 'index.html') text = text.replace('</head>', [...text.includes('modulepreload') ? [] : early.map(n => `<link rel="modulepreload" href="${n}?v=${version}">`), `<link rel="preload" as="fetch" crossorigin href="voice_core.wasm?v=${version}">`, '</head>'].join('\n'));
   await writeFile(resolve(output, name), text);
 }
 await writeFile(resolve(output, 'voice_core.wasm'), coreWasm);
