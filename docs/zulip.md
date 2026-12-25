@@ -110,6 +110,9 @@ manager reports
 ## Guarantee: a question to the human is never lost
 
 - `amh tell human` never refuses a message that asks something (`?`/`？` outside quotes); the unread-merge gate applies only to plain updates
+- a task may have 2 updates unread (`zulip::UNREAD_MAX`), e.g. two separate things the human answers one after the other; the third is refused until it replaces at least one
+    - not counted: questions, reports, and updates before the human's last message in the topic
+    - 🧑 Dec 25 2026: "agent send me two things. I either listen or read the first thing. Then I immediately make a response, so agent see my response for the first thing, while I handle the second thing and respond [...] just like a sliding window."
 - when it does refuse a plain update, the error repeats the refused text, so it cannot vanish
 - `--replaces` keeps any earlier message that asks something, and the merge reminder never lists one (`zulip::protected`, `zulip::mergeable`)
 - origin: human_mgr.md, 2026-12-10 16:27 PST: a question was refused by the gate ("nothing sent") and never re-sent

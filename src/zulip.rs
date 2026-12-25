@@ -452,23 +452,27 @@ pub fn consolidation_reminder(
         }
     }
     // 🧑 "We allow 2 messages, one from previous turn, one from this end message, right?"
-    // An empty `current` means no message was just sent (the turn told the human with amh earlier): the newest unread one is among `ids`, so 3 are needed.
-    if ids.len() < if current.is_empty() { 3 } else { 2 } {
+    // An empty `current` means no message was just sent (the turn told the human with amh earlier): the newest unread one is among `ids`.
+    if ids.len() + usize::from(!current.is_empty()) <= UNREAD_MAX {
         return Ok(String::new());
     }
     if current.is_empty() {
         return Ok(format!(
-            "The human has not read {} of your updates of this task:\n{}\nMerge them now: read them with `amh mail unread`, send ONE update that holds everything still worth reading from them, with --replaces for each of these IDs (the zulip:N part). Human messages, and yours that the human replied after, are never replaced.",
+            "The human has not read {} of your updates of this task:\n{}\nAt most {UNREAD_MAX} may stay unread. Merge now: read them with `amh mail unread`, send ONE update that holds everything still worth reading from the oldest ones, with --replaces for each of those IDs (the zulip:N part); the newest may stay as it is when it is about something else. Human messages, and yours that the human replied after, are never replaced.",
             ids.len(),
             ids.iter().map(|id| format!("- {id}")).collect::<Vec<_>>().join("\n")
         ));
     }
     Ok(format!(
-        "The human has not read {} earlier update(s) of this task:\n{}\nMerge them now: read them with `amh mail unread`, send ONE update that holds everything still worth reading from them and from the message you just sent, with --replaces for each of these IDs (the zulip:N part) and for the message you just sent. Human messages, and yours that the human replied after, are never replaced.",
+        "The human has not read {} earlier update(s) of this task:\n{}\nWith the message you just sent that is too many: at most {UNREAD_MAX} may stay unread. Merge now: read them with `amh mail unread`, send ONE update that holds everything still worth reading from these earlier ones, with --replaces for each of these IDs (the zulip:N part); the message you just sent may stay as it is when it is about something else. Human messages, and yours that the human replied after, are never replaced.",
         ids.len(),
         ids.iter().map(|id| format!("- {id}")).collect::<Vec<_>>().join("\n")
     ))
 }
+
+/// How many updates of one task the human may have unread. Questions, and updates before the human's last message in the topic, do not count (`mergeable`).
+// 🧑 (Dec 25 2026) "I would like agents to put a Gap between the two things they mentioned. [...] agent send me two things. I either listen or read the first thing. Then I immediately make a response, so agent see my response for the first thing, while I handle the second thing and respond [...] just like a sliding window."
+pub const UNREAD_MAX: usize = 2;
 
 /// An update as the agent sees it in a merge reminder: its first 20 characters and how many more there are.
 // 🧑 "Include perhaps twenty characters per message. Abbreviated by how many characters are omitted when agents try to replace them. ... So they don't just see a, ID."

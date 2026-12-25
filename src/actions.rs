@@ -155,10 +155,17 @@ fn gate_applies(body: &str) -> bool {
     !crate::zulip::asks_the_human(body)
 }
 
-/// The refusal for a plain update while earlier ones are unread; it repeats the refused text so it cannot be lost.
+/// Whether one more plain update would leave the human more than `UNREAD_MAX` unread; `left` are the unread ones it does not replace.
+fn too_many_unread(left: &[String]) -> bool {
+    left.len() >= crate::zulip::UNREAD_MAX
+}
+
+/// The refusal for a plain update while `UNREAD_MAX` earlier ones are unread; it repeats the refused text so it cannot be lost.
 fn unread_refusal(left: &[String], body: &str) -> String {
     format!(
-        "amh: nothing sent, no item changed: the human has not read your earlier update(s), shown below (each starts with its ID, then its text quoted with >). Send ONE message holding only what is still current and needed from them and from this one, with --replaces zulip:ID for each of them. Drop what is outdated; do not copy old text verbatim.\n{}\nYour refused text, nothing of it was sent (keep every question in it):\n{}",
+        "amh: nothing sent, no item changed: the human has not read {} of your earlier updates, shown below (each starts with its ID, then its text quoted with >), and at most {} may be unread. Send your message again with --replaces zulip:ID for each one it takes the place of, at least one, holding what is still current and needed from those too; one about something else may stay. Drop what is outdated; do not copy old text verbatim.\n{}\nYour refused text, nothing of it was sent (keep every question in it):\n{}",
+        left.len(),
+        crate::zulip::UNREAD_MAX,
         left.join("\n"),
         body
     )
@@ -1310,7 +1317,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 return Err("amh: --report-label requires stock_news_watch".to_owned());
             }
             // 🧑 "if agents send multiple messages, before the human read any of them, they would send a replacement message that would only include what is still current and necessary to be read"
-            // Nothing is sent and no item changes until the new message replaces every earlier unread one.
+            // Up to `zulip::UNREAD_MAX` may be unread; beyond that nothing is sent and no item changes until the new message replaces earlier ones.
             // An emergency is never held back.
             // A report (subject naming a report channel, e.g. "Re: pb news") goes to its own channel and never adds to the task's unread updates.
             let reports_to_channel = !settings::get(
@@ -1328,7 +1335,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 lock = store.lock()?;
                 task = store.own(text("task_file"))?;
                 match checked {
-                    Ok(left) if !left.is_empty() => return Err(unread_refusal(&left, &body)),
+                    Ok(left) if too_many_unread(&left) => return Err(unread_refusal(&left, &body)),
                     Ok(_) => {}
                     Err(error) => eprintln!("amh: checking earlier unread updates failed, sending anyway: {error}"),
                 }
@@ -3079,6 +3086,14 @@ mod question_tests {
     fn a_question_skips_the_unread_gate() {
         assert!(!super::gate_applies("Push them now, or wait?"));
         assert!(super::gate_applies("Done: pushed."));
+    }
+
+    #[test]
+    fn two_updates_may_be_unread_and_the_third_is_refused() {
+        let unread = ["zulip:2:\n> b".to_owned(), "zulip:1:\n> a".to_owned()];
+        assert!(!super::too_many_unread(&[]));
+        assert!(!super::too_many_unread(&unread[..1]));
+        assert!(super::too_many_unread(&unread));
     }
 
     #[test]
