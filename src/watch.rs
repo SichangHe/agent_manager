@@ -1926,7 +1926,8 @@ fn open_items_note(store: &Store, asker: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     Ok(format!(
-        "\n\n(amh: your open items for the human are below. Resolve each one this message answers, or that is no longer needed, with `amh todo approve ID`; leave the others.)\n{}",
+        "{} Resolve each one this message answers, or that is no longer needed, with `amh todo approve ID`; leave the others.)\n{}",
+        decide::OPEN_ITEMS_NOTE,
         open.join("\n")
     ))
 }

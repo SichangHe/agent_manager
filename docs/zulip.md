@@ -75,6 +75,7 @@
   - 🧑 "the agents would send messages just like they are on a same machine. But, AMH would figure out whether they go through Zulip or not."
   - a machine is known by its bot: its own login file (`zulip.env_file` in its `env.toml`); the shared `config.toml` sets `zulip.agent_stream` (the channel, live `amh-agents`) and `zulip.main_bot` (the main machine's bot email)
   - sending: same commands everywhere
+    - `amh forward WHO` hands on the human's last message delivered to the caller (`Database::human_mail_to`, from the delivery events), word for word; `-n N` the last N. Words typed straight into a session are not known to amh
     - `amh tell agent NAME.md` for a task this machine lacks posts to topic `NAME` (`remote::topic_for`)
     - any send to an address this machine's Omnigent answers 404 for (or, off the main machine, with no Omnigent) posts to topic = the address (`remote::elsewhere`, in `omnigent::send_checked`); so `amh tell manager` reaches a manager on another machine
     - the post is the usual `<agent_message from=...>` envelope, so the receiver can answer with `amh tell agent ADDRESS`

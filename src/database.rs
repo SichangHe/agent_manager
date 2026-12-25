@@ -1747,6 +1747,34 @@ impl Database {
         rows.collect::<Result<_, _>>().map_err(error)
     }
 
+    /// The stored names of the last `n` messages of the human delivered to the agent at `address`, oldest first.
+    pub fn human_mail_to(&self, address: &str, n: usize) -> Result<Vec<String>, String> {
+        let mut query = self
+            .0
+            .prepare(
+                "SELECT json_extract(data, '$.block') FROM events
+                 WHERE kind IN ('message delivered', 'message rerouted') AND json_extract(data, '$.to') = ?1
+                 ORDER BY id DESC",
+            )
+            .map_err(error)?;
+        let rows = query.query_map([address], |row| row.get::<_, Option<String>>(0)).map_err(error)?;
+        let mut found = Vec::new();
+        for block in rows {
+            if let Some(block) = block.map_err(error)?
+                && let crate::decide::Source::Mail(name) = crate::decide::source_of(&block)
+                && let Some(name) = std::path::Path::new(name).file_name().and_then(|name| name.to_str())
+                && !name.starts_with("routed-")
+            {
+                found.push(name.to_owned());
+                if found.len() == n {
+                    break;
+                }
+            }
+        }
+        found.reverse();
+        Ok(found)
+    }
+
     /// The events before `cutoff`, oldest first. The others are never held: all of them as values took 80 MB at each start.
     pub fn events_before(&self, cutoff: chrono::DateTime<chrono::Utc>) -> Result<Vec<Value>, String> {
         self.events_at(|time| chrono::DateTime::parse_from_rfc3339(time).is_ok_and(|at| at < cutoff))
