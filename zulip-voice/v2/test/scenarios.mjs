@@ -842,7 +842,7 @@ scenarios.oneTabSpeaksAtATime = async ctx => {
 // 🧑 2026-12-22 "the command and input start word no longer feel. Instantaneous ... It should not. Never happen. Make sure.": a spotted start or command word opens its mode, sounds its tone and
 // stops a reading within the word's own step: no transcript, network answer or timer comes first (Neovim: `tests/kws_partial.lua`)
 for (const word of ['ATTENTION', 'TORNADO']) scenarios['startWordActsAtOnce' + word] = async ctx => {
-  const seed = f => { for (let i = 1; i <= 3; i++) f.post({topic: 'alpha', content: `[Alpha] Message ${i}. ` + 'It has some more words to read. '.repeat(12), unread: true}); };
+  const seed = f => { f.post({topic: 'alpha', content: report('Long'), unread: true}); };   // a body: a title line alone is not read
   const {fake, app} = await world(ctx, {fakeMic: 'silent', seed, prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
   await app.unlock();
   const say = () => app.page.evaluate(w => {
