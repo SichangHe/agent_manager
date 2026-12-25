@@ -901,7 +901,8 @@ scenarios.installedAppOpensOffline = async ctx => {
   await w.app.waitFor('the service worker keeps the app', async () => !!navigator.serviceWorker?.controller && !!(await (await caches.open((await caches.keys()).find(k => k.startsWith('shell-')))).match('./')), undefined, 20000);
   const build = await page.evaluate(() => window.__voice.build);
   // 🧑 2026-12-25 "I want faster opening", "sometimes a blank screen": with a slow site too the page opens from the kept files
-  w.srv.slowPage(15000); await page.goto(w.srv.url); await page.waitForFunction(b => window.__voice?.build === b, build, {timeout: 3900}); w.srv.slowPage(0);
+  w.srv.slowPage(15000); const asked = Date.now(); await page.goto(w.srv.url); await page.waitForFunction(b => window.__voice?.build === b, build, {timeout: 20000}); w.srv.slowPage(0);
+  assert.ok(Date.now() - asked < 3900, `open after ${Date.now() - asked} ms`);
   await w.srv.close();   // the site is gone
   await page.reload();
   await page.waitForFunction(b => window.__voice?.build === b, build, {timeout: 20000});
@@ -921,7 +922,7 @@ scenarios.opensWithTheMessagesThoughStorageIsNearlyFull = async ctx => {
   await app.waitFor('loaded', () => window.__voice.events.info().state === 'live');
   await app.page.evaluate(async () => { await new Promise(r => setTimeout(r, 1200)); localStorage.removeItem('voice2-cache');
     let n = 1 << 20, i = 0; while (n > 1000) { try { localStorage.setItem('filler' + i, 'x'.repeat(n)); i++; } catch { n >>= 1; } }   // full
-    localStorage.removeItem('filler0'); localStorage.setItem('filler0', 'x'.repeat((1 << 20) - 330000)); });   // room for some of the 45 messages, not for all
+    localStorage.removeItem('filler0'); localStorage.setItem('filler0', 'x'.repeat((1 << 20) - 150000)); });   // room for some of the 45 messages, not for all
   fake.post({topic: 'alpha', content: 'The newest.', unread: false});
   await sleep(2500);
   await app.page.evaluate(() => window.__voice.saveCache?.());
