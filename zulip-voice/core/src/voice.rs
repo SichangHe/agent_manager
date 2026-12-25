@@ -1503,7 +1503,7 @@ impl Core {
                 Cmd::NextAgent => { done += 1; self.close_session(); self.drop_command_earcon(); let n = self.next_name(); self.out.push(Act::SwitchNext(n)); self.voice_switch = Some(self.now); self.switching = true; left = true; }
                 Cmd::SwitchBack => { done += 1; self.close_session(); self.drop_command_earcon(); self.out.push(Act::SwitchBack); self.voice_switch = Some(self.now); self.switching = true; left = true; }
                 Cmd::SwitchTo(name) if !name.is_empty() && normalize(&name) == normalize(&self.cur_thread) => {}   // already there (an on-device false hit): nothing happens, the session stays open for the real command
-                Cmd::SwitchTo(name) if name.is_empty() && !self.suspended && self.cmd_end.is_none() && !ended => { self.name_due = true; self.log("switch to: waiting for the name"); wait_ms = SWITCH_NAME_MS; waiting = true; }
+                Cmd::SwitchTo(name) if name.is_empty() && done == 0 && !self.suspended && self.cmd_end.is_none() && !ended => { self.name_due = true; self.log("switch to: waiting for the name"); wait_ms = SWITCH_NAME_MS; waiting = true; }
                 Cmd::SwitchTo(name) => { done += 1; self.close_session(); self.drop_command_earcon(); self.switch_to(&name); left = true; }
                 Cmd::Cancel => { self.cancel_session(); return; }
                 Cmd::Restore => { self.restore(); return; }
@@ -1868,6 +1868,7 @@ impl Core {
         w.b(self.lost.is_some());
         if let Some(l) = &self.lost { w_session(&mut w, &l.s); w.list(&l.wait, |w, (u, n)| { w.u(*u); w.u(*n as u64); }); w.o(l.back); }
         w.o(self.restore_utt);
+        w.b(self.name_due); w.b(self.cmd_end.is_some()); let (at, newest, heard) = self.cmd_end.unwrap_or_default(); w.u(at); w.u(newest); w.b(heard);
         w.0.join("\x1f")
     }
 
@@ -1933,6 +1934,8 @@ impl Core {
             c.midway = r.b().unwrap_or(false);
             if r.b().unwrap_or(false) { c.lost = Some(Lost { s: r_session(&mut r)?, wait: r.list(|r| Some((r.u()?, r.u()? as usize)))?, back: r.o()? }); }
             c.restore_utt = r.o().flatten();
+            c.name_due = r.b().unwrap_or(false);
+            if let (Some(true), Some(at), Some(newest), Some(heard)) = (r.b(), r.u(), r.u(), r.b()) { c.cmd_end = Some((at, newest, heard)); }
         }
         // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
         let l = &c.ledger;
@@ -1944,6 +1947,7 @@ impl Core {
         c.now = now;
         for t in c.pending.values_mut() { *t = mv(*t); }
         for x in c.ntok_at.iter_mut() { x.0 = mv(x.0); }
+        c.cmd_end = c.cmd_end.map(|(at, u, h)| (mv(at), u, h));
         c.loading_since = c.loading_since.map(mv); c.last_interrupt = c.last_interrupt.map(mv); c.cur_announce = c.cur_announce.map(|(n, t)| (n, mv(t))); c.last_speech_ms = mv(c.last_speech_ms); c.cmd_heard.2 = mv(c.cmd_heard.2); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.spotted_ms = c.spotted_ms.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_arrival = c.last_arrival.map(|(a, b, t)| (a, b, mv(t))); c.last_reply.1 = mv(c.last_reply.1);
         for k in c.kw_ms.iter_mut() { *k = k.map(mv); }
         if let Some(s) = &mut c.s { s.verify_at = mv(s.verify_at); s.opened = mv(s.opened); }

@@ -1420,7 +1420,7 @@ async function swapWhenIdle() {
   showBanner(t('banner.update'), 'tap', () => location.reload());   // the new version cannot start in place: only then a reload (a tap is a gesture, so the microphone can be asked again)
 }
 // an installed app opens without a connection from what the service worker keeps (`sw.js`); an old version opened under v/ keeps nothing. A new version's worker is fetched here too, after the live update
-if ('serviceWorker' in navigator && BUILD.includes('-') && !/\/v\/[0-9a-f]{10}\//.test(location.pathname)) setTimeout(() => navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => log('app', `service worker ${r.active ? 'on' : 'installing'}`), error => log('app', `service worker: ${error.message}`)), 3000);
+if ('serviceWorker' in navigator && BUILD.includes('-') && !/\/v\/[0-9a-f]{10}\//.test(location.pathname)) setTimeout(() => navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => log('app', `service worker ${r?.active ? 'on' : 'installing'}`), error => log('app', `service worker: ${error.message}`)), 3000);
 setTimeout(checkForUpdate, 8000); setInterval(checkForUpdate, 15000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 

@@ -2332,3 +2332,10 @@ fn a_whole_name_switches_from_a_partial() {
     e.ev(Ev::Partial { utt, text: "switch to human".into() });
     assert!(switches(&e).is_empty(), "{}", e.acts());
 }
+/// Found by the fuzz (seed 401): "resume" together with a "switch to" that has no name let the reading start inside the command session that waited for the name.
+#[test]
+fn another_command_with_a_nameless_switch_does_not_wait() {
+    let mut e = env(); e.start();
+    hit_in(&mut e, Kw::Potato, "Potato. Resume. Switch to."); e.after(6000);
+    assert!(!e.core.session_open() && asked_which(&e), "{}", e.acts()); e.ok();
+}

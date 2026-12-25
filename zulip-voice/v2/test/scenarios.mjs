@@ -883,7 +883,7 @@ for (const end of [false, true]) scenarios['commandIsOneClip' + (end ? 'CutAtThe
   const log = await app.log();
   assert.equal(t.at, 'beta', log.slice(-3000));
   const first = /(?:clip \d+: (\d+)ms audio|heard early .* \((\d+)ms\))/.exec(log);
-  assert.ok(Number(first?.[1] ?? first?.[2]) > 1300, 'the command was cut at its word: ' + first?.[0]);
+  assert.ok(Number(first?.[1] ?? first?.[2]) > 2200, 'the command was cut at its word: ' + first?.[0]);
   await sleep(1500);
   assert.equal(asked, 1, 'the command was sent ' + asked + ' times\n' + log.slice(-3000));
   assert.ok(t.ms < (end ? 700 : 1000), `the switch came ${t.ms} ms after the last word\n` + log.slice(-3000));
