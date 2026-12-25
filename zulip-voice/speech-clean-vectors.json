@@ -282,6 +282,54 @@
    "out": "took twelve milliseconds, one millisecond, zero point five seconds, five seconds and one second"
   },
   {
+   "in": "a == b, a === b, a !== b",
+   "out": "a equals b, a equals b, a not equal to b"
+  },
+  {
+   "in": "x += 1",
+   "out": "x plus equals 1"
+  },
+  {
+   "in": "`n - 1` items",
+   "out": "n minus 1 items"
+  },
+  {
+   "in": "arr[n-1] and 2n - 1",
+   "out": "A, R, R[n minus 1] and 2 n minus 1"
+  },
+  {
+   "in": "a - b - c, 10 - n, 5 - 3 = 2",
+   "out": "a minus b minus c, 10 minus n, 5 minus 3 equals 2"
+  },
+  {
+   "in": "len(x) - 1",
+   "out": "L, E, N(x) minus 1"
+  },
+  {
+   "in": "return count - 1.",
+   "out": "return count minus 1."
+  },
+  {
+   "in": "a value of -1, or n − 1",
+   "out": "a value of minus 1, or n minus 1"
+  },
+  {
+   "in": "从 n - 1 开始",
+   "out": "从 n 减 一 开始"
+  },
+  {
+   "in": "two are done - 3 agents run (see above) - 3 agents",
+   "out": "two are done - 3 agents run (see above) - 3 agents"
+  },
+  {
+   "in": "option B - a better one, pages 3 - 5, F-16",
+   "out": "option B - a better one, pages 3 - 5, F-16"
+  },
+  {
+   "in": "- 5 agents",
+   "out": "- 5 agents"
+  },
+  {
    "in": "took 12 µs, 1µs, 0.5 μs and 5us",
    "out": "took twelve microseconds, one microsecond, zero point five microseconds and five microseconds"
   },

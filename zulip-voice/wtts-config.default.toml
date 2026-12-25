@@ -58,6 +58,11 @@ ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
 # 🧑 2026-12-22 "TTS is pronouncing equal signs as X": the engine has no word for these.
 "=" = " equals "
 "==" = " equals "
+"===" = " equals "
+"!==" = " not equal to "
+"+=" = " plus equals "
+"-=" = " minus equals "
+"*=" = " times equals "
 "!=" = " not equal to "
 "≠" = " not equal to "
 "<=" = " at most "
@@ -148,6 +153,41 @@ with = " to the "
 [[clean.replace]]
 regex = '(?<=\d)[eE][-−](?=\d+\b)'
 with = " times ten to the minus "
+
+# 🧑 2026-12-25 "`n - 1` does not have the minus sign pronounced". " - " is also a dash between words and "3 - 5" a range,
+# so a hyphen is a minus only next to a single letter (also "2n") or in the cases named below; the sign "−" between two things always is.
+[[clean.replace]]
+regex = '''(?<=[\w)\]])\s*−\s*(?=[\w(])'''
+with = " minus "
+with_han = " 减 "
+[[clean.replace]]
+regex = '''(?<![\w.'’-])(\d*[A-Za-z])\s+-\s+(?=\d|[b-zB-HJ-Z](?![\w'’-])|[aI]\s*(?:$|[)\],;:=<>+*/`]|\.(?!\d)))'''
+with = "$1 minus "
+with_han = "$1 减 "
+[[clean.replace]]
+regex = '''(?<![\w.'’-])(\d+(?:\.\d+)?)\s+-\s+(?=[b-zB-HJ-Z](?![\w'’-])|[\d.]+\s*=)'''
+with = "$1 minus "
+with_han = "$1 减 "
+# After a call or an index: "len(x) - 1", "a[i]-1"; not "(see above) - 3 agents".
+[[clean.replace]]
+regex = '''(\w[(\[][^()\[\]\n]*[)\]])\s*-\s*(?=\d|[b-zB-HJ-Z](?![\w'’-]))'''
+with = "$1 minus "
+with_han = "$1 减 "
+# After a longer small word only when the number ends the expression: "count - 1)", not "two are done - 3 agents run".
+[[clean.replace]]
+regex = '''(?<![\w.'’-])([a-z][a-z_]+)\s+-\s+(?=\d+\s*(?:$|[)\],;:=<>+*/`]|\.(?!\d)))'''
+with = "$1 minus "
+with_han = "$1 减 "
+# Written without spaces: "n-1". Other capitals are names (F-16, B-2), v is a version.
+[[clean.replace]]
+regex = '''(?<![\w.'’/-])([a-uw-zN])-(?=\d+(?![\w-]))'''
+with = "$1 minus "
+with_han = "$1 减 "
+# A negative number: "-5", "(-1)".
+[[clean.replace]]
+regex = '''(?<![^\s(\[=<>,`])[-−](?=\d+(?:\.\d+)?(?![\w-]))'''
+with = "minus "
+with_han = "负"
 
 # "=" beside Chinese is "等于"; a ruler line of equal signs ("=====") is silent. Elsewhere "=" is " equals " ([clean.symbols]).
 [[clean.replace]]
