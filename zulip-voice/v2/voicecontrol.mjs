@@ -107,6 +107,8 @@ export function createVoiceControl(ctx) {
     syncAfter(before);
     while (!performing && raised.length) vs(...raised.shift());
   }
+  /** Reads what is unread while the reply only waits for its transcript, once the done tone and any speech after it are over. */
+  function readOn() { if (!(bits() & STATE.tail)) return; if (userSpeaking()) setTimeout(readOn, 100); else ctx.maybeAutoplay(); }
   /** What follows any change of the core's state: the shell's own state (hold, local commands, recorder modes, UI) follows the bits. `before`: the bits before the change. */
   function syncAfter(before) {
     const after = bits();
@@ -117,7 +119,7 @@ export function createVoiceControl(ctx) {
       recorder.setPieceMode(false); recorder.keepRecent(COMMAND_WORD_KEEP_MS);
     }
     // the reply is said: what waits unread is read now, also when nothing had been read before it (the core then knows of nothing to resume)
-    if (!(before & STATE.tail) && (after & STATE.tail)) setTimeout(() => ctx.maybeAutoplay(), 0);
+    if (!(before & STATE.tail) && (after & STATE.tail)) setTimeout(readOn, 0);
     // once the reply is said the recorder listens as outside a session: the rest of the end word ("-to", 0.1 s) stayed open for 1.1 s as a new part of the reply and held the reading
     const taking = b => (b & STATE.session) && !(b & STATE.tail);
     recorder.setReplyMode(!!taking(after)); if (!taking(after) || (after & STATE.command)) recorder.setPieceMode(false); else if (!taking(before)) recorder.setPieceMode(true);
