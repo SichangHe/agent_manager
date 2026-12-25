@@ -1415,7 +1415,7 @@ scenarios.loadingSoundAfterVoiceSwitch = async ctx => {
   fake.holdRelay(req => req.op === 'tts' && !JSON.stringify(req).includes('Now on'));   // the message's speech is slow; the prompt is not
   await inCommand(app, 'Switch to gamma.');
   await app.waitFor('switched to gamma', () => window.__voice.current() === 'gamma');
-  await ambientWithin(app, 6000);
+  await ambientWithin(app, 9000);   // 5.7 s here: the fake microphone's speech never ends, which holds "Now on gamma" for 4 s; a busy machine passed 6 s
   fake.holdRelay(false);
   await app.waitFor('gamma plays', () => /audio\s+start \d+:0/.test(window.__voice.log.text()), undefined, 20000);
   await app.waitFor('waiting sound off', () => !window.__voice.player.ambientOn(), undefined, 3000);
