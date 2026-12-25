@@ -496,6 +496,8 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       for (const l of lists) { const first = l[0]; if (first && !warmedKeys.has(`${first.msgId}:${first.idx}`)) { warmedKeys.add(`${first.msgId}:${first.idx}`); warmQueue.push(l.slice(0, WARM_CHUNKS)); } }
       pumpWarm();
     },
+    /** Asks for the audio of `it`, which will be waited for in a moment; `play` finds it, or joins the request. */
+    prepare(it) { if (it && navigator.onLine !== false && !['service', 'local', 'join'].includes(sourceOf(it).source)) { log('audio', `chunk ${it.msgId}:${it.idx} asked for before its turn`); sendBatch([it]); } },
     /** Replaces the queue and plays `startIndex`. */
     play(newItems, startIndex = 0) { items = newItems; clips.clear(); pausedMs = null; feed(PLAY, items.length, startIndex); },
     /** Adds items; if the queue had drained, plays the first new one. */

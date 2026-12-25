@@ -744,6 +744,8 @@ function switchTopic(topic, confirmed = false) {
   lat.finish('switchfeed', model.messages(topic).length ? 'from-cache' : 'EMPTY-cache');
   vctl.announceSwitch(topic, confirmed);   // before any playback starts: the click or "Now on X" is sequenced ahead of the messages, never over them
   if (model.messages(topic).length) maybeAutoplay();
+  // 🧑 2026-12-25 "Latency for switching agents is too high": the speech of the first unread message was asked for only when "Now on X" had ended (1.6 s of silence then); it is made while that plays
+  if (autoplay) { const m = model.unreadAgentMessages(topic)[0]; if (m) player.prepare(itemsOf(m)[0]); }
   loadTopicUntilLoaded(topic);
   renderUnread();
 }

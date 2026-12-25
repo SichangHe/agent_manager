@@ -904,6 +904,18 @@ scenarios.installedAppOpensOffline = async ctx => {
   await page.reload();
   await page.waitForFunction(b => window.__voice?.build === b, build, {timeout: 20000});
 };
+// 🧑 2026-12-25 "Latency for switching agents is too high": the new thread's speech is asked for at the switch, not when "Now on beta" has ended.
+scenarios.switchAsksForTheSpeechAtOnce = async ctx => {
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', seed: f => { f.post({topic: 'beta', content: '[beta] Beta\n\nBeta paragraph.'}); for (const n of ['c1', 'c2', 'c3', 'c4']) f.post({topic: n, content: `[${n}] C\n\nOther words.`}); }, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  await app.unlock();
+  const asked = [];
+  fake.holdRelay(req => { if (req.op === 'tts') asked.push(req.texts.join(' ')); return req.op === 'tts' && /Now on/.test(req.texts.join(' ')); });   // "Now on beta" is never there
+  await app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('TORNADO'); c.hear.commands('switch to beta'); });
+  await app.waitFor('beta', () => window.__voice.current() === 'beta', undefined, 8000);
+  for (let i = 0; i < 20 && !asked.some(t => /Beta paragraph/.test(t)); i++) await sleep(50);
+  assert.ok(asked.some(t => /Beta paragraph/.test(t)), 'not asked for: ' + JSON.stringify(asked));
+  assert.equal(asked.filter(t => /Beta paragraph/.test(t)).length, 1);
+};
 // The answer to "new chat" can come before the page knows the new thread, while the page is away, or already read elsewhere: it still opens the thread, once.
 scenarios.newChatOpensAThreadNotYetKnown = async ctx => {
   const {fake, app} = await world(ctx, {prefs: {'voice2-autoplay': false}});
