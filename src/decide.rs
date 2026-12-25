@@ -77,7 +77,8 @@ pub fn for_manager(body: &str) -> bool {
 pub const REPLACE: &[&str] = &["replace this agent", "替换此智能体", "替换智能体", "换个智能体", "换智能体", "替换此助手", "替换助手", "换个助手", "换助手"];
 pub const TERMINATE: &[&str] = &["terminate this agent", "终止此智能体", "终止智能体", "结束智能体", "终止此助手", "终止助手", "结束助手"];
 // 🧑 (via oak_mig_misc.md) "Maybe. We say, \"Report agent status\" or something, and that would trigger the system. To show running or idle or whatever, instead of. Getting routed to the agent"
-pub const STATUS: &[&str] = &["report agent status", "汇报智能体状态", "智能体状态", "汇报助手状态", "助手状态", "汇报状态", "报告状态"];
+// 🧑 "tell A M H to also accept that wording. For our keyword," about "port agent status", as speech recognition wrote it.
+pub const STATUS: &[&str] = &["report agent status", "port agent status", "汇报智能体状态", "智能体状态", "汇报助手状态", "助手状态", "汇报状态", "报告状态"];
 pub const FOR_MANAGER_ZH: &[&str] = &["转给经理", "交给经理"];
 
 /// Every message-start keyword, for help pages and the clients' buttons (`amh keywords --json`): an ID, what it does in English and
@@ -1444,10 +1445,10 @@ mod tests {
     #[test]
     fn spoken_keywords_match_their_transcriptions() {
         use super::{replace_order, replace_target, status_order, terminate_order};
-        for said in ["report agent's status", "Report agent’s status.", "report agents status", "Report agent status.", "report the agent status", "Report the agent's status, please", "“Report agent status”"] {
+        for said in ["report agent's status", "Report agent’s status.", "report agents status", "Report agent status.", "report the agent status", "Report the agent's status, please", "“Report agent status”", "port agent status", "Port agent status.", "PORT AGENT STATUS"] {
             assert!(status_order(said), "{said}");
         }
-        for said in ["please report agent status", "> report agent status", "reporting agent status", "report agent statuses"] {
+        for said in ["please report agent status", "> report agent status", "reporting agent status", "report agent statuses", "port the server", "support agent status"] {
             assert!(!status_order(said), "{said}");
         }
         assert!(replace_order("Replace the agent.") && replace_order("replace agent, it is stuck") && replace_order("Replace this agent's session"));
