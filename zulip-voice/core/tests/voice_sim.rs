@@ -2247,3 +2247,88 @@ fn command_lost_to_no_connection_is_answered() {
     e.kw(Kw::Potato); e.ev(Ev::Onset { utt: 1 }); e.after(800); e.ev(Ev::Failed { utt: 1 }); e.after(3000);
     assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Sound { sound: Sound::Say(voice_core::voice::Prompt::NoConn), .. })), "{}", e.acts()); e.ok();
 }
+
+fn switches(e: &Env) -> Vec<String> { e.acts.iter().filter_map(|(_, a)| match a { Act::SwitchThread(n) => Some(n.clone()), _ => None }).collect() }
+fn asked_which(e: &Env) -> bool { sounds(e).iter().any(|s| s.contains("Which")) }
+/// 🧑 2026-12-25 "when you say switch to something something, sometimes it fails to listen for the agent to switch to, and just very eagerly ask which agent" (web log 19:57:
+/// the clip ended after "switch to", the name came in the next one and was dropped).
+#[test]
+fn a_pause_after_switch_to_waits_for_the_name() {
+    for name in ["Terminal viz.", "To terminal viz.", "Switch to terminal viz."] {
+        let mut e = env(); e.start();
+        hit_in(&mut e, Kw::Potato, "Potato. Switch to."); e.after(1300);
+        assert!(e.core.in_command() && !asked_which(&e), "{}", e.acts());
+        e.speak(name); e.after(3000);
+        assert_eq!(switches(&e), ["terminal_viz"], "{name}: {}", e.acts());
+        assert!(!asked_which(&e) && e.sent.is_empty(), "{}", e.acts()); e.ok();
+    }
+    // no name at all: the question comes, and a name that fits several threads offers them
+    let mut e = Env::new(Cfg::default(), &["paper_review", "paper_writeup", "human_mgr"]); e.start();
+    hit_in(&mut e, Kw::Potato, "Potato. Switch to."); e.after(8000);
+    assert!(asked_which(&e), "{}", e.acts());
+    e.speak("paper"); e.after(3000);
+    assert!(sounds(&e).iter().any(|s| s.contains("Choices")), "{}", e.acts());
+    e.speak("one"); e.after(3000);
+    assert_eq!(switches(&e).len(), 1, "{}", e.acts()); e.ok();
+    // another command instead of the name is that command
+    let mut e = env(); e.start();
+    hit_in(&mut e, Kw::Potato, "Potato. Switch to."); e.after(500); e.speak("Next."); e.after(3000);
+    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_))) && switches(&e).is_empty(), "{}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-25 "Command mode to allow the end keyword, just like input mode ... it directly cuts off as soon as it hears the end keyword".
+#[test]
+fn the_end_word_in_command_mode_cuts_at_once_and_the_command_runs() {
+    for said in ["Potato. Switch to terminal viz. Tomato.", "Switch to terminal viz.", "Potato, switch to terminal viz tomato"] {
+        let mut e = env(); e.start();
+        e.utt += 1; let utt = e.utt;
+        e.ev(Ev::Onset { utt }); e.after(400); e.kw(Kw::Potato); e.after(1500);
+        e.kw(Kw::Tomato);
+        assert!(matches!(e.acts.iter().rev().find(|(_, a)| matches!(a, Act::Flush)), Some((t, _)) if *t == e.now), "the clip is cut at the word: {}", e.acts());
+        e.after(900);
+        assert!(switches(&e).is_empty());
+        e.ev(Ev::Final { utt, text: said.into(), speech_ms: 1800, no_speech: 0.0, logprob: -0.2 });
+        assert_eq!(switches(&e), ["terminal_viz"], "{said}: {}", e.acts());
+        assert!(!e.core.session_open()); e.after(5000); assert!(e.sent.is_empty(), "{}", e.acts()); e.ok();
+        assert_eq!(sounds(&e).iter().filter(|s| s.contains("Done")).count(), 1, "{}", e.acts());
+    }
+    // the end word alone leaves at once; without a name after "switch to" it asks; what is said after it is no command
+    let mut e = env(); e.start();
+    hit_in(&mut e, Kw::Potato, "Potato."); e.after(1500);
+    e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(400); e.kw(Kw::Tomato);
+    assert!(!e.core.session_open(), "{}", e.acts());
+    e.ev(Ev::Final { utt, text: "Tomato.".into(), speech_ms: 500, no_speech: 0.0, logprob: -0.2 }); e.after(5000); e.ok();
+    let mut e = env(); e.start();
+    e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(400); e.kw(Kw::Potato); e.after(1500); e.kw(Kw::Tomato); e.after(300);
+    e.speak("switch to human manager");
+    assert!(switches(&e).is_empty(), "{}", e.acts());
+    e.ev(Ev::Final { utt, text: "Potato next message tomato".into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.2 }); e.after(3000);
+    assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_))) && switches(&e).is_empty() && !e.core.session_open(), "{}", e.acts()); e.ok();
+    // its transcript never comes back: command mode still ends
+    let mut e = env(); e.start();
+    e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(400); e.kw(Kw::Potato); e.after(1500); e.kw(Kw::Tomato); e.after(300);
+    e.ev(Ev::Failed { utt }); e.after(100);
+    assert!(!e.core.session_open(), "{}", e.acts());
+}
+/// What was said before the command word in the same clip is no command (the web keeps the clip open across the word, so nothing after it is cut).
+#[test]
+fn words_before_the_command_word_are_no_command() {
+    let mut e = env(); e.start();
+    hit_in(&mut e, Kw::Potato, "Let us go back to lunch. Potato. Switch to terminal viz."); e.after(3000);
+    assert_eq!(switches(&e), ["terminal_viz"], "{}", e.acts());
+    assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_))), "{}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-25 "Latency for switching agents is too high": a partial with the whole name of one thread switches without waiting for the silence; a name that may go on waits.
+#[test]
+fn a_whole_name_switches_from_a_partial() {
+    let mut e = Env::new(Cfg::default(), &["human", "human_mgr", "terminal_viz"]); e.start();
+    e.kw(Kw::Potato); e.after(600); e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(900);
+    for t in ["switch", "switch to terminal"] { e.ev(Ev::Partial { utt, text: t.into() }); assert!(switches(&e).is_empty(), "{t}"); }
+    e.ev(Ev::Partial { utt, text: "Switch to terminal viz".into() });
+    assert_eq!(switches(&e), ["terminal_viz"], "{}", e.acts());
+    e.after(500); e.ev(Ev::Final { utt, text: "Switch to terminal viz.".into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.2 }); e.after(3000);
+    assert_eq!(switches(&e).len(), 1, "{}", e.acts()); e.ok();
+    let mut e = Env::new(Cfg::default(), &["human", "human_mgr"]); e.start();
+    e.kw(Kw::Potato); e.after(600); e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(900);
+    e.ev(Ev::Partial { utt, text: "switch to human".into() });
+    assert!(switches(&e).is_empty(), "{}", e.acts());
+}

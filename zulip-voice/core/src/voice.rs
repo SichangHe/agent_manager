@@ -170,6 +170,12 @@ const EMPTY_MS: u64 = 8000;
 pub const EMPTY_HOLD_MS: u64 = 3000;
 const EMPTY_RETRY_MS: u64 = 2000;
 const COMMAND_MS: u64 = 8000;
+/// "Switch to", then a pause: how long the name may take before the question "Which agent?".
+const SWITCH_NAME_MS: u64 = 4000;
+/// Speech that began this shortly before the end word was spotted is the end word itself: nothing else was said, command mode ends at once.
+const END_WORD_ONLY_MS: u64 = 700;
+/// After the end word in command mode: how long a streaming recognizer may take to deliver the words before it.
+const COMMAND_END_MS: u64 = 3000;
 const SPEECH_MS_PER_CHAR: u64 = 70;
 /// The best agent name must score this to be offered as "did you mean switch to NAME".
 const SUGGEST_MIN: f64 = 0.6;
@@ -240,6 +246,11 @@ pub struct Core {
     playing: bool, content: bool, resume_pending: bool, user_held: bool, suspended: bool, voice_switch: Option<u64>, switching: bool, want_play: bool,
     /// Standby exactly when `s` is None; changed only through `mode::step`.
     mode: Mode, s: Option<Session>, choice: Option<Choice>,
+    /// Command mode, "switch to" was said and its name is still to come (🧑 2026-12-25 "it fails to listen for the agent to switch to, and just very eagerly ask which agent").
+    name_due: bool,
+    /// Command mode, the end word was spotted (🧑 2026-12-25 "Command mode to allow the end keyword, just like input mode"): when, the newest utterance then (later ones are no command),
+    /// and whether a transcript came since. The command said before it runs as soon as its transcript is there; then command mode ends.
+    cmd_end: Option<(u64, u64, bool)>,
     /// The command offered by "did you mean ...?", run when the next utterance agrees; and whether "say help" was already said since voice control went on.
     suggest: Option<String>, hinted: bool, mic_lost: bool,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>, last_urgent: Option<u64>,
@@ -367,6 +378,7 @@ impl Core {
         self.release_urgent();
         self.release_notes();
         self.pump();
+        self.settle_command_end();
         self.settle();
         self.start_waiting();
         // speech whose transcript never comes expires after PENDING_MAX_MS; something must look again then
@@ -416,7 +428,7 @@ impl Core {
                 if self.mode == Mode::Command && self.s.is_some() && !normalize(&text).is_empty() && (self.cmd_heard.0 != utt || self.cmd_heard.1 != *text) { self.cmd_heard = (utt, text.clone(), self.now); } self.on_text(utt, text.clone(), false, None); self.on_missed_word(utt, &text, false); }
             // idempotent: the same final delivered again straight away (a shell retry) changes nothing
             Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); } if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text.clone(), true, Some((speech_ms, no_speech, logprob))); self.on_missed_word(utt, &text, true); } }
-            Ev::Failed { utt } => { self.hand_late.retain(|h| h.0 != utt); if self.check.as_ref().is_some_and(|c| c.utt == utt) { self.check = None; } self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
+            Ev::Failed { utt } => { if let Some(c) = &mut self.cmd_end { if utt <= c.1 { c.2 = true; } } self.hand_late.retain(|h| h.0 != utt); if self.check.as_ref().is_some_and(|c| c.utt == utt) { self.check = None; } self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => {
                 let asked = self.playing;
                 self.playing = true; self.content = true; self.play_tries = 0; self.disarm(Timer::PlayAck);
@@ -664,6 +676,8 @@ impl Core {
         if matches!(k, Kw::Attention | Kw::Potato) && self.s.as_ref().is_some_and(|s| s.verifying) { self.send(Why::ControlAfterEnd); }
         // a question ("Which agent?") that the start or command word answers by opening its session
         if matches!(k, Kw::Attention | Kw::Potato) && self.choice.is_some() { self.choice = None; self.disarm(Timer::Choice); }
+        // the same in command mode: the command before the end word gives way to the new session
+        if matches!(k, Kw::Attention | Kw::Potato) && self.cmd_end.is_some() { self.log("a control word right after the end word: the command before it is not waited for"); self.end_command(); }
         let mode = self.s.as_ref().map(|s| (self.mode, s.verifying));
         // the utterance the word was heard in: the newest one with speech and no transcript yet (none: the speech is over, nothing will confirm it, the hit stands)
         let bind = self.pending.iter().filter(|(u, _)| **u > self.floor_utt).map(|(u, _)| *u).max();
@@ -679,7 +693,7 @@ impl Core {
                 } else { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } false }
             }
             (Kw::Potato, None) if self.choice.is_none() => { self.open(Mode::Command); self.out.push(Act::CaptureFrom(end_ms)); if let Some(s) = &mut self.s { s.unconfirmed = true; } self.enter_command(""); true }
-            (Kw::Tomato, Some((Mode::Command, _))) => { self.end_command(); false }
+            (Kw::Tomato, Some((Mode::Command, _))) => { self.start_command_end(); false }
             (Kw::Tomato, Some((Mode::Input, false))) if self.word_is(&self.cfg.end, "tomato") => { if let Some(s) = &mut self.s { s.cut = Some(end_ms.saturating_sub(END_WORD_MS)); } self.start_end_check(); true }
             _ => false,
         };
@@ -828,6 +842,24 @@ impl Core {
         if likely { self.earcon(Earcon::Done); if let Some(s) = &mut self.s { s.done_played = true; } }
         self.arm(Timer::Verify, if self.has_pending() { VERIFY_MS } else { VERIFY_GRACE_MS });   // nothing being transcribed: only a moment for a follow-on utterance
     }
+    /// The end word in command mode. A command still being said or transcribed is not lost with it: the shell cuts the recording now (no wait for a silence), and the command runs when its
+    /// transcript is there. With nothing said before the word, command mode ends at once.
+    fn start_command_end(&mut self) {
+        if self.cmd_end.is_some() { return; }
+        let said = self.pending.iter().any(|(u, t)| *u > self.floor_utt && self.now.saturating_sub(*t) >= END_WORD_ONLY_MS) || self.stream_seen;
+        if !said { self.end_command(); return; }
+        self.cmd_end = Some((self.now, self.max_utt, false));
+        self.out.push(Act::Flush);
+        if !self.suspended { self.earcon(Earcon::Done); }
+        self.arm(Timer::Command, COMMAND_END_MS);
+    }
+    fn command_end_pending(&self) -> bool { self.cmd_end.is_some_and(|(_, newest, _)| self.pending.keys().any(|u| *u > self.floor_utt && *u <= newest)) }
+    /// After every event: the transcripts of the command before the end word are in, so command mode is over.
+    fn settle_command_end(&mut self) {
+        let Some((_, _, heard)) = self.cmd_end else { return };
+        if !self.in_command() { self.cmd_end = None; return; }
+        if heard && !self.command_end_pending() && self.early_cmd.is_none() { self.end_command(); }
+    }
     /// 🧑 2026-12-04 the end sound means the session is over: it never reopens. Transcripts that arrive meanwhile (the same utterance, or the next one holding its last words) join the reply;
     /// when the last one is in (or the grace is up) the reply goes. What arrives after the send is dropped by the floor.
     fn end_check_done(&mut self) {
@@ -867,7 +899,7 @@ impl Core {
         self.arm(Timer::Pulse, PULSE_MS);
         true
     }
-    fn close_session(&mut self) { self.reply(reply::Ev::Close); self.s = None; self.suggest = None; self.mode = mode::step(self.mode, Move::Close); self.disarm_all(); }
+    fn close_session(&mut self) { self.reply(reply::Ev::Close); self.s = None; self.suggest = None; self.name_due = false; self.cmd_end = None; self.mode = mode::step(self.mode, Move::Close); self.disarm_all(); }
     fn cancel_session(&mut self) {
         self.log("cancel: reply discarded");
         self.keep_lost();
@@ -993,6 +1025,11 @@ impl Core {
             Timer::End => { if self.s.is_none() { return; } if self.has_pending() { self.arm(Timer::End, 1500); }
                 else { self.send(Why::Timer); } }
             // 🧑 2026-12-03 "command mode is practically unusable": the window never closes on someone still speaking (the clip of a slow command arrives after the 8 s)
+            Timer::Command if self.cmd_end.is_some() => {
+                let waited = self.cmd_end.map_or(0, |c| self.now.saturating_sub(c.0));
+                if self.command_end_pending() && waited < TRANSCRIBE_WAIT_MS { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); }
+            }
+            Timer::Command if self.name_due && !self.has_pending() && self.now.saturating_sub(self.cmd_heard.2) >= EMPTY_RETRY_MS => { self.close_session(); self.drop_command_earcon(); self.switch_to(""); }
             Timer::Command => { if self.s.is_some() && (!self.pending.is_empty() || (self.now.saturating_sub(self.cmd_heard.2) < EMPTY_HOLD_MS && self.s.as_ref().is_some_and(|s| self.now.saturating_sub(s.opened) < 30_000))) { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
             Timer::Choice => self.cancel_choice(),
             Timer::Verify => self.end_check_done(),
@@ -1050,6 +1087,11 @@ impl Core {
             else { self.held_late.push((utt, text, fin, q)); return; }
         }
         let onset = if fin { self.clipped.remove(&utt); self.pending.remove(&utt) } else { None };
+        // speech that began after the end word is no command; a stream numbers an utterance late, so there the one that carries the end word still is
+        if let Some((at, newest, _)) = self.cmd_end {
+            if utt > newest && !(self.stream_seen && strip_end(&text, &self.cfg.end).is_some()) { if fin { self.log(&format!("said after the end word, not a command: {text:?}")); } return; }
+            if fin { self.cmd_end = Some((at, newest, true)); }
+        }
         let skip = self.closed.filter(|c| c.0 == utt).map_or(0, |c| c.1);
         if (utt <= self.floor_utt && skip == 0) || self.dictating { if fin { self.note_transcript_end(); } return; }   // the reply this belongs to was already sent or discarded
         if let Some(i) = self.hand_late.iter().position(|h| h.0 == utt) {
@@ -1140,6 +1182,11 @@ impl Core {
         let (mode, unconfirmed) = (self.mode, self.s.as_ref().is_some_and(|s| s.unconfirmed));
         if fin { if let Some(s) = &mut self.s { s.unconfirmed = false; } }
         if mode == Mode::Command {
+            // the clip the command word was spotted in goes on with the command (🧑 2026-12-25 "the things after the start keyword is very accurately preserved"): what was said before the word is no command
+            if unconfirmed && skip == 0 {
+                let ws: Vec<&str> = heard.split_whitespace().collect();
+                if let Some(i) = ws.iter().position(|w| is_command_word(&normalize(w), &self.cfg.command)).filter(|i| *i > 0) { heard = ws[i..].join(" "); }
+            }
             // 🧑 2026-12-14 commands start ~4 s late: a partial that already is one complete command, which no longer command extends ("next" waits for "next message"), runs now; its final is then skipped (`done_cmd`)
             if !fin { if after_start(&heard, &self.cfg.start).is_none() && self.complete_command(&heard) { self.clipped.insert(utt); if self.cur_cmd_cue { self.early_cmd = Some((utt, heard)); } else { self.command_final(utt, &heard); } } return; }   // the command is said: its speech no longer holds sounds (the waiting sound after a switch)
             let first_is_cmd = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
@@ -1150,13 +1197,13 @@ impl Core {
             // 🧑 2026-12-17 "I got cut off" (web log 18:34:37Z): the spotter fired the command word and the start word 11 ms apart on one "Attention."; command mode took
             // the 15 s dictation after it as commands. The clip of an unconfirmed command word that is only the start word opens a reply instead.
             let start_only = after_start(&heard, &self.cfg.start).is_some_and(|r| r.trim().is_empty());
-            if start_only && unconfirmed && !self.suspended {
+            if start_only && unconfirmed && !self.suspended && self.cmd_end.is_none() {
                 self.log("the command word was the start word: reply opened");
                 self.close_session();
                 self.open(Mode::Input);
                 return;
             }
-            if started && !self.suspended && ((unconfirmed && !first_is_cmd) || only_unknown) {
+            if started && !self.suspended && self.cmd_end.is_none() && ((unconfirmed && !first_is_cmd) || only_unknown) {
                 self.close_session();
                 self.standby_final(&heard, None);
                 return;
@@ -1361,8 +1408,9 @@ impl Core {
     /// A command session ends; it never turns into input mode.
     fn end_command(&mut self) {
         if !self.in_command() { return; }
+        let told = self.cmd_end.is_some();   // the end word was answered when it was spotted
         self.close_session();
-        if !self.suspended { self.earcon(Earcon::Done); }
+        if !self.suspended && !told { self.earcon(Earcon::Done); }
     }
 
     /// `heard` (a command-mode partial) is exactly one known command that no longer phrase starts with and that takes no name.
@@ -1371,13 +1419,31 @@ impl Core {
         let ws: Vec<&str> = body.split(' ').filter(|w| !w.is_empty() && !is_command_word(w, &self.cfg.command)).collect();
         if ws.is_empty() { return false; }
         let body = ws.join(" ");
+        // the end word is said: everything before it is there
+        if strip_end(&body, &self.cfg.end).is_some() { return true; }
+        let body = self.with_switch(&body);
         let cmds = parse_commands(&body, &self.cfg.command, &self.cfg.cancel);
-        if cmds.len() != 1 || matches!(cmds[0], Cmd::Unknown(_) | Cmd::SwitchTo(_)) { return false; }
+        // 🧑 2026-12-25 "Latency for switching agents is too high": the whole name of one thread, which no other thread's name goes on from, needs no silence after it
+        if let [Cmd::SwitchTo(name)] = &cmds[..] { return self.whole_name(name); }
+        if cmds.len() != 1 || matches!(cmds[0], Cmd::Unknown(_)) { return false; }
         // 🧑 2026-12-23 "When I attach the number to a command, it ignores the number": "back." ran at once and the "three" of the next partial was ignored. Moves by sentence can go on
         // ("back" -> "back three" -> "back three messages"): they run when the words stay the same
         if matches!(&cmds[0], Cmd::Nav(n) if n.dir != 0 && !n.whole && !n.unread && !n.restart && !n.end) { return false; }
         let prefix = format!("{body} ");
         !crate::grammar::COMMANDS.iter().any(|d| d.en.starts_with(&prefix))
+    }
+
+    /// What is said after "switch to" and a pause is the name, unless it is a command of its own.
+    fn with_switch(&self, body: &str) -> String {
+        if !self.name_due || parse_commands(body, &self.cfg.command, &self.cfg.cancel).iter().any(|c| !matches!(c, Cmd::Unknown(_))) { return body.to_string(); }
+        let name = body.split(' ').filter(|w| !is_command_word(w, &self.cfg.command)).collect::<Vec<_>>().join(" ");
+        format!("switch to {}", name.strip_prefix("to ").unwrap_or(&name))
+    }
+    /// `said` is the full name of a thread and no longer name starts with it.
+    fn whole_name(&self, said: &str) -> bool {
+        let said = normalize(said).replace(' ', "");
+        let flat = |t: &Topic| normalize(&t.name.replace(['_', '-'], " ")).replace(' ', "");
+        !said.is_empty() && self.topics.iter().filter(|t| flat(t).starts_with(&said)).count() == 1 && self.topics.iter().any(|t| flat(t) == said)
     }
 
     /// A command said while the command earcon still plays runs when it ends: a switch run under it found the sound slot busy, so no waiting sound came while beta loaded (🧑 2026-12-14, e2e loading_sound_after_switch).
@@ -1395,7 +1461,10 @@ impl Core {
             if positive(&body) { self.run(&cmd, ""); self.close_utt(self.cur_ntok); return; }
             if matches!(body.as_str(), "no" | "nope" | "negative") { self.arm(Timer::Command, COMMAND_MS); self.close_utt(self.cur_ntok); return; }
         }
-        self.run_line(&body, heard);
+        let named = strip_end(&body, &self.cfg.end).map_or_else(|| self.with_switch(&body), |b| if normalize(&b).is_empty() { body.clone() } else { format!("{} {}", self.with_switch(&b), self.cfg.end) });
+        // the end word was spotted and this is the last of the command: it counts also when the transcript has it wrong
+        let named = if self.cmd_end.is_some() && !self.command_end_pending() && strip_end(&named, &self.cfg.end).is_none() { format!("{named} {}", self.cfg.end) } else { named };
+        self.run_line(&named, heard);
         self.close_utt(self.cur_ntok);
     }
     /// What was said in command mode, perhaps with the end word: that word ends command mode after what came before it has run; a sentence before it is a reply (`unknown`) and goes
@@ -1403,7 +1472,7 @@ impl Core {
     fn run_line(&mut self, body: &str, raw: &str) {
         let before = strip_end(body, &self.cfg.end).filter(|_| !has_cancel_word(body, &self.cfg.cancel));
         let Some(before) = before else { return self.run(body, raw) };
-        if normalize(&before).split(' ').any(|w| !w.is_empty() && !is_command_word(w, &self.cfg.command)) { self.run(&before, &strip_end(raw, &self.cfg.end).unwrap_or_else(|| raw.to_string())); }
+        if normalize(&before).split(' ').any(|w| !w.is_empty() && !is_command_word(w, &self.cfg.command)) { self.run_ended(&before, &strip_end(raw, &self.cfg.end).unwrap_or_else(|| raw.to_string()), true); }
         if self.in_command() { self.end_command(); } else if self.s.is_some() && self.mode == Mode::Input { self.send(Why::EndWord); }
     }
 
@@ -1414,14 +1483,16 @@ impl Core {
     }
 
     /// Words after the command word, executed in order. Unknown words are ignored; nothing here becomes reply text.
-    fn run(&mut self, text: &str, raw: &str) {
+    fn run(&mut self, text: &str, raw: &str) { self.run_ended(text, raw, false); }
+    /// `ended`: the end word followed, so nothing more comes.
+    fn run_ended(&mut self, text: &str, raw: &str, ended: bool) {
         let mut cmds = parse_commands(text, &self.cfg.command, &self.cfg.cancel);
         if self.suspended {   // only resume counts; everything else is ignored without a sound
             if !cmds.contains(&Cmd::Play) { self.arm(Timer::Command, COMMAND_MS); return; }
             cmds = vec![Cmd::Play];
         }
         let (mut said, mut navs, mut ignored, mut done, mut pausing, mut forced, mut wait_ms) = (vec![], vec![], vec![], 0, false, false, COMMAND_MS);
-        let mut left = false;
+        let (mut left, mut waiting) = (false, false);
         let mut once: Vec<Cmd> = vec![];
         let mut it = cmds.into_iter();
         while let Some(c) = it.next() {
@@ -1432,6 +1503,7 @@ impl Core {
                 Cmd::NextAgent => { done += 1; self.close_session(); self.drop_command_earcon(); let n = self.next_name(); self.out.push(Act::SwitchNext(n)); self.voice_switch = Some(self.now); self.switching = true; left = true; }
                 Cmd::SwitchBack => { done += 1; self.close_session(); self.drop_command_earcon(); self.out.push(Act::SwitchBack); self.voice_switch = Some(self.now); self.switching = true; left = true; }
                 Cmd::SwitchTo(name) if !name.is_empty() && normalize(&name) == normalize(&self.cur_thread) => {}   // already there (an on-device false hit): nothing happens, the session stays open for the real command
+                Cmd::SwitchTo(name) if name.is_empty() && !self.suspended && self.cmd_end.is_none() && !ended => { self.name_due = true; self.log("switch to: waiting for the name"); wait_ms = SWITCH_NAME_MS; waiting = true; }
                 Cmd::SwitchTo(name) => { done += 1; self.close_session(); self.drop_command_earcon(); self.switch_to(&name); left = true; }
                 Cmd::Cancel => { self.cancel_session(); return; }
                 Cmd::Restore => { self.restore(); return; }
@@ -1451,7 +1523,7 @@ impl Core {
         if !said.is_empty() && !left { self.say(Prompt::Many(said)); }
         for n in navs { self.then(Act::Navigate(n)); }
         if forced { self.chunk(); }
-        if done > 0 && !left { self.close_session(); left = true; }   // 🧑 "we should exit that mode after commands are issued"
+        if done > 0 && !left && !waiting { self.close_session(); left = true; }   // 🧑 "we should exit that mode after commands are issued"
         if pausing { self.suspended = true; self.choice = None; self.disarm(Timer::Choice); }
         if !left && self.s.is_some() { self.arm(Timer::Command, wait_ms); }
     }
@@ -1515,6 +1587,13 @@ impl Core {
             self.voice_switch = Some(self.now); self.switching = true; self.drop_command_earcon(); self.out.push(Act::SwitchThread(name)); return true;
         }
         if negative(&w) || is_cancel(&w, &self.cfg.cancel) { self.cancel_choice(); self.close_session(); return true; }
+        if !ch.confirm && self.s.is_none() {
+            // web 2026-12-25 19:57: the name was said twice after "Which agent?", fitted more than one thread, and nothing happened: those threads are offered
+            let q = ["switch to ", "go to ", "to ", "agent "].iter().fold(w.clone(), |q, p| q.strip_prefix(p).map(str::to_string).unwrap_or(q));
+            let names: Vec<String> = rank_topics(&self.topics, &q).iter().filter(|r| r.1 >= SUGGEST_MIN).take(3).map(|r| r.0.name.clone()).collect();
+            if !q.is_empty() && !names.is_empty() && names != ch.names { let one = names.len() == 1; self.say(if one { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) }); self.choice = Some(Choice { names, confirm: one }); self.arm(Timer::Choice, CHOICE_MS); }
+            else { self.log(&format!("no answer to the question: {heard:?}")); self.out.push(Act::Notify(Prompt::Unrecognized(heard.to_string()))); }
+        }
         self.s.is_none()   // while the question is open, speech outside a session is not a start
     }
     fn cancel_choice(&mut self) { if self.choice.take().is_some() { self.disarm(Timer::Choice); self.earcon(Earcon::Cancel); } }

@@ -71,6 +71,10 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
 - Restore: the command "restore" (or "undo") opens the last cancelled reply again, with the words that were still being transcribed when it was cancelled. One reply is kept, until another with words is cancelled; it survives a reload.
   - web, nvim: done (the core: `Lost`, `restore` in voice.rs)
 - Command mode, entered with the command word "tornado" (alone or "tornado next two").
+  - ends after a silence, or at once at the end word (the same word as in a reply): what was said before it still runs
+  - "switch to", then a pause: the name may follow within 4 s; only then "Which agent?"
+  - a whole agent name acts before the silence is over
+  - what is said straight through the command word is in the same recording, so none of it is cut
   - web: done (voicecontrol.mjs `enterCommandMode`, `commandFirst`)
   - nvim: done (handsfree.lua `command_words`, `run_commands`; commands.lua `parse`); confirmed aloud before acting (voice.lua `say`)
 - Skip forward and backward with a count ("skip forward three", "next three", "back two").

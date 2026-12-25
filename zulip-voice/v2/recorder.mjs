@@ -8,6 +8,8 @@ const TARGET_HZ = 16000;
 const MAX_CLIP_S = 10;
 const PAUSE_MS = 700;
 const REPLY_PAUSE_MS = 1100, REPLY_MAX_CLIP_S = 30;   // a spoken reply (voice control) is cut into fewer, longer clips: fewer uploads and transcriptions
+// 🧑 2026-12-25 "Latency for switching agents is too high": a command clip waits REPLY_PAUSE_MS for more speech; its transcription starts after this much silence already, so the wait and the recognizer overlap
+const COMMAND_EARLY_MS = 450;
 const LISTEN_PAUSE_MS = 250;   // a start-word clip ends sooner: the command is one short word
 // Input mode (a spoken reply) keeps ONE growing piece instead of cutting at every pause: the recognizer does better with long context.
 // The wait after the end word is the time to transcribe the open piece (whole piece, re-sent each time), so the piece length is set by processing time: pieceSchedule(msPerAudioS) gives the longest piece that
@@ -99,7 +101,7 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
   let flowWaiters = [], framesSeen = 0;
   let lastSpeechAt = 0;
   let frames = [], preroll = [], speechMs = 0, silentMs = 0, clipMs = 0, noise = 0.004, clipsOut = 0;
-  let pieceMode = false, pieceId = 0, pieceSeq = 0, emittedSpeechMs = 0, sinceEmitMs = 0, lastEmitSettled = false;
+  let pieceMode = false, pieceId = 0, pieceSeq = 0, emittedSpeechMs = 0, sinceEmitMs = 0, lastEmitSettled = false, earlySpeechMs = 0, clipId = 1;
 
   /** Input mode: sends the piece so far (`final`: it is complete, the next speech starts a new piece). */
   function emitPiece(final) {
@@ -120,9 +122,9 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
       const blob = resampleToWav(frames, ctx.sampleRate);
       clipsOut++;
       log('mic', `clip ${clipsOut}: ${Math.round(clipMs)}ms audio, ${Math.round(speechMs)}ms speech, peak ${blob.peak.toFixed(2)}, ${blob.size}B${final ? ' (final)' : ''}`);
-      (capturing ? onClip : onCommandClip)(blob, {ms: clipMs, speechMs});
+      (capturing ? onClip : onCommandClip)(blob, {ms: clipMs, speechMs, clip: clipId++});
     } else if (!capturing) onDropped?.();   // 🧑 2026-12-10 no loading sound: the onset was reported (barge-in) and nothing else ever followed; the speech is over
-    frames = []; speechMs = 0; silentMs = 0; clipMs = 0;
+    frames = []; speechMs = 0; silentMs = 0; clipMs = 0; earlySpeechMs = 0;
   }
 
   /** 16 kHz copy of `frame` by box averaging, for the in-browser keyword spotter. */
@@ -174,6 +176,10 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
       return;
     }
     frames.push(frame); clipMs += ms;
+    if (replyMode && !capturing && silentMs >= COMMAND_EARLY_MS && silentMs < REPLY_PAUSE_MS && speechMs >= REPLY_MIN_SPEECH_MS && speechMs !== earlySpeechMs && partialReady()) {
+      earlySpeechMs = speechMs;
+      onCommandClip(resampleToWav(frames, ctx.sampleRate), {ms: clipMs, speechMs, clip: clipId, early: true});
+    }
     if (silentMs >= (replyMode && !capturing ? REPLY_PAUSE_MS : capturing || replyMode ? PAUSE_MS : LISTEN_PAUSE_MS) || clipMs >= (replyMode && !capturing ? REPLY_MAX_CLIP_S : MAX_CLIP_S) * 1000) cut(false);
   }
 
@@ -281,6 +287,12 @@ export function createRecorder({kept, log, partialReady = () => true, pieceMsPer
     unmute() { earconUntilMs = speechMuteUntilMs = 0; },
     /** Cuts the clip in progress right now and hands it over (a spotted end word does not wait for a pause in speech). */
     flush() { if (listening && !capturing && frames.length) { speechMs = Math.max(speechMs, replyMode ? REPLY_MIN_SPEECH_MS : MIN_SPEECH_MS); cut(true); } },
+    /** The command word was spotted in the clip in progress: it goes on, so what is said right after the word is whole; only what is older than `ms` goes. */
+    keepRecent(ms) {
+      if (!listening || capturing || !frames.length) return;
+      const each = frames[0].length / ctx.sampleRate * 1000, drop = Math.max(0, frames.length - Math.ceil(ms / each));
+      frames.splice(0, drop); clipMs -= drop * each; speechMs = Math.max(Math.min(speechMs, clipMs), REPLY_MIN_SPEECH_MS); emittedSpeechMs = 0;
+    },
     /** Reply mode lowers the speech thresholds so short words are never dropped. */
     setReplyMode(on) { replyMode = on; if (!on) pieceMode = false; },
     /** Input mode: one growing piece (see PIECE_MAX_S). Off in command mode, where each phrase is its own clip. */

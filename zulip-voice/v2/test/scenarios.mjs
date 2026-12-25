@@ -863,6 +863,40 @@ for (const word of ['ATTENTION', 'TORNADO']) scenarios['startWordActsAtOnce' + w
   const busy = await say();
   assert.ok(busy.reading === 'playing' && !busy.before && busy.open && busy.tones === 1 && busy.after !== 'playing', 'not at once while reading: ' + JSON.stringify(busy));
 };
+// 🧑 2026-12-25 "optimize it such that the things after the start keyword is very accurately preserved": the recording was cut where the command word was spotted, in the middle of a command said
+// straight through it. One clip holds the word and the command. "Latency for switching agents is too high": its transcription starts before the 1.1 s of silence is over, and is not made twice.
+// "Either it kind of waits. A bit for silence, like it currently does, or it directly cuts off as soon as it hears the end keyword."
+for (const end of [false, true]) scenarios['commandIsOneClip' + (end ? 'CutAtTheEndWord' : 'HeardBeforeTheSilenceEnds')] = async ctx => {
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', seed: f => f.post({topic: 'beta', content: '[beta] Beta\n\nBeta paragraph.', unread: false}), prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
+  let asked = 0; fake.setStt(() => { asked++; return 'Tornado. Switch to beta.' + (end ? ' Potato.' : ''); });
+  await app.unlock();
+  await app.waitFor('microphone open', () => window.__micGain && /ready at/.test(window.__voice.log.text()), undefined, 15000);
+  await sleep(1500);
+  const t = await app.page.evaluate(async end => {
+    const wait = ms => new Promise(r => setTimeout(r, ms)), c = window.__voice.vctl, g = window.__micGain.gain;
+    g.value = 1; await wait(700); c.hear.keyword('TORNADO'); await wait(900);   // speech goes on through the word
+    if (end) c.hear.keyword('POTATO');   // and is still going on at the end word
+    g.value = 0.0002; const at = performance.now();
+    while (window.__voice.current() !== 'beta' && performance.now() - at < 8000) await wait(20);
+    return {ms: Math.round(performance.now() - at), at: window.__voice.current()};
+  }, end);
+  const log = await app.log();
+  assert.equal(t.at, 'beta', log.slice(-3000));
+  await sleep(1500);
+  assert.equal(asked, 1, 'the command was sent ' + asked + ' times\n' + log.slice(-3000));
+  assert.ok(t.ms < (end ? 700 : 1000), `the switch came ${t.ms} ms after the last word\n` + log.slice(-3000));
+};
+// The answer to "new chat" can come before the page knows the new thread, while the page is away, or already read elsewhere: it still opens the thread, once.
+scenarios.newChatOpensAThreadNotYetKnown = async ctx => {
+  const {fake, app} = await world(ctx, {prefs: {'voice2-autoplay': false}});
+  await app.unlock();
+  setTimeout(() => fake.post({topic: 'chat_new', content: '[chat_new] Reply here to chat.', unread: false}), 1200);
+  const id = fake.post({topic: 'alpha', content: '[alpha]\n\nChat opened.\n\n[switch: chat_new]'});
+  await app.waitFor('the new chat', () => window.__voice.current() === 'chat_new', undefined, 10000);
+  await app.page.evaluate(() => window.__voice.switchTopic('alpha')); await sleep(2000);
+  assert.equal(await app.page.evaluate(() => window.__voice.current()), 'alpha', 'redirected twice');
+  assert.ok(fake.isRead(id));
+};
 // 🧑 2026-12-22 "I am seeing very large lag after I finish input mode ... the text appears in the input box for perhaps five seconds": at the end word the box closes and the
 // reply shows as being sent, however slow its last transcript is; what is typed meanwhile stays in the box and is not part of the reply
 scenarios.endWordClosesTheBoxAtOnce = async ctx => {

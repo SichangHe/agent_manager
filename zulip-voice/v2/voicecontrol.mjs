@@ -30,6 +30,8 @@ const COMMAND_TAGS = {POSITIVE: 'positive', NEGATIVE: 'negative', NUMBER_ONE: 'n
  * ctx: {core (WASM exports), store, log, lat, player, zulip, voice, model, current(), topicOf(key), draft (textarea), autosize(), saveDraft(), dictating(),
  *       autoplay(), maybeAutoplay(), resumeAfterPause(), holdPlayback(on), switchTopic(topic, confirmed), switchBack(), switchNextUnread(), navigate(nav), sendLocal(text, items), sendLog(label), onClip, onLevel}
  */
+/** How much of the clip in progress is kept when the command word is spotted: the word itself (about 0.6 s, spotted up to 1 s late), so that its transcript confirms it. */
+const COMMAND_WORD_KEEP_MS = 2500;
 export function createVoiceControl(ctx) {
   const {store, log, player, zulip, voice, model, draft} = ctx;
   const kwsSpotter = createKeywordSpotter({log, onHits: ({words, tags}) => { for (const w of words) onKwsHit(w); for (const tag of tags) if (bits() & (STATE.command | STATE.choice)) onCommandHit(tag); }});
@@ -108,7 +110,10 @@ export function createVoiceControl(ctx) {
     const after = bits();
     if ((before ^ after) & STATE.held) { held = !!(after & STATE.held); ctx.holdPlayback?.(held); }
     if (!(before & (STATE.command | STATE.choice)) && (after & (STATE.command | STATE.choice))) armLocalCommands();
-    if (!(before & STATE.command) && (after & STATE.command)) { recorder.setPieceMode(false); recorder.flush(); }
+    if (!(before & STATE.command) && (after & STATE.command)) {
+      // 🧑 2026-12-25 "optimize it such that the things after the start keyword is very accurately preserved": the clip was cut here, in the middle of a command said straight through the word
+      recorder.setPieceMode(false); recorder.keepRecent(COMMAND_WORD_KEEP_MS);
+    }
     recorder.setReplyMode(!!(after & STATE.session)); if (!(after & STATE.session) || (after & STATE.command)) recorder.setPieceMode(false); else if (!(before & STATE.session)) recorder.setPieceMode(true);
     if (!(after & STATE.session)) { blobs.clear(); pieceUtt.clear(); if (closing) endClosing(); if (before & STATE.session) { lastText = ''; saveOpen(); } }
     vcUi();
@@ -130,8 +135,8 @@ export function createVoiceControl(ctx) {
       case 'sound': playSound(act); break;
       case 'stop_sound': if (currentSound) log('audio', `sound ${currentSound} stopped by the core`); player.stopSay(); if (player.ambientOn()) log('audio', 'waiting sound off'); player.ambient(false); recorder.unmute(); if (currentSound) { const id = currentSound; currentSound = null; setTimeout(() => vs(TAG.soundDone, '', id)); } break;
       case 'warm': log('vc', `warm ahead: ${act.names.join(', ')}`); player.warmSay(act.names.map(n => tr('say.nowOn', {name: readable(n)}))); player.warmChunks(act.names.map(n => ctx.warmItems?.(n) ?? [])); break;
-      case 'flush': recorder.flush(); if (!closing) { closing = true; setDraft(''); showClosing(); } break;
-      case 'capture_from': log('vc', `command clip starts where the command word ended (${act.ms}); the recorder's pre-roll holds it`); break;
+      case 'flush': recorder.flush(); if (bits() & STATE.command) { log('vc', 'end word in command mode: the clip is cut now'); break; } if (!closing) { closing = true; setDraft(''); showClosing(); } break;
+      case 'capture_from': log('vc', `command clip starts where the command word ended (${act.ms}); the clip in progress goes on`); break;
       case 'draft': if (act.text) { lastText = act.text; if (closing) showClosing(); else setDraft([base.trim(), act.text].filter(Boolean).join(' ')); saveOpen(); } else { lastText = ''; restoreBase = true; saveOpen(); } break;
       case 'heard': { const el = document.getElementById('heard'); if (el) { el.textContent = '\u200e' + act.text.slice(-200); clearTimeout(el._t); el._t = setTimeout(() => { el.textContent = ''; }, 8000); } break; }
       case 'send': {
@@ -283,11 +288,15 @@ export function createVoiceControl(ctx) {
     vs(TAG.failed, '', utt); utteranceDone();
   }
   const utteranceDone = () => { utterancePending = false; clearTimeout(utteranceTimer); vcUi(); if (!userSpeaking()) ctx.maybeAutoplay(); };
+  /** A command clip transcribed ahead (`meta.early`, the silence after it not over yet): its utterance, and the answer, which is the final one when no more was said. */
+  let clipUtt = null, early = null;
   /** The utterance a clip or growing piece belongs to: the onset it follows, or a new one. */
   function uttOf(meta) {
+    if (meta.clip !== undefined && clipUtt?.clip === meta.clip) return clipUtt.utt;
     if (meta.piece && pieceUtt.has(meta.piece.id)) return pieceUtt.get(meta.piece.id);
     const utt = lastOnsetUtt ?? ++utteranceCount; lastOnsetUtt = null;
     if (meta.piece) pieceUtt.set(meta.piece.id, utt);
+    if (meta.early) clipUtt = {clip: meta.clip, utt};
     return utt;
   }
   const threadLines = () => model.threads().map(t => [t.name, t.maxId, t.unread, t.prio ?? '', +t.closed, +t.urgent].join('\t')).join('\n');   // the core orders and filters them
@@ -339,7 +348,8 @@ export function createVoiceControl(ctx) {
     meta = {...meta, endAt: Date.now()};   // the clip's window, for whether the waiting sound played during it (it may start again while we wait below)
     // the utterance is bound before any wait: an onset during the wait below is the next speech's, and taking it gave this clip that speech's id
     // (its `failed` ended the next speech in the core, whose reply piece then came under an id with no onset: the end word sent before its transcript, which was lost)
-    const utt = uttOf(meta), final = !meta.piece || !!meta.final;
+    const utt = uttOf(meta), final = !meta.early && (!meta.piece || !!meta.final);
+    if (meta.early) { transcribeEarly(blob, meta, utt).catch(error => log('vc', `early transcript failed: ${error.message}`)); return; }
     const standby = !(bits() & (STATE.session | STATE.choice)) && !replyUtts.has(utt);
     if (standby && kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500) { await new Promise(r => setTimeout(r, LATE_HIT_WAIT_MS)); if (ctx.dictating()) { vs(TAG.failed, '', utt); return; } }   // 🧑 2026-11-26 a start word's hit arrived 0.1 s after its clip was dropped as keyword-less
     if (final && talking !== null && utt >= talking) talking = null;
@@ -347,6 +357,15 @@ export function createVoiceControl(ctx) {
     clipsInFlight++; if (meta.piece && !final) pieceBusy = true;
     try { await transcribe(blob, meta, utt, final); }
     finally { clipsInFlight--; if (meta.piece) pieceBusy = false; utteranceDone(); }
+  }
+  /** The words of a command before the silence that ends its clip is over: the core acts on a whole command at once, else waits for the clip. */
+  async function transcribeEarly(blob, meta, utt) {
+    const answer = voice.stt(blob, getLang() === 'zh' ? ZH_COMMAND_PROMPT : EN_HINT, false, {patient: true, lang: sttLang()});
+    early = {clip: meta.clip, speechMs: meta.speechMs, answer};
+    const r = await answer;
+    if (!r.ok || !(bits() & STATE.command)) return;
+    log('vc', `heard early "${r.text}" (${Math.round(meta.ms)}ms)`);
+    vs(TAG.threads, threadLines()); vs(TAG.partial, r.text, utt);
   }
   /** Uploads one clip and gives the core its transcript; the core decides what it means. */
   async function transcribe(blob, meta, utt, final) {
@@ -356,6 +375,12 @@ export function createVoiceControl(ctx) {
     const standby = !(bits() & (STATE.session | STATE.choice)) && !inReply;
     if (final) vs(TAG.clipEnd, '', utt);   // 🧑 2026-12-06 the speech is over; the transcript comes later and must not hold reading meanwhile
     log('vc', `clip ${Math.round(meta.ms ?? 0)}ms (${Math.round(meta.speechMs ?? 0)}ms speech) ${sessionOpen() ? 'in reply' : choiceOpen() ? 'for the question' : 'for the start word'}`);
+    const ahead = final && meta.clip !== undefined && early?.clip === meta.clip && early.speechMs === meta.speechMs ? await early.answer : null;   // nothing was said since: the answer is there or on its way
+    if (ahead?.ok) {
+      log('vc', `heard "${ahead.text}" (transcribed ahead)`);
+      vs(TAG.threads, threadLines()); vs(TAG.final, ahead.text, utt, meta.speechMs ?? 0, ahead.noSpeechProb ?? 0, ahead.avgLogprob ?? 0);
+      return;
+    }
     if (standby) {
       // 🧑 "it's very difficult to trigger command mode": during playback the spotter often misses the keyword; a short clip then still goes to the server (at most 6 a minute).
       const playing = ['playing', 'loading'].includes(player.position().status), noHit = kwsSpotter.ready() && kwsEnabled() && Date.now() - lastHitAt > (meta.ms ?? 0) + 1500;
