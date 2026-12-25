@@ -26,8 +26,9 @@ pub const EVERY: Duration = Duration::from_secs(10);
 /// Tell the agent again when its command is still paused after this long: a blocked agent may have missed the first message.
 const REMIND_S: i64 = 30 * 60;
 /// Programs never paused or slowed, by the name of the executable or of the script it runs: Omnigent, amh, the proxy, and the voice services.
-const EXEMPT: [&str; 15] = [
-    "tmux", "omnigent", "amh", "amhd", "cli-proxy-api", "codex-throttle", "wtts", "wstt", "audio-service.py", "mac-speech.py", "stt-worker", "relay.mjs",
+/// Homebrew names the proxy `cliproxyapi`; `proxy-helpers` is its throttle and gate in Rust.
+const EXEMPT: [&str; 17] = [
+    "tmux", "omnigent", "amh", "amhd", "cli-proxy-api", "cliproxyapi", "codex-throttle", "proxy-helpers", "wtts", "wstt", "audio-service.py", "mac-speech.py", "stt-worker", "relay.mjs",
     "launchd", "ssh-agent", "sshd",
 ];
 /// The agents' own programs: never paused, since a paused agent cannot be told anything.
@@ -542,6 +543,13 @@ mod tests {
             proc(42, 41, "/bin/zsh -c make", None, None),
             proc(43, 1, "/Applications/Safari.app/Contents/MacOS/Safari", None, None),
         ]
+    }
+
+    #[test]
+    fn the_proxy_is_exempt_under_each_of_its_names() {
+        for command in ["/x/cli-proxy-api -config c", "/opt/homebrew/opt/cliproxyapi/bin/cliproxyapi", "/x/proxy-helpers gate --port 1"] {
+            assert!(is_one_of(command, &EXEMPT), "{command}");
+        }
     }
 
     #[test]
