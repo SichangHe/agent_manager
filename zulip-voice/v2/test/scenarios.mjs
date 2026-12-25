@@ -941,7 +941,7 @@ scenarios.oldThreadsAreInTheSecondList = async ctx => {
 // 🧑 2026-12-25 "After I exit, either input or command mode, there is a large lag": reading goes on right after the end word, while the last transcript is still on its way; the reply is sent once
 scenarios.readingGoesOnAtTheEndWord = async ctx => {
   let first; const {fake, app} = await endWordWorld(ctx, 'the weather is nice today', fake => { first = fake.post({topic: 'alpha', content: report('Alpha work')}); });
-  if (fake.isRead(first) || await app.page.evaluate(() => window.__voice.player.position().status !== 'idle')) { const next = fake.post({topic: 'alpha', content: report('More alpha work')}); await app.waitFor('the new message', id => !!window.__voice.model.find(id), next); }   // Firefox takes seconds to be ready: the first one may be read, or have only its last words left, and then nothing would be playing
+  if (fake.isRead(first) || await app.page.evaluate(() => /audio\s+(start \d|idle -> )/.test(window.__voice.log.text()))) { const next = fake.post({topic: 'alpha', content: report('More alpha work')}); await app.waitFor('the new message', id => !!window.__voice.model.find(id), next); }   // Firefox takes seconds to be ready: the first one may be read, or have only its last words left, and then nothing would be playing
   fake.holdRelay(req => req.op === 'stt');
   await app.page.evaluate(() => { window.__micGain.gain.value = 0.0002; window.__voice.vctl.hear.keyword('TOMATO'); });   // the human is silent then (reading waits for a quiet microphone)
   await app.waitFor('reading while the transcript is held', () => window.__voice.player.position().status === 'playing', undefined, 5000);
