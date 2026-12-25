@@ -123,6 +123,9 @@ export function createVoiceControl(ctx) {
     recorder.setReplyMode(!!taking(after)); if (!taking(after) || (after & STATE.command)) recorder.setPieceMode(false); else if (!taking(before)) recorder.setPieceMode(true);
     if (!(after & STATE.session)) { blobs.clear(); pieceUtt.clear(); if (closing) endClosing(); if (before & STATE.session) { lastText = ''; saveOpen(); } }
     vcUi();
+    // speech that goes on from before the start word, whose onset went with an earlier clip (cut at 10 s): the core learns that the reply has words coming, else the end word found nothing
+    // said and the reply went, or was dropped, without waiting for them
+    if (taking(after) && !taking(before) && !(after & STATE.command) && lastOnsetUtt === null && recorder.inUtterance()) { lastOnsetUtt = ++utteranceCount; replyUtts.add(lastOnsetUtt); vs(TAG.onset, '', lastOnsetUtt); }
   }
   const sendWithFailedAudio = (text, topic, b = base) => {
     const items = [];
