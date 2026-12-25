@@ -901,18 +901,18 @@ scenarios.installedAppOpensOffline = async ctx => {
   await w.app.waitFor('the service worker keeps the app', async () => !!navigator.serviceWorker?.controller && !!(await (await caches.open((await caches.keys()).find(k => k.startsWith('shell-')))).match('./')), undefined, 20000);
   const build = await page.evaluate(() => window.__voice.build);
   // 🧑 2026-12-25 "I want faster opening", "sometimes a blank screen": with a slow site too the page opens from the kept files
-  w.srv.slowPage(15000); await page.goto(w.srv.url); await page.waitForFunction(b => window.__voice?.build === b, build, {timeout: 8000}); w.srv.slowPage(0);
+  w.srv.slowPage(15000); await page.goto(w.srv.url); await page.waitForFunction(b => window.__voice?.build === b, build, {timeout: 3900}); w.srv.slowPage(0);
   await w.srv.close();   // the site is gone
   await page.reload();
   await page.waitForFunction(b => window.__voice?.build === b, build, {timeout: 20000});
 };
-// 🧑 2026-12-25 "It takes forever to connect": opening asked about 12 things one after another here, 20 on the phone; now a few rounds. Each answer takes 0.7 s here: the old way needs 8 s
+// 🧑 2026-12-25 "It takes forever to connect": opening asked about 12 things one after another here, 20 on the phone; now a few rounds. Each answer takes 0.7 s here: the old way needs 5 s, this one 2.2 s
 scenarios.openingTakesFewRounds = async ctx => {
   const {app} = await world(ctx, {prefs: {'voice2-channels': [IDS.URGENT]}, seed: f => { f.setAnswerMs(700); f.post({topic: 'alpha', content: 'Something unread.'}); f.post({topic: 'late', stream: IDS.URGENT, content: 'x'}); }});
   await app.waitFor('live', () => window.__voice.events.info().state === 'live', undefined, 25000);
   const ms = await app.page.evaluate(() => { const at = re => { const m = window.__voice.log.text().split('\n').find(l => re.test(l)).match(/(\d+):(\d+):(\d+)\.(\d+)/); return ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + +m[4]; }; return at(/connecting -> live/) - at(/session start/); });
   if (process.env.SCENARIO_TIMES) console.log(`opening -> live: ${ms} ms`);
-  assert.ok(ms < 5500, `live after ${ms} ms`);
+  assert.ok(ms < 3800, `live after ${ms} ms`);
   assert.deepEqual(await app.page.evaluate(() => window.__voice.model.topics().map(t => t.name).sort()), ['alpha', 'urgent · late']);
 };
 // 🧑 2026-12-25 "Just the decorations around the app. And no actual content inside it": long messages did not fit the browser's storage, nothing was kept, and the next opening was empty until the network answered
@@ -924,7 +924,7 @@ scenarios.opensWithTheMessagesThoughStorageIsNearlyFull = async ctx => {
     localStorage.removeItem('filler0'); localStorage.setItem('filler0', 'x'.repeat((1 << 20) - 330000)); });   // room for some of the 45 messages, not for all
   fake.post({topic: 'alpha', content: 'The newest.', unread: false});
   await sleep(2500);
-  await app.page.evaluate(() => window.__voice.saveCache());
+  await app.page.evaluate(() => window.__voice.saveCache?.());
   fake.hold((method, path) => path === 'register');   // the network does not answer
   await app.page.reload();
   await app.waitFor('the messages', () => /The newest/.test(document.getElementById('feed').textContent), undefined, 10000);
