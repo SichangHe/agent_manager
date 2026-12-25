@@ -57,7 +57,7 @@ export function parseRequest(message, humanId, streamId) {
     if (!Array.isArray(request.texts) || !request.texts.length || request.texts.length > (request.proactive ? MAX_TAIL_BATCH : MAX_BATCH) || request.texts.some(t => typeof t !== 'string' || !t.trim()) || request.texts.join('').length > (request.proactive ? 4 * MAX_TEXT_CHARS : MAX_TEXT_CHARS)) return invalid;
   } else if (request.op === 'tts' && (typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_TEXT_CHARS)) return invalid;
   if (request.op === 'tts' && request.ahead !== undefined && typeof request.ahead !== 'boolean') return invalid;
-  if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.noise !== undefined && typeof request.noise !== 'boolean') || (request.background !== undefined && typeof request.background !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return invalid;
+  if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.noise !== undefined && typeof request.noise !== 'boolean') || (request.background !== undefined && typeof request.background !== 'boolean') || (request.preview !== undefined && typeof request.preview !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return invalid;
   if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return invalid;
   if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return invalid;
   if (request.op === 'send' && request.zhWords !== undefined && (typeof request.zhWords !== 'object' || request.zhWords === null || Object.entries(request.zhWords).some(([k, v]) => !['start', 'command', 'end', 'cancel'].includes(k) || typeof v !== 'string' || v.length > 20))) return invalid;
@@ -248,7 +248,10 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   const tenantNamed = name => tenants.find(t => t.name === (name ?? '')) ?? human;
   let saving = Promise.resolve();
   const save = () => { saving = saving.catch(() => {}).then(async () => { await writeFile(statePath + '.tmp', JSON.stringify(records), {mode: 0o600}); await rename(statePath + '.tmp', statePath); }); return saving; };
-  const pools = {stt: createPool(2), sttBg: createPool(1), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3)), ttsAhead: createPool(1), ttsBg: createPool(1)};   // TTS a human waits for and proactive renders have separate pools: a long proactive bundle never holds the slot an explicit request needs
+  const pools = {stt: createPool(2), sttPreview: createPool(1), sttBg: createPool(1), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3)), ttsAhead: createPool(1), ttsBg: createPool(1)};   // TTS a human waits for and proactive renders have separate pools: a long proactive bundle never holds the slot an explicit request needs
+  // `preview`: the growing piece while the human still talks. Its final version used to be transcribed beside or behind it, and a short clip waited 4.6 s for a place (M1, 2026-12-25):
+  // a preview has its own place here, and the worker lets every other clip go first (`X-Background`).
+  const sttBusy = () => [pools.stt, pools.sttPreview].some(p => p.stats().running + p.stats().waiting > 0);
   /** Explicit (non-proactive) TTS requests accepted and not yet finished: proactive renders pause at the next piece boundary while any exist. */
   let explicitTts = 0;
   /** Look-ahead TTS requests (`ahead`: chunks a page asks for before it needs them) accepted and not yet finished: they yield to `explicitTts`, proactive renders yield to them. */
@@ -259,9 +262,9 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   const cacheKey = text => text.toLowerCase().replace(/[_-]/g, ' ').replace(/\s+/g, ' ').replace(/[.!?。！？]+$/u, '').trim();
   const cachePut = (text, wav) => { if (text.length > WAV_CACHE_CHARS) return; wavCache.delete(cacheKey(text)); wavCache.set(cacheKey(text), wav); while (wavCache.size > WAV_CACHE_MAX) wavCache.delete(wavCache.keys().next().value); };
   /** Resolves once no STT job runs or waits: proactive TTS yields to dictation (on the M1 both share the CPU). */
-  const sttIdle = async () => { while (pools.stt.stats().running + pools.stt.stats().waiting > 0) await new Promise(r => setTimeout(r, 50)); };
+  const sttIdle = async () => { while (sttBusy()) await new Promise(r => setTimeout(r, 50)); };
   /** Proactive work waits here before each worker call: STT and explicit TTS (what a human waits for) always go first. */
-  const humanIdle = async (ahead = false, key = null) => { while (!wanted.has(key) && (explicitTts > 0 || (!ahead && aheadTts > 0) || pools.stt.stats().running + pools.stt.stats().waiting > 0)) await new Promise(r => setTimeout(r, 25)); };
+  const humanIdle = async (ahead = false, key = null) => { while (!wanted.has(key) && (explicitTts > 0 || (!ahead && aheadTts > 0) || sttBusy())) await new Promise(r => setTimeout(r, 25)); };
   /** Texts (cache keys) rendered as proactive work that a page asked for meanwhile: they no longer yield, the page waits for that very render. */
   const wanted = new Set();
   /** A proactive text cut into worker calls of whole sentences, about `max` chars each, so a waiting explicit request starts within one piece's render time (well under 1 s for 200 chars). A trailing U+2029 paragraph mark stays on the last piece. */
@@ -302,7 +305,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       if (request.noise) { result.text = ''; result.noise = true; return `noise kept bytes=${audio.length}`; }
     }
     const t = now();
-    const response = await sttWithRetry(signal => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.lang === 'en' || request.lang === 'zh' ? {'X-Lang': request.lang} : {}), ...(request.kws ? {'X-Kws': '1'} : {}), ...(request.background ? {'X-Background': '1'} : {})}, signal}));
+    const response = await sttWithRetry(signal => fetchImpl(workers.stt + '/stt', {method: 'POST', body: audio, headers: {...(request.prompt ? {'X-Prompt': encodeURIComponent(request.prompt)} : {}), ...(request.lang === 'en' || request.lang === 'zh' ? {'X-Lang': request.lang} : {}), ...(request.kws ? {'X-Kws': '1'} : {}), ...(request.background || request.preview ? {'X-Background': '1'} : {})}, signal}));
     if (!response.ok) throw Error('Transcription failed: HTTP ' + response.status);
     const data = await response.json();
     if (typeof data.text !== 'string') throw Error('Invalid transcript');
@@ -686,7 +689,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       const ahead = request.op === 'tts' && !request.proactive && request.ahead === true, explicit = request.op === 'tts' && !request.proactive && !ahead;
       if (explicit) explicitTts++;
       if (ahead) aheadTts++;
-      (request.op === 'stt' && request.background ? pools.sttBg : request.op === 'tts' && request.proactive ? pools.ttsBg : ahead ? pools.ttsAhead : pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant).finally(() => { if (explicit) explicitTts--; if (ahead) aheadTts--; }));
+      (request.op === 'stt' && request.background ? pools.sttBg : request.op === 'stt' && request.preview ? pools.sttPreview : request.op === 'tts' && request.proactive ? pools.ttsBg : ahead ? pools.ttsAhead : pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant).finally(() => { if (explicit) explicitTts--; if (ahead) aheadTts--; }));
     },
     /**
      * Pre-renders speech for new agent messages so playback starts instantly. Policy: the first message of a burst gets a one-chunk head bundle at once

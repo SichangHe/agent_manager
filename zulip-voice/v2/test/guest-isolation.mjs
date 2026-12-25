@@ -393,4 +393,28 @@ await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, b
   assert.equal(readdirSync(resolve(stateDir, 'keep/clips')).length, 2, 'a background clip was kept');
 }
 
+{   // a preview (the growing piece while the human talks) takes no place of the clips waited for, is marked for the worker, and its recording is kept as before
+  const got = [], held = [], stateDir = resolve(dir, 'state-preview');
+  const slowStt = async (url, opts = {}) => {
+    if (String(url) !== 'http://127.0.0.1:8771/stt') return z.fetchImpl(url, opts);
+    const behind = opts.headers['X-Background'] === '1', text = Buffer.from(opts.body).toString(); got.push([text, behind]);
+    await new Promise(r => held.push({text, go: r}));
+    return new Response(JSON.stringify({text, no_speech_prob: 0, avg_logprob: -0.1}));
+  };
+  const relay4 = await createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, botId: ID.RELAY_BOT, agentBotId: ID.AGENT, streamId: ID.HR, taskStreamId: ID.TASK, stateDir, fetchImpl: slowStt, humanApi: z.api(ID.HUMAN)});
+  const has = id => z.results(ID.HR).some(r => r.body.id === id);
+  const send = async (id, text, fields = {}) => { const form = new FormData(); form.append('file', new Blob([text]), 'c.wav');
+    const {uri} = await z.api(ID.HUMAN).call('POST', 'user_uploads', form);
+    await relay4.handle(await z.post(ID.HUMAN, ID.HR, 'stt', JSON.stringify({voice: 1, id, op: 'stt', uri, attachment: `[audio](${uri})`, ...fields}))); };
+  const until = async (what, f) => { for (const start = Date.now(); !f(); await sleep(10)) assert.ok(Date.now() - start < 8000, what); };
+  await send('preview-000001', 'half', {preview: true}); await until('the preview starts', () => held.length === 1);
+  await send('piece-00000001', 'whole'); await send('piece-00000002', 'next word');
+  await until('the final and the next clip start beside a running preview', () => held.length === 3);
+  for (const h of held.filter(h => h.text !== 'half')) h.go();
+  await until('both are answered before the preview', () => has('piece-00000001') && has('piece-00000002'));
+  assert.ok(!has('preview-000001')); held[0].go(); await until('the preview is answered', () => has('preview-000001'));
+  assert.deepEqual(got.map(g => g.join()).sort(), ['half,true', 'next word,false', 'whole,false']);
+  assert.equal(readdirSync(resolve(stateDir, 'keep/clips')).length, 3, 'a recording was not kept');
+}
+
 console.log('ok guest isolation');

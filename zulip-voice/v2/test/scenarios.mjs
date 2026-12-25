@@ -763,6 +763,25 @@ for (const [name, on, talksOn] of [['partsHeardAgainAsOne', true, true], ['parts
   await sleep(talksOn ? 500 : 2000);
   assert.deepEqual(behind, on && talksOn ? [false, false, true] : [false, false]);
 };
+// A piece's preview still being transcribed when the piece ends (M1, 2026-12-25: the pair took 8.8 s): it is marked so that it gives way, and coming last it changes nothing.
+scenarios.previewGivesWayToTheFinal = async ctx => {
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false, 'voice2-join': false}});
+  let asked = 0; const marks = []; fake.setStt(req => { marks.push(!!req.preview); return marks.length > 1 ? 'we are using' : 'We are using the ghost stuff.'; });
+  fake.holdRelay(req => req.op === 'stt' && (n => n === 1)(++asked));   // the first clip is the preview
+  await app.unlock();
+  await app.page.evaluate(() => {
+    const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('ATTENTION');
+    const clip = (seq, final) => c.hear.clip(new Blob([new Uint8Array(46 + 32000 * seq)], {type: 'audio/wav'}), {ms: 1000 * seq, speechMs: 900 * seq, piece: {id: 921, seq}, final});
+    clip(1, false).then(() => { window.__previewDone = true; }); setTimeout(() => clip(2, true), 500);
+  });
+  const want = 'We are using the ghost stuff.';
+  await app.waitFor('the final text', w => document.getElementById('draft').value === w, want, 8000);
+  assert.ok(!await app.page.evaluate(() => window.__previewDone), 'the preview was not held');
+  fake.holdRelay(false); await app.waitFor('the late preview', () => window.__previewDone === true, undefined, 8000);
+  await sleep(300);
+  assert.equal(await app.page.evaluate(() => document.getElementById('draft').value), want, 'a late preview changed the draft');
+  assert.deepEqual(marks, [false, true]);
+};
 // 🧑 2026-12-23 "After input mode finishes on the web app, it scrolls to the bottom. Don't do that. Just stay where you are.": a spoken reply sent while reading further up moves nothing;
 // at the end of the thread the page still shows the reply, and a typed message still goes to the end
 scenarios.spokenReplyLeavesThePageWhereItIs = async ctx => {
