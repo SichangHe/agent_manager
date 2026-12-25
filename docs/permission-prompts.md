@@ -16,10 +16,14 @@
     Of those 31, replayed behind `exit 0;`, 18 gave the second reason and
     13 were not asked about again, reason unknown
 - the watcher answers yes within about a minute (`watch::answer_prompts`) and
-    logs it; the manager is told only of commands that seem to
-    delete (`decide::deletes`)
+    logs it: "answered yes a deletion for" when the command seems to
+    delete (`decide::deletes`), else "answered yes for"
+    - nobody is told since Dec 25 2026: a notice came after the yes, so
+        it could stop nothing, and it woke a manager with its whole context
+        (6-11 a day on Oak; exxact_main_manager.md: none of 13 needed action)
+    - look up: `journalctl --user -u amh-watch | grep 'answered yes a deletion'`
     - Omnigent before 0.26 shows only the first 1024 characters, so
-        a deletion after them is not told
+        a deletion after them is not marked
 - to avoid the wait: write scripts and patches with the Write or Edit tool,
     not in a heredoc; delete by the full path,
     without a variable before a wildcard

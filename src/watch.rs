@@ -1710,7 +1710,8 @@ impl Watcher {
     }
 }
 
-/// Answer yes to permission prompts that agents wait on, and tell each agent's manager which deletions were approved; the rest is only logged.
+/// Answer yes to permission prompts that agents wait on; each is only logged, a deletion as such.
+// The same, 2026-12-25: "Each notice of an allowed command wakes me with my whole context, and none of the 13 still in my session file needed action". A notice came after the yes, so it could stop nothing.
 // exxact_main_manager.md, 2026-12-24: "Could the notice to the manager go away when the watcher has answered by itself". Why Claude Code asks at all: `docs/permission-prompts.md`.
 // 🧑 "Sounds good, but should not be the default, which is no question any time at all"
 fn answer_prompts(settings: &Settings, store: &Store) -> Result<(), String> {
@@ -1720,30 +1721,17 @@ fn answer_prompts(settings: &Settings, store: &Store) -> Result<(), String> {
         }
         ask_human(settings, store, &task);
         omnigent::forget(task.address());
-        let answered = omnigent::approve_prompts(settings, task.address()).and_then(|approved| {
-            for (prompt, _) in &approved {
-                log(&format!(
-                    "answered yes for {} at {}: {prompt}",
-                    task.name,
-                    task.address()
-                ));
+        match omnigent::approve_prompts(settings, task.address()) {
+            Ok(approved) => {
+                for (prompt, deletes) in approved {
+                    let kind = if deletes { " a deletion" } else { "" };
+                    log(&format!("answered yes{kind} for {} at {}: {prompt}", task.name, task.address()));
+                }
             }
-            let approved: Vec<String> = approved
-                .into_iter()
-                .filter(|(_, deletes)| *deletes)
-                .map(|(prompt, _)| prompt)
-                .collect();
-            if approved.is_empty() {
-                return Ok(());
-            }
-            let manager = task.field("managerat").unwrap_or_default();
-            omnigent::send(settings, manager, &decide::approved_text(&task, &approved))
-        });
-        if let Err(error) = answered {
-            log(&format!(
+            Err(error) => log(&format!(
                 "answering the prompt of {} failed: {error}",
                 task.name
-            ));
+            )),
         }
     }
     Ok(())

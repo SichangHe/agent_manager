@@ -1258,15 +1258,6 @@ pub fn deletes(call: &str) -> bool {
             .any(|word| DELETERS.contains(&word))
 }
 
-/// The message telling a manager which deletions of its agent the watcher approved.
-pub fn approved_text(task: &Task, approved: &[String]) -> String {
-    format!(
-        "The agent of {} waited on a permission prompt; the watcher answered yes: {}",
-        task.name,
-        approved.join(" | ")
-    )
-}
-
 /// The periodic nudge to the human manager.
 // 🧑 "Email compression instructions no longer apply / What really is needed is the human manager should consolidate agents status once in a while and tell human what to handle next and prune any trifle that does not really need the human"
 // 🧑 "Coordinate with human manager to actually use the priority, when the human manager. Reprioritizes. Which should happen once in a while."
@@ -2351,13 +2342,6 @@ mod tests {
         ] {
             assert!(!deletes(call), "{call}");
         }
-        assert_eq!(
-            approved_text(
-                sub,
-                &["Allow Bash: ls".to_owned(), "Allow Edit: x".to_owned()]
-            ),
-            "The agent of t_sub.md waited on a permission prompt; the watcher answered yes: Allow Bash: ls | Allow Edit: x"
-        );
     }
 
     #[test]
