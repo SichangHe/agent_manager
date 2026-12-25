@@ -839,6 +839,30 @@ scenarios.oneTabSpeaksAtATime = async ctx => {
   assert.equal(await first.evaluate(() => window.__voice.log.text().split('another tab of this browser speaks now').length), 2, 'the first tab lost the turn more than once (to itself?)');
   assert.deepEqual(errors, []);
 };
+// 🧑 2026-12-22 "the command and input start word no longer feel. Instantaneous ... It should not. Never happen. Make sure.": a spotted start or command word opens its mode, sounds its tone and
+// stops a reading within the word's own step: no transcript, network answer or timer comes first (Neovim: `tests/kws_partial.lua`)
+for (const word of ['ATTENTION', 'TORNADO']) scenarios['startWordActsAtOnce' + word] = async ctx => {
+  const seed = f => { for (let i = 1; i <= 3; i++) f.post({topic: 'alpha', content: `[Alpha] Message ${i}. ` + 'It has some more words to read. '.repeat(12), unread: true}); };
+  const {fake, app} = await world(ctx, {fakeMic: 'silent', seed, prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
+  await app.unlock();
+  const say = () => app.page.evaluate(w => {
+    const {vctl: c, player: p} = window.__voice, tone = p.earcon; let tones = 0;
+    p.earcon = (...a) => { tones++; return tone.apply(p, a); };
+    c.hear.on(); const before = c.sessionOpen(), reading = p.snapshot().status;
+    c.hear.keyword(w);
+    p.earcon = tone;
+    return {before, reading, open: c.sessionOpen(), tones, after: p.snapshot().status};
+  }, word);
+  fake.holdRelay(req => req.op === 'stt');
+  const idle = await say();
+  assert.ok(!idle.before && idle.open && idle.tones === 1, 'not at once: ' + JSON.stringify(idle));
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('POTATO'));
+  await app.waitFor('the mode closed', () => !window.__voice.vctl.sessionOpen(), undefined, 12000);
+  await app.page.click('#play'); await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing', undefined, 15000);
+  await sleep(1700);   // the same word again within 1.5 s is one word heard twice
+  const busy = await say();
+  assert.ok(busy.reading === 'playing' && !busy.before && busy.open && busy.tones === 1 && busy.after !== 'playing', 'not at once while reading: ' + JSON.stringify(busy));
+};
 // 🧑 2026-12-22 "I am seeing very large lag after I finish input mode ... the text appears in the input box for perhaps five seconds": at the end word the box closes and the
 // reply shows as being sent, however slow its last transcript is; what is typed meanwhile stays in the box and is not part of the reply
 scenarios.endWordClosesTheBoxAtOnce = async ctx => {
