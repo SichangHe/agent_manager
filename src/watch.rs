@@ -2894,6 +2894,14 @@ pub fn run() -> u8 {
                     {
                         log(&format!("cannot keep the amh-state message ID: {error}"));
                     }
+                    // voice_shared_core.md, Dec 25: at about 8000 the clients must first learn to read further messages; past 9900 closed threads are left out.
+                    const NEARLY_FULL: usize = 8000;
+                    let len = content.chars().count();
+                    if len > NEARLY_FULL && !state_post.1.is_empty() && state_post.1.chars().count() <= NEARLY_FULL {
+                        let text = format!("amh: the amh-state message for the voice apps has {len} of 9900 characters; past that, closed threads show as open again. Its owner can put the rest into further messages: docs/zulip.md, `closed_more`.");
+                        let told = crate::revive::tell_main_manager(&settings, &store, &Default::default(), &text);
+                        log(&format!("{text} Told: {told:?}"));
+                    }
                     state_post = (id, content);
                 }
                 Err(error) => log(&format!("amh-state message not updated: {error}")),

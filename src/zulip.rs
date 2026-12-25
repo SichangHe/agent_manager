@@ -1860,7 +1860,7 @@ mod tests {
 /// Keep one message current with the task list the voice clients need, so a relay with no amh nearby can read it.
 // 🤖 terminal_viz.md: "threads keep disappearing from the nvim Zulip sidebar ... the relay moved to the human's M1 Mac ... there is no amh there"
 /// In channel `zulip.state_stream` (default `voice-relay`), topic `amh-state`: `{"priorities": {topic: number}, "closed": [topic]}`, edited in place only when it changes.
-/// `closed`: topics of the task channel whose task file was archived (`YYYYMM/NAME.md`) and that are not active. Returns the message ID.
+/// `closed`: topics of the task channel whose task file was archived (`YYYYMM/NAME.md`) and that are not active, or whose task moved here from another machine (`remote::moved_here`). Returns the message ID.
 pub fn publish_state(settings: &Settings, store: &crate::store::Store, known: Option<u64>, last: &str) -> Result<(Option<u64>, String), String> {
     let mut active = store.active()?;
     let hidden = crate::guest::guest_tasks(settings, &active);
@@ -1888,6 +1888,18 @@ pub fn publish_state(settings: &Settings, store: &crate::store::Store, known: Op
         .filter(|name| !open.contains(*name) && !name.contains('/') && months.iter().any(|month| month.join(format!("{name}.md")).exists()))
         .map(str::to_owned)
         .collect();
+    // Moved to this machine: the old thread is over, though its task file still says it runs there.
+    if let Some(me) = crate::remote::machine(settings) {
+        let has_topic = |name: &str| topics["topics"].as_array().into_iter().flatten().any(|topic| topic["name"] == name);
+        let machine_of = |tag: &str| {
+            let name = format!("{tag}.md");
+            store.contains(&name).ok().filter(|there| *there)?;
+            store.load(&name).ok()?.field("machine").map(str::to_owned)
+        };
+        closed.extend(active.iter().filter(|task| has_topic(task.tag())
+            && crate::remote::moved_here(&me, task.tag(), task.field("machine").unwrap_or_default(), settings::get(settings, "zulip.moved_threads"), machine_of))
+            .map(|task| task.tag().to_owned()));
+    }
     closed.sort();
     // The guest agent's topics are hidden like closed ones (first, so the size cut below never drops them); `amh task priorities --guests` lists them for audit.
     let guests: Vec<String> = hidden.iter().map(|name| name.strip_suffix(".md").unwrap_or(name).to_owned()).collect();

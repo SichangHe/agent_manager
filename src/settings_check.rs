@@ -123,6 +123,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("zulip.main_bot", Text),
     ("zulip.report_owners.*", Text),
     ("zulip.report_streams.*", Text),
+    ("zulip.moved_threads", Text),
     ("zulip.retired_machines", Text),
     ("zulip.state_stream", Text),
     ("zulip.stream_id", Whole),

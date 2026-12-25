@@ -55,6 +55,17 @@ pub fn task_retired(settings: &Settings, task: &crate::tasks::Task) -> bool {
     task.field("machine").is_some_and(|name| !name.is_empty() && retired(settings, name))
 }
 
+/// Whether task `tag`, whose file names machine `at`, moved to machine `me`: `me` took it over as `ME_TAG` (`oak_tt_steer` on `oak-amh`,
+/// `machine_of` gives that task's machine), or `zulip.moved_threads` (`listed`, comma-separated) names it, for a successor of another name. Pure.
+// 🧑 (Dec 25) "A thread should only be retired if we explicitly retire it. Or explicitly close that agent, and obviously. For the threads, we retire for the migration across machines. They should be close."
+pub fn moved_here(me: &str, tag: &str, at: &str, listed: &str, machine_of: impl Fn(&str) -> Option<String>) -> bool {
+    if at.is_empty() || at == me {
+        return false;
+    }
+    let prefix = me.strip_suffix("-amh").unwrap_or(me);
+    listed.split(',').any(|name| name.trim().trim_end_matches(".md") == tag) || machine_of(&format!("{prefix}_{tag}")).is_some_and(|its| its == me)
+}
+
 /// Whether machine `name` reads the human's messages in its own tasks' threads itself (every live machine unless listed in `zulip.forwarded_machines`),
 /// so the main machine leaves those threads to it instead of forwarding them through the agents' channel.
 // 🧑 "Why does my message to through oak to reach you? Shouldn't each machine subscribe to their own amh threads?"
@@ -195,6 +206,20 @@ fn machine_name() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_thread_moved_only_with_a_successor_here_or_when_listed() {
+        let machine_of = |tag: &str| match tag {
+            "oak_steer" => Some("oak-amh".to_owned()),
+            "oak_lab" => Some("lab".to_owned()),
+            _ => None,
+        };
+        let moved = |tag: &str, at: &str| super::moved_here("oak-amh", tag, at, "news.md, oak_old", machine_of);
+        assert!(moved("steer", "a") && moved("news", "a"));
+        assert!(!moved("exxact_main_manager", "a"), "it has no successor");
+        assert!(!moved("lab", "a"), "that successor is elsewhere");
+        assert!(!moved("steer", "oak-amh") && !moved("news", ""), "it is here");
+    }
+
     #[test]
     fn only_a_refused_connection_means_no_omnigent_here() {
         assert!(super::no_omnigent_here("Omnigent is unreachable at http://127.0.0.1:6767/v1/x: io: Connection refused (os error 111)"));
