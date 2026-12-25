@@ -43,8 +43,11 @@
         and the runner; when that runner stays gone, or
         another one took its place, for a minute,
         the agent gets one message that names them
-    - gap: a command started and lost between two passes, and timers of
-        an agent that had no command running
+    - the same for a turn cut off in the middle (Dec 25 2026):
+        Omnigent shows that agent as idle afterwards, and
+        nothing continued it after a reboot
+    - gap: a command or turn started and lost between two passes, and
+        timers of an agent that had no command running
 - outage or reboot: more than 10 down at once
     - at most 10 resumes per pass, of which 2 to agents without a runner, so
         runners restart at the machine's start rate

@@ -47,6 +47,10 @@ struct Seen {
     runner: String,
     /// When that runner was first seen gone.
     gone_s: Option<i64>,
+    /// The runner of the turn that was running when last seen online; empty when the turn had ended.
+    turn: String,
+    /// When that turn's runner was first seen gone.
+    cut_s: Option<i64>,
 }
 
 #[derive(Default, Clone, PartialEq, Debug)]
@@ -73,6 +77,8 @@ impl State {
                         jobs: seen["jobs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
                         runner: seen["runner"].as_str().unwrap_or_default().to_owned(),
                         gone_s: seen["gone_s"].as_i64(),
+                        turn: seen["turn"].as_str().unwrap_or_default().to_owned(),
+                        cut_s: seen["cut_s"].as_i64(),
                     },
                 );
             }
@@ -94,7 +100,8 @@ impl State {
                 (
                     name.clone(),
                     json!({"at": seen.at, "seen_s": seen.seen_s, "resumed_s": seen.resumed_s,
-                        "jobs": seen.jobs, "runner": seen.runner, "gone_s": seen.gone_s}),
+                        "jobs": seen.jobs, "runner": seen.runner, "gone_s": seen.gone_s,
+                        "turn": seen.turn, "cut_s": seen.cut_s}),
                 )
             })
             .collect();
@@ -152,6 +159,24 @@ fn lost_jobs(seen: &mut Seen, live: &Live, now_s: i64) -> bool {
     }
     now_s >= *seen.gone_s.get_or_insert(now_s) + GONE_S
 }
+
+/// Follow an agent's turn; true when its runner went away in the middle of it: Omnigent then shows the agent as idle, and nothing continues the turn.
+// omnigent_memory.md, 2026-12-25: after a reboot "an agent that was in the middle of a turn does not go on by itself; it needs a message".
+fn cut_turn(seen: &mut Seen, live: &Live, now_s: i64) -> bool {
+    if live.online {
+        // Also under a new runner: something woke it, and it has its conversation.
+        seen.turn = if live.ended { String::new() } else { live.runner.clone() };
+        seen.cut_s = None;
+        return false;
+    }
+    if live.runner == seen.turn && live.ended && live.runner.starts_with(crate::meta_harness::RUNNER) {
+        // Meta Harness gives another runner ID when a turn was cut off, as in `lost_jobs`.
+        seen.turn.clear();
+    }
+    !seen.turn.is_empty() && now_s >= *seen.cut_s.get_or_insert(now_s) + GONE_S
+}
+
+const CUT_TEXT: &str = "amh: the process that ran your session stopped in the middle of your turn (for example a reboot of the machine). Resume from where you left off: check what your last commands really did, and your open items with `amh todo list`. Background commands and timers you had running are gone: start again those you still need.";
 
 fn lost_text(jobs: &[String]) -> String {
     let shown = jobs.iter().take(5).map(|job| format!("\n- {job}")).collect::<String>();
@@ -315,6 +340,7 @@ pub fn pass(
                 if let Some(seen) = state.tasks.get_mut(name) {
                     seen.resumed_s = Some(now_s);
                     seen.jobs.clear();
+                    seen.turn.clear();
                 }
             }
             Step::Replace if replaced => {}
@@ -376,22 +402,26 @@ pub fn pass(
         let Some(live) = omnigent::live(&seen.at).filter(|_| omnigent::held(&seen.at).is_none()) else {
             continue;
         };
-        if !lost_jobs(seen, &live, now_s) || resumes_left == 0 || starts_left == 0 || down_names.contains(name) {
+        let cut = cut_turn(seen, &live, now_s);
+        if !(lost_jobs(seen, &live, now_s) || cut) || resumes_left == 0 || starts_left == 0 || down_names.contains(name) {
             continue;
         }
-        let sent = omnigent::send(settings, &seen.at, &lost_text(&seen.jobs));
+        let text = if seen.jobs.is_empty() { CUT_TEXT.to_owned() } else { lost_text(&seen.jobs) };
+        let sent = omnigent::send(settings, &seen.at, &text);
         if sent.as_ref().is_err_and(|error| error == omnigent::NO_SLOT) {
             continue;
         }
         resumes_left -= 1;
         starts_left -= 1;
         logs.push(format!(
-            "{name}: its runner is gone with {} background command(s); told it: {}",
+            "{name}: its runner is gone with {} background command(s){}; told it: {}",
             seen.jobs.len(),
+            if cut { " in the middle of a turn" } else { "" },
             sent.map_or_else(|error| error, |()| "ok".to_owned())
         ));
         seen.jobs.clear();
-        seen.gone_s = None;
+        seen.turn.clear();
+        (seen.gone_s, seen.cut_s) = (None, None);
     }
     if state != before
         && let Err(error) = store.set_record(RECORD, &state.to_json().to_string())
@@ -501,6 +531,20 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_cut_off_with_its_runner_is_told_once_the_runner_stays_gone() {
+        let mut s = seen(0, None);
+        assert!(!cut_turn(&mut s, &live(true, "r1", false, &[]), 0));
+        // The state survives the reboot in the store; Omnigent may forget or keep the turn.
+        let mut s = State::from_json(&State { tasks: BTreeMap::from([("x.md".to_owned(), s)]), ..State::default() }.to_json()).tasks.remove("x.md").unwrap_or_default();
+        assert!(!cut_turn(&mut s, &live(false, "r1", true, &[]), 60), "perhaps only the connection");
+        assert!(cut_turn(&mut s.clone(), &live(false, "r1", true, &[]), 120));
+        assert!(cut_turn(&mut s.clone(), &live(false, "", false, &[]), 120));
+        assert!(!cut_turn(&mut s, &live(true, "r2", false, &[]), 120), "something else woke it");
+        assert!(!cut_turn(&mut s, &live(true, "r2", true, &[]), 180));
+        assert!((4..9).all(|n| !cut_turn(&mut s, &live(false, "r2", true, &[]), n * 60)), "an idle agent lost nothing");
+    }
+
+    #[test]
     fn first_resume_then_wait_then_replace() {
         assert_eq!(step(&seen(0, None), &[], 5000), Step::Resume);
         assert_eq!(step(&seen(0, Some(5000)), &[], 5000 + 599), Step::Wait);
@@ -527,7 +571,7 @@ mod tests {
     #[test]
     fn state_round_trips() {
         let mut state = State::default();
-        state.tasks.insert("x.md".into(), Seen { jobs: vec!["a".into()], runner: "r".into(), gone_s: Some(5), ..seen(3, Some(4)) });
+        state.tasks.insert("x.md".into(), Seen { jobs: vec!["a".into()], runner: "r".into(), gone_s: Some(5), turn: "r".into(), cut_s: Some(6), ..seen(3, Some(4)) });
         state.replaces_s = vec![9];
         state.outage_s = Some(7);
         state.refused_s = Some(8);

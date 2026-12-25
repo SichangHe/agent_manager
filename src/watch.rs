@@ -2656,7 +2656,8 @@ fn tell_reboot() {
             }
             let text = format!(
                 "This machine restarted at {started}. Agents that ran here lost their running processes; \
-                 check your tasks with `amh task show` and restart or nudge the ones that should still be working."
+                 those cut off in the middle of a turn or with background commands get a message from amh within some minutes, the idle ones wake at their next message. \
+                 Programs outside agents (tmux sessions, servers started by hand) stay gone; check that your tasks go on."
             );
             omnigent::send(&settings, &address, &crate::work::envelope("amh", &text))
         });
