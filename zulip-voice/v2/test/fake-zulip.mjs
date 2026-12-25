@@ -53,7 +53,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
       operator === 'stream' ? m.stream_id === Number(operand) : operator === 'topic' ? m.subject === operand : operator === 'sender' ? m.sender_id === Number(operand) : operator === 'is' && operand === 'unread' ? !m.flags.includes('read') : true));
     if (anchor === 'newest') return list.slice(-num_before);
     const a = Number(anchor);
-    return [...list.filter(m => m.id < a).slice(-num_before), ...list.filter(m => m.id === a && include_anchor), ...list.filter(m => m.id > a).slice(0, num_after)];
+    return [...(num_before > 0 ? list.filter(m => m.id < a).slice(-num_before) : []), ...list.filter(m => m.id === a && include_anchor), ...list.filter(m => m.id > a).slice(0, num_after)];
   }
 
   /** The relay's answer to a request message (`service/protocol.md`), posted as a message in the relay channel like the real service does. */

@@ -942,7 +942,7 @@ scenarios.oldThreadsAreInTheSecondList = async ctx => {
 scenarios.readingGoesOnAtTheEndWord = async ctx => {
   const {fake, app} = await endWordWorld(ctx, 'the weather is nice today', fake => { fake.post({topic: 'alpha', content: report('Alpha work')}); });
   fake.holdRelay(req => req.op === 'stt');
-  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
+  await app.page.evaluate(() => { window.__micGain.gain.value = 0.0002; window.__voice.vctl.hear.keyword('TOMATO'); });   // the human is silent then (reading waits for a quiet microphone)
   await app.waitFor('reading while the transcript is held', () => window.__voice.player.position().status === 'playing', undefined, 5000);
   const mine = () => fake.messages.filter(m => m.sender_id === HUMAN && /weather is nice/.test(m.content));
   assert.equal(mine().length, 0, 'the transcript was not held: the test shows nothing');
