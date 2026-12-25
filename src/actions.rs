@@ -977,6 +977,36 @@ fn short(values: &Value) -> Result<u8, String> {
             }
             Ok(0)
         }
+        // oak_notes_reconcile.md: "an agent in an in-depth conversation with the human should kick all other work to others with minimum effort"
+        // 🧑 "it's a good idea to have an AMH command to Send the Last message, and forward it to others. This may have a. Data race problem ... it's fine because we know which. Is the latest message agents read"
+        "forward" => {
+            let settings = settings::load().map_err(|message| format!("amh: {message}"))?;
+            let store = Store::new(&settings);
+            let me = match (text("task_file"), omnigent::own_address()) {
+                (None, Ok(address)) => address,
+                (named, _) => store.own(named)?.address().to_owned(),
+            };
+            let who = text("who").unwrap_or_default();
+            if crate::remote::topic_for(&settings, &store, who)?.is_none() && agents::address_of(&store, who)? == me {
+                return Err("amh: that is you; nothing was forwarded".to_owned());
+            }
+            let n = text("last").and_then(|n| n.parse().ok()).unwrap_or(1);
+            let database = crate::database::Database::open(&store.state_dir.join("amh.sqlite3"))?;
+            let mut parts = Vec::new();
+            for name in database.human_mail_to(&me, n)? {
+                let stored = fs::read_to_string(store.root.join("manager_mail").join(&name))
+                    .map_err(|error| format!("amh: nothing was forwarded: cannot read {name}: {error}"))?;
+                parts.push(decide::human_words(&name, &stored));
+            }
+            if parts.is_empty() {
+                return Err("amh: nothing was forwarded: amh delivered no message of the human to you. If the human typed into your session, pass the words on with `amh tell agent WHO --human`".to_owned());
+            }
+            let words = parts.join("\n\n");
+            long("tell", "agent", serde_json::json!({"who": who, "human": true, "task_file": values["task_file"],
+                "text": format!("The human wrote this to another agent, which hands it to you: take it over and answer the human.\nHuman (verbatim):\n{words}")}))?;
+            say(&format!("Forwarded to {who}, which answers the human:\n{words}\n"));
+            Ok(0)
+        }
         "say" => {
             let settings = settings::load().map_err(|message| format!("amh: {message}"))?;
             let store = Store::new(&settings);

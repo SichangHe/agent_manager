@@ -15,7 +15,7 @@ const OVERVIEW: &str = "What managers need to know:
   - done: only via `amh task close TASK.md`, which refuses while open items remain, stops the agent, moves the task to `previous`, and tells the human.
 - Open items: `amh todo` for your own; `amh task give` for an agent you manage. When only some items wait, use `amh todo wait` instead of blocking the task; waiting items are not reminded about.
 - Where a task sits in the task list follows its status; `amh task place TASK --under SECTION` pins it elsewhere when the human says so.
-- Messages: `amh tell manager`, `amh tell human`, `amh tell agent WHO` (any agent, peers included; WHO is its task file, e.g. `notes_reconcile.md`). The watcher delivers queued messages and human email, routes mail addressed `for manager` to the manager, and reminds idle agents of ready items.
+- Messages: `amh tell manager`, `amh tell human`, `amh tell agent WHO` (any agent, peers included; WHO is its task file, e.g. `notes_reconcile.md`), `amh forward WHO` (hands the human's last message to you, word for word, to another agent, which answers the human). The watcher delivers queued messages and human email, routes mail addressed `for manager` to the manager, and reminds idle agents of ready items.
 - Watching agents: `amh agent problems`, `amh agent status TASK`, `amh agent replace`, `amh agent compact`.
 - Main manager: `amh manager become` makes you the main manager when the human asks; `amh manager watchers` restarts the watcher after amh changes; `amh manager worktree` lists uncommitted changes in manager-owned repositories.
 - The watcher archives events and resolved requests older than 30 days, and commits and pushes work-log Markdown hourly; you need not commit task files.
@@ -45,6 +45,11 @@ pub fn command() -> Command {
     .subcommand(Command::new("say").about("The human: send an agent a request from you.").long_about("The human: send an agent a request from you.\n\nIt reaches the agent within seconds, exactly like a message from you. Without TEXT your editor opens.")
         .arg(Arg::new("task").required(true).value_name("NAME"))
         .arg(Arg::new("text").required(false).value_name("TEXT"))
+    )
+    .subcommand(Command::new("forward").about("Hand the human's last message to you, word for word, to another agent, which then answers the human.").long_about("Hand the human's last message to you, word for word, to another agent.\n\nThat agent takes it over: its end-of-turn reply goes to the human. Nothing else is needed; amh prints the text it forwarded. It is the last message amh delivered to you, from Zulip, email or `amh say`; what the human typed straight into your session is not known to amh, so pass that on with `amh tell agent WHO --human`.")
+        .arg(Arg::new("who").required(true).value_name("WHO").help("its task file name, or its address"))
+        .arg(Arg::new("last").short('n').long("last").value_name("N").value_parser(["1", "2", "3", "4", "5", "6", "7", "8", "9"]).help("the last N messages instead of one, e.g. when the human's thought came in several"))
+        .arg(Arg::new("task_file").long("task-file").value_name("NAME.md").help("your task file, when `amh` cannot tell who you are"))
     )
     .subcommand(Command::new("keywords").about("List the words that, at the start of the human's message in a task's thread, make amh act (interrupt, status, replace, terminate, for manager), in English and Chinese.")
         .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).help("one JSON array for clients (the web app's buttons and help): id, does, does_zh, spellings, message"))

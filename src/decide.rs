@@ -433,6 +433,17 @@ pub fn stored_mail(subject: &str, body: &str) -> String {
     format!("Subject: {subject}\n\n{body}")
 }
 
+/// Starts the note on the asker's open items that amh adds to a stored message of the human.
+pub const OPEN_ITEMS_NOTE: &str = "\n\n(amh: your open items for the human are below.";
+
+/// The human's own words in a stored message, to hand to another agent: without the note amh added for the agent it was sent to. Pure.
+pub fn human_words(name: &str, stored: &str) -> String {
+    let stored = work::unix_lines(stored);
+    let own = stored.rsplit_once(OPEN_ITEMS_NOTE).map_or(stored.as_str(), |(own, _)| own);
+    let subject = own.lines().next().and_then(|line| line.strip_prefix("Subject: ")).unwrap_or_default();
+    mail_text(name, own, crate::mail::tag_of(subject).unwrap_or_default(), false)
+}
+
 /// What the human wrote since `since_unix`, across all tasks, oldest first: one line per stored message with its local time, task tag, file and first own line.
 ///
 /// `entries` are the stored mail files as name, modification time (Unix seconds) and text. Only the human's Zulip messages (`zulip-*.txt`) and emails (`HASH-N.txt`) count; routed notifications and other files do not. Quoted lines (`>`) are skipped, so a reply shows what the human added.
@@ -1440,6 +1451,36 @@ mod tests {
             ("claude".into(), String::new(), String::new(), None)
         );
         assert_eq!(t("replace this agent with gemini flash high").1, "");
+    }
+
+    #[test]
+    fn forwarded_words_are_only_the_humans() {
+        let note = format!("{} Resolve each one.)\n- human.md#1: x", super::OPEN_ITEMS_NOTE);
+        assert_eq!(super::human_words("zulip-1.txt", &format!("Subject: [t_one] Zulip message\n\nDo X.\n\nAnd \"Y\"{note}")), "Do X.\n\nAnd \"Y\"");
+        assert_eq!(super::human_words("mail-edit-1.txt", "Subject: [t_one] said with amh say\n\nDo X.\n"), "Do X.");
+    }
+
+    #[test]
+    fn the_last_messages_of_the_human_to_an_agent_are_found() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("amh-forward-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir)?;
+        let database = crate::database::Database::open(&dir.join("amh.sqlite3"))?;
+        for (kind, to, block) in [
+            ("message delivered", "omnigent://a", "(record and delegate manager_mail/zulip-1.txt)"),
+            ("message rerouted", "omnigent://a", "(record and delegate manager_mail/zulip-2.txt)"),
+            ("message delivered", "omnigent://a", "(record and delegate manager_mail/routed-human-1-9.txt)"),
+            ("message delivered", "omnigent://a", "Continue your ready items"),
+            ("message delivered", "omnigent://b", "(record and delegate manager_mail/zulip-3.txt)"),
+            ("delivery started", "omnigent://a", "(record and delegate manager_mail/zulip-4.txt)"),
+        ] {
+            crate::log::event(&dir, kind, "t.md", serde_json::json!({"to": to, "block": block}))?;
+        }
+        assert_eq!(database.human_mail_to("omnigent://a", 1)?, ["zulip-2.txt"]);
+        assert_eq!(database.human_mail_to("omnigent://a", 5)?, ["zulip-1.txt", "zulip-2.txt"]);
+        assert!(database.human_mail_to("omnigent://c", 1)?.is_empty());
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     #[test]
