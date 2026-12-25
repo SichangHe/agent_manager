@@ -1297,7 +1297,7 @@ async function checkVoice() {
 
 function persist() { vctl.prebuildCommands(); clearTimeout(persist.t); persist.t = setTimeout(saveCache, 800); }
 /** What the next opening shows at once. A browser gives a page about 5 MB: with long messages the whole did not fit, nothing was kept, and the page opened empty. */
-function saveCache() { if (![600, 300, 120, 40].some(n => store.set('voice2-cache', model.snapshot(current, n)))) log('app', 'no room to keep messages for the next opening'); }
+function saveCache() { if (![600, 300, 120, 40, 15, 5].some(n => store.set('voice2-cache', model.snapshot(current, n)))) log('app', 'no room to keep messages for the next opening'); }
 
 const events = createEvents({core, zulip, log, eventTypes: ['message', 'update_message_flags', 'update_message', 'delete_message'], onInit, onEvent, onState: renderConn});
 
