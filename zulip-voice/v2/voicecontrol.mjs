@@ -54,7 +54,7 @@ export function createVoiceControl(ctx) {
 
   // ---- state kept here: I/O only ----
   let voiceControl = store.get('voice2-vc', false), voiceListening = false;   // a saved "on" needs one tap after load before the microphone may open
-  let utteranceCount = 0, lastOnsetUtt = null, utterancePending = false, utteranceTimer = 0, clipsInFlight = 0, pieceBusy = false, finalHeard = -1;   // `finalHeard`: the newest utterance whose final transcript is there
+  let utteranceCount = 0, lastOnsetUtt = null, utterancePending = false, utteranceTimer = 0, clipsInFlight = 0, pieceBusy = false;
   const pieceUtt = new Map();   // recorder piece id -> utterance id
   const timers = new Map(), blobs = new Map();   // core timer -> JS timer; utterance id -> its audio
   let failed = [], base = '', lastText = '', held = false, shown = 0;
@@ -374,7 +374,6 @@ export function createVoiceControl(ctx) {
     const b = bits(), command = !!(b & STATE.command) || !!(b & STATE.choice), reply = (!!(b & STATE.session) && !(b & STATE.command)) || inReply;
     const prompt = getLang() === 'zh' ? (command ? ZH_COMMAND_PROMPT : DOMAIN_PROMPT_ZH) : reply && (meta.speechMs ?? 0) >= 1500 ? DOMAIN_PROMPT : EN_HINT;   // names no control word: the model echoes it on noise
     let r = await voice.stt(blob, prompt, !(b & (STATE.session | STATE.choice)), {patient: !!meta.final || (!meta.piece && sessionOpen()), lang: sttLang(), preview: !final});
-    if (!final && finalHeard >= utt) return;   // the whole piece is known already: its preview gave way to it and came later
     // 🧑 "if the front end. Detects something like the start words. But confidence is low. Then. We should request the backend to do it again. And confirm."
     if (r.ok && standby && (r.noSpeechProb > 0.6 || r.avgLogprob < -1.0) && Date.now() - lastHitAt < 3000) { log('vc', 'local start-word hit with low server confidence; retrying backend transcription'); const retry = await voice.stt(blob, undefined, true, {lang: sttLang()}); if (retry.ok) r = retry; }
     // 🧑 2026-12-13 "The web app currently eats my input": a network blip on the upload dropped a reply clip (log 03:23:38); retry a final clip twice before giving up
@@ -388,7 +387,6 @@ export function createVoiceControl(ctx) {
     log('vc', `heard "${r.text}" (speech ${Math.round(meta.speechMs ?? 0)}ms, no_speech ${r.noSpeechProb?.toFixed(2)}, logprob ${r.avgLogprob?.toFixed(2)})`);
     vs(TAG.threads, threadLines());
     const before = bits();
-    if (final) finalHeard = Math.max(finalHeard, utt);
     vs(final ? TAG.final : TAG.partial, r.text, utt, meta.speechMs ?? 0, r.noSpeechProb ?? 0, r.avgLogprob ?? 0);
     if (final && meta.piece && reply) rejoin(blob, meta, utt);
     if (standby) noteStartResult(!!(bits() & (STATE.session | STATE.choice)) || !!(before ^ bits()), blob, meta.ms);

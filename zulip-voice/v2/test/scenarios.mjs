@@ -763,7 +763,7 @@ for (const [name, on, talksOn] of [['partsHeardAgainAsOne', true, true], ['parts
   await sleep(talksOn ? 500 : 2000);
   assert.deepEqual(behind, on && talksOn ? [false, false, true] : [false, false]);
 };
-// A piece's preview still being transcribed when the piece ends (M1, 2026-12-25: the pair took 8.8 s): it is marked so that it gives way, and coming last it changes nothing.
+// A piece's preview still being transcribed when the piece ends (M1, 2026-12-25: the pair took 8.8 s): it is marked so that it gives way, and coming last it changes nothing (the core drops it).
 scenarios.previewGivesWayToTheFinal = async ctx => {
   const {fake, app} = await world(ctx, {fakeMic: 'silent', prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false, 'voice2-join': false}});
   let asked = 0; const marks = []; fake.setStt(req => { marks.push(!!req.preview); return marks.length > 1 ? 'we are using' : 'We are using the ghost stuff.'; });
