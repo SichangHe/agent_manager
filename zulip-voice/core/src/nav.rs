@@ -56,9 +56,9 @@ pub enum Ev {
 pub enum Ask {
     /// Read from this chunk (cursor, a replacement, a tap on a sentence).
     From(At),
-    /// A skip: chunk or `whole` message, `dir` -1/0/1, `count` times; `restart`: back restarts a chunk played over 2 s (keyboard; the voice's "previous message" does not);
+    /// A skip: chunk or `whole` message, `dir` -1/0/1, `count` times; a message back from the middle of one goes to its beginning first;
     /// `anchor`: where the human is when nothing was heard (nvim: the message under the cursor); `defer`: show the target, play after the debounce.
-    Nav { whole: bool, dir: i32, count: u32, restart: bool, anchor: Option<u64>, defer: bool },
+    Nav { whole: bool, dir: i32, count: u32, anchor: Option<u64>, defer: bool },
     /// The newest message of others.
     Latest,
     /// The message playing (or heard last) from its start.
@@ -203,10 +203,10 @@ impl Nav {
                 match at {
                     Some((id, _)) => self.play_from(k, (id, 0), 0),
                     // nothing playing or heard: the same as a keyboard "previous message" (both shells)
-                    None => return self.ask(key, Ask::Nav { whole: true, dir: -1, count: 1, restart: true, anchor: None, defer: false }, now),
+                    None => return self.ask(key, Ask::Nav { whole: true, dir: -1, count: 1, anchor: None, defer: false }, now),
                 }
             }
-            Ask::Nav { whole, dir, count, restart, anchor, defer } => {
+            Ask::Nav { whole, dir, count, anchor, defer } => {
                 let in_burst = self.burst.filter(|b| b.key_ix == k && now < b.until);
                 let playing = self.playing.filter(|(pk, _)| *pk == k).map(|p| p.1);
                 // "again": the chunk (or message) playing, else the one heard last, from its start; with neither, the one before
@@ -223,7 +223,7 @@ impl Nav {
                 let mut r = Jump::Nothing;
                 let mut moved = None;
                 for _ in 0..count.max(1) {
-                    let s = Skip { whole, dir, played_ms: self.play_ms, from: from.map(|(a, b)| (a, b as i64)), burst, no_restart: !restart, heard: self.spots[k].last.map(|(a, b)| (a, b as i64)), anchor };
+                    let s = Skip { whole, dir, played_ms: self.play_ms, from: from.map(|(a, b)| (a, b as i64)), burst, heard: self.spots[k].last.map(|(a, b)| (a, b as i64)), anchor };
                     r = plan::jump(&msgs, &s);
                     match r { Jump::To(id, idx) => { from = Some((id, idx)); moved = from; burst = true; } _ => break }
                 }

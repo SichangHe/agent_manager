@@ -19,7 +19,7 @@ async function play(ctx, s) {
   let fake, second;
   const learn = (id, text) => heardOf.set(id, messageChunks(parseAgentMessage(text).body).chunks.filter(c => c.speech).map(c => c.speech.replaceAll('\u2029', '')));
   const post = m => {
-    const id = fake.post({topic: m.topic ?? 'alpha', content: m.text, sender: m.by === 'human' ? HUMAN : IDS.BOT, unread: m.unread ?? m.by !== 'human'});
+    const id = fake.post({topic: m.topic ?? 'alpha', content: m.text, sender: m.by === 'human' ? HUMAN : IDS.BOT, unread: m.unread ?? m.by !== 'human', daysAgo: m.days_ago});
     ids.set(m.as, id); learn(id, m.text);
   };
   const w = await world(ctx, {topic: s.open ?? 'alpha', live: s.steps.some(x => x.update), fakeMic: 'silent', fakeOpts: {ttsMsPerChunk: 1000},

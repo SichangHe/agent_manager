@@ -185,6 +185,8 @@ const VERIFY_MS: u64 = 8000;
 const TRANSCRIBE_WAIT_MS: u64 = 25_000;
 const VERIFY_GRACE_MS: u64 = 1500;   // after the end sound: a transcript without the end word may be followed by the utterance that holds the last words
 const PULSE_MS: u64 = 5000;
+/// A stream delivers the words said before the spotted end word about this much later.
+const STREAM_LAG_MS: u64 = 2000;
 const END_QUIET_MS: u64 = 1000;
 /// How long the spoken end word lasts: its audio began this long before the spotter's end time.
 const END_WORD_MS: u64 = 700;
@@ -232,6 +234,10 @@ struct KwCheck { kw: Kw, utt: u64, n: u64, denied: bool, undo: Option<(Session, 
 /// (session count), kept only until those transcripts are in.
 #[derive(Clone, Debug)]
 struct Lost { s: Session, wait: Vec<(u64, usize)>, back: Option<u64> }
+/// A reply ended by the end word whose last clips were not transcribed yet when a start or command word opened the next session (web log 2026-12-25 19:58:50: the reply was sent 1.3 s
+/// before its last piece of 17 words came back): it goes to `to` when they are in, at the latest `TRANSCRIBE_WAIT_MS` after `at`.
+#[derive(Clone, Debug)]
+struct Late { s: Session, to: String, wait: Vec<u64>, at: u64 }
 #[derive(Clone, Debug)]
 struct Choice { names: Vec<String>, confirm: bool }
 /// One queue owns all audio: a sound, a reading (message chunks: `Play`), or an action that waits its turn.
@@ -304,12 +310,15 @@ pub struct Core {
     /// 🧑 2026-12-19 "It's eating my input": utterances whose speech began in a reply the human then sent by hand, with the words of each already in the draft that went.
     /// Their transcript comes after the send: it opens a new reply (dictated words are never dropped, reply.rs R3), less the words already sent (R1).
     hand_late: Vec<(u64, usize)>,
+    late: Vec<Late>,
     /// The shell's recognizer streams (it reports `Segment`s, nvim): its transcripts lag the speech and an utterance is numbered only when its first words arrive.
     stream_seen: bool,
     /// The text being added starts with the start word (`add_text`): the utterance's earlier wording was that start word, never kept as unsure text.
     restarted: bool,
     /// Since the spotter heard the end word, a transcript carrying it arrived.
     end_heard: bool,
+    /// An utterance ended without the end word `STREAM_LAG_MS` or more after it was spotted: the recognizer has caught up and misheard it, no transcript with it is to come.
+    end_misheard: bool,
     /// An ended utterance of the reply was just given other words (`revised`): the running one may have lost them to it, so its old wording is not kept beside the new.
     words_moved: bool,
     /// Since when the reading's audio is loading (`Waiting(true)`), `None` when it is not.
@@ -373,6 +382,7 @@ impl Core {
         self.now = now;
         self.pending.retain(|_, t| now.saturating_sub(*t) < PENDING_MAX_MS); self.clipped.retain(|u| self.pending.contains_key(u));
         self.on_event(ev);
+        self.send_late(false);
         // one owner of audio: a chunk the shell's player started while a sound owns the line is paused at once (sounds and chunks are one queue)
         if self.playing && self.cur_sound.is_some_and(|id| id != self.wait_id) { self.pause_msg(); }
         self.release_urgent();
@@ -382,7 +392,7 @@ impl Core {
         self.settle();
         self.start_waiting();
         // speech whose transcript never comes expires after PENDING_MAX_MS; something must look again then
-        if (!self.pending.is_empty() || !self.jobs.is_empty() || self.switch_wait()) && self.s.is_none() && !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
+        if (!self.pending.is_empty() || !self.jobs.is_empty() || self.switch_wait() || !self.late.is_empty()) && (self.s.is_none() || !self.late.is_empty()) && !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
         std::mem::take(&mut self.out)
     }
 
@@ -416,7 +426,7 @@ impl Core {
             Ev::Topics(t) => { self.topics = t; self.all_threads.clear(); }
             Ev::Threads(t) => { self.all_threads = t; self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
-            Ev::VoiceOn(on) => { self.lost_new_ids(); self.open_new_ids(); self.last_final = None; self.last_reply_utt = 0; self.start_utt = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.word_done_utt = 0; self.spotted_ms = None; self.done_cmd.clear(); self.closed = None; self.ntok_at.clear(); self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
+            Ev::VoiceOn(on) => { self.send_late(true); self.lost_new_ids(); self.open_new_ids(); self.last_final = None; self.last_reply_utt = 0; self.start_utt = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.word_done_utt = 0; self.spotted_ms = None; self.done_cmd.clear(); self.closed = None; self.ntok_at.clear(); self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
             Ev::Dictating(d) => self.dictating = d,
             Ev::Keyword { word, end_ms } => { self.out.push(Act::Heard(format!("[{word:?}]").to_uppercase())); self.last_final = None; if let Some(role) = self.role_of(word) { self.on_keyword(role, end_ms) } }
             Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }
@@ -428,7 +438,7 @@ impl Core {
                 if self.mode == Mode::Command && self.s.is_some() && !normalize(&text).is_empty() && (self.cmd_heard.0 != utt || self.cmd_heard.1 != *text) { self.cmd_heard = (utt, text.clone(), self.now); } self.on_text(utt, text.clone(), false, None); self.on_missed_word(utt, &text, false); }
             // idempotent: the same final delivered again straight away (a shell retry) changes nothing
             Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); } if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text.clone(), true, Some((speech_ms, no_speech, logprob))); self.on_missed_word(utt, &text, true); } }
-            Ev::Failed { utt } => { if let Some(c) = &mut self.cmd_end { if utt <= c.1 { c.2 = true; } } self.hand_late.retain(|h| h.0 != utt); if self.check.as_ref().is_some_and(|c| c.utt == utt) { self.check = None; } self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
+            Ev::Failed { utt } => { for l in &mut self.late { l.wait.retain(|u| *u != utt); } if let Some(c) = &mut self.cmd_end { if utt <= c.1 { c.2 = true; } } self.hand_late.retain(|h| h.0 != utt); if self.check.as_ref().is_some_and(|c| c.utt == utt) { self.check = None; } self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
             Ev::ChunkStarted => {
                 let asked = self.playing;
                 self.playing = true; self.content = true; self.play_tries = 0; self.disarm(Timer::PlayAck);
@@ -438,8 +448,8 @@ impl Core {
                 // 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is pending or playing; the shell's chunk is paused and `Play` is queued behind the prompt
                 // a shell that polls its player reports a start late, also one that began before a session opened (voice sim `fuzz_polling_shell`, seed 8754):
                 // inside a session the reading never plays, nor waits in the line to play there; it goes on when the session ends
-                if self.sound_busy() { self.pause_msg(); if !self.user_held && !self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { if self.s.is_some() { self.resume_pending = true; } else { self.chunk(); } } }
-                else if !asked && self.s.is_some() { self.pause_msg(); if !self.user_held { self.resume_pending = true; } self.log("a reading the shell started is inside a session: paused, it goes on after"); }
+                if self.sound_busy() { self.pause_msg(); if !self.user_held && !self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { if self.s.is_some() && !self.reply_tail() { self.resume_pending = true; } else { self.chunk(); } } }
+                else if !asked && self.s.is_some() && !self.reply_tail() { self.pause_msg(); if !self.user_held { self.resume_pending = true; } self.log("a reading the shell started is inside a session: paused, it goes on after"); }
             }
             // the shell's poll also reports a reading dropped while nothing played (a switch): that says nothing about the thread's unread messages
             Ev::ChunkEnded { more } => {
@@ -550,7 +560,7 @@ impl Core {
             }
         }
         if (!loading && !self.held_for_speech) || self.offline { self.stop_waiting(); }
-        if (loading || self.held_for_speech) && !self.offline && self.cur_sound.is_none() && self.jobs.is_empty() && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && !self.speech_recent() {
+        if (loading || self.held_for_speech) && !self.offline && self.cur_sound.is_none() && self.jobs.is_empty() && (self.s.is_none() || self.reply_tail()) && self.choice.is_none() && !self.dictating && !self.suspended && !self.speech_recent() {
             self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id); self.cur_waiting = true; self.wait_id = id; self.out.push(Act::Sound { id, sound: Sound::Waiting });
         }
     }
@@ -590,7 +600,7 @@ impl Core {
         while self.cur_sound.is_none() {
             match self.jobs.pop_front() {
                 // 🧑 2026-12-05 "nothing talks over me": reading or the announce of a switch waits for the human to stop speaking
-                Some(j) if self.speaking() && matches!(j, Job::Chunk | Job::Sound(Sound::Announce(_))) && self.gate_since.get_or_insert(self.now).saturating_add(GATE_MAX_MS) > self.now => { self.jobs.push_front(j); break; }
+                Some(j) if self.speaking_now() && matches!(j, Job::Chunk | Job::Sound(Sound::Announce(_))) && self.gate_since.get_or_insert(self.now).saturating_add(GATE_MAX_MS) > self.now => { self.jobs.push_front(j); break; }
                 Some(Job::Sound(sound)) => {
                     self.gate_since = None; self.pause_msg(); self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id);
                     self.cur_urgent = if let Sound::Urgent(t, _) = &sound { Some(t.clone()) } else { None };
@@ -642,7 +652,7 @@ impl Core {
     /// Reading resumes by itself when nothing else holds it.
     fn settle(&mut self) {
         let why = if !self.on { Some("voice control is off") } else if !(self.cfg.autoplay || self.resume_pending) { Some("autoplay is off") } else if !self.content { Some("nothing to read") }
-            else if self.playing { Some("already reading") } else if self.replace.is_some() { Some("waiting for the replacement of a deleted message") } else if !self.idle() { Some("a sound or session is open") } else if self.speaking() { Some("the human is speaking") }
+            else if self.playing { Some("already reading") } else if self.replace.is_some() { Some("waiting for the replacement of a deleted message") } else if !(self.idle() || self.reply_tail() && self.choice.is_none() && !self.sound_busy()) { Some("a sound or session is open") } else if self.speaking_now() { Some("the human is speaking") }
             else if self.switch_wait() { Some("switching") } else if self.suspended { Some("paused by voice") } else if self.user_held { Some("the human paused") } else if self.dictating { Some("the human is typing") } else { None };
         // 🧑 2026-12-05 19:33:05 reading did not start after "Switch back" and the log said nothing: after arriving on a thread the core says why it reads or not (once per reason)
         if self.arrived && self.last_why != why { self.last_why = why; self.log(&match why { None => format!("autoplay: reading {}", self.cur_thread), Some(w) => format!("autoplay: not reading {}: {w}", self.cur_thread) }); }
@@ -835,7 +845,7 @@ impl Core {
         let to = self.cur_thread.clone();
         if let Some(s) = &mut self.s { s.verifying = true; s.verify_at = now; s.to = to; }
         self.reply(reply::Ev::EndHeard);
-        self.end_heard = false;
+        self.end_heard = false; self.end_misheard = false;
         self.out.push(Act::Flush);
         // 🧑 the end word on an empty reply plays Cancel only, never Done: when nothing was heard (the recorder may still hold speech: the flush brings it) the Done waits for the reply, and the send decides
         let likely = !normalize(&self.text()).is_empty() || self.has_pending() || self.s.as_ref().is_some_and(|s| self.last_speech_ms >= s.opened);
@@ -873,7 +883,8 @@ impl Core {
         if self.has_pending() && (waited < VERIFY_MS || (transcribing && waited < TRANSCRIBE_WAIT_MS)) { self.arm(Timer::Verify, VERIFY_GRACE_MS); return; }
         // 🧑 2026-12-13 nvim log 16:41:00-16:41:02: a streaming recognizer delivers the words said before the end word about 2 s after it was spotted; the reply waits for the
         // transcript that carries the end word (at most VERIFY_MS), else "What do you reckon, Tomato?" was sent without "What do you reckon"
-        if self.stream_seen && !self.end_heard && self.now.saturating_sub(s.verify_at) < VERIFY_MS { self.arm(Timer::Verify, VERIFY_GRACE_MS); return; }
+        // (🧑 2026-12-25 "After I exit ... there is a large lag": 9.1 s when no transcript carried the word; the reply goes once an utterance ended without it)
+        if self.stream_seen && !self.end_heard && !self.end_misheard && self.now.saturating_sub(s.verify_at) < VERIFY_MS { self.arm(Timer::Verify, VERIFY_GRACE_MS); return; }
         self.send(Why::EndHeard);
     }
 
@@ -989,6 +1000,15 @@ impl Core {
         if self.empty_run >= 2 { return live.into_iter().any(|(_, t)| self.now.saturating_sub(*t) < NOISY_SPEAKING_MS); }
         live.into_iter().next().is_some()
     }
+    /// The reply is said, its last clip cut, and only its transcript is awaited: nothing more of the microphone belongs to it, so reading goes on at once
+    /// (🧑 2026-12-25 "After I exit, either input or command mode, there is a large lag": it waited the 2-4 s of the transcription). Not with a streaming recognizer:
+    /// it still hears the last words from the open microphone, and the reading would get into them.
+    pub fn reply_tail(&self) -> bool { self.mode == Mode::Input && !self.stream_seen && self.s.as_ref().is_some_and(|s| s.verifying && s.done_played) }
+    /// The human is speaking: in `reply_tail`, only speech that began after the end word.
+    fn speaking_now(&self) -> bool {
+        if !self.reply_tail() { return self.speaking(); }
+        self.s.as_ref().is_some_and(|s| s.after.iter().any(|u| !self.clipped.contains(u) && self.pending.get(u).is_some_and(|t| self.now.saturating_sub(*t) < STANDBY_SPEECH_MAX_MS)))
+    }
     /// Speech began moments ago and its clip has not ended: the waiting sound holds off.
     fn speech_recent(&self) -> bool { self.pending.iter().any(|(u, t)| !self.clipped.contains(u) && self.now.saturating_sub(*t) < WAIT_SPEECH_HOLD_MS) }
     fn has_pending(&self) -> bool { self.pending.keys().any(|u| (*u > self.floor_utt || self.owed(*u)) && !self.s.as_ref().is_some_and(|s| s.after.contains(u))) }
@@ -1069,6 +1089,12 @@ impl Core {
     }
     fn on_text(&mut self, utt: u64, text: String, fin: bool, q: Option<(u64, f64, f64)>) {
         self.max_utt = self.max_utt.max(utt);
+        if let Some(l) = self.late.iter_mut().find(|l| l.wait.contains(&utt)) {
+            if !fin { return; }
+            l.wait.retain(|u| *u != utt); l.s.pieces.insert(utt, (text, true));
+            self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end();
+            return;
+        }
         if !self.dictating && self.check_kw(utt, &text, fin) { self.note_transcript_end(); return; }
         if fin { self.lost_final(utt, &text); }
         // a final of the reply a cancel word discarded, while that word waits for its transcript: kept, in case the cancel is undone
@@ -1146,6 +1172,7 @@ impl Core {
             let ws: Vec<&str> = heard.split_whitespace().collect();
             if ws.len() <= skip { if fin { self.note_transcript_end(); } return; }
             heard = ws[skip..].join(" ");
+            if !fin && self.stream_seen { self.clipped.remove(&utt); }   // more speech in it
             }
         }
         if utt != self.cur_utt { self.ntok_at.clear(); }
@@ -1251,6 +1278,8 @@ impl Core {
             if self.word_is(&self.cfg.end, "tomato") { self.kw_ms[Kw::Tomato as usize] = Some(self.now); }
             self.send(Why::EndWord);
             self.close_utt(self.cur_ntok - rest.split_whitespace().count());
+            // a stream still has the utterance open for the silence after it (reading came back 1.9 s after the send, nvim 2026-12-25): the speech is over until more words come
+            if !fin && rest.trim().is_empty() && self.pending.contains_key(&utt) { self.clipped.insert(utt); }
             if fin && !rest.trim().is_empty() { self.cur_ntok = rest.split_whitespace().count(); self.standby_final(&rest, None); }
             return;
         }
@@ -1259,7 +1288,7 @@ impl Core {
         self.arm_session_timer();
     }
     /// A final transcript arrived while the end sound is being checked: wait a moment for what follows it, then send.
-    fn after_final_while_verifying(&mut self) { if self.s.as_ref().is_some_and(|s| s.verifying) { self.arm(Timer::Verify, VERIFY_GRACE_MS); } }
+    fn after_final_while_verifying(&mut self) { if let Some(at) = self.s.as_ref().filter(|s| s.verifying).map(|s| s.verify_at) { self.end_misheard |= self.now.saturating_sub(at) >= STREAM_LAG_MS; self.arm(Timer::Verify, VERIFY_GRACE_MS); } }
     /// 🧑 2026-12-04 a reply holds only words spoken after the start word that opened its session: what the stream's window carries from before it, or what an earlier send already used, never goes out again.
     fn new_words(&self, heard: &str) -> String {
         if let Some(r) = after_start(heard, &self.cfg.start) { return self.without_sent_tail(&r); }
@@ -1534,7 +1563,7 @@ impl Core {
         let spoken = ignored.join(" ");
         let heard = spoken.clone();
         let name = ["to ", "a ", "an ", "the ", "agent "].iter().fold(spoken, |n, p| n.strip_prefix(p).map(str::to_string).unwrap_or(n));
-        let ranked = if name.is_empty() { vec![] } else { rank_topics(&self.topics, &name) };
+        let ranked = if name.is_empty() { vec![] } else { self.match_threads(&name) };
         if clear_winner(&ranked) { self.close_session(); let n = ranked[0].0.name.clone(); self.switch_to(&n); return true; }
         // 🧑 2026-11-26 "a sentence heard in command mode that isn't a command must not be thrown away": at least 3 words (or 6 Han characters) join the reply
         // the command word it was said after, in one breath, is no part of it (`clean` cuts a reply at the command word: the whole sentence was dropped, playtest 2026-12-23)
@@ -1563,12 +1592,20 @@ impl Core {
     }
 
     // ---- switching ----
+    fn old_threads(&self) -> Vec<Topic> { self.all_threads.iter().filter(|t| t.old && !t.closed).cloned().collect() }
+    /// The threads that fit a spoken name: the recent ones; the old ones only when no recent one fits well and an old one does (`retire.rs`).
+    fn match_threads(&self, name: &str) -> Vec<(Topic, f64)> {
+        let recent = rank_topics(&self.topics, name);
+        if recent.first().is_some_and(|r| r.1 >= 0.8) { return recent; }
+        let old = rank_topics(&self.old_threads(), name);
+        if old.first().is_some_and(|r| r.1 >= 0.8) { old } else { recent }
+    }
     fn switch_to(&mut self, spoken: &str) {
         if normalize(spoken).is_empty() {
             let names = self.topics.iter().take(3).map(|t| t.name.clone()).collect();
             self.choice = Some(Choice { names, confirm: false }); self.arm(Timer::Choice, CHOICE_MS); self.say(Prompt::Which); return;
         }
-        let ranked = rank_topics(&self.topics, spoken);
+        let ranked = self.match_threads(spoken);
         if ranked.is_empty() { self.say(Prompt::NoAgent(spoken.to_string())); return; }
         let clear = clear_winner(&ranked);
         // 🧑 2026-12-05 "If there's only one option to switch. Then just directly switch": one candidate switches at once, like a clear winner
@@ -1582,7 +1619,7 @@ impl Core {
     fn answer_choice(&mut self, heard: &str) -> bool {
         let Some(ch) = self.choice.clone() else { return false };
         let w = normalize(&after_start(heard, &self.cfg.start).unwrap_or_else(|| heard.to_string()));
-        if let Some(name) = choice_answer(&w, &ch.names, ch.confirm, &self.topics) {
+        if let Some(name) = choice_answer(&w, &ch.names, ch.confirm, &self.topics).or_else(|| choice_answer(&w, &[], ch.confirm, &self.old_threads())) {
             self.choice = None; self.disarm(Timer::Choice); self.close_session();
             self.voice_switch = Some(self.now); self.switching = true; self.drop_command_earcon(); self.out.push(Act::SwitchThread(name)); return true;
         }
@@ -1590,7 +1627,7 @@ impl Core {
         if !ch.confirm && self.s.is_none() {
             // web 2026-12-25 19:57: the name was said twice after "Which agent?", fitted more than one thread, and nothing happened: those threads are offered
             let q = ["switch to ", "go to ", "to ", "agent "].iter().fold(w.clone(), |q, p| q.strip_prefix(p).map(str::to_string).unwrap_or(q));
-            let names: Vec<String> = rank_topics(&self.topics, &q).iter().filter(|r| r.1 >= SUGGEST_MIN).take(3).map(|r| r.0.name.clone()).collect();
+            let names: Vec<String> = self.match_threads(&q).iter().filter(|r| r.1 >= SUGGEST_MIN).take(3).map(|r| r.0.name.clone()).collect();
             if !q.is_empty() && !names.is_empty() && names != ch.names { let one = names.len() == 1; self.say(if one { Prompt::SwitchTo(names[0].clone()) } else { Prompt::Choices(names.clone()) }); self.choice = Some(Choice { names, confirm: one }); self.arm(Timer::Choice, CHOICE_MS); }
             else { self.log(&format!("no answer to the question: {heard:?}")); self.out.push(Act::Notify(Prompt::Unrecognized(heard.to_string()))); }
         }
@@ -1674,6 +1711,21 @@ impl Core {
         self.send_reply(why);
         for (utt, text, fin, q) in std::mem::take(&mut self.held_late) { self.on_text(utt, text, fin, q); }
     }
+    /// Sends the replies whose last words are in (`all`: every one, with the words there are).
+    fn send_late(&mut self, all: bool) {
+        // in the order they were said: a later reply waits for the one before it
+        while self.late.first().is_some_and(|l| all || l.wait.is_empty() || self.now.saturating_sub(l.at) >= TRANSCRIBE_WAIT_MS) {
+            let l = self.late.remove(0);
+            for u in &l.wait { self.pending.remove(u); self.clipped.remove(u); }
+            let raw = Self::cut_end_word(&l.s, Self::compose(&l.s));
+            let text = clean(&raw, &self.cfg);
+            if has_cancel_word(&raw, &self.cfg.cancel) { self.log("the late reply ends with the cancel word: not sent"); continue; }
+            if normalize(&text).is_empty() { self.log("the late reply has no words: not sent"); continue; }
+            self.log("the last words are in: sending the reply that waited for them");
+            self.last_reply = (normalize(&text), self.now);
+            self.out.push(Act::Send(text, l.to));
+        }
+    }
     fn send_reply(&mut self, why: Why) {
         let Some(s) = &self.s else { return };
         let raw = Self::cut_end_word(s, Self::compose(s));
@@ -1682,8 +1734,10 @@ impl Core {
         // the newest utterance the reply's words came from (none: only words kept from a command session)
         let src = s.pieces.keys().chain(s.stash.iter().map(|x| &x.0)).copied().max();
         let to = if s.verifying && !s.to.is_empty() { s.to.clone() } else { self.cur_thread.clone() };
-        let facts = reply::Text { empty: key.is_empty(), cancel_word: has_cancel_word(&raw, &self.cfg.cancel),
-            same_as_last: self.last_reply.0 == key && self.now.saturating_sub(self.last_reply.1) < DUP_MS, new_speech: src.is_some_and(|u| u > self.last_reply_utt) };
+        // the reply's clips still being transcribed (a stream has none: its words come from the open microphone)
+        let wait: Vec<u64> = if why == Why::ControlAfterEnd && !self.stream_seen { self.pending.keys().filter(|u| **u > self.floor_utt && self.clipped.contains(u) && !s.after.contains(u)).copied().collect() } else { vec![] };
+        let facts = reply::Text { empty: key.is_empty() && wait.is_empty(), cancel_word: has_cancel_word(&raw, &self.cfg.cancel),
+            same_as_last: self.last_reply.0 == key && self.now.saturating_sub(self.last_reply.1) < DUP_MS, new_speech: !wait.is_empty() || src.is_some_and(|u| u > self.last_reply_utt) };
         let why_s = match why { Why::EndWord => "end word", Why::EndHeard => "end word (heard on device)", Why::ControlAfterEnd => "a control word after the end word", Why::Timer => "end timer" };
         if facts.cancel_word { self.keep_lost(); }
         let verdict = self.reply(reply::Ev::Finish(why, facts));
@@ -1698,10 +1752,11 @@ impl Core {
         self.out.push(Act::Draft(String::new()));
         match verdict {
             Verdict::Send => {
-                self.last_reply = (key, self.now); self.last_reply_utt = src.unwrap_or(self.cur_utt);
+                self.last_reply = (key, self.now); self.last_reply_utt = wait.iter().copied().chain(src).max().unwrap_or(self.cur_utt);
                 if !s.done_played { self.earcon(Earcon::Done); }
                 if to != self.cur_thread { self.log(&format!("the reply goes to {to}, where it was dictated (the thread shown changed after the end word)")); }
-                self.out.push(Act::Send(text, to));
+                if wait.is_empty() { self.out.push(Act::Send(text, to)); }
+                else { self.log(&format!("its last words are still being transcribed ({}): it goes when they are there", wait.len())); self.late.push(Late { s, to, wait, at: self.now }); }
             }
             // the very words of the reply just sent, from no newer utterance: a replay, not sent twice
             Verdict::Duplicate => self.earcon(Earcon::Empty),
@@ -1817,7 +1872,7 @@ const KWS: [Kw; 4] = [Kw::Attention, Kw::Potato, Kw::Tornado, Kw::Tomato];
 fn mode_u(m: Mode) -> u64 { match m { Mode::Standby => 0, Mode::Input => 1, Mode::Command => 2 } }
 fn u_mode(u: u64) -> Mode { match u { 1 => Mode::Input, 2 => Mode::Command, _ => Mode::Standby } }
 fn w_topic(w: &mut W, t: &Topic) { w.s(&t.name); w.u(t.max_id); w.u(t.unread as u64); w.o(t.prio.map(|p| p as u64)); w.b(t.closed); w.b(t.urgent); }
-fn r_topic(r: &mut R) -> Option<Topic> { Some(Topic { name: r.s()?, max_id: r.u()?, unread: r.u()? as u32, prio: r.o()?.map(|p| p as u32), closed: r.b()?, urgent: r.b()? }) }
+fn r_topic(r: &mut R) -> Option<Topic> { Some(Topic { name: r.s()?, max_id: r.u()?, unread: r.u()? as u32, prio: r.o()?.map(|p| p as u32), closed: r.b()?, urgent: r.b()?, old: false }) }
 
 impl Core {
     /// The state a swap must keep: configuration, thread list, the open session and question, what was heard and done. Not kept: sounds queued or playing (a swap cuts them), the actions not yet taken. Whether reading plays is kept: the next shell carries on the reading, or reports it ended.
@@ -1869,6 +1924,9 @@ impl Core {
         if let Some(l) = &self.lost { w_session(&mut w, &l.s); w.list(&l.wait, |w, (u, n)| { w.u(*u); w.u(*n as u64); }); w.o(l.back); }
         w.o(self.restore_utt);
         w.b(self.name_due); w.b(self.cmd_end.is_some()); let (at, newest, heard) = self.cmd_end.unwrap_or_default(); w.u(at); w.u(newest); w.b(heard);
+        w.list(&self.late, |w, l| { w_session(w, &l.s); w.s(&l.to); w.list(&l.wait, |w, u| w.u(*u)); w.u(l.at); });
+        w.b(self.end_misheard);
+        w.list(&self.all_threads.iter().filter(|t| t.old).collect::<Vec<_>>(), |w, t| w.s(&t.name));
         w.0.join("\x1f")
     }
 
@@ -1936,6 +1994,10 @@ impl Core {
             c.restore_utt = r.o().flatten();
             c.name_due = r.b().unwrap_or(false);
             if let (Some(true), Some(at), Some(newest), Some(heard)) = (r.b(), r.u(), r.u(), r.b()) { c.cmd_end = Some((at, newest, heard)); }
+            c.late = r.list(|r| Some(Late { s: r_session(r)?, to: r.s()?, wait: r.list(|r| r.u())?, at: r.u()? })).unwrap_or_default();
+            c.end_misheard = r.b().unwrap_or(false);
+            let old = r.list(|r| r.s()).unwrap_or_default();
+            for t in c.topics.iter_mut().chain(c.all_threads.iter_mut()) { t.old = old.contains(&t.name); }
         }
         // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
         let l = &c.ledger;
@@ -1947,7 +2009,7 @@ impl Core {
         c.now = now;
         for t in c.pending.values_mut() { *t = mv(*t); }
         for x in c.ntok_at.iter_mut() { x.0 = mv(x.0); }
-        c.cmd_end = c.cmd_end.map(|(at, u, h)| (mv(at), u, h));
+        c.cmd_end = c.cmd_end.map(|(at, u, h)| (mv(at), u, h)); for l in &mut c.late { l.at = mv(l.at); }
         c.loading_since = c.loading_since.map(mv); c.last_interrupt = c.last_interrupt.map(mv); c.cur_announce = c.cur_announce.map(|(n, t)| (n, mv(t))); c.last_speech_ms = mv(c.last_speech_ms); c.cmd_heard.2 = mv(c.cmd_heard.2); c.last_urgent = c.last_urgent.map(mv); c.empty_closed_at = c.empty_closed_at.map(mv); c.spotted_ms = c.spotted_ms.map(mv); c.voice_switch = c.voice_switch.map(mv); c.last_arrival = c.last_arrival.map(|(a, b, t)| (a, b, mv(t))); c.last_reply.1 = mv(c.last_reply.1);
         for k in c.kw_ms.iter_mut() { *k = k.map(mv); }
         if let Some(s) = &mut c.s { s.verify_at = mv(s.verify_at); s.opened = mv(s.opened); }

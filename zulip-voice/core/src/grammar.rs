@@ -531,11 +531,13 @@ pub fn negative(w: &str) -> bool { matches!(w, "negative" | "no" | "nope" | "can
 
 // ---- agent names ----
 #[derive(Clone, Debug, Default)]
-pub struct Topic { pub name: String, pub max_id: u64, pub unread: u32, pub prio: Option<u32>, pub closed: bool, pub urgent: bool }
+pub struct Topic { pub name: String, pub max_id: u64, pub unread: u32, pub prio: Option<u32>, pub closed: bool, pub urgent: bool,
+    /// Its newest message is older than `retire::RECENT_DAYS`.
+    pub old: bool }
 /// 🧑 "clients should sort unread threads above read ones", "How come the unread urgent channels not have higher priority?": the order of the thread list, one for every shell.
-/// Unread urgent-channel threads, other unread, read; inside a group by the human manager's priority (lower first, unset last), then newest first (stable). A closed thread is left out unless it has unread messages or is the one shown (`cur`).
+/// Unread urgent-channel threads, other unread, read; inside a group by the human manager's priority (lower first, unset last), then newest first (stable). A closed or an old thread is left out unless it has unread messages or is the one shown (`cur`).
 pub fn rank_threads(raw: &[Topic], cur: &str) -> Vec<Topic> {
-    let mut v: Vec<Topic> = raw.iter().filter(|t| !t.closed || t.unread > 0 || t.name == cur).cloned().collect();
+    let mut v: Vec<Topic> = raw.iter().filter(|t| !(t.closed || t.old) || t.unread > 0 || t.name == cur).cloned().collect();
     v.sort_by_key(|t| (if t.unread == 0 { 2 } else if t.urgent { 0 } else { 1 }, t.prio.unwrap_or(u32::MAX), std::cmp::Reverse(t.max_id)));
     v
 }

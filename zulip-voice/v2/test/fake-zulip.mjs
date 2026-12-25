@@ -34,8 +34,8 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
   };
   const byId = id => messages.find(m => m.id === id);
   /** Posts a message and delivers its `message` event. `unread`: leave it unread (real Zulip does for API posts without `read_by_sender`). */
-  function post({sender = BOT, stream = AMH, topic, content, unread = sender !== HUMAN}) {
-    const m = {id: nextMsgId++, type: 'stream', stream_id: stream, subject: topic, sender_id: sender, content, timestamp: Math.floor(Date.now() / 1000), flags: unread ? [] : ['read']};
+  function post({sender = BOT, stream = AMH, topic, content, unread = sender !== HUMAN, daysAgo = 0}) {
+    const m = {id: nextMsgId++, type: 'stream', stream_id: stream, subject: topic, sender_id: sender, content, timestamp: Math.floor(Date.now() / 1000 - daysAgo * 86400), flags: unread ? [] : ['read']};
     messages.push(m);
     push({type: 'message', message: m, flags: m.flags});
     return m.id;

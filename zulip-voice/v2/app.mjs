@@ -8,7 +8,7 @@ import {createSender, createNav, navFromLegacy, appPolicy, READ, createTap, TAP,
 import {createPlayer} from './player.mjs';
 import {createTurn} from './turn.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
-import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, ago} from './view.mjs';
+import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, oldRow, ago} from './view.mjs';
 import {store} from './store.mjs';
 import {ACCOUNT_KEY, login, completeAccount, ensureRelayMuted} from './account.mjs';
 import {$, toast, showBanner, hideBanner, bannerKind, flash, drawLevel} from './chrome.mjs';
@@ -113,7 +113,7 @@ if (cache) {   // an older build cached channel-topic messages twice (also witho
 
 const turn = kept.turn ??= createTurn({log});   // one tab speaks or listens at a time
 const player = createPlayer({core, kept,
-  log, voice, mayPlay: () => policy.mayPlay({saying: player.saying(), sessionOpen: vctl.sessionOpen(), dictating: dictation.active(), tapForce: tap.force(), midMessage, speaking: vctl.userSpeaking()}),   // the core decides (`app.rs`): 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is made or spoken; 🧑 "it randomly stops in the middle of agent playback": background speech holds only the start of a new message; a play tap overrides it
+  log, voice, mayPlay: () => policy.mayPlay({saying: player.saying(), sessionOpen: vctl.holdsReading(), dictating: dictation.active(), tapForce: tap.force(), midMessage, speaking: vctl.userSpeaking()}),   // the core decides (`app.rs`): 🧑 "Speech, simultaneously, before starting playing the next message" ... "they overlap": no message audio while a prompt is made or spoken; 🧑 "it randomly stops in the middle of agent playback": background speech holds only the start of a new message; a play tap overrides it
   onItemStart(item) { tap.step(TAP.started); midMessage = !item.last; log('audio', `start ${item.key}`); lat.finish('play:' + item.msgId, 'ready+playing'); navEv(`S ${item.msgId} ${item.idx}`); if (skipTarget) return; reads.started(item.msgId); /* the core reads the earlier unread (was `markRead`, undefined since 667d15e) */ nowMsgId = item.msgId; nowIdx = item.idx; highlight(); if (follow) scrollToNow(); updateJump(); setMediaSession(item); },
   onItemEnd(item) {
     if (!item) return;   // 🧑 2026-12-02 "TypeError: undefined is not an object (evaluating 'item.last')": the queue was replaced before the end of the old one was reported
@@ -310,7 +310,27 @@ async function loadTopics(unreadByTopic) {
     const x = await zulip.call('GET', `users/me/${id}/topics`);
     if (x.ok) for (const t of x.data.topics) list.push({name: keyFor(id, t.name), max_id: t.max_id});
   }
-  if (r.ok) model.setTopics(list, unreadByTopic ?? new Map(model.topics().map(t => [t.name, t.unread])));
+  if (r.ok) model.setTopics(list, unreadByTopic ?? new Map(model.topics(true).map(t => [t.name, t.unread])));
+  if (r.ok) findOld();
+}
+/** Which threads are old, found again every 6 hours: about 8 small requests. */
+const OLD_CHECK_MS = 6 * 3600_000;
+let findingOld = false;
+async function findOld() {
+  const kept = store.get('voice2-old-before', null);
+  if (kept) model.setOldBefore(kept.id, name => name === current);
+  if (findingOld || (kept && Date.now() - kept.at < OLD_CHECK_MS)) return;
+  findingOld = true;
+  try {
+    const id = await vctl.retireBefore(model.topics(true).map(t => t.maxId).filter(Boolean), async id => {
+      const r = await zulip.call('GET', 'messages', {anchor: id, num_before: 0, num_after: 1, apply_markdown: false});
+      if (!r.ok) throw new Error(r.error ?? 'request failed');
+      return r.data.messages[0]?.timestamp;
+    });
+    model.setOldBefore(id, name => name === current); store.set('voice2-old-before', {id, at: Date.now()});
+    log('app', `${model.topics(true).length - model.topics().length} old threads are out of the list`);
+    renderUnread();
+  } catch (e) { log('app', `which threads are old could not be found: ${e.message}`); } finally { findingOld = false; }
 }
 
 async function onInit(state, isResync) {
@@ -416,7 +436,7 @@ function onNewAgentMessage(m) {
   lat.stage('play:' + m.id, 'to-client');
   const items = itemsOf(m), idle = player.position().status === 'idle', read = !!m.flags?.includes('read');
   // the core decides (`app.rs` `arrival`, DESIGN step 5): a reading here goes on through it, else autoplay starts one; this page carries it out
-  const act = policy.arrival({hasItems: items.length > 0, speaking: vctl.userSpeaking(), blocked: vctl.sessionOpen() || dictation.active(), autoplay, hereRunning: !idle, unlocked: player.isUnlocked()});
+  const act = policy.arrival({hasItems: items.length > 0, speaking: vctl.userSpeaking(), blocked: vctl.holdsReading() || dictation.active(), autoplay, hereRunning: !idle, unlocked: player.isUnlocked()});
   if (act === 'heard') reads.mark(READ.heard, [m.id]);   // nothing to hear
   else if (act === 'banner') showBanner(t('toast.tapListen'), 'tap', () => { player.unlock(); maybeAutoplay(); });
   else if (act === 'append') { if (!player.queuedMsgIds().includes(m.id)) player.append(items);   // the core may have started this message's reading in `messageArrived` above (nvim: `queued`)
@@ -518,7 +538,7 @@ let midMessage = false;   // a message is being read and has chunks left
 function holdPlayback(on) { tap.step(TAP.hold, {on}); log('app', on ? 'playback held by pause' : 'playback hold released'); }
 function gateCtx() {
   const status = player.position().status;
-  return {userHold: tap.hold(), sessionOpen: vctl.sessionOpen(), speaking: vctl.userSpeaking(), dictating: dictation.active(), autoplay, hasThread: !!current, idle: status === 'idle', paused: status === 'paused', pausedAcrossSwap: pausedAcrossSwap(), replacing: vctl.replacing(), micQuietMs: vctl.micQuietMs(), soundLeftMs: vctl.soundLeftMs?.() ?? 0};
+  return {userHold: tap.hold(), sessionOpen: vctl.holdsReading(), speaking: vctl.userSpeaking(), dictating: dictation.active(), autoplay, hasThread: !!current, idle: status === 'idle', paused: status === 'paused', pausedAcrossSwap: pausedAcrossSwap(), replacing: vctl.replacing(), micQuietMs: vctl.micQuietMs(), soundLeftMs: vctl.soundLeftMs?.() ?? 0};
 }
 /** `asked`: the human said "play" (or the core goes on with what they asked for), so it reads with autoplay off too. */
 function resumeAfterPause(asked = false) {
@@ -609,7 +629,7 @@ function interrupted(reason) { log('audio', `interrupted: ${reason}`); vctl.cue(
  */
 function reportLoading(status) { const on = status === 'loading' || status === 'error'; if (on !== loadingSent) { loadingSent = on; vctl.loading(on); } }
 setInterval(() => {
-  if (vctl.sessionOpen()) tap.step(TAP.inputOpen);   // the override lasts until the next input session
+  if (vctl.holdsReading()) tap.step(TAP.inputOpen);   // the override lasts until the next input session
   // 🧑 "it randomly stopped again": a new message held at its start because of background speech stayed paused for a minute; it starts once that speech is over
   if (policy.holdOver(gateCtx())) { log('audio', 'hold for speech over: continuing'); player.resume(); }   // not silenced by background speech: only an open input session or dictation mutes it
   // iOS can pause the core's waiting sound on its own (audio session change): platform work, the pad is restarted while the core wants it
@@ -617,7 +637,7 @@ setInterval(() => {
 }, 1000);
 
 /** What the shell sees for a tap (the core's `tap.rs` decides). */
-const seen = () => ({status: player.position().status, inputOpen: vctl.sessionOpen() || dictation.active(), online: zulip.isOnline(), browserOnline: navigator.onLine, pausedAcrossSwap: pausedAcrossSwap()});
+const seen = () => ({status: player.position().status, inputOpen: vctl.holdsReading() || dictation.active(), online: zulip.isOnline(), browserOnline: navigator.onLine, pausedAcrossSwap: pausedAcrossSwap()});
 /** Carries out the tap machine's answer (`tap.rs`); `tapped`: the message and chunk of a feed tap. */
 function doTap(act, tapped = {}) {
   if (act !== 'nothing') log('app', `tap${tapped.message ? ` on ${tapped.message.id}` : ''}: ${act}`);   // what started a reading must be in the log
@@ -691,7 +711,7 @@ function switchNextUnread(named) {
   // 🧑 "It should switch to the top of the list ... not the one after the agent on the list ... the next highest priority thing": the first thread of the
   // list as shown (urgent unread, other unread, then by priority) that is not the current one
   // the core decides (`SwitchNext(name)`: the top of the list it was given, which is this list); the same rule is the fallback and the button's
-  const next = (typeof named === 'string' && named && model.topics().find(t => t.name === named && t.name !== current)) || rank('').map(x => x.t).find(t => t.name !== current);
+  const next = (typeof named === 'string' && named && model.topics(true).find(t => t.name === named && t.name !== current)) || rank('').map(x => x.t).find(t => t.name !== current);
   if (!next) { toast(t('toast.noOther')); return false; }
   if (!(next.unread > 0)) toast(t('toast.noUnreadElsewhere'));
   switchTopic(next.name);
@@ -789,17 +809,21 @@ async function runSwitch({switch: sw, persist}) {
   toast(t('toast.switched', {name: target}), t('toast.back'), () => switchTopic(from));
 }
 
-const rank = query => rankTopics(model.topics(), query);
+const rank = (query, all = false) => rankTopics(model.topics(all), query);
+/** Whether the list shows the old threads too (🧑 2026-12-25 "two separate lists"); a search always looks through both. */
+let showOld = false;
 
 function openPicker() {
   const query = $('search').value;
   const list = $('topics');
   list.replaceChildren();
-  for (const {t: topic} of rank(query).slice(0, 80)) {
+  const recent = rank(query), every = rank(query, true), names = new Set(recent.map(x => x.t.name)), old = every.filter(x => !names.has(x.t.name));
+  for (const {t: topic} of [...recent.slice(0, 80), ...(query.trim() || showOld ? old : [])]) {
     const last = model.lastMessage(topic.name);
     const snip = last ? `${ago(last.timestamp)} · ${(model.isAgent(last) ? parsed(last).body || parsed(last).title : t('you.prefix') + last.content).replace(/\s+/g, ' ').slice(0, 90)}` : '';
     list.append(topicRow(topic, snip, topic.name === current, () => switchTopic(topic.name)));
   }
+  if (old.length && !query.trim()) list.append(oldRow(old.length, showOld, () => { showOld = !showOld; openPicker(); }));
   if (!$('picker').open) { if (docked()) $('picker').show(); else { $('picker').showModal(); fitPicker(); $('search').focus(); } }
 }
 /** Picks close the modal picker; the docked sidebar stays (its rows refresh). */
@@ -1094,7 +1118,7 @@ $('agent').onclick = $('find').onclick = () => {
 };
 $('search').oninput = openPicker;
 applyDock();
-$('search').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const first = rank($('search').value)[0]; if (first) switchTopic(first.t.name); } };
+$('search').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const q = $('search').value, first = rank(q)[0] ?? rank(q, true)[0]; if (first) switchTopic(first.t.name); } };
 $('play').onclick = togglePlay;
 /** Tap steps one chunk; holding for 0.5 s steps a whole message. */
 for (const [id, direction] of [['prev', -1], ['next', 1]]) {

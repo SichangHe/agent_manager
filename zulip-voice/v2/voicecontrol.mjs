@@ -71,10 +71,12 @@ export function createVoiceControl(ctx) {
 
   const bits = () => vcore.state();
   const sessionOpen = () => !!(bits() & STATE.session);
+  /** A session that holds the reading: not one that only waits for the transcript of a reply already said. */
+  const holdsReading = () => (bits() & (STATE.session | STATE.tail)) === STATE.session;
   const suspended = () => !!(bits() & STATE.suspended);
   const choiceOpen = () => !!(bits() & STATE.choice);
   /** One gate: manual dictation, an open session, an utterance being captured or transcribed, a sound, an open question, a pause. No playback starts while it is true. */
-  const userSpeaking = () => ctx.dictating() || utterancePending || !!(bits() & (STATE.session | STATE.choice | STATE.suspended | STATE.sound));
+  const userSpeaking = () => ctx.dictating() || (utterancePending && !(bits() & STATE.tail)) || holdsReading() || !!(bits() & (STATE.choice | STATE.suspended | STATE.sound));
   /** The words of the open reply, saved beside the drafts: a reload of the page (or the phone ending the app) puts them in the box again (playtest 2026-12-23 `page_reload_during_input`). */
   const saveOpen = () => store.set('voice2-open-reply', lastText && sessionOpen() ? {topic: baseThread ?? ctx.current?.(), text: joined(base, lastText)} : null);
   const setDraft = text => { draft.value = text; ctx.autosize(); };
@@ -299,7 +301,7 @@ export function createVoiceControl(ctx) {
     if (meta.early) clipUtt = {clip: meta.clip, utt};
     return utt;
   }
-  const threadLines = () => model.threads().map(t => [t.name, t.maxId, t.unread, t.prio ?? '', +t.closed, +t.urgent].join('\t')).join('\n');   // the core orders and filters them
+  const threadLines = () => model.threads().map(t => [t.name, t.maxId, t.unread, t.prio ?? '', +t.closed, +t.urgent, +t.old].join('\t')).join('\n');   // the core orders and filters them
   function finalText(utt, text, speechMs, noSpeech, logprob) { vs(TAG.threads, threadLines()); vs(TAG.final, text, utt, speechMs, noSpeech, logprob); }
 
   /** Every start-word clip costs a Zulip upload plus messages: cap them, and back off in a noisy room instead of exhausting the rate limit. */
@@ -464,6 +466,7 @@ export function createVoiceControl(ctx) {
 
   return {
     recorder, kws: kwsSpotter, userSpeaking, prebuildCommands, cancelWord, commandWord, zhWords, shownWord,
+    retireBefore: (ids, timeOf) => vcore.retireBefore(ids, timeOf),
     /** Where opening `name` goes (urgent-channel threads redirect to the agent's thread): the core's answer, or null. */
     redirect(name) { vs(TAG.threads, threadLines()); return vcore.redirect(name); },
     /** A switch happened (any way): the core clicks or says "Now on X", then reading follows. */
@@ -483,7 +486,7 @@ export function createVoiceControl(ctx) {
     suspended,
     /** For tests and the debug page: what the device or the transcript would deliver. */
     hear: {clip: onCommandClip, speech: onBarge, keyword: onKwsHit, commands: text => finalText(++utteranceCount, text, 800, 0, 0), on: () => { if (voiceControl) return; ctx.turn.take(); voiceControl = true; vs(TAG.voiceOn, '', 1); }, onset: utt => vs(TAG.onset, '', utt), failed: utt => vs(TAG.failed, '', utt)},
-    sessionOpen,
+    sessionOpen, holdsReading,
     /** 🧑 2026-12-06 "the core owns every sound": the app asks for an earcon (`updated`, `interrupted`, `disconnected`, `limited`, `nothing`, `error`, `tick`, ...) and the core queues, drops or plays it. */
     cue: kind => vs(TAG.cue, kind),   // spoken by the core: `upload_failed`, `transcribe_failed`, `no_previous`, `no_other`, `nothing`, `updated`, `limited`, ...; `interrupted` throttled by the core; `error` plays nothing
     /** The reading's audio is loading or retrying (or no longer): the core starts the waiting sound after 150 ms, never offline, in a session, while dictating or over speech. */

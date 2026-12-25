@@ -927,6 +927,30 @@ scenarios.newChatOpensAThreadNotYetKnown = async ctx => {
   assert.equal(await app.page.evaluate(() => window.__voice.current()), 'alpha', 'redirected twice');
   assert.ok(fake.isRead(id));
 };
+// 🧑 2026-12-25 "some old sessions are not retired. I think, we should have two separate lists": the list shows the recent threads; its last row shows the older ones; a search finds both
+scenarios.oldThreadsAreInTheSecondList = async ctx => {
+  const {app} = await world(ctx, {seed: f => { f.post({topic: 'gone', content: 'x', unread: false, daysAgo: 9}); f.post({topic: 'waiting', content: 'x', daysAgo: 8}); f.post({topic: 'alpha', content: 'x', unread: false}); f.post({topic: 'beta', content: 'x', unread: false}); }});
+  await app.page.setViewportSize({width: 1200, height: 800});
+  const names = () => app.page.evaluate(() => [...document.querySelectorAll('#picker #topics li .name')].map(x => x.textContent).sort().join());
+  await app.waitFor('the older ones are a row', () => /1 older/.test(document.getElementById('old-threads')?.textContent ?? ''));
+  assert.equal(await names(), 'alpha,beta,waiting', 'the unread one stays');
+  await app.page.click('#old-threads'); assert.equal(await names(), 'alpha,beta,gone,waiting');
+  await app.page.click('#old-threads'); assert.equal(await names(), 'alpha,beta,waiting');
+  await app.page.fill('#search', 'gone'); assert.equal(await names(), 'gone');
+};
+// 🧑 2026-12-25 "After I exit, either input or command mode, there is a large lag": reading goes on right after the end word, while the last transcript is still on its way; the reply is sent once
+scenarios.readingGoesOnAtTheEndWord = async ctx => {
+  const {fake, app} = await endWordWorld(ctx, 'the weather is nice today', fake => { fake.post({topic: 'alpha', content: report('Alpha work')}); });
+  fake.holdRelay(req => req.op === 'stt');
+  await app.page.evaluate(() => window.__voice.vctl.hear.keyword('TOMATO'));
+  await app.waitFor('reading while the transcript is held', () => window.__voice.player.position().status === 'playing', undefined, 5000);
+  const mine = () => fake.messages.filter(m => m.sender_id === HUMAN && /weather is nice/.test(m.content));
+  assert.equal(mine().length, 0, 'the transcript was not held: the test shows nothing');
+  fake.holdRelay(false);
+  await app.waitFor('sent', () => /sending now/.test(window.__voice.log.text()), undefined, 25000);
+  await sleep(1500);
+  assert.equal(mine().length, 1); assert.equal(mine()[0].subject, 'alpha');
+};
 // 🧑 2026-12-22 "I am seeing very large lag after I finish input mode ... the text appears in the input box for perhaps five seconds": at the end word the box closes and the
 // reply shows as being sent, however slow its last transcript is; what is typed meanwhile stays in the box and is not part of the reply
 scenarios.endWordClosesTheBoxAtOnce = async ctx => {

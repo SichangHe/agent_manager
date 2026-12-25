@@ -261,10 +261,10 @@ pub unsafe extern "C" fn vs_load(h: u32, p: *const u8, len: u32, now: f64) -> u3
     let out = acts.iter().map(|x| act_fields(x).join("\u{1f}")).collect::<Vec<_>>().join("\u{1e}");
     VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 + 1 })
 }
-/// Bits: 1 session open, 2 command mode, 4 suspended, 8 question open, 16 held by the human, 32 a sound is queued or playing.
+/// Bits: 1 session open, 2 command mode, 4 suspended, 8 question open, 16 held by the human, 32 a sound is queued or playing, 64 a replacement is awaited, 128 the open reply only waits for its transcript (reading goes on).
 #[no_mangle]
 pub extern "C" fn vs_state(h: u32) -> u32 {
-    VOICES.with_borrow(|l| l.get(h as usize).map_or(0, |c| c.session_open() as u32 | (c.in_command() as u32) << 1 | (c.suspended() as u32) << 2 | (c.choice_open() as u32) << 3 | (c.held() as u32) << 4 | (c.sound_busy() as u32) << 5 | (c.replacing() as u32) << 6))
+    VOICES.with_borrow(|l| l.get(h as usize).map_or(0, |c| c.session_open() as u32 | (c.in_command() as u32) << 1 | (c.suspended() as u32) << 2 | (c.choice_open() as u32) << 3 | (c.held() as u32) << 4 | (c.sound_busy() as u32) << 5 | (c.replacing() as u32) << 6 | (c.reply_tail() as u32) << 7))
 }
 
 /// The thread list in the core's order (`rank_threads`), names separated by newlines, at `vs_out()`; returns the length.
@@ -280,6 +280,21 @@ pub extern "C" fn vs_threads(h: u32) -> u32 {
 pub unsafe extern "C" fn vs_redirect(h: u32, p: *const u8, len: u32) -> u32 {
     let name = String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned();
     let out = VOICES.with_borrow(|l| l.get(h as usize).and_then(|c| c.redirect(&name))).unwrap_or_default();
+    VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
+}
+
+/// One step of finding which threads are old (`retire.rs`): lines `I id` (a thread's newest message id) and `T id time` (a message's time in seconds, `x`: none to be had), fields parted by tabs;
+/// `now_s`: seconds. At `vs_out()`: `A id` (ask when message `id` was sent, call again with it added) or `B id` (threads whose newest id is below are old). Returns the length.
+/// # Safety
+/// `p` points at `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn vs_retire(p: *const u8, len: u32, now_s: f64) -> u32 {
+    let text = String::from_utf8_lossy(std::slice::from_raw_parts(p, len as usize)).into_owned();
+    let (mut ids, mut known): (Vec<u64>, Vec<(u64, Option<u64>)>) = (vec![], vec![]);
+    for l in text.lines() {
+        match l.split('\t').collect::<Vec<_>>()[..] { ["I", id] => ids.extend(id.parse::<u64>().ok()), ["T", id, t] => known.extend(id.parse().ok().map(|i: u64| (i, t.parse().ok()))), _ => {} }
+    }
+    let out = match crate::retire::next(&ids, &known, now_s as u64) { crate::retire::Next::Ask(i) => format!("A\t{i}"), crate::retire::Next::Before(i) => format!("B\t{i}") };
     VS_OUT.with_borrow_mut(|o| { o.clear(); o.extend_from_slice(out.as_bytes()); o.len() as u32 })
 }
 
@@ -359,7 +374,7 @@ pub unsafe extern "C" fn vs_step(h: u32, tag: u32, p: *const u8, len: u32, a: f6
         8 => voice::Ev::Failed { utt }, 9 => voice::Ev::ChunkStarted, 10 => voice::Ev::ChunkEnded { more: a == 1.0 },
         11 => voice::Ev::MessageArrived { here: a >= 1.0, own: a == 2.0, id: b as u64, sender: c as u64 }, 26 => voice::Ev::MessageDeleted { id: a as u64, sender: b as u64, chunk: (c >= 0.0).then_some(c as u32) }, 12 => voice::Ev::ThreadChanged { name: text, playable: a == 1.0 },
         13 => voice::Ev::Tap(match a as u32 { 0 => Tap::SendDraft, 2 => Tap::Hold(true), 3 => Tap::Hold(false), _ => Tap::TogglePause }),
-        18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" }).collect()),
+        18 => voice::Ev::Threads(text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 6).map(|f| Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap_or(0), unread: f[2].parse().unwrap_or(0), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1", old: f.get(6) == Some(&"1") }).collect()),
         14 => voice::Ev::TimerFired(timer_of(a as u32)), 16 => voice::Ev::Urgent { topic: text }, 17 => voice::Ev::Segment { start_ms: a as u64, text }, 19 => voice::Ev::LogDone { ok: a == 1.0 }, 20 => voice::Ev::Cue(earcon_of(&text)), 21 | 27 => voice::Ev::Waiting(a == 1.0), 28 => voice::Ev::Conn(match a as u32 { 2 => voice::ConnState::Offline, 1 => voice::ConnState::Retrying, _ => voice::ConnState::Live }), 29 => voice::Ev::QueueEnd, 22 => voice::Ev::Announce(text), 30 => voice::Ev::Here(text), 31 => voice::Ev::Joined { first: utt, last: b as u64, text }, 32 => { let (old, new) = text.split_once('\x1f').unwrap_or_default(); voice::Ev::JoinedText { old: old.into(), new: new.into() } }, 33 => { let (old, new) = text.split_once('\x1f').unwrap_or_default(); voice::Ev::Revised { utt, old: old.into(), new: new.into() } }, 23 => voice::Ev::ClipEnd { utt }, 24 => voice::Ev::MicLost { reason: text }, 25 => voice::Ev::MicBack, _ => voice::Ev::SoundDone(utt),
     };
     let acts = VOICES.with_borrow_mut(|l| l.get_mut(h as usize).map(|c| c.step(ev, now as u64))).unwrap_or_default();
@@ -645,7 +660,7 @@ pub extern "C" fn plan_out() -> *const u8 { PLAN_OUT.with_borrow(|o| o.as_ptr())
 /// Which message plays next (`plan.rs`). Input text (`p`, `len`): a header line, then one line per message of the thread `id mine read chunks` (`mine`, `read` 0 or 1). `-` means none.
 /// - `Q id idx unread_only`: the queue that starts at chunk `idx` of message `id`; output one `id idx` line per message to play
 /// - `A pos_id pos_idx pos_here pos_read wm_id wm_idx`: what autoplay does; output `Q id idx` lines, `H ids` (mark read by hand), `D ids` (mark heard), `C` (forget the saved position), `R` (it resumes there)
-/// - `J whole dir played_ms from_id from_idx burst no_restart heard_id heard_idx anchor`: a skip; output `To id idx`, `End`, `NoEarlier` or `Nothing`
+/// - `J whole dir played_ms from_id from_idx burst unused heard_id heard_idx anchor`: a skip; output `To id idx`, `End`, `NoEarlier` or `Nothing`
 /// Returns the output length (`plan_out`).
 /// # Safety
 /// `p` points at `len` readable bytes.
@@ -670,7 +685,7 @@ pub unsafe extern "C" fn plan_step(p: *const u8, len: u32) -> u32 {
             format!("{}H {}\nD {}\n{}{}", pairs(&a.queue, "Q "), ids(&a.mark_hand), ids(&a.mark_heard), if a.clear_pos { "C\n" } else { "" }, if a.resumed { "R\n" } else { "" })
         }
         Some("J") => {
-            let s = Skip { whole: num(1) == Some(1), dir: num(2).unwrap_or(1) as i32, played_ms: num(3).unwrap_or(0).max(0) as u64, from: at(4), burst: num(6) == Some(1), no_restart: num(7) == Some(1), heard: at(8), anchor: num(10).map(|x| x as u64) };
+            let s = Skip { whole: num(1) == Some(1), dir: num(2).unwrap_or(1) as i32, played_ms: num(3).unwrap_or(0).max(0) as u64, from: at(4), burst: num(6) == Some(1), heard: at(8), anchor: num(10).map(|x| x as u64) };
             match plan::jump(&msgs, &s) { Jump::To(a, b) => format!("To {a} {b}"), Jump::End => "End".into(), Jump::NoEarlier => "NoEarlier".into(), Jump::Nothing => "Nothing".into() }
         }
         _ => String::new(),
@@ -808,7 +823,7 @@ pub extern "C" fn nav_out() -> *const u8 { NAV_OUT.with_borrow(|o| o.as_ptr()) }
 /// `id mine read chunks` or (for `R`) the saved lines of `W`. `-` means none.
 /// Events: `M` the thread's messages, `S id idx` chunk started, `P ms` heard of it so far, `Z` paused, `X` moved (restarts the chunk), `E id idx` chunk heard to its end,
 /// `Q` reading ran to its end, `H` reading stopped (can go on later), `D id` message deleted, `R` restore, `W` dump, `K id idx` the ms into that chunk its audio starts at (output `Seek ms`), `I` the chunk a reading was cut off in, its message unread (output `Cut id idx`, or nothing); `K` and `I` change nothing.
-/// Requests: `F id idx` read from, `N whole dir count restart anchor defer` skip, `L` latest, `G` restart the message, `U` the skip debounce ran out, `A` autoplay, `C` continue.
+/// Requests: `F id idx` read from, `N whole dir count unused anchor defer` skip, `L` latest, `G` restart the message, `U` the skip debounce ran out, `A` autoplay, `C` continue.
 /// Output (`nav_out`), lines: `Hand ids`, `Heard ids` (mark read), then `Play seek_ms` followed by one `id idx` line per chunk to start at, or `Target id idx ms` (show it, send `U` after `ms`),
 /// or `End`, `NoEarlier`, `Nothing`; last, when the kept state changed (always for `W`), `Persist` followed by the lines to keep. Returns the output length.
 /// # Safety
@@ -845,7 +860,7 @@ pub unsafe extern "C" fn nav_step(h: u32, p: *const u8, len: u32, now: f64) -> u
         Some("K") => at(1).map_or(Step::None, Step::Seek),
         Some("I") => Step::Cut,
         Some("F") => at(1).map_or(Step::None, |a| Step::A(Ask::From(a))),
-        Some("N") => Step::A(Ask::Nav { whole: int(1) == Some(1), dir: int(2).unwrap_or(1).clamp(-1, 1) as i32, count: num(3).unwrap_or(1).clamp(1, 50) as u32, restart: int(4) == Some(1), anchor: num(5), defer: int(6) == Some(1) }),
+        Some("N") => Step::A(Ask::Nav { whole: int(1) == Some(1), dir: int(2).unwrap_or(1).clamp(-1, 1) as i32, count: num(3).unwrap_or(1).clamp(1, 50) as u32, anchor: num(5), defer: int(6) == Some(1) }),
         Some("L") => Step::A(Ask::Latest),
         Some("G") => Step::A(Ask::Restart),
         Some("U") => Step::A(Ask::Due),

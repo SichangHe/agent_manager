@@ -18,6 +18,7 @@ pub mod nav;
 pub mod mode;
 #[cfg(not(verus_keep_ghost))]
 pub mod grammar;
+pub mod retire;
 pub mod zhpinyin;
 pub mod outbox;
 #[cfg(not(verus_keep_ghost))]

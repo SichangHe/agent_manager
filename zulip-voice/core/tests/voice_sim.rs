@@ -580,7 +580,7 @@ fn replay(path: &str) {
     let mut lines = src.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).peekable();
     while let Some(l) = lines.peek() {
         if let Some(r) = l.strip_prefix("cfg ") { for kv in r.split(' ') { match kv.split_once('=') { Some(("zh", v)) => cfg.chinese_ui = v == "1", Some(("autoplay", v)) => cfg.autoplay = v == "1", Some(("start", v)) => cfg.start = v.into(), Some(("end", v)) => cfg.end = v.into(), Some(("command", v)) => cfg.command = v.into(), _ => {} } } }
-        else if let Some(r) = l.strip_prefix("threads ") { threads = r.split('|').map(|t| { let f: Vec<&str> = t.split(',').collect(); Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap(), unread: f[2].parse().unwrap(), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1" } }).collect(); topics = threads.iter().map(|t| t.name.clone()).collect(); }
+        else if let Some(r) = l.strip_prefix("threads ") { threads = r.split('|').map(|t| { let f: Vec<&str> = t.split(',').collect(); Topic { name: f[0].to_string(), max_id: f[1].parse().unwrap(), unread: f[2].parse().unwrap(), prio: f[3].parse().ok(), closed: f[4] == "1", urgent: f[5] == "1", ..Default::default() } }).collect(); topics = threads.iter().map(|t| t.name.clone()).collect(); }
         else if let Some(r) = l.strip_prefix("topics ") { topics = r.split('|').map(str::to_string).collect(); }
         else { break; }
         lines.next();
@@ -2338,4 +2338,83 @@ fn another_command_with_a_nameless_switch_does_not_wait() {
     let mut e = env(); e.start();
     hit_in(&mut e, Kw::Potato, "Potato. Resume. Switch to."); e.after(6000);
     assert!(!e.core.session_open() && asked_which(&e), "{}", e.acts()); e.ok();
+}
+
+/// 🧑 2026-12-25 "After I exit, either input or command mode, there is a large lag": the reading goes on right after the done tone; the reply follows when its last transcript is there.
+#[test]
+fn reading_goes_on_at_the_end_word() {
+    for autoplay in [true, false] {
+        let mut cfg = Cfg::default(); cfg.autoplay = autoplay;
+        let mut e = Env::new(cfg, &["human_mgr", "terminal_viz"]); e.start(); if !autoplay { e.playing = true; e.ev(Ev::ChunkStarted); }
+        assert!(e.playing, "{}", e.acts());
+        e.kw(Kw::Attention); e.after(500); assert!(!e.playing);
+        e.speak("Please check the logs");
+        e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(1500); e.kw(Kw::Tomato); e.ev(Ev::ClipEnd { utt });
+        e.after(1000);
+        assert!(e.playing && e.core.session_open() && e.sent.is_empty(), "autoplay {autoplay}: {}", e.acts());
+        e.after(2000); e.ev(Ev::Final { utt, text: "and the tests too. Tomato.".into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.2 });
+        e.after(3000);
+        assert_eq!(e.sent, ["Please check the logs and the tests too."], "{}", e.acts());
+        assert!(e.playing, "autoplay {autoplay}: {}", e.acts());
+        assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::Play)).count(), if autoplay { 2 } else { 1 }, "the send started or stopped the reading again: {}", e.acts());
+        e.ok();
+    }
+    // the start word right then opens a new reply and stops the reading
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("First reply"); e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(1200); e.kw(Kw::Tomato); e.ev(Ev::ClipEnd { utt }); e.after(800);
+    assert!(e.playing); e.kw(Kw::Attention); e.after(500);
+    assert!(!e.playing && e.core.session_open() && !e.core.verifying(), "{}", e.acts());
+}
+
+/// Web log 2026-12-25 19:58:50: the command word 1.9 s after the end word sent the reply 1.3 s before its last piece (17 words) was transcribed; those words were dropped.
+#[test]
+fn a_command_word_right_after_the_end_word_loses_no_words() {
+    for (first, word) in [("Please check the logs", Kw::Attention), ("Please check the logs", Kw::Potato), ("", Kw::Attention)] {
+        for swap in [false, true] {
+            let mut e = env();
+            e.kw(Kw::Attention); e.after(500);
+            if !first.is_empty() { e.speak(first); }
+            e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(1500); e.kw(Kw::Tomato); e.ev(Ev::ClipEnd { utt }); e.after(1900);
+            e.kw(word); e.after(500);
+            assert!(e.sent.is_empty(), "{}", e.acts());
+            if swap { let (c, _) = Core::load(&e.core.save(), e.now).expect("loads"); e.core = c; }
+            e.ev(Ev::Final { utt, text: "and the tests too. Tomato.".into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.2 });
+            assert_eq!(e.sent, [format!("{first} and the tests too.").trim()], "{}", e.acts());
+            assert!(e.core.session_open(), "the new session stays: {}", e.acts());
+            if word == Kw::Attention { e.after(500); e.speak("A second reply"); e.kw(Kw::Tomato); e.after(12_000); assert_eq!(e.sent.len(), 2, "{}", e.acts()); assert!(e.sent[1].contains("econd reply") && !e.sent[1].contains("tests"), "{:?}", e.sent); }
+        }
+    }
+    // the transcription fails: what there is goes
+    let mut e = env(); e.kw(Kw::Attention); e.speak("Please check the logs");
+    e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); e.after(1500); e.kw(Kw::Tomato); e.ev(Ev::ClipEnd { utt }); e.after(900); e.kw(Kw::Attention);
+    e.ev(Ev::Failed { utt }); assert_eq!(e.sent.len(), 1, "{}", e.acts());
+}
+
+/// Neovim log 2026-12-25: reading came back 1.9-2.0 s after the send (the stream holds the utterance open for its silence), and a reply whose end word was misheard went after 9.1 s.
+#[test]
+fn a_stream_exit_does_not_wait_for_the_silence() {
+    let stream = || { let mut e = env(); e.start(); e.ev(Ev::Segment { start_ms: 0, text: "Attention.".into() }); e.kw(Kw::Attention); e.after(500); e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt }); (e, utt) };
+    let (mut e, utt) = stream();
+    e.ev(Ev::Partial { utt, text: "Please check the logs".into() }); e.after(1000); e.kw(Kw::Tomato); e.after(400);
+    e.ev(Ev::Partial { utt, text: "Please check the logs. Tomato.".into() }); assert_eq!(e.sent, ["Please check the logs."]);
+    e.after(700); assert!(e.playing, "reading at once: {}", e.acts());
+    e.ev(Ev::Final { utt, text: "Please check the logs. Tomato.".into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.2 }); e.after(500);
+    assert_eq!(e.sent.len(), 1); assert!(e.playing);
+    let (mut e, utt) = stream();
+    e.ev(Ev::Partial { utt, text: "Please check the logs".into() }); e.after(1000); e.kw(Kw::Tomato); e.after(3100);
+    e.ev(Ev::Final { utt, text: "Please check the logs to my toe.".into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.2 });
+    e.after(1800); assert_eq!(e.sent.len(), 1, "{}", e.acts());
+}
+
+/// 🧑 2026-12-25 "some old sessions are not retired ... two separate lists": old threads are out of "switch next" and of the names offered; saying the name of one still opens it.
+#[test]
+fn old_threads_are_switched_to_only_by_name() {
+    let t = |name: &str, max_id, old| Topic { name: name.into(), max_id, old, ..Default::default() };
+    let mut e = env(); e.start();
+    e.ev(Ev::Threads(vec![t("human_mgr", 9, false), t("voice_core", 8, false), t("voice_tests", 3, true), t("paper_writeup", 2, true)]));
+    assert_eq!(e.core.thread_names(), ["human_mgr", "voice_core"]);
+    let (c, _) = Core::load(&e.core.save(), e.now).expect("loads"); e.core = c;
+    let mut say = |text: &str| { e.acts.clear(); e.kw(Kw::Potato); e.speak(text); e.after(2500); e.acts.iter().filter_map(|(_, a)| match a { Act::SwitchThread(n) => Some(n.clone()), _ => None }).collect::<Vec<_>>() };
+    assert_eq!(say("switch to paper writeup"), ["paper_writeup"]);
+    assert_eq!(say("switch to voice"), ["voice_core"], "the old one is not offered beside the recent one");
 }

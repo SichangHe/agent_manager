@@ -10,7 +10,7 @@ One list of made-up conversations (`scenarios.json`), run on the real web page a
 - only outcomes are compared, never timing: the web hears final texts, Neovim also partial ones
 
 A scenario
-- `seed`: messages there before the app opens; every world also has one read message in `alpha`, the thread shown at first
+- `seed`: messages there before the app opens (`days_ago`: sent that long ago); every world also has one read message in `alpha`, the thread shown at first
 - `autoplay` (default on), `voice` (default on), `spotter_misses` (no on-device keyword), `one_partial` (Neovim: the recognizer first prints an utterance whole), `only` (`web` or `nvim`)
 - `steps`, in order
     - `post`, `edit` (`{as, topic, text}`; `as` names the message), `delete`

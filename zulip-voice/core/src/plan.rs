@@ -70,13 +70,12 @@ pub fn autoplay(msgs: &[Msg], pos: Option<At>, pos_here: bool, pos_read: bool, w
 pub struct Skip {
     pub whole: bool,
     pub dir: i32,
-    /// How long the current chunk has played (ms); a skip back after `RESTART_AFTER_MS` restarts it.
+    /// How long the current chunk has played (ms): "previous message" in the first chunk after `RESTART_AFTER_MS` goes to the message's own beginning.
     pub played_ms: u64,
     /// The chunk playing, or the target of a burst of taps.
     pub from: Option<At>,
     /// `from` is the target of a burst (taps in quick succession): never restarts.
     pub burst: bool,
-    pub no_restart: bool,
     /// The last chunk heard in this thread.
     pub heard: Option<At>,
     /// Where the human is in the thread when nothing has been heard (nvim: the message under the cursor).
@@ -108,11 +107,13 @@ pub fn jump(msgs: &[Msg], s: &Skip) -> Jump {
     let msg_idx = |id: u64| o.iter().position(|m| m.id == id);
     let first_of = |i: Option<usize>| i.and_then(|i| o.get(i)).map(|m| (m.id, 0u32));
     let anchor = s.anchor.and_then(|id| o.iter().find(|m| m.id >= id));
-    let restart = !s.burst && !s.no_restart;
+    // 🧑 2026-12-25: "When we are in the middle of a message, skipping backward once should go back to the previous block [chunk] ... twice should go two blocks back. For skipping messages ...
+    // sometimes I want to listen to the beginning of the same message. So, instead of skipping more blocks, it should skip just to the beginning of the message."
+    let midway = |chunk: i64| !s.burst && (chunk > 0 || s.played_ms > RESTART_AFTER_MS);
     let target: Option<(u64, u32)> = if s.whole {
         match s.from {
             Some(f) => {
-                let at = msg_idx(f.0).map_or(-1, |mi| mi as i64) + s.dir as i64 + (s.dir < 0 && f.1 > 0 && restart) as i64;
+                let at = msg_idx(f.0).map_or(-1, |mi| mi as i64) + s.dir as i64 + (s.dir < 0 && midway(f.1)) as i64;
                 first_of((at >= 0).then_some(at as usize))
             }
             None if s.dir < 0 => match (hi, anchor) {
@@ -128,8 +129,7 @@ pub fn jump(msgs: &[Msg], s: &Skip) -> Jump {
             },
         }
     } else if let Some(at) = at {
-        let t = if s.dir < 0 && restart && s.played_ms > RESTART_AFTER_MS { Some(at as i64) } else { Some(at as i64 + s.dir as i64) };
-        t.filter(|&i| i >= 0).and_then(|i| flat.get(i as usize)).map(|f| (f.0, f.1 as u32))
+        Some(at as i64 + s.dir as i64).filter(|&i| i >= 0).and_then(|i| flat.get(i as usize)).map(|f| (f.0, f.1 as u32))
     } else if s.dir < 0 {
         match (hi, anchor) {
             (Some(h), _) => Some((flat[h].0, flat[h].1 as u32)),

@@ -3,7 +3,7 @@ use voice_core::plan::*;
 
 const fn m(id: u64, mine: bool, read: bool, chunks: u32) -> Msg { Msg { id, mine, read, chunks } }
 
-fn skip() -> Skip { Skip { whole: false, dir: 1, played_ms: 0, from: None, burst: false, no_restart: false, heard: None, anchor: None } }
+fn skip() -> Skip { Skip { whole: false, dir: 1, played_ms: 0, from: None, burst: false, heard: None, anchor: None } }
 
 #[test]
 fn queue_starts_at_the_chunk_and_goes_through_later_messages_of_others() {
@@ -59,7 +59,7 @@ fn skip_forward_and_back_by_chunk() {
     s.from = Some((2, 0));
     assert_eq!(jump(&msgs, &s), Jump::To(1, 1));
     s.played_ms = 2001;
-    assert_eq!(jump(&msgs, &s), Jump::To(2, 0), "back after 2 s restarts the chunk");
+    assert_eq!(jump(&msgs, &s), Jump::To(1, 1), "back always leaves the chunk, however long it played");
     s.burst = true;
     assert_eq!(jump(&msgs, &s), Jump::To(1, 1), "a burst of taps never restarts");
     s.from = Some((1, 0)); s.burst = false; s.played_ms = 0;

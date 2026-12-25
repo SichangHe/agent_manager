@@ -9,7 +9,7 @@ export const TAG = {config: 0, topics: 1, voiceOn: 2, dictating: 3, keyword: 4, 
 export const CONN = {live: 0, retrying: 1, offline: 2};
 export const KW = {ATTENTION: 0, POTATO: 1, TORNADO: 2, TOMATO: 3};
 export const TIMERS = ['empty', 'end', 'command', 'choice', 'verify', 'pulse', 'play_ack', 'replace', 'loading'];   // by id (`timer_of` in ffi.rs); the shell runs any id it is given
-export const STATE = {session: 1, command: 2, suspended: 4, choice: 8, held: 16, sound: 32, replacing: 64};
+export const STATE = {session: 1, command: 2, suspended: 4, choice: 8, held: 16, sound: 32, replacing: 64, tail: 128};
 
 /** A prompt as `{key, args}` from its wire form `key GS arg GS arg ...`. */
 const prompt = field => { const [key, ...args] = field.split(GS); return key === 'many' ? {key, args: args.join(GS).split('\x1c').map(prompt)} : {key, args}; };
@@ -61,6 +61,19 @@ export function createVoiceCore(core) {
     state: () => core.vs_state(h),
     /** The thread list in the core's order (after a `threads` event), names. */
     threads() { const n = core.vs_threads(h); return n ? dec.decode(new Uint8Array(core.memory.buffer, core.vs_out(), n)).split('\n') : []; },
+    /** The id below which a thread's newest message makes it old (`../core/src/retire.rs`). `timeOf(id)`: when message `id` was sent, in seconds, or null; an error ends the search. */
+    async retireBefore(ids, timeOf, nowS = Date.now() / 1000) {
+      let text = ids.map(i => `I\t${i}`).join('\n');
+      for (;;) {
+        const bytes = enc.encode(text), ptr = core.vs_alloc(bytes.length);
+        new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes);
+        const n = core.vs_retire(ptr, bytes.length, nowS);
+        core.vs_free(ptr, bytes.length);
+        const [what, id] = dec.decode(new Uint8Array(core.memory.buffer, core.vs_out(), n)).split('\t');
+        if (what === 'B') return Number(id);
+        text += `\nT\t${id}\t${await timeOf(Number(id)) ?? 'x'}`;
+      }
+    },
     /** Where opening `name` really goes (an urgent-channel thread redirects to the agent's thread), or null. */
     redirect(name) {
       const bytes = enc.encode(name), ptr = core.vs_alloc(bytes.length);

@@ -7,7 +7,7 @@ const K: &str = "AMH > alpha";
 const fn m(id: u64, read: bool, chunks: u32) -> Msg { Msg { id, mine: false, read, chunks } }
 fn msgs() -> Vec<Msg> { vec![m(1, false, 3), m(2, false, 2), Msg { id: 3, mine: true, read: true, chunks: 1 }, m(4, false, 2)] }
 fn nav() -> Nav { let mut n = Nav::new(); n.event(K, Ev::Msgs(msgs())); n }
-fn nav_skip(whole: bool, dir: i32, restart: bool) -> Ask { Ask::Nav { whole, dir, count: 1, restart, anchor: None, defer: false } }
+fn nav_skip(whole: bool, dir: i32) -> Ask { Ask::Nav { whole, dir, count: 1, anchor: None, defer: false } }
 /// The shell plays chunks one after another to the end of the queue.
 fn hear(n: &mut Nav, q: &[(u64, u32)]) { for &a in q { n.event(K, Ev::Started(a)); n.event(K, Ev::Ended(a)); } }
 
@@ -17,7 +17,7 @@ fn previous_message_after_the_reading_ran_out_reads_the_message_heard_last() {
     let mut n = nav();
     hear(&mut n, &[(1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (4, 0), (4, 1)]);
     n.event(K, Ev::QueueEnd);
-    let o = n.ask(K, nav_skip(true, -1, false), 10_000);
+    let o = n.ask(K, nav_skip(true, -1), 10_000);
     assert_eq!(o.play, Some((vec![(4, 0)], 0)), "the message heard last, from its start");
     let o = n.ask(K, Ask::Continue, 20_000);
     assert!(o.nothing, "read to the end: nothing to continue");
@@ -31,7 +31,7 @@ fn a_seek_goes_only_with_the_chunk_it_was_paused_in() {
     n.event(K, Ev::Progress(1700));
     n.event(K, Ev::Paused);
     assert_eq!(n.spot(K).resume, Some(((1, 0), 1700)));
-    let o = n.ask(K, nav_skip(true, 1, false), 1000);
+    let o = n.ask(K, nav_skip(true, 1), 1000);
     assert_eq!(o.play, Some((vec![(2, 0), (4, 0)], 0)), "next message: from the start of message 2, no seek");
     n.event(K, Ev::Started((2, 0)));
     assert_eq!(n.spot(K).resume, Some(((2, 0), 0)), "a start forgets the old seek");
@@ -66,28 +66,38 @@ fn a_heard_chunk_is_not_resumed_again() {
 fn skips_while_playing_and_bursts() {
     let mut n = nav();
     n.event(K, Ev::Started((1, 1)));
-    let o = n.ask(K, nav_skip(false, 1, true), 0);
+    let o = n.ask(K, nav_skip(false, 1), 0);
     assert_eq!(o.play.unwrap().0[0], (1, 2));
-    let o = n.ask(K, nav_skip(false, 1, true), 100);
+    let o = n.ask(K, nav_skip(false, 1), 100);
     assert_eq!(o.target, Some((2, 0)), "a second tap within the debounce moves the target only");
-    let o = n.ask(K, nav_skip(false, 1, true), 200);
+    let o = n.ask(K, nav_skip(false, 1), 200);
     assert_eq!(o.target, Some((2, 1)));
     assert!(n.ask(K, Ask::Due, 300).play.is_some_and(|(q, _)| q[0] == (2, 1)), "the last target plays when the taps stop");
     assert_eq!(n.ask(K, Ask::Due, 700), Out::default(), "once");
     n.event(K, Ev::Started((4, 1)));
-    assert!(n.ask(K, nav_skip(false, 1, true), 5000).end, "forward past the last chunk ends, never wraps");
+    assert!(n.ask(K, nav_skip(false, 1), 5000).end, "forward past the last chunk ends, never wraps");
     assert!(n.ask(K, Ask::Continue, 5000).nothing);
 }
 
 #[test]
-fn voice_previous_message_does_not_restart_the_current_one() {
+fn previous_message_goes_to_the_beginning_of_the_one_being_read_first() {
     let mut n = nav();
-    n.event(K, Ev::Started((2, 1)));
-    assert_eq!(n.ask(K, nav_skip(true, -1, false), 0).play.unwrap().0[0], (1, 0), "voice: the message before");
-    n.event(K, Ev::Halted);
-    n.event(K, Ev::Started((2, 1)));
-    n.event(K, Ev::Progress(2500));
-    assert_eq!(n.ask(K, nav_skip(true, -1, true), 10_000).play.unwrap().0[0], (2, 0), "keyboard: first the start of this one");
+    let from = |n: &mut Nav, at, ms| { n.event(K, Ev::Halted); n.event(K, Ev::Started(at)); n.event(K, Ev::Progress(ms)); };
+    from(&mut n, (2, 1), 100);
+    assert_eq!(n.ask(K, nav_skip(true, -1), 0).play.unwrap().0[0], (2, 0), "in the middle: its beginning");
+    from(&mut n, (2, 0), 300);
+    assert_eq!(n.ask(K, nav_skip(true, -1), 10_000).play.unwrap().0[0], (1, 0), "at its beginning: the message before");
+    from(&mut n, (2, 0), 2500);
+    assert_eq!(n.ask(K, nav_skip(true, -1), 20_000).play.unwrap().0[0], (2, 0), "well into its first chunk: its beginning");
+    from(&mut n, (2, 1), 100);
+    assert_eq!(n.ask(K, Ask::Nav { whole: true, dir: -1, count: 2, anchor: None, defer: false }, 30_000).play.unwrap().0[0], (1, 0), "two back: its beginning, then the one before");
+}
+/// The same request: a skip back by chunk always leaves the current one, however long it has played.
+#[test]
+fn chunk_back_goes_to_the_chunk_before() {
+    let mut n = nav();
+    n.event(K, Ev::Started((2, 1))); n.event(K, Ev::Progress(5000));
+    assert_eq!(n.ask(K, nav_skip(false, -1), 0).play.unwrap().0[0], (2, 0));
 }
 
 #[test]
@@ -128,7 +138,7 @@ fn a_deleted_message_moves_the_position_on() {
     n.event(K, Ev::Deleted(2));
     n.event(K, Ev::Msgs(vec![m(1, false, 3), m(4, false, 2)]));
     assert_eq!(n.ask(K, Ask::Continue, 0).play, Some((vec![(4, 0)], 0)));
-    assert!(n.ask(K, nav_skip(true, -1, false), 0).play.is_some(), "nothing heard left: the skip still finds a message");
+    assert!(n.ask(K, nav_skip(true, -1), 0).play.is_some(), "nothing heard left: the skip still finds a message");
 }
 
 #[test]
@@ -163,7 +173,7 @@ fn a_skip_while_the_audio_loads_moves_from_what_was_asked() {
     n.event(K, Ev::Started((1, 0)));
     n.event(K, Ev::Halted);
     assert_eq!(n.ask(K, Ask::Latest, 0).play.unwrap().0[0], (4, 0));
-    assert_eq!(n.ask(K, nav_skip(true, -1, false), 1000).play.unwrap().0[0], (2, 0), "the message before the latest, not before the one heard");
+    assert_eq!(n.ask(K, nav_skip(true, -1), 1000).play.unwrap().0[0], (2, 0), "the message before the latest, not before the one heard");
 }
 
 #[test]
@@ -171,7 +181,7 @@ fn again_replays_the_chunk_playing_or_heard_last() {
     let mut n = nav();
     n.event(K, Ev::Started((2, 1)));
     n.event(K, Ev::Progress(1500));
-    let again = Ask::Nav { whole: false, dir: 0, count: 1, restart: false, anchor: None, defer: false };
+    let again = Ask::Nav { whole: false, dir: 0, count: 1, anchor: None, defer: false };
     assert_eq!(n.ask(K, again, 0).play, Some((vec![(2, 1), (4, 0)], 0)));
     n.event(K, Ev::QueueEnd);
     assert_eq!(n.ask(K, again, 5000).play.unwrap().0[0], (2, 1), "nothing playing: the chunk heard last");
@@ -207,14 +217,14 @@ fn a_burst_whose_due_never_came_does_not_stop_recording() {
     // review 2026-12-12: the shell's timer may never send `Due` (the thread changed); Started ignored the position forever
     let mut n = nav();
     n.event_at(K, Ev::Started((1, 0)), 0);
-    n.ask(K, nav_skip(false, 1, true), 0);
-    assert!(n.ask(K, nav_skip(false, 1, true), 100).target.is_some());
+    n.ask(K, nav_skip(false, 1), 0);
+    assert!(n.ask(K, nav_skip(false, 1), 100).target.is_some());
     n.event_at(K, Ev::Started((1, 1)), 200);
     assert_eq!(n.spot(K).last, Some((1, 0)), "inside the debounce: the old reading's chunk is not recorded");
     n.event_at(K, Ev::Started((2, 0)), 1000);
     assert_eq!(n.spot(K).last, Some((2, 0)), "after it, with no Due, it is");
-    assert!(n.ask(K, nav_skip(false, 1, true), 1100).play.is_some());
-    assert!(n.ask(K, nav_skip(false, 1, true), 1150).target.is_some());
+    assert!(n.ask(K, nav_skip(false, 1), 1100).play.is_some());
+    assert!(n.ask(K, nav_skip(false, 1), 1150).target.is_some());
     n.ask(K, Ask::Autoplay, 1200);
     n.event_at(K, Ev::Started((4, 0)), 1250);
     assert_eq!(n.spot(K).last, Some((4, 0)), "autoplay ends a burst");
@@ -259,7 +269,7 @@ fn more_steps_back_than_there_are_go_to_the_first() {
     let mut n = nav();
     hear(&mut n, &[(1, 0), (1, 1)]);
     n.event(K, Ev::Started((1, 2)));
-    let back = |count| Ask::Nav { whole: false, dir: -1, count, restart: false, anchor: None, defer: false };
+    let back = |count| Ask::Nav { whole: false, dir: -1, count, anchor: None, defer: false };
     assert_eq!(n.ask(K, back(20), 10_000).play.map(|p| p.0[0]), Some((1, 0)));
     n.event(K, Ev::Started((1, 0)));
     assert!(n.ask(K, back(20), 20_000).no_earlier, "at the first already");
