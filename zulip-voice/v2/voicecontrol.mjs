@@ -118,7 +118,9 @@ export function createVoiceControl(ctx) {
     }
     // the reply is said: what waits unread is read now, also when nothing had been read before it (the core then knows of nothing to resume)
     if (!(before & STATE.tail) && (after & STATE.tail)) setTimeout(() => ctx.maybeAutoplay(), 0);
-    recorder.setReplyMode(!!(after & STATE.session)); if (!(after & STATE.session) || (after & STATE.command)) recorder.setPieceMode(false); else if (!(before & STATE.session)) recorder.setPieceMode(true);
+    // once the reply is said the recorder listens as outside a session: the rest of the end word ("-to", 0.1 s) stayed open for 1.1 s as a new part of the reply and held the reading
+    const taking = b => (b & STATE.session) && !(b & STATE.tail);
+    recorder.setReplyMode(!!taking(after)); if (!taking(after) || (after & STATE.command)) recorder.setPieceMode(false); else if (!taking(before)) recorder.setPieceMode(true);
     if (!(after & STATE.session)) { blobs.clear(); pieceUtt.clear(); if (closing) endClosing(); if (before & STATE.session) { lastText = ''; saveOpen(); } }
     vcUi();
   }
