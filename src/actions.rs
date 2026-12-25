@@ -2414,11 +2414,18 @@ pub fn run(values: &Value) -> Result<u8, String> {
             format!("{at} is stopped and archived; its history stays readable\n")
         }
         ("agent", "compact") => {
-            let at = agents::address_of(&store, need("who"))?;
-            omnigent::send(&settings, &at, "/compact").map_err(failed)?;
+            let at = match (text("who"), text("task_file"), omnigent::own_address()) {
+                (Some(who), ..) => agents::address_of(&store, who)?,
+                (None, None, Ok(address)) => address,
+                (None, named, _) => store.own(named)?.address().to_owned(),
+            };
+            crate::compact::ask(&settings, &store.state_dir, &at).map_err(failed)?;
             let _lock = store.lock()?;
             clear_stopped(&store, &at)?;
-            String::new()
+            match text("who") {
+                Some(who) => format!("{who} is compacted now, or once its turn ends.\n"),
+                None => "Your context is compacted once this turn ends. Finish the turn soon; any later message, such as a reminder of your open items, starts the next one.\n".to_owned(),
+            }
         }
         ("mail", "guest-files") => 'gf: {
             let caller = store.own(text("task_file"))?;

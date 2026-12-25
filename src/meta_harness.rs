@@ -142,12 +142,10 @@ fn event(settings: &Settings, id: &str, event: &Value) -> Result<Value, String> 
         "message" => {
             let parts = data["content"].as_array().into_iter().flatten();
             let text = parts.filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n");
-            // Codex takes `/compact` for words to the model: compacting is a request to its program.
-            if text.trim() == "/compact" && ask(settings, &json!({"op": "status", "id": id}))?["tool"] == "codex" {
-                return compact_codex(settings, id);
-            }
             ask(settings, &json!({"op": "send", "id": id, "text": text})).map(|_| json!({"queued": true}))
         }
+        // Only for Codex, which takes `/compact` in a message for words to the model.
+        "compact" => compact_codex(settings, id),
         "interrupt" => ask(settings, &json!({"op": "interrupt", "id": id})),
         "stop_session" => ask(settings, &json!({"op": "stop", "id": id})),
         "approval" => ask(settings, &json!({"op": "answer", "id": id, "answers": data["content"]})),

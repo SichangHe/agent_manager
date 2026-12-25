@@ -215,6 +215,9 @@ impl Scanner {
             Ok(lines) => lines.iter().for_each(|line| log(line)),
             Err(error) => log(&format!("busy agents: {error}")),
         }
+        for line in crate::compact::pass(settings, &store.state_dir, wall_s) {
+            log(&line);
+        }
         for line in crate::revive::pass(settings, store, &found, wall_s) {
             log(&line);
         }

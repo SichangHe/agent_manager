@@ -19,6 +19,7 @@ mod archive;
 mod busy;
 mod claude_first;
 mod cli;
+mod compact;
 mod daemon;
 mod database;
 mod decide;

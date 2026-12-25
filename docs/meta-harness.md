@@ -37,12 +37,16 @@
 - compaction: `amh agent compact` works for Claude and Codex
     - Codex reads a `/compact` message as words, so
         amh sends its program a compaction request instead
+    - an agent compacts itself with `amh agent compact`, without WHO
+    - during a turn: Claude does it once the turn ends; for
+        Codex the request waits until the watcher sees the turn ended
+        (`src/compact.rs`)
     - with instructions, Claude only: `mh send ID '/compact WHAT TO KEEP'`
 - no partial compaction ([opc](session-quota-pauses.md),
     `omnigent_partial_compact`): it forks Omnigent sessions, and
     an agent here has none
-    - use: ask the manager for `amh agent compact`, or
-        put what must last into files before `/compact`
+    - use `amh agent compact` instead, and
+        put what must last into files before
     - so give such an agent no `opc` lines in its task, and remove them from
         a task before `amh agent move`
     - used by 1 trial agent in Oct 2026; the rollout stopped there

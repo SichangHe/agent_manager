@@ -58,6 +58,10 @@ fn waiters(text: &str) -> Vec<String> {
 /// The start times of the last minute live in `amh-starts.json` in the state folder, under a lock shared by every amh process.
 /// Set by the watcher: it must never sleep for a slot, since that would hold up the human's mail; a send over the limit fails and is retried on a later poll.
 /// The error a start over the per-minute limit gets when the caller does not wait; `fallback` matches it.
+/// The message that compacts an agent's context.
+pub const COMPACT: &str = "/compact";
+/// The refusal to compact a Codex agent during a turn, when its program would ignore it (`compact.rs`).
+pub const IN_TURN: &str = "Codex compacts only between turns; retried later";
 pub const NO_SLOT: &str =
     "no agent start slot free this minute (launch.starts_per_minute, default 2); retried later";
 
@@ -554,12 +558,25 @@ fn send_checked(
             "{address} is paused for its provider session quota; keep requests pending"
         ));
     }
+    let compact_codex = text.trim() == COMPACT && current["harness"].as_str().is_some_and(|harness| harness.contains("codex"));
+    if compact_codex && (current["status"] == "running" || !current["active_response_id"].is_null()) {
+        quota_paused(address, &current, crate::quota::Attempt::Release)?;
+        return Err(IN_TURN.to_owned());
+    }
     // A message to a session whose runner is offline starts that runner again.
     if slot_checked && current["runner_online"] != true
         && let Err(error) = start_slot(current["title"].as_str().unwrap_or_default())
     {
         quota_paused(address, &current, crate::quota::Attempt::Release)?;
         return Err(error);
+    }
+    // Codex reads `/compact` in a message as words.
+    if compact_codex {
+        let sent = post_event(settings, address, "compact", json!({}));
+        if sent.is_err() {
+            quota_paused(address, &current, crate::quota::Attempt::Release)?;
+        }
+        return sent.map(drop);
     }
     let claude = current["harness"]
         .as_str()

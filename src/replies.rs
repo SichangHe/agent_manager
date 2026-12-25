@@ -532,6 +532,9 @@ mod tests {
         let event = json!({"type":"resource_event","created_at":15});
         let ended = [event, said(14, " done \n"), output(13), tool(12), user(10)];
         assert_eq!(reply(&ended, &asked, true), Some((String::new(), vec![10])));
+        // An agent that compacted itself: the compaction after its answer hides nothing.
+        let compacted = [json!({"type":"slash_command","created_at":16}), json!({"type":"compaction","created_at":16}), said(14, "answer"), user(10)];
+        assert_eq!(reply(&compacted, &asked, true), Some(("answer".to_owned(), vec![10])));
         // Another tool call does not count.
         let other = json!({"type":"function_call","created_at":12,"arguments":"ls"});
         let plain = [said(14, "done"), output(13), other, user(10)];
