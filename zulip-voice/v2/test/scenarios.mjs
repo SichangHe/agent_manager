@@ -17,7 +17,7 @@ const report = (title, body = PARAGRAPHS) => `[alpha] ${title}\n\n${body}`;
 export const scenarios = {};
 
 /** Starts a fake, a page on it, and the first gesture; `seed(fake)` runs before the page loads. `topic` is the open thread. */
-export async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, prefs, live = false, fakeMic = false, phone = false} = {}) {
+export async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, prefs, live = false, fakeMic = false, phone = false, installed = false} = {}) {
   const fake = createFake(fakeOpts);
   seed(fake);
   let srv = ctx.srv, publish;
@@ -25,7 +25,7 @@ export async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, pr
     const dir = mkdtempSync(tmpdir() + '/zv-live-');
     cpSync(ctx.dist, dir, {recursive: true});
     ctx.closers.push(async () => rmSync(dir, {recursive: true, force: true}));
-    srv = await serve(dir); ctx.closers.push(srv.close);
+    srv = await serve(dir); { const own = srv; let shut = null; srv = {...own, close: () => shut ??= own.close()}; } ctx.closers.push(srv.close);
     publish = (edit = text => text) => {   // `edit` changes the new app.mjs (to break it)
       const old = readFileSync(dir + '/version.txt', 'utf8').trim(), next = createHash('sha1').update(old + Date.now()).digest('hex').slice(0, 10);
       for (const name of readdirSync(dir).filter(n => /\.(mjs|html)$/.test(n))) writeFileSync(`${dir}/${name}`, readFileSync(`${dir}/${name}`, 'utf8').replaceAll(old, next));
@@ -33,7 +33,7 @@ export async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, pr
       writeFileSync(dir + '/version.txt', next + '\n');
     };
   }
-  const app = await openApp({srv, fake, fakeMic, phone, trackTimers: live, prefs: {'voice2-topic': topic, ...prefs}});
+  const app = await openApp({srv, fake, fakeMic, phone, installed, trackTimers: live, prefs: {'voice2-topic': topic, ...prefs}});
   ctx.closers.push(app.close); ctx.page = app.page;
   await app.waitFor('app live', () => window.__voice?.events.info().state === 'live', undefined, 15000);
   /** Publishes a newer build and makes the page look for it now; resolves once the page runs it. */
@@ -44,7 +44,7 @@ export async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, pr
     if (!expectBuild) return;
     await app.waitFor('the page runs the new build', b => window.__voice.build !== b && window.__voice.events.info().state === 'live', before, 20000);
   };
-  return {fake, app, swap};
+  return {fake, app, swap, srv};
 }
 
 // (a) 2026-11-29 e65dcbb: a reply arriving while a message is read aloud cut the reading off.
@@ -868,23 +868,41 @@ for (const word of ['ATTENTION', 'TORNADO']) scenarios['startWordActsAtOnce' + w
 // "Either it kind of waits. A bit for silence, like it currently does, or it directly cuts off as soon as it hears the end keyword."
 for (const end of [false, true]) scenarios['commandIsOneClip' + (end ? 'CutAtTheEndWord' : 'HeardBeforeTheSilenceEnds')] = async ctx => {
   const {fake, app} = await world(ctx, {fakeMic: 'silent', seed: f => f.post({topic: 'beta', content: '[beta] Beta\n\nBeta paragraph.', unread: false}), prefs: {'voice2-vc': true, 'voice2-kws': true, 'voice2-autoplay': false}});
-  let asked = 0; fake.setStt(() => { asked++; return 'Tornado. Switch to beta.' + (end ? ' Potato.' : ''); });
+  let asked = 0; fake.setStt(() => { asked++; return 'Tornado. Switch to beta.' + (end ? ' Tomato.' : ''); });
   await app.unlock();
   await app.waitFor('microphone open', () => window.__micGain && /ready at/.test(window.__voice.log.text()), undefined, 15000);
   await sleep(1500);
   const t = await app.page.evaluate(async end => {
     const wait = ms => new Promise(r => setTimeout(r, ms)), c = window.__voice.vctl, g = window.__micGain.gain;
     g.value = 1; await wait(700); c.hear.keyword('TORNADO'); await wait(900);   // speech goes on through the word
-    if (end) c.hear.keyword('POTATO');   // and is still going on at the end word
+    if (end) c.hear.keyword('TOMATO');   // and is still going on at the end word
     g.value = 0.0002; const at = performance.now();
     while (window.__voice.current() !== 'beta' && performance.now() - at < 8000) await wait(20);
     return {ms: Math.round(performance.now() - at), at: window.__voice.current()};
   }, end);
   const log = await app.log();
   assert.equal(t.at, 'beta', log.slice(-3000));
+  const first = /(?:clip \d+: (\d+)ms audio|heard early .* \((\d+)ms\))/.exec(log);
+  assert.ok(Number(first?.[1] ?? first?.[2]) > 1300, 'the command was cut at its word: ' + first?.[0]);
   await sleep(1500);
   assert.equal(asked, 1, 'the command was sent ' + asked + ' times\n' + log.slice(-3000));
   assert.ok(t.ms < (end ? 700 : 1000), `the switch came ${t.ms} ms after the last word\n` + log.slice(-3000));
+};
+// 🧑 2026-12-25 "The web app should be a progressive web app": a phone or a desktop browser can install it, and the installed app opens with no connection at all, from the files of its last version;
+// with a connection the page always comes from the network, so a new version is never held back by the kept one
+scenarios.installedAppOpensOffline = async ctx => {
+  const w = await world(ctx, {live: true, installed: true}), {page} = w.app;
+  const m = await page.evaluate(async () => {
+    const m = await (await fetch(document.querySelector('link[rel=manifest]').href)).json(), size = {};
+    for (const i of m.icons) { const b = await createImageBitmap(await (await fetch(i.src)).blob()); size[i.src] = b.width + 'x' + b.height; }
+    return {...m, size};
+  });
+  assert.ok(m.display === 'standalone' && m.start_url && m.name && m.icons.every(i => m.size[i.src] === i.sizes), JSON.stringify(m));
+  await w.app.waitFor('the service worker keeps the app', async () => !!navigator.serviceWorker?.controller && !!(await (await caches.open((await caches.keys()).find(k => k.startsWith('shell-')))).match('./')), undefined, 20000);
+  const build = await page.evaluate(() => window.__voice.build);
+  await w.srv.close();   // the site is gone
+  await page.reload();
+  await page.waitForFunction(b => window.__voice?.build === b, build, {timeout: 20000});
 };
 // The answer to "new chat" can come before the page knows the new thread, while the page is away, or already read elsewhere: it still opens the thread, once.
 scenarios.newChatOpensAThreadNotYetKnown = async ctx => {

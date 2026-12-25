@@ -249,3 +249,5 @@ Voice control
 
 Tests
 - regressions are tested per app (`v2/test/scenarios.mjs`; nvim_zulip `tests/e2e/flows.lua`), with no shared list of which report is covered on which app
+- Installable web app (PWA): "Add to Home Screen" on a phone, "Install" in a desktop browser; it then has its own icon and window and opens without a connection (`v2/manifest.webmanifest`, `v2/sw.js`, `v2/icon.mjs`)
+  - the page itself always comes from the network when there is one, so a new version is never held back; an iPhone keeps the installed app's sign-in apart from Safari's

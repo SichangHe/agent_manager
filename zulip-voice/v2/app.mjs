@@ -414,7 +414,7 @@ function onNewAgentMessage(m) {
   if (reads.arrived(m)) { log('app', `replacement ${m.id} of a read message with the same text: marked read`); return; }
   lat.begin('play:' + m.id, 'playback', performance.now() - Math.max(0, Date.now() - m.timestamp * 1000));   // starts at the server's timestamp
   lat.stage('play:' + m.id, 'to-client');
-  const items = itemsOf(m), idle = player.position().status === 'idle';
+  const items = itemsOf(m), idle = player.position().status === 'idle', read = !!m.flags?.includes('read');
   // the core decides (`app.rs` `arrival`, DESIGN step 5): a reading here goes on through it, else autoplay starts one; this page carries it out
   const act = policy.arrival({hasItems: items.length > 0, speaking: vctl.userSpeaking(), blocked: vctl.sessionOpen() || dictation.active(), autoplay, hereRunning: !idle, unlocked: player.isUnlocked()});
   if (act === 'heard') reads.mark(READ.heard, [m.id]);   // nothing to hear
@@ -423,21 +423,21 @@ function onNewAgentMessage(m) {
     nav.msgs(current, planMsgs()); }   // the core moves the position through the appended message too
   else if (act === 'start') maybeAutoplay();
   // 'later': stays unread; the end of the speech, session or dictation autoplays it
-  offerDirective(m, {willRead: act === 'start' || act === 'append' || (act === 'later' && autoplay), idle});
+  offerDirective(m, {willRead: act === 'start' || act === 'append' || (act === 'later' && autoplay), idle, read});
 }
 
 /** The answer to the human's own "new chat" or "new agent": they wait for that thread, so it opens without this line being heard first, as in Neovim. */
 const isOpened = m => /^(Agent started|Chat opened)\.$/.test(parsed(m).body.trim());
 /** Hands a `[switch: TASK]` line to the core: it waits for its message to be heard, or fires now when nothing will read it here
  * (🧑 2026-12-25 "The new chat function redirection to the chat thread works on Neovim plugin, but not the web app"). */
-function offerDirective(m, {willRead, idle}) {
+function offerDirective(m, {willRead, idle, read = !!m.flags?.includes('read')}) {
   const to = parsed(m).switchTo;
   if (!to || m.subject !== current) return;
   const own = isOpened(m), wait = willRead && !own;
   // never in the middle of a spoken reply: its words are for the thread shown
-  if (!wait && (vctl.sessionOpen() || dictation.active())) { setTimeout(() => offerDirective(m, {willRead, idle: player.position().status === 'idle'}), 500); return; }
+  if (!wait && (vctl.sessionOpen() || dictation.active())) { setTimeout(() => offerDirective(m, {willRead, read, idle: player.position().status === 'idle'}), 500); return; }
   log('app', `[switch: ${to}] in ${m.id}: ${wait ? 'waits until it was heard' : idle ? 'now' : 'after the reading'}`);
-  runSwitch(directives.arrived(m.id, to, {items: wait, read: !own && !!m.flags?.includes('read'), idle}));
+  runSwitch(directives.arrived(m.id, to, {items: wait, read: read && !own, idle}));
 }
 /** The page was away (asleep, reconnecting) when the new chat's answer came: the newest message of the thread, unread and recent, is followed all the same. */
 function offerMissed(topic) {
@@ -1417,6 +1417,8 @@ async function swapWhenIdle() {
   failedBuild = latestBuild; log('app', `swap not done, still on ${BUILD}: ${r.error}`);
   showBanner(t('banner.update'), 'tap', () => location.reload());   // the new version cannot start in place: only then a reload (a tap is a gesture, so the microphone can be asked again)
 }
+// an installed app opens without a connection from what the service worker keeps (`sw.js`); an old version opened under v/ keeps nothing. A new version's worker is fetched here too, after the live update
+if ('serviceWorker' in navigator && BUILD.includes('-') && !/\/v\/[0-9a-f]{10}\//.test(location.pathname)) setTimeout(() => navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => log('app', `service worker ${r.active ? 'on' : 'installing'}`), error => log('app', `service worker: ${error.message}`)), 3000);
 setTimeout(checkForUpdate, 8000); setInterval(checkForUpdate, 15000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 

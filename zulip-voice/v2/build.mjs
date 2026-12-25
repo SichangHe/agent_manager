@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
+import {icon} from './icon.mjs';
 
 const output = process.argv[2];
 if (!output) throw Error('Usage: node build.mjs OUTPUT_DIRECTORY');
@@ -31,8 +32,10 @@ wasmJs = wasmJs.replace(syncInit, 'wasmExports=await createWasm();run();');   //
 const kwsBlobs = await Promise.all(kwsFiles.map(async ([, , url]) => readFile(url)));
 const kwsHash = createHash('sha1').update(wasmJs); for (const b of kwsBlobs) kwsHash.update(b);
 const kwsDir = 'kws-' + kwsHash.digest('hex').slice(0, 10);
+// what makes it an installable app: the manifest, its icons, and the service worker, which keeps the files of this version
+const sw = await readFile(here('sw.js'), 'utf8'), manifest = await readFile(here('manifest.webmanifest'), 'utf8'), icons = [180, 192, 512].map(n => [`icon-${n}.png`, icon(n)]);
 // the spotter's files count too: a spotter-only change (2026-12-17 ce7b03d) kept the old version, so open pages never learned of it
-const version = createHash('sha1').update(files.map(n => sources[n]).join('\0')).update(coreWasm).update(kwsDir).digest('hex').slice(0, 10);
+const version = createHash('sha1').update(files.map(n => sources[n]).join('\0')).update(coreWasm).update(kwsDir).update(sw).update(manifest).update(icons.map(i => i[1]).reduce((h, b) => h.update(b), createHash('sha1')).digest()).digest('hex').slice(0, 10);
 await mkdir(resolve(output, kwsDir), {recursive: true});
 await writeFile(resolve(output, kwsDir, 'sherpa-onnx-wasm-web.js'), wasmJs);
 for (const [i, [, to]] of kwsFiles.entries()) await writeFile(resolve(output, kwsDir, to), kwsBlobs[i]);
@@ -48,5 +51,11 @@ for (const name of files) {
   await writeFile(resolve(output, name), text);
 }
 await writeFile(resolve(output, 'voice_core.wasm'), coreWasm);
+for (const [name, png] of icons) await writeFile(resolve(output, name), png);
+await writeFile(resolve(output, 'manifest.webmanifest'), manifest);
+const swHead = "const VERSION = 'dev', FILES = [];";
+if (!sw.includes(swHead)) throw Error('sw.js changed: its version and files cannot be filled in');
+const kept = [...files.filter(n => /\.(mjs|css)$/.test(n) && n !== 'selftest.mjs').map(n => `${n}?v=${version}`), `voice_core.wasm?v=${version}`, 'manifest.webmanifest', ...icons.map(i => i[0])];
+await writeFile(resolve(output, 'sw.js'), sw.replace(swHead, `const VERSION = '${version}', FILES = ${JSON.stringify(kept)};`));
 await writeFile(resolve(output, 'version.txt'), version + '\n');   // the page polls this to tell the user a newer build exists
 console.log(`Built ${files.length} files, version ${version}, into ${output}; nothing published.`);
