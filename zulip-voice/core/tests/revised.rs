@@ -124,3 +124,18 @@ fn random_takes() {
         assert_eq!(words(&n.draft), take, "run {run}\n{}", log.join("\n"));
     }
 }
+/// `wstt record --join`: an utterance lies half in the segments heard again and half in the one still open; both the joined text and the later wording of the open half are taken.
+#[test]
+fn a_join_and_a_later_wording() {
+    let mut n = Nvim::new(); n.start();
+    let (a, b) = ("Count the tasks using the red.", "Ghost then steal from it.");
+    n.partial(a, 1500); n.partial(a, 1500); n.segment(0, a);
+    n.partial(&format!("{a} {b}"), 1500);
+    n.partial(&format!("{a} {b} After that we."), 1500); n.partial(&format!("{a} {b} After that we."), 1500);
+    n.segment(1, b);
+    n.ev(Ev::JoinedText { old: format!("{a} {b}"), new: "Count the tasks using the red ghost, then steal from it.".into() });
+    let end = "After that we paint the doors.";
+    for _ in 0..2 { n.partial(&format!("{a} {b} {end}"), 1500); }
+    n.until(n.now + 5000);
+    assert_eq!(n.draft, format!("Count the tasks using the red ghost, then steal from it. {end}"));
+}
