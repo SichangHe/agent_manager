@@ -50,13 +50,14 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   const playingOn = new Map();   // element -> ends the sound now on it
   /** Plays `url` on `el`; resolves when it ends, is paused (cancel), fails, or overruns `ms` by 1.5 s. */
   const playToEnd = (el, url, ms, job) => new Promise(done => {
-    playingOn.get(el)?.();   // a sound still on the element is over
-    const fin = () => { if (playingOn.get(el) === fin) { playingOn.delete(el); el.onended = el.onerror = el.onpause = null; } clearTimeout(t); done(); };
-    const t = setTimeout(fin, ms + 1500);
+    playingOn.get(el)?.('replaced');   // a sound still on the element is over
+    const began = performance.now();
+    const fin = why => { const at = performance.now() - began; if (playingOn.get(el) === fin && at < ms / 2) log('audio', `sound of ${Math.round(ms)}ms over after ${Math.round(at)}ms: ${why ?? 'stopped'}`); if (playingOn.get(el) === fin) { playingOn.delete(el); el.onended = el.onerror = el.onpause = null; } clearTimeout(t); done(); };
+    const t = setTimeout(fin, ms + 1500, 'overrun');
     playingOn.set(el, fin); job.stop = fin;
     // events come late: one of the sound before this on the element finds it playing, and is not this sound's end
-    el.src = url; el.onended = el.onerror = el.onpause = () => { if (el.ended || el.paused || el.error) fin(); };
-    el.play().catch(fin); job.start(ms);
+    el.src = url; el.onended = el.onerror = el.onpause = e => { if (el.ended || el.paused || el.error) fin(`${e.type} event, ${el.error ? 'error ' + el.error.code : el.ended ? 'ended' : 'paused'}`); };
+    el.play().catch(e => fin(`play refused: ${e.name}: ${e.message}`)); job.start(ms);
   });
   const sayEl = audio.say, earEl = audio.ear, ambientEl = Object.assign(audio.ambient, {loop: true, volume: 0});   // the waiting sound (generated locally on first use)
   let ambientUrl = '', ambientSpans = [], ambientOn = false, ambientPlaying = false, ambientJob = null;
