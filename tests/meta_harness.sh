@@ -118,6 +118,20 @@ ui() {
     PATH=$t/ui:$PATH script -qec "$t/bin/amh view $task" "$t/opened" > /dev/null
     grep -q "mh-ui ${at#omnigent://} MH_DIR=$t/mh" "$t/opened" || fail "$task view: $(cat "$t/opened")"
 }
+# The human's last message to the manager goes on word for word, with the manager's fact and file set apart from it.
+forward() {
+    task=forward.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
+    mkdir -p "$t/records/manager_mail"; printf 'Subject: [boss] Zulip message\n\nIs it blue?\n' > "$t/records/manager_mail/zulip-1.txt"; echo x > "$t/seen.txt"
+    python3 - "$t/state/amh.sqlite3" "$boss" <<'X'
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], timeout=20)
+data = json.dumps({"to": "omnigent://" + sys.argv[2].removeprefix("omnigent://"), "block": "(record and delegate manager_mail/zulip-1.txt)"})
+db.execute("INSERT INTO events (time, actor, kind, subject, data) VALUES ('2026-01-01T00:00:00Z', 'test', 'message delivered', 'boss.md', ?)", [data]); db.commit()
+X
+    "$amh" forward $task --task-file boss.md --fact "the sky is meant" --attach "$t/seen.txt" > "$t/forwarded" 2>&1 || fail "$task forward: $(cat "$t/forwarded")"
+    within 20 "\"$mh\" read ${at#omnigent://} 50 > \"$t/got\"; grep -q seen.txt \"$t/got\"" "$task did not get the message"
+    for text in "Is it blue?" "not by the human" "the sky is meant" "seen.txt"; do grep -q "$text" "$t/got" || fail "$task did not get: $text"; done
+}
 # A manager rotated on Meta Harness.
 rotate() {
     task=rotated.md; old=$("$amh" task start $task --task-file boss.md --tool claude --model claude-haiku-5-5 --effort low --dir "$t/work" --prompt "$t/prompt" --as-manager) || fail "$task start"
@@ -125,7 +139,7 @@ rotate() {
     "$amh" manager rotate $task --model claude-haiku-5-5 --effort low > "$t/rotated" 2>&1 || fail "$task rotate: $(cat "$t/rotated")"
     new=$(sed -n 's/^runat: //p' "$t/records/$task"); [ "$new" != "$old" ] || fail "$task has the old agent"
 }
-cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui rotate "crash 1 claude claude-haiku-5-5")
+cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui forward rotate "crash 1 claude claude-haiku-5-5")
 [ $# -gt 2 ] && cases=("${@:3}")
 jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done
 wait "${jobs[@]}"; kill $watcher

@@ -436,6 +436,16 @@ pub fn stored_mail(subject: &str, body: &str) -> String {
 /// Starts the note on the asker's open items that amh adds to a stored message of the human.
 pub const OPEN_ITEMS_NOTE: &str = "\n\n(amh: your open items for the human are below.";
 
+/// What `amh forward` sends: the human's words, then the forwarding agent's facts, told apart.
+// 🧑 "I think the stronger version of the verbatim forwarding rule is fine. However, we should allow attachment of facts. Does the AMH command allow it?"
+pub fn forwarded(words: &str, facts: &[&str]) -> String {
+    let facts: Vec<String> = facts.iter().map(|fact| fact.trim()).filter(|fact| !fact.is_empty()).map(|fact| format!("- {fact}")).collect();
+    match facts.is_empty() {
+        true => format!("Human (verbatim):\n{words}"),
+        false => format!("Human (verbatim):\n{words}\n(end of the human's words)\n\nFacts added by the agent that forwards this, not by the human:\n{}", facts.join("\n")),
+    }
+}
+
 /// The human's own words in a stored message, to hand to another agent: without the note amh added for the agent it was sent to. Pure.
 pub fn human_words(name: &str, stored: &str) -> String {
     let stored = work::unix_lines(stored);
@@ -1451,6 +1461,13 @@ mod tests {
             ("claude".into(), String::new(), String::new(), None)
         );
         assert_eq!(t("replace this agent with gemini flash high").1, "");
+    }
+
+    #[test]
+    fn facts_stand_apart_from_the_humans_words() {
+        assert_eq!(super::forwarded("Fix it.", &[]), "Human (verbatim):\nFix it.");
+        let both = super::forwarded("Fix it.", &["log: /tmp/a", " ", "it began today"]);
+        assert_eq!(both, "Human (verbatim):\nFix it.\n(end of the human's words)\n\nFacts added by the agent that forwards this, not by the human:\n- log: /tmp/a\n- it began today");
     }
 
     #[test]

@@ -1023,9 +1023,10 @@ fn short(values: &Value) -> Result<u8, String> {
             if parts.is_empty() {
                 return Err("amh: nothing was forwarded: amh delivered no message of the human to you. If the human typed into your session, pass the words on with `amh tell agent WHO --human`".to_owned());
             }
-            let words = parts.join("\n\n");
-            long("tell", "agent", serde_json::json!({"who": who, "human": true, "task_file": values["task_file"],
-                "text": format!("The human wrote this to another agent, which hands it to you: take it over and answer the human.\nHuman (verbatim):\n{words}")}))?;
+            let facts: Vec<&str> = values["fact"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let words = decide::forwarded(&parts.join("\n\n"), &facts);
+            long("tell", "agent", serde_json::json!({"who": who, "human": true, "task_file": values["task_file"], "attach": values["attach"],
+                "text": format!("The human wrote this to another agent, which hands it to you: take it over and answer the human.\n{words}")}))?;
             say(&format!("Forwarded to {who}, which answers the human:\n{words}\n"));
             Ok(0)
         }
