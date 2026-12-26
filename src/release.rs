@@ -386,7 +386,7 @@ fn has_daemon(binary: &Path) -> Result<bool, String> {
     }
 }
 
-/// Switch from amhd back to amh-watch: new commands run in-process, the outbox drains (60 s at most; what is left is listed to resend by hand), clients still retrying finish, then amhd stops and amh-watch takes over, also at boot.
+/// Switch from amhd back to amh-watch: new commands run in-process, the outbox drains (60 s at most; what is left is listed, and amh-watch's own outbox worker sends it), clients still retrying finish, then amhd stops and amh-watch takes over, also at boot.
 fn leave_daemon(state_dir: &Path, mark: &Path) -> Result<String, String> {
     // Each step may already be done by an earlier, interrupted rollback.
     if mark.exists() {
@@ -412,7 +412,7 @@ fn leave_daemon(state_dir: &Path, mark: &Path) -> Result<String, String> {
     run(&home(), "systemctl", &["--user", "stop", "amhd.service"])?;
     // Listed after the stop, so nothing can still be queued behind the list.
     for (id, to, body) in open() {
-        said += &format!("amh: not delivered by amhd; resend by hand: {id} to {to}: {body}\n");
+        said += &format!("amh: not delivered by amhd yet; amh-watch sends it, do not resend it: {id} to {to}: {body}\n");
     }
     run(&home(), "systemctl", &["--user", "disable", "amhd.service"])?;
     run(

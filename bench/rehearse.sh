@@ -137,7 +137,7 @@ step "5. roll back to $old"
 old_has_daemon=$("$H/.local/lib/amh/$old/amh" daemon 2>&1 | grep -c "the daemon is off" || true)
 # One command: amh release --rollback leaves the daemon (marker, drain, units) when the older release has none.
 out=$(amh release --rollback 2>&1) || fail "amh release --rollback: $out"
-echo "$out" | grep "resend by hand" | grep -E "rehearse-|restart-" && fail "a rehearsal message never left the outbox"
+echo "$out" | grep "not delivered by amhd yet" | grep -E "rehearse-|restart-" && fail "a rehearsal message never left the outbox"
 [ "$(basename "$(dirname "$(readlink "$AMH")")")" = "$old" ] || fail "rollback did not switch to $old"
 sleep 3
 if [ "$old_has_daemon" = 0 ]; then
