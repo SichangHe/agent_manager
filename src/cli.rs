@@ -288,7 +288,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("who").required(true).value_name("WHO").help("its task file name, or its address"))
                 .arg(Arg::new("message").value_name("MESSAGE").help("what to tell it; default: resume the work you were doing"))
             )
-            .subcommand(Command::new("replace").about("Replace a task's agent with a fresh one that gets the original request, a replacement note, MESSAGE, and the open items; the old one is stopped.")
+            .subcommand(Command::new("replace").about("Replace a task's agent with a fresh one that gets the original request, MESSAGE, and the open items; the old one is stopped. amh itself tells the fresh one that it replaces an agent, not to trust that agent's notes, and where the human's own words are.")
                 .arg(Arg::new("who").required(true).value_name("TASK").help("the task file name"))
                 .arg(Arg::new("tool").long("tool").value_name("TOOL").help("start the fresh agent on this tool (claude, codex, ...); manager tools follow manager.tools and manager.outage_tools"))
                 .arg(Arg::new("model").long("model").requires("tool").value_name("MODEL").help("the fresh agent's model, with --tool; default without --tool: the old session's model"))
