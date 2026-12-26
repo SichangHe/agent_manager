@@ -94,7 +94,7 @@ impl Env {
             if *utt > self.used_utt && self.core.session_open() && !self.core.in_command() && !words.is_empty() && words.iter().all(|w| plain(w)) && !self.typing { self.spoke_ms = Some(self.now); }
         }
         if let Ev::VoiceOn(on) = &ev { self.want_on = *on; }
-        if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); self.onset_at.clear(); self.end_kw = None; self.texts.clear(); self.used.clear(); self.opened_by.clear(); }
+        if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.sent_hi = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); self.onset_at.clear(); self.end_kw = None; self.texts.clear(); self.used.clear(); self.opened_by.clear(); }
         match &ev { Ev::Onset { utt } => { if !self.typing && !(self.core.suspended() && !self.core.session_open()) { self.heard.insert(*utt, self.now); } } Ev::Final { utt, .. } | Ev::Failed { utt } | Ev::Unheard { utt } => { self.heard.remove(utt); } Ev::Dictating(d) => self.typing = *d, _ => {} }
         // the web shell keeps a box per thread: in another thread the reply's text is not in the box until the core draws it there (`Act::Draft`)
         if let Ev::ThreadChanged { name, .. } = &ev { if *name != self.shown_thread && self.core.session_open() { self.dict.clear(); } self.shown_thread = name.clone(); }
