@@ -5,7 +5,7 @@
 one program for agents and managers; usage lives in `amh --help`, not here
 - install (Mac, Linux x86-64): `curl -fsSL https://github.com/SichangHe/agent_manager/releases/download/latest/install.sh | sh`
     - it writes a commented example `~/.config/amh/config.toml`; options and more machines: `docs/machine-setup.md`
-    - agents need [Omnigent](https://github.com/omnigent-ai/omnigent) running and a `getagentsmd` program, which prints the instructions they start with
+    - agents need [Omnigent](https://github.com/omnigent-ai/omnigent) running and, under `[instructions]` in `config.toml`, your commands that print what they read first
 - 🧑 standing rule: "in the future. Agents must guarantee that we always stay efficient, at least for CPU and memory."
     - after a change to the daemon or watcher, check its CPU and memory once it runs live
     - 🧑 "Try to make amh take <2% CPU and <20MB RAM at full idle so we have no problem deploying it everywhere across our machines."
@@ -101,7 +101,7 @@ modules
     - the human's items (`human.md`), kept current: `docs/human-items.md`
     - `src/revive.rs`: resume, then replace, agents that failed or went missing, also after outages and reboots (`docs/revive.md`)
     - `src/busy.rs`: log agents that work for hours without progress; a trial (`docs/busy-agents.md`)
-    - `src/agents.rs`, input and output: `problems`; `start_task` and `start_agent` (run the one `getagentsmd` command of its kind with a 30 s limit, launch, record under the lock, send the first prompt, wait up to 90 s for it to show in the history); `close_task`; `rotate`
+    - `src/agents.rs`, input and output: `problems`; `start_task` and `start_agent` (run the `[instructions]` command of its kind with a 30 s limit, launch, record under the lock, send the first prompt, wait up to 90 s for it to show in the history); `close_task`; `rotate`
     - `close_task`, in this order: under the lock mark the task done and move its row to `previous`; email the human `Closed ADDRESS` on the task's thread, only when the human gave the task a request themselves (`requests::from_human`; the same rule decides whether a failed or stuck agent is reported to the human besides its manager); for an agent closing itself, print that its session stops and tell its manager; stop the agent
         - a failed email ends the action with the task done and the agent still running; a failed stop fails the action unless `--agent-gone`
     - `rotate`, in this order: read the old Omnigent session; start a fresh agent on the same task file with the same tool, model, effort, and folder unless options say otherwise; under the lock point the active tasks that reported to the old address at the new one, and for the main manager rewrite its address in `env.toml`; stop the old session; print the new address

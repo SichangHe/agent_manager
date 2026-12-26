@@ -55,6 +55,9 @@ const KNOWN: &[(&str, Kind)] = &[
     ("human.writer_tasks.*", Text),
     ("human.writers", Text),
     ("human_items.watcher", Text),
+    ("instructions.main_manager", Text),
+    ("instructions.manager", Text),
+    ("instructions.worker", Text),
     ("job.*.at", Clock),
     ("job.*.dir", Folder),
     ("job.*.every", Span),
@@ -70,10 +73,12 @@ const KNOWN: &[(&str, Kind)] = &[
     ("launch.*.model", Text),
     ("launch.claude_only", Text),
     ("launch.harness", Text),
+    ("launch.manager_tool", OneOf(crate::work::TOOLS)),
     ("launch.min_available_mib", Whole),
     ("launch.outage_codex", Text),
     ("launch.priority_tasks", Text),
     ("launch.starts_per_minute", Whole),
+    ("launch.tool", OneOf(crate::work::TOOLS)),
     ("limits.background", Switch),
     ("limits.cpu_cores", Number),
     ("limits.end_paused_s", Number),
@@ -93,6 +98,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("manager.outage_tools", Text),
     ("manager.tools", Text),
     ("meta_harness.dir", Text),
+    ("meta_harness.view", Text),
     ("omnigent.token", Text),
     ("omnigent.host_unit", Text),
     ("omnigent.url", Text),
@@ -111,6 +117,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("remind.repeat_report_s", Whole),
     ("remind.stall_reminders", Whole),
     ("report_sink.*", Text),
+    ("search.command", Text),
     ("stats.usage_db", File),
     ("watch.launchd_label", Text),
     ("work_logs", Folder),
@@ -246,7 +253,12 @@ pub fn run(files: &[String]) -> (String, bool) {
         report.push_str(&format!("{}: {}\n", path.display(), if found.is_empty() { "ok" } else { "problems" }));
         report.extend(found.iter().map(|line| format!("  {line}\n")));
     }
-    let together = joint(&all);
+    let mut together = joint(&all);
+    if own {
+        let kinds = [("worker", false, false), ("manager", true, false), ("main_manager", true, true)];
+        let missing = kinds.iter().filter(|(_, manager, main)| settings::get(&all, crate::work::guide(*manager, *main)).is_empty());
+        together.extend(missing.map(|(kind, ..)| format!("instructions.{kind}: not set, so amh cannot start such an agent; it is the command that prints what the agent reads first")));
+    }
     count += together.len();
     if !together.is_empty() {
         report.push_str("the files together: problems\n");

@@ -29,10 +29,11 @@
     - `runner_id` changes only when a program died with
         background commands running; the watcher then tells the agent
 - `amh view` and `amh agent view`, as there is no terminal
-    - in a terminal: `mh-ui ID`, Meta Harness's Neovim UI, where
-        one can type; leaving it leaves the agent running
-    - with `--read-only`, or without `mh-ui` or nvim: the last 50 entries,
-        then new ones as they happen, until Ctrl-C
+    - in a terminal: the `meta_harness.view` command with the ID added, e.g.
+        `mh-ui`, Meta Harness's Neovim UI, where one can type;
+        leaving it leaves the agent running
+    - with `--read-only`, or without that setting or program:
+        the last 50 entries, then new ones as they happen, until Ctrl-C
     - without a terminal (an agent calls it): the last 50 entries
 - compaction: `amh agent compact` works for Claude and Codex
     - Codex reads a `/compact` message as words, so

@@ -28,6 +28,9 @@ X
 echo none > "$t/key"
 cat > "$t/state/env.toml" <<X
 work_logs = "$t/records"
+instructions.worker = "getagentsmd"
+instructions.manager = "getagentsmd manager"
+instructions.main_manager = "getagentsmd main_manager"
 omnigent.url = "http://127.0.0.1:9"
 launch.harness = "meta_harness"
 launch.starts_per_minute = 30

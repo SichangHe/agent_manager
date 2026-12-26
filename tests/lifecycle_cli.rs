@@ -78,7 +78,7 @@ fn task_start_resolves_parent_before_launch_without_native_identity()
         let output = command.output()?;
         assert!(!output.status.success());
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("getagentsmd"),
+            String::from_utf8_lossy(&output.stderr).contains("`instructions.worker` is not set"),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -749,7 +749,7 @@ fn a_fresh_install_keeps_a_list_and_says_what_is_missing() -> Result<(), Box<dyn
         .output()?;
     let error = String::from_utf8_lossy(&started.stderr);
     assert!(!started.status.success());
-    assert!(error.contains("`getagentsmd` is missing") && error.contains("amh runs agents through Omnigent"), "{error}");
+    assert!(error.contains("`instructions.worker` is not set") && error.contains("amh runs agents through Omnigent"), "{error}");
     Ok(())
 }
 

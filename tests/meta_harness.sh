@@ -8,6 +8,10 @@ export AMH_STATE_DIR=$t/state AMH_CFG_DIR=$t/config MH_DIR=$t/mh
 unset OMNIGENT_RUNNER_PRIMARY_SESSION_ID OMO_AGENT_TASK_FILE MH_AGENT AMH_CLIENT
 cat > "$t/state/env.toml" <<X
 work_logs = "$t/records"
+instructions.worker = "getagentsmd"
+instructions.manager = "getagentsmd manager"
+instructions.main_manager = "getagentsmd main_manager"
+meta_harness.view = "mh-ui"
 omnigent.url = "http://127.0.0.1:9"
 launch.harness = "meta_harness"
 launch.starts_per_minute = 30
@@ -107,10 +111,10 @@ manage() { # TOOL MODEL
     "$amh" agent retire $at > "$t/retired_$1" 2>&1 || fail "$task retire: $(cat "$t/retired_$1")"
     "$mh" status $id | grep -Eq '"archived": ?true' || fail "$task is not archived"
 }
-# With a terminal and no --read-only, the Neovim UI gets the conversation; a stand-in here says what it was given.
+# With a terminal and no --read-only, the `meta_harness.view` command gets the conversation; a stand-in here says what it was given.
 ui() {
     task=ui.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
-    mkdir "$t/ui"; printf '#!/bin/sh\necho "mh-ui $* MH_DIR=$MH_DIR"\n' > "$t/ui/mh-ui"; cp "$t/ui/mh-ui" "$t/ui/nvim"; chmod +x "$t"/ui/*
+    mkdir "$t/ui"; printf '#!/bin/sh\necho "mh-ui $* MH_DIR=$MH_DIR"\n' > "$t/ui/mh-ui"; chmod +x "$t"/ui/*
     PATH=$t/ui:$PATH script -qec "$t/bin/amh view $task" "$t/opened" > /dev/null
     grep -q "mh-ui ${at#omnigent://} MH_DIR=$t/mh" "$t/opened" || fail "$task view: $(cat "$t/opened")"
 }

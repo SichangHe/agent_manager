@@ -65,19 +65,30 @@ pub fn problem_of(task: &Task, state: &str) -> Option<Problem> {
     }
 }
 
-/// The tool a new agent runs when none is named.
+/// The tool a new agent runs when none is named: `launch.manager_tool` for a manager when set, else `launch.tool`, else Claude.
 // 🧑 (Nov 21, via quota_support.md) "Claude should do everything now. Codex for uiclient experiments only" / "I mean the screenshot agent runs"
-pub fn default_tool(_as_manager: bool) -> &'static str {
-    "claude"
+pub fn default_tool(settings: &std::collections::BTreeMap<String, String>, as_manager: bool) -> Result<&'static str, String> {
+    let get = |key| crate::settings::get(settings, key);
+    let named = match (as_manager, get("launch.manager_tool")) {
+        (true, tool) if !tool.is_empty() => tool,
+        _ => get("launch.tool"),
+    };
+    match named {
+        "" => Ok("claude"),
+        named => TOOLS.iter().find(|tool| **tool == named).copied().ok_or_else(|| format!("amh: the default tool in config.toml must be one of {}, not {named}", TOOLS.join(", "))),
+    }
 }
 
-/// The arguments of the one `getagentsmd` command whose output a new agent starts with; `getagentsmd` decides what each kind of agent reads.
+/// The tools an agent can run.
+pub const TOOLS: &[&str] = &["claude", "codex", "cursor", "antigravity"];
+
+/// The setting that holds the command whose output a new agent starts with; that program decides what each kind of agent reads.
 // 🧑 "we would have separate commands for. Manager and main manager ... make get agents md more complicated and amh simpler"
-pub fn guide(as_manager: bool, is_main: bool) -> &'static [&'static str] {
+pub fn guide(as_manager: bool, is_main: bool) -> &'static str {
     match (is_main, as_manager) {
-        (true, _) => &["main_manager"],
-        (false, true) => &["manager"],
-        (false, false) => &[],
+        (true, _) => "instructions.main_manager",
+        (false, true) => "instructions.manager",
+        (false, false) => "instructions.worker",
     }
 }
 
@@ -145,7 +156,7 @@ pub fn request(
 // 🧑 "How do we let agents know that if they want to send something to the human ... immediately. They should use the AMH command to send it. But also. Whatever they say at the end, of a turn after. Human. Message would be automatically sent."
 pub const TURN_REPLY: &str = "When the human messages you, or started you with this prompt, the text you end that turn with is sent to them, unless you ran `amh tell human` (or `amh tell nobody`, to send nothing) in that turn: then amh does not forward your final text, but it still shows in your session view, which the human may watch, so end that turn with at most one short line such as `Sent.`, never a restatement or translation of what you sent; anything more for the human needs another `amh tell human`. Turns that anything else starts (another agent, amh, a finished background command) forward nothing, so they need no `amh tell nobody`. Answer other agents only with `amh tell`; your final text never goes to them.";
 
-/// A first prompt: the task's name, the `getagentsmd` command that was run and its output, then the request.
+/// A first prompt: the task's name, the command that was run and its output, then the request.
 // 🧑 "put task file, without the ‘.md’ in all starter prompts and use that as tags"
 // 🧑 “makes its content available in the manager's initial prompt before the manager starts ... make it clear that it is the output of that command”
 pub fn first_prompt(name: &str, (command, output): &(String, String), request: &str) -> String {
@@ -696,14 +707,18 @@ pub mod tests {
                 "Task tag: t_work\nTask file: t_work.md\nUse --task-file t_work.md with `amh` when it cannot tell who you are.\n{TURN_REPLY}\n$ getagentsmd manager\nrules\nREQUEST\n"
             )
         );
-        assert!(guide(false, false).is_empty());
-        assert_eq!(guide(true, false), ["manager"]);
-        assert_eq!(guide(true, true), ["main_manager"]);
-        assert_eq!(guide(false, true), ["main_manager"]);
-        assert_eq!(
-            (default_tool(true), default_tool(false)),
-            ("claude", "claude")
-        );
+        assert_eq!(guide(false, false), "instructions.worker");
+        assert_eq!(guide(true, false), "instructions.manager");
+        assert_eq!(guide(true, true), "instructions.main_manager");
+        assert_eq!(guide(false, true), "instructions.main_manager");
+        let tools = |text: &str| {
+            let settings = crate::settings::parse(text).unwrap();
+            (default_tool(&settings, true).unwrap_or("wrong"), default_tool(&settings, false).unwrap_or("wrong"))
+        };
+        assert_eq!(tools(""), ("claude", "claude"));
+        assert_eq!(tools("launch.tool = \"codex\""), ("codex", "codex"));
+        assert_eq!(tools("launch.tool = \"codex\"\nlaunch.manager_tool = \"claude\""), ("claude", "codex"));
+        assert_eq!(tools("launch.manager_tool = \"emacs\""), ("wrong", "claude"));
     }
 
     #[test]
