@@ -37,10 +37,27 @@ impl<'t> Hit<'t> {
     fn after(&self) -> &'t str {
         &self.text[self.caps.get(0).map_or(0, |m| m.end())..]
     }
-    /// Whether the nearest character on either side, past blanks and marks, is Han.
-    fn touches_han(&self) -> bool {
+    /// The text of the match's own sentence, before and after it.
+    fn sentence(&self) -> (&'t str, &'t str) {
+        let ends = |t: &str, i: usize, c: char| match c {
+            '。' | '！' | '？' | '\n' => true,
+            '.' | '!' | '?' => t[i + 1..].starts_with(char::is_whitespace),
+            _ => false,
+        };
+        let (before, after) = (self.before(), self.after());
+        // `text`, not `before`: the match itself may start with the blank after a full stop
+        let start = before.char_indices().rev().find(|&(i, c)| ends(self.text, i, c)).map_or(0, |(i, c)| i + c.len_utf8());
+        let end = after.char_indices().find(|&(i, c)| ends(after, i, c)).map_or(after.len(), |(i, _)| i);
+        (&before[start..], &after[..end])
+    }
+    /// Whether this match of `re` is read in Chinese: the nearest character on either side in its sentence, past blanks and marks, is Han, or its sentence is Chinese.
+    /// One English sentence in a Chinese message is English: "测试。So n - 1 agents are left" was read with a Chinese minus.
+    fn in_chinese(&self, re: &Re) -> bool {
+        let (before, after) = self.sentence();
         let spoken = |c: &char| c.is_alphanumeric();
-        [self.before().chars().rev().find(spoken), self.after().chars().find(spoken)].into_iter().flatten().any(is_han)
+        let touches = [before.chars().rev().find(spoken), after.chars().find(spoken)].into_iter().flatten().any(is_han);
+        let around = format!("{} {}", put(re, before, " "), put(re, after, " "));
+        touches || if around.contains(char::is_alphabetic) { is_chinese(&around) } else { is_chinese_around(re, self.text) }
     }
 }
 
@@ -60,17 +77,17 @@ fn is_han(c: char) -> bool {
     ('㐀'..='鿿').contains(&c)
 }
 
-/// Whether the text outside the matches of `re` is Chinese: at least as many Han characters as Latin words. When no word is outside, the whole text decides.
-fn is_chinese_around(re: &Re, text: &str) -> bool {
-    let count = |t: &str| {
-        let n_han = t.chars().filter(|&c| is_han(c)).count();
-        (n_han, t.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.contains(|c: char| c.is_ascii_alphabetic())).count())
-    };
-    let (n_han, n_words) = match count(&put(re, text, " ")) {
-        (0, 0) => count(text),
-        outside => outside,
-    };
+/// At least as many Han characters as Latin words.
+fn is_chinese(text: &str) -> bool {
+    let n_han = text.chars().filter(|&c| is_han(c)).count();
+    let n_words = text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.contains(|c: char| c.is_ascii_alphabetic())).count();
     n_han > 0 && n_han >= n_words
+}
+
+/// Whether the text outside the matches of `re` is Chinese; when no word is outside, the whole text decides.
+fn is_chinese_around(re: &Re, text: &str) -> bool {
+    let outside = put(re, text, " ");
+    is_chinese(if outside.contains(char::is_alphabetic) { &outside } else { text })
 }
 
 fn put(re: &Re, text: &str, with: &str) -> String {
@@ -94,7 +111,7 @@ fn with_line_end(pattern: &str) -> String {
 enum Rule {
     Literal(String, String),
     /// In the replacement `$1` is group 1 and `$$` a dollar sign.
-    /// `with_han` replaces instead for a match that touches Chinese, or when the text outside the matches is Chinese.
+    /// `with_han` replaces instead for a match read in Chinese (`Hit::in_chinese`).
     Regex { re: Box<Re>, with: String, with_han: Option<String> },
 }
 
@@ -258,10 +275,7 @@ impl Cleaner {
         for rule in &self.rules {
             text = match rule {
                 Rule::Literal(from, to) => text.replace(from, to),
-                Rule::Regex { re, with, with_han } => {
-                    let chinese = with_han.is_some() && is_chinese_around(re, &text);
-                    sub(re, &text, |m| expand(with_han.as_ref().filter(|_| chinese || m.touches_han()).unwrap_or(with), m))
-                }
+                Rule::Regex { re, with, with_han } => sub(re, &text, |m| expand(with_han.as_ref().filter(|_| m.in_chinese(re)).unwrap_or(with), m)),
             };
         }
         text = text.chars().filter_map(|c| self.character(c)).collect();

@@ -116,8 +116,14 @@ fn zh_words(num: &str) -> String {
     zh_int(&whole) + &if frac.is_empty() { String::new() } else { format!("点{}", zh_digits(&frac)) }
 }
 
-fn last_char(text: &str) -> Option<char> {
-    text.trim_end().chars().next_back()
+/// Whether the number between `before` and `after` is read in Chinese: Chinese touches it, blanks aside. What lies past the end of its sentence does not count:
+/// "测试。3 agents are left" and "took 5 ms。" are English.
+fn in_chinese(before: &str, after: &str) -> bool {
+    let (left, next) = (before.trim_end().chars().next_back(), after.trim_start().chars().next());
+    let ends = |c: char| "。！？".contains(c);
+    let sentence_over = next.is_some_and(ends) || after[..after.len() - after.trim_start().len()].contains('\n');
+    let english_before = left.is_some_and(|c| c.is_ascii_alphabetic());
+    left.is_some_and(|c| is_cjk(c) && !ends(c)) || (next.is_some_and(is_cjk) && !(sentence_over && english_before))
 }
 
 /// The compiled number rules for one `[clean.units]` table: a unit written after a number ("FPS", "ms") to its words, "singular|plural" when they differ.
@@ -175,7 +181,7 @@ impl Numbers {
         let text = sub(&self.money, &text, |m| {
             let (minus, amount) = (!m.g(1).is_empty(), m.g(2));
             // blanks between do not matter, as for every other number: "这个要 $5.5" was read in English
-            if last_char(m.before()).is_some_and(is_cjk) || m.after().trim_start().chars().next().is_some_and(is_cjk) {
+            if in_chinese(m.before(), m.after()) {
                 return format!("{}{}美元", if minus { "负" } else { "" }, zh_words(amount));
             }
             format!("{}{} {}", if minus { "minus " } else { "" }, words(amount), if amount == "1" { "dollar" } else { "dollars" })
@@ -184,7 +190,7 @@ impl Numbers {
             let (minus, whole, frac, percent) = (!m.g(1).is_empty(), m.g(2), m.g(3), !m.g(4).is_empty());
             let unit = if m.g(5).is_empty() { m.g(6) } else { m.g(5) };
             let (before, after) = (m.before().trim_end(), m.after().trim_start().chars().next());
-            let chinese = last_char(before).is_some_and(is_cjk) || after.is_some_and(is_cjk);
+            let chinese = in_chinese(m.before(), m.after());
             let digits = whole.replace(',', "");
             let decade = unit == "s" && ((frac.is_empty() && digits.len() >= 4) || self.after_the.is_match(before).unwrap_or(false));
             if !unit.is_empty() && (chinese || decade) {

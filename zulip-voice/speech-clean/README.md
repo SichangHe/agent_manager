@@ -9,7 +9,7 @@ One copy of the rules for both apps. 🧑 2026-12-23 "I think we've been having 
 - input: `wtts-config.default.toml` and `speech-clean-words.txt` (built in), over them the user's config text; config format: works-tts README
 - rules, in this order:
     - the user's `[[clean.replace]]` rules, on the raw text.
-        - `with_han` replaces `with` for a match next to Han (blanks and marks between do not count), or when the text outside the rule's matches is Chinese: at least as many Han characters as Latin words (the whole text when no word is outside)
+        - `with_han` replaces `with` for a match next to Han (blanks and marks between do not count), or when the rest of its sentence is Chinese: at least as many Han characters as Latin words (the rest of the text, then the whole text, when no word is outside); an English sentence in a Chinese message is read in English
         - quotes use it: `他说“你好”` is read without "quote" and "unquote", two English words in another voice; a Chinese block quote is `引用：…，引用完`; `The word "你好"` keeps the English words
     - `drop` characters are removed; `space` characters (Unicode spaces, bullets, dingbats, `·`, CJK brackets) become spaces.
     - fullwidth digits, letters, `％`, `．` become ASCII; the Chinese pause marks `，。！？；：、` stay (see pauses below).

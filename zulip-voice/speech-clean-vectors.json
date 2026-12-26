@@ -668,6 +668,46 @@
   {
    "in": "请用 git rebase -i HEAD 改“历史”",
    "out": "请用 git rebase -i head 改历史"
+  },
+  {
+   "in": "然后我们重新运行了测试。So n - 1 agents are left.",
+   "out": "然后我们重新运行了测试。So n minus 1 agents are left."
+  },
+  {
+   "in": "他说：\"the build failed\",然后我们重新运行了测试。The status == \"done\", so n - 1 agents are left, and it cost $12.50.",
+   "out": "他说：the build failed,然后我们重新运行了测试。The status equals quote done unquote, so n minus 1 agents are left, and it cost twelve point five zero dollars."
+  },
+  {
+   "in": "重启了。n - 1 agents are left. 从 n - 1 开始。",
+   "out": "重启了。n minus 1 agents are left. 从 n 减 一 开始。"
+  },
+  {
+   "in": "测试好了。3 agents are left. 还有 3 个。3 个",
+   "out": "测试好了。3 agents are left. 还有 三 个。三 个"
+  },
+  {
+   "in": "重启好了。$5 each",
+   "out": "重启好了。five dollars each"
+  },
+  {
+   "in": "他走了。“Hello there.”",
+   "out": "他走了。Hello there."
+  },
+  {
+   "in": "It took 12 µs. 然后停了。",
+   "out": "It took twelve microseconds. 然后停了。"
+  },
+  {
+   "in": "It took 12 µs。然后停了。",
+   "out": "It took twelve microseconds。然后停了。"
+  },
+  {
+   "in": "took 5 ms\n测试通过了",
+   "out": "took five milliseconds 测试通过了"
+  },
+  {
+   "in": "降到 5。",
+   "out": "降到 五。"
   }
  ]
 }
