@@ -1792,6 +1792,15 @@ impl Database {
         Ok(found)
     }
 
+    /// The stored files of the last `n` messages the human wrote to task `name`, whichever agent ran it then, oldest first.
+    pub fn human_mail_of(&self, name: &str, n: usize) -> Result<Vec<String>, String> {
+        let sql = "SELECT json_extract(data, '$.stored') FROM events WHERE kind = 'human mail received' AND subject = ?1 AND data NOT LIKE '%/routed-%' ORDER BY id DESC LIMIT ?2";
+        let mut query = self.0.prepare(sql).map_err(error)?;
+        let rows = query.query_map(params![name, n as i64], |row| row.get::<_, Option<String>>(0)).map_err(error)?;
+        let found: Vec<Option<String>> = rows.collect::<Result<_, _>>().map_err(error)?;
+        Ok(found.into_iter().flatten().rev().collect())
+    }
+
     /// The events before `cutoff`, oldest first. The others are never held: all of them as values took 80 MB at each start.
     pub fn events_before(&self, cutoff: chrono::DateTime<chrono::Utc>) -> Result<Vec<Value>, String> {
         self.events_at(|time| chrono::DateTime::parse_from_rfc3339(time).is_ok_and(|at| at < cutoff))

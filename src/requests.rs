@@ -304,16 +304,29 @@ pub fn decide(
     Ok(result)
 }
 
+/// How a human's item is recorded: who typed it, and the human's latest message to that agent, which its words most likely come from.
+pub fn typed_by(who: &str, latest: Option<&str>) -> String {
+    match latest {
+        Some(name) => format!("typed by {who}{LATEST}{name}"),
+        None => format!("typed by {who}"),
+    }
+}
+const LATEST: &str = "; the human's latest message then: ";
+
 pub fn listed(task: &mut Task) -> Result<String, String> {
     Ok(sync(task)?
         .iter()
         .filter(|r| r.stage != Stage::Resolved)
         .map(|r| {
             format!(
-                "{} [{}] {}{}\n",
+                "{} [{}] {}{}{}\n",
                 r.id,
                 r.stage.text(),
                 r.text,
+                match r.source.split_once(LATEST) {
+                    Some((_, name)) => format!(" (an agent typed this after the human's message {name})"),
+                    None => String::new(),
+                },
                 if r.blockers.is_empty() {
                     String::new()
                 } else {
@@ -786,6 +799,18 @@ mod tests {
         };
         assert!(crate::tasks::add_item(&mut task, "deliver the requested change", human).is_ok());
         task
+    }
+
+    #[test]
+    fn a_humans_item_names_the_message_it_was_typed_after() -> Result<(), String> {
+        let mut task = Task::parse("t.md", "---\nstatus: running\nrunat: omnigent://a\n---\n")?;
+        for (text, latest) in [("one", Some("zulip-7.txt")), ("two", None)] {
+            let item = crate::tasks::add_item(&mut task, text, true)?.ok_or("not added")?;
+            register(&mut task, &item, "human", &typed_by("t.md", latest))?;
+        }
+        let shown = listed(&mut task)?;
+        assert!(shown.contains("one (an agent typed this after the human's message zulip-7.txt)\n") && shown.contains("two\n"), "{shown}");
+        Ok(())
     }
 
     #[test]

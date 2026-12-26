@@ -389,13 +389,25 @@ pub fn handover(
     name: &str,
     old: &str,
     root: &str,
+    human: &[String],
 ) -> (String, String) {
     (
         format!(
-            "You replace the manager that ran at {old}. Its task file {name} in {root} holds its open work and history; take over from there.\n"
+            "You replace the manager that ran at {old}. Its task file {name} in {root} holds its open work and history; take over from there.\n{}",
+            whose_words(root, human)
         ),
         format!("(manager replaced: {old} handed over to a fresh agent)\n"),
     )
+}
+
+/// Tells a fresh agent which text of its task is the human's, and where.
+// 🧑 "Is it clear which task is from agents? And therefore, possibly the previous pollutive agent, and which task is from the human regarding the original wording,"
+fn whose_words(root: &str, human: &[String]) -> String {
+    let files = match human {
+        [] => "This machine holds no message of the human to this task, so the exact words may be lost: ask when it matters.".to_owned(),
+        files => format!("The human's latest messages to this task, word for word, oldest first, in {root}: {}. Read them before you rely on the rest.", files.join(", ")),
+    };
+    format!("Whose words: earlier agents wrote the notes in the task file, and they may be wrong. An item marked 🧑 is a request of the human, but an agent typed it and may have reworded it. {files} Where they differ, the human's own message counts.\n")
 }
 
 /// The request a task's first agent started with, as recorded in its task file: the first manager delegation and the human message or note that followed it.
@@ -416,7 +428,7 @@ pub fn original_request(body: &str) -> Option<String> {
 
 /// The request of an agent that replaces the one at `old` on the human's order: the original starter request, a note that it replaces an agent, the human's message, and the open items.
 // 🧑 "should give the new agent the original starter prompt the replaced agent was given, plus a short explanation that they replace a previous agent, the human message, the pending item list; instead of the manager prompting them"
-pub fn replacement(task: &Task, old: &str, root: &str, message: &str, open: &str) -> String {
+pub fn replacement(task: &Task, old: &str, root: &str, human: &[String], message: &str, open: &str) -> String {
     let original = original_request(&task.body).unwrap_or_else(|| {
         "(The original request is not recorded in the task file; read the task file for it.)\n"
             .to_owned()
@@ -427,8 +439,9 @@ pub fn replacement(task: &Task, old: &str, root: &str, message: &str, open: &str
         open
     };
     format!(
-        "{original}\nYou replace the agent that ran this task at {old}; why is in the message below. Its task file {} in {root} holds its history; continue from there. The previous agent is stopped.\n\n{}\n\nThe task's pending items (`amh todo list`):\n{open}",
+        "{original}\nYou replace the agent that ran this task at {old}; why is in the message below. Its task file {} in {root} holds its history; continue from there. The previous agent is stopped.\n{}\n{}\n\nThe task's pending items (`amh todo list`):\n{open}",
         task.name,
+        whose_words(root, human),
         message.trim_end()
     )
 }
@@ -1008,11 +1021,10 @@ pub mod tests {
         assert!(relaunch(&session, Some("codex"), None, None).is_err());
         session["harness"] = "codex-native".into();
         assert!(relaunch(&session, None, None, None).is_err());
-        let (request, record) = handover("t_main.md", MAIN, "/root");
-        assert_eq!(
-            request,
-            "You replace the manager that ran at omnigent://main. Its task file t_main.md in /root holds its open work and history; take over from there.\n"
-        );
+        let (request, record) = handover("t_main.md", MAIN, "/root", &[]);
+        assert!(request.starts_with(
+            "You replace the manager that ran at omnigent://main. Its task file t_main.md in /root holds its open work and history; take over from there.\nWhose words: "
+        ));
         assert_eq!(
             record,
             "(manager replaced: omnigent://main handed over to a fresh agent)\n"
@@ -1115,6 +1127,7 @@ pub mod tests {
             &task,
             "omnigent://old",
             "/r",
+            &["manager_mail/zulip-1.txt".to_owned()],
             "<human_instruction>replace this agent</human_instruction>",
             "",
         );
@@ -1123,7 +1136,7 @@ pub mod tests {
                 && text.contains("You replace the agent that ran this task at omnigent://old")
         );
         assert!(
-            text.contains("replace this agent</human_instruction>")
+            text.contains("in /r: manager_mail/zulip-1.txt.") && text.contains("replace this agent</human_instruction>")
                 && text.ends_with("(none)\n")
                 && !text.contains("Do Y.")
         );

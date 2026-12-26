@@ -1479,6 +1479,10 @@ mod tests {
         assert_eq!(database.human_mail_to("omnigent://a", 1)?, ["zulip-2.txt"]);
         assert_eq!(database.human_mail_to("omnigent://a", 5)?, ["zulip-1.txt", "zulip-2.txt"]);
         assert!(database.human_mail_to("omnigent://c", 1)?.is_empty());
+        for (task, file) in [("t.md", "zulip-1.txt"), ("u.md", "zulip-2.txt"), ("t.md", "routed-human-1.txt"), ("t.md", "zulip-3.txt")] {
+            crate::log::event(&dir, "human mail received", task, serde_json::json!({"stored": format!("manager_mail/{file}")}))?;
+        }
+        assert_eq!(database.human_mail_of("t.md", 5)?, ["manager_mail/zulip-1.txt", "manager_mail/zulip-3.txt"]);
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

@@ -219,6 +219,12 @@ fn instructions<'a>(settings: &'a Settings, key: &str) -> Result<&'a str, String
     }
 }
 
+/// The files with the human's last messages to a task; none when the record cannot be read, as that must not stop a start.
+/// Only files that exist here: the records of tasks that moved from another machine name files that stayed there.
+fn human_files(store: &Store, name: &str) -> Vec<String> {
+    crate::database::Database::open(&store.state_dir.join("amh.sqlite3")).and_then(|database| database.human_mail_of(name, 10)).unwrap_or_default().into_iter().filter(|file| store.root.join(file).is_file()).collect()
+}
+
 /// Run the user's command and return it with what it printed.
 fn shown(command: &str) -> Result<(String, String), String> {
     use std::os::unix::process::CommandExt as _;
@@ -481,7 +487,7 @@ pub fn rotate(
     let effort = effort.or(Some(settings::get(settings, "launch.claude.effort")).filter(|e| !e.is_empty()));
     let [tool, model, effort, workdir] = work::relaunch(&session, tool, model, effort)?;
     let root = store.root.display().to_string();
-    let (request, record) = work::handover(name, &old, &root);
+    let (request, record) = work::handover(name, &old, &root, &human_files(store, name));
     let start = Start {
         name,
         fields: &[],
@@ -547,7 +553,7 @@ pub fn replace(
     let whole = store
         .load_whole(&task.name)
         .unwrap_or_else(|_| task.clone());
-    let request = work::replacement(&whole, &old, &root, message, &open);
+    let request = work::replacement(&whole, &old, &root, &human_files(store, &task.name), message, &open);
     let is_manager = task.field("is_manager") == Some("true");
     let is_main = old == settings::get(settings, "main_manager");
     let record = format!("(agent replaced {why}: {old} handed over to a fresh agent)\n");

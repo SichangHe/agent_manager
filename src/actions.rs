@@ -859,6 +859,12 @@ fn queue_from_human(
     })
 }
 
+/// The record of an item of the human that the agent of task `me` types now.
+fn human_source(store: &Store, me: &Task) -> String {
+    let latest = crate::database::Database::open(&store.state_dir.join("amh.sqlite3")).and_then(|database| database.human_mail_to(me.address(), 1)).unwrap_or_default();
+    requests::typed_by(&me.name, latest.first().map(String::as_str))
+}
+
 /// Store a message of the human in a new file of `manager_mail` and return its name; the caller holds the writer lock.
 // delivered_audit.md, Dec 24 2026: five `amh say` at once kept 1 or 2 texts, as two in the same millisecond wrote the same file.
 fn store_mail(root: &Path, prefix: &str, text: &str) -> Result<String, String> {
@@ -1389,7 +1395,8 @@ pub fn run(values: &Value) -> Result<u8, String> {
             let mut added = Vec::new();
             for item in many("add") {
                 if let Some(item) = tasks::add_item(&mut task, item, true)? {
-                    requests::register(&mut task, &item, "human", "amh tell human --add")?;
+                    let typed = human_source(&store, &task);
+                    requests::register(&mut task, &item, "human", &format!("amh tell human --add; {typed}"))?;
                     added.push(item);
                 }
             }
@@ -1644,17 +1651,11 @@ pub fn run(values: &Value) -> Result<u8, String> {
             };
             for item in many("item") {
                 if let Some(item) = tasks::add_item(&mut task, item, flag("from_human"))? {
-                    requests::register(
-                        &mut task,
-                        &item,
-                        &author,
-                        &format!(
-                            "amh {} {}; caller {}",
-                            action.0,
-                            action.1,
-                            crate::log::caller()
-                        ),
-                    )?;
+                    let typed = match flag("from_human") {
+                        true => store.own(text("task_file")).map_or_else(|_| format!("typed by {}", crate::log::caller()), |me| human_source(&store, &me)),
+                        false => format!("caller {}", crate::log::caller()),
+                    };
+                    requests::register(&mut task, &item, &author, &format!("amh {} {}; {typed}", action.0, action.1))?;
                     new.push(item);
                 }
             }
@@ -2005,7 +2006,9 @@ pub fn run(values: &Value) -> Result<u8, String> {
         ("task", "note") => {
             let _lock = store.lock()?;
             let mut task = store.load(need("task"))?;
-            tasks::add_note(&mut task, need("text"));
+            // 🤖 oak_notes_reconcile.md, on the human's "Is it clear which task is from agents?": notes showed no author, so a replacement took an earlier agent's notes for facts.
+            let by = store.own(text("task_file")).map_or_else(|_| crate::log::caller(), |me| me.name);
+            tasks::add_note(&mut task, &format!("note by {by}, {}: {}", chrono::Utc::now().format("%Y-%m-%d"), need("text")));
             store.save(&task)?;
             String::new()
         }
