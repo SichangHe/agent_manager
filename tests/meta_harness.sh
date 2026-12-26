@@ -165,7 +165,17 @@ rotate() {
     "$amh" manager rotate $task --model claude-haiku-5-5 --effort low > "$t/rotated" 2>&1 || fail "$task rotate: $(cat "$t/rotated")"
     new=$(sed -n 's/^runat: //p' "$t/records/$task"); [ "$new" != "$old" ] || fail "$task has the old agent"
 }
-cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui forward role rotate recover "crash 1 claude claude-haiku-5-5")
+# An agent that waits for quota gets no agent's message, except one that quotes the human.
+pause() {
+    task=paused.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
+    echo "{\"at\": $(date +%s), \"waiting\": {\"$at\": \"a test\"}}" > "$t/state/quota-pause.json"
+    echo "Tell your manager the result of 70+1, only the number." | "$amh" tell agent $task --task-file boss.md > "$t/paused" 2>&1
+    grep -q "waits for quota" "$t/paused" || fail "$task: the sender is not told that it waits: $(cat "$t/paused")"
+    echo "Human (verbatim): \"Tell your manager the result of 80+2, only the number.\"" | "$amh" tell agent $task --task-file boss.md > "$t/quoted" 2>&1 || fail "$task: the human's words are held back: $(cat "$t/quoted")"
+    within 45 "said $at 82" "$task did not get the human's words"
+    said $at 71 && fail "$task got a message while it waited"
+}
+cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui forward role pause rotate recover "crash 1 claude claude-haiku-5-5")
 [ $# -gt 2 ] && cases=("${@:3}")
 jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done
 wait "${jobs[@]}"; kill $watcher
