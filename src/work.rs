@@ -5,8 +5,6 @@ use serde_json::Value;
 use crate::taskfile;
 use crate::tasks::{self, Task};
 
-/// The `getagentsmd` guides every manager starts with.
-const MANAGER_GUIDES: [&str; 3] = ["agent_work", "agent_manager", "agent_manager_core"];
 // 🧑 "make the manager reporting sound more like messaging the manager, to discourage agents to dump info to manager"
 pub const MANAGER_MESSAGE_CHARS_MAX: usize = 600;
 
@@ -73,12 +71,13 @@ pub fn default_tool(_as_manager: bool) -> &'static str {
     "claude"
 }
 
-/// The `getagentsmd` guides a new agent of a task starts with.
-pub fn guides(as_manager: bool) -> Vec<&'static str> {
-    if as_manager {
-        MANAGER_GUIDES.into_iter().chain(["submanager"]).collect()
-    } else {
-        vec!["agent_work"]
+/// The arguments of the one `getagentsmd` command whose output a new agent starts with; `getagentsmd` decides what each kind of agent reads.
+// 🧑 "we would have separate commands for. Manager and main manager ... make get agents md more complicated and amh simpler"
+pub fn guide(as_manager: bool, is_main: bool) -> &'static [&'static str] {
+    match (is_main, as_manager) {
+        (true, _) => &["main_manager"],
+        (false, true) => &["manager"],
+        (false, false) => &[],
     }
 }
 
@@ -146,20 +145,15 @@ pub fn request(
 // 🧑 "How do we let agents know that if they want to send something to the human ... immediately. They should use the AMH command to send it. But also. Whatever they say at the end, of a turn after. Human. Message would be automatically sent."
 pub const TURN_REPLY: &str = "When the human messages you, or started you with this prompt, the text you end that turn with is sent to them, unless you ran `amh tell human` (or `amh tell nobody`, to send nothing) in that turn: then amh does not forward your final text, but it still shows in your session view, which the human may watch, so end that turn with at most one short line such as `Sent.`, never a restatement or translation of what you sent; anything more for the human needs another `amh tell human`. Turns that anything else starts (another agent, amh, a finished background command) forward nothing, so they need no `amh tell nobody`. Answer other agents only with `amh tell`; your final text never goes to them.";
 
-/// A first prompt: the task's name, the output of each `getagentsmd` command in `shown`, then the request.
+/// A first prompt: the task's name, the `getagentsmd` command that was run and its output, then the request.
 // 🧑 "put task file, without the ‘.md’ in all starter prompts and use that as tags"
 // 🧑 “makes its content available in the manager's initial prompt before the manager starts ... make it clear that it is the output of that command”
-pub fn first_prompt(name: &str, shown: &[(String, String)], request: &str) -> String {
+pub fn first_prompt(name: &str, (command, output): &(String, String), request: &str) -> String {
     let tag = name.strip_suffix(".md").unwrap_or(name);
-    let mut parts = vec![format!(
-        "Task tag: {tag}\nTask file: {name}\nUse --task-file {name} with `amh` when it cannot tell who you are.\n{TURN_REPLY}"
-    )];
-    parts.extend(
-        shown
-            .iter()
-            .map(|(command, output)| format!("$ {command}\n{}", output.trim())),
-    );
-    format!("{}\n{request}", parts.join("\n"))
+    format!(
+        "Task tag: {tag}\nTask file: {name}\nUse --task-file {name} with `amh` when it cannot tell who you are.\n{TURN_REPLY}\n$ {command}\n{}\n{request}",
+        output.trim()
+    )
 }
 
 /// A task file that does not exist yet.
@@ -379,20 +373,13 @@ pub fn subtree(tasks: &[Task], task: &Task, levels: usize) -> String {
     lines.join("\n")
 }
 
-/// What the replacement of the manager at `old` starts with: its `getagentsmd` guides, its request, and the record for the task file `name` in the work-log root `root`.
+/// What the replacement of the manager at `old` starts with: its request and the record for the task file `name` in the work-log root `root`.
 pub fn handover(
     name: &str,
     old: &str,
     root: &str,
-    is_main: bool,
-) -> (Vec<&'static str>, String, String) {
-    let role = if is_main {
-        "main_manager"
-    } else {
-        "submanager"
-    };
+) -> (String, String) {
     (
-        MANAGER_GUIDES.into_iter().chain([role]).collect(),
         format!(
             "You replace the manager that ran at {old}. Its task file {name} in {root} holds its open work and history; take over from there.\n"
         ),
@@ -701,27 +688,18 @@ pub mod tests {
     }
 
     #[test]
-    fn first_prompt_names_the_task_and_shows_each_guide() {
-        let shown = [
-            ("getagentsmd".to_owned(), "\nbase rules\n".to_owned()),
-            ("getagentsmd get agent_work".to_owned(), "work".to_owned()),
-        ];
+    fn first_prompt_names_the_task_and_shows_its_guide() {
+        let shown = ("getagentsmd manager".to_owned(), "\nrules\n".to_owned());
         assert_eq!(
             first_prompt("t_work.md", &shown, "REQUEST\n"),
             format!(
-                "Task tag: t_work\nTask file: t_work.md\nUse --task-file t_work.md with `amh` when it cannot tell who you are.\n{TURN_REPLY}\n$ getagentsmd\nbase rules\n$ getagentsmd get agent_work\nwork\nREQUEST\n"
+                "Task tag: t_work\nTask file: t_work.md\nUse --task-file t_work.md with `amh` when it cannot tell who you are.\n{TURN_REPLY}\n$ getagentsmd manager\nrules\nREQUEST\n"
             )
         );
-        assert_eq!(guides(false), ["agent_work"]);
-        assert_eq!(
-            guides(true),
-            [
-                "agent_work",
-                "agent_manager",
-                "agent_manager_core",
-                "submanager"
-            ]
-        );
+        assert!(guide(false, false).is_empty());
+        assert_eq!(guide(true, false), ["manager"]);
+        assert_eq!(guide(true, true), ["main_manager"]);
+        assert_eq!(guide(false, true), ["main_manager"]);
         assert_eq!(
             (default_tool(true), default_tool(false)),
             ("claude", "claude")
@@ -1015,16 +993,7 @@ pub mod tests {
         assert!(relaunch(&session, Some("codex"), None, None).is_err());
         session["harness"] = "codex-native".into();
         assert!(relaunch(&session, None, None, None).is_err());
-        let (guides, request, record) = handover("t_main.md", MAIN, "/root", true);
-        assert_eq!(
-            guides,
-            [
-                "agent_work",
-                "agent_manager",
-                "agent_manager_core",
-                "main_manager"
-            ]
-        );
+        let (request, record) = handover("t_main.md", MAIN, "/root");
         assert_eq!(
             request,
             "You replace the manager that ran at omnigent://main. Its task file t_main.md in /root holds its open work and history; take over from there.\n"
@@ -1032,10 +1001,6 @@ pub mod tests {
         assert_eq!(
             record,
             "(manager replaced: omnigent://main handed over to a fresh agent)\n"
-        );
-        assert_eq!(
-            handover("t_sub.md", "omnigent://s2", "/root", false).0[3],
-            "submanager"
         );
         let tasks = vec![
             made("t_report.md", "running", "omnigent://s3", MAIN, &[]),

@@ -397,7 +397,7 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
             tool,
             model: &model,
             effort: &effort,
-            guides: &work::guides(false),
+            guide: work::guide(false, false),
             request: &request,
             record: &request,
         };
