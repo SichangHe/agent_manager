@@ -327,6 +327,10 @@ with_han = "倍"
 regex = '''\s*×\s*(?!\s*\d)|(?<!\d)(?<!\d\s)\s*×\s*'''
 with = " times "
 with_han = " 乘 "
+# "the ∑ of all": their words end in "of".
+[[clean.replace]]
+regex = '''(?<=[√∑∏∫])\s*of\b'''
+with = ""
 # Degrees, powers and fractions.
 [[clean.replace]]
 regex = '''\s?°\s?C\b|\s?℃'''

@@ -816,6 +816,10 @@
   {
    "in": "He said\n> hello",
    "out": "He said hello"
+  },
+  {
+   "in": "the ∑ of all, ∑ x",
+   "out": "the sum of all, sum of x"
   }
  ]
 }
