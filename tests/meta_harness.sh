@@ -8,12 +8,19 @@ export AMH_STATE_DIR=$t/state AMH_CFG_DIR=$t/config MH_DIR=$t/mh
 unset OMNIGENT_RUNNER_PRIMARY_SESSION_ID OMO_AGENT_TASK_FILE MH_AGENT AMH_CLIENT
 cat > "$t/state/env.toml" <<X
 work_logs = "$t/records"
+instructions.worker = "getagentsmd"
+instructions.manager = "getagentsmd manager"
+instructions.main_manager = "getagentsmd main_manager"
+meta_harness.view = "mh-ui"
 omnigent.url = "http://127.0.0.1:9"
 launch.harness = "meta_harness"
 launch.starts_per_minute = 30
 meta_harness.dir = "$t/mh"
 mail.human_mailbox_config = "/dev/null"
 human.writers = "nobody"
+[role.tester]
+tasks = "role_*"
+instructions = "echo ROLE TEXT"
 X
 printf 'current:\nboss.md\n\nprevious:\n' > "$t/records/TODO.md"
 echo "Tell your manager the one word READY with \`$t/bin/amh tell manager\`. Do nothing else." > "$t/prompt"
@@ -47,12 +54,12 @@ turns() { # TOOL MODEL
     secs=$((seconds + ${#1})); task=$1_turns.md; at=$(begin $task $1 $2); within 45 "said $at READY" "$task did not start"
     echo "What is 30+3? Do not run any command, amh neither: end your turn with only the number." | "$amh" tell agent $task --task-file boss.md --human > /dev/null || fail "$task tell"
     within 45 "said $at 'end of turn.*33'" "$task: the reply did not go on"
-    echo "Run \`sleep $secs\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
-    within 30 "pgrep -f '^sleep $secs$' > /dev/null && state $task running" "$task does not run the command"
+    echo "Run \`timeout $secs tail -f /dev/null\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
+    within 30 "pgrep -f '^timeout $secs tail' > /dev/null && state $task running" "$task does not run the command"
     sleep 1; "$amh" agent interrupt $task --task-file boss.md "Stop that. Tell your manager the result of 50+5, only the number." > /dev/null || fail "$task interrupt"
     within 45 "said $at 55" "$task did not read the message after the interrupt"
     within 9 "state $task ready" "$task is not ready after the interrupt"
-    pkill -f "^sleep $secs$" # Codex lets the command of an interrupted turn go on
+    pkill -f "^timeout $secs tail" # Codex lets the command of an interrupted turn go on
 }
 # A question makes the agent `stuck` until it is answered, in the form in which amh passes on the human's answer.
 question() { # TOOL MODEL; Codex asks in passing, so its turn may be over
@@ -73,11 +80,11 @@ replace() {
 # An agent whose program is killed fails, and works again with the next message; killed before it began on a message, it gets that one again.
 crash() { # N TOOL MODEL; one Codex program serves all Codex agents, so killing it hits the other cases too: run Codex alone
     secs=$((seconds + 10 + $1)); task=crash$1.md; at=$(begin $task $2 $3); within 45 "said $at READY" "$task did not start"
-    echo "Run \`sleep $secs\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
-    within 30 "pgrep -f '^sleep $secs$' > /dev/null" "$task does not run the command"
+    echo "Run \`timeout $secs tail -f /dev/null\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
+    within 30 "pgrep -f '^timeout $secs tail' > /dev/null" "$task does not run the command"
     state="$t/mh/agents/${at#omnigent://}/agent.json"; [ $2 = codex ] && state="$t/mh/codex/server.json"
     kill -9 $(grep -o '"pid":[0-9]*' "$state" | cut -d: -f2); sleep 1
-    pkill -f "^sleep $secs$"; echo "after the kill: $("$amh" agent status $task)"
+    pkill -f "^timeout $secs tail"; echo "after the kill: $("$amh" agent status $task)"
     echo "Do not repeat the command. Tell your manager the result of 60+6, only the number." | "$amh" tell agent $task --task-file boss.md > /dev/null || fail "$task tell after the kill"
     within 45 "said $at 66" "$task did not work after its program was killed"
 }
@@ -107,12 +114,47 @@ manage() { # TOOL MODEL
     "$amh" agent retire $at > "$t/retired_$1" 2>&1 || fail "$task retire: $(cat "$t/retired_$1")"
     "$mh" status $id | grep -Eq '"archived": ?true' || fail "$task is not archived"
 }
-# With a terminal and no --read-only, the Neovim UI gets the conversation; a stand-in here says what it was given.
+# With a terminal and no --read-only, the `meta_harness.view` command gets the conversation; a stand-in here says what it was given.
 ui() {
     task=ui.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
-    mkdir "$t/ui"; printf '#!/bin/sh\necho "mh-ui $* MH_DIR=$MH_DIR"\n' > "$t/ui/mh-ui"; cp "$t/ui/mh-ui" "$t/ui/nvim"; chmod +x "$t"/ui/*
+    mkdir "$t/ui"; printf '#!/bin/sh\necho "mh-ui $* MH_DIR=$MH_DIR"\n' > "$t/ui/mh-ui"; chmod +x "$t"/ui/*
     PATH=$t/ui:$PATH script -qec "$t/bin/amh view $task" "$t/opened" > /dev/null
     grep -q "mh-ui ${at#omnigent://} MH_DIR=$t/mh" "$t/opened" || fail "$task view: $(cat "$t/opened")"
+}
+# The human's last message to the manager goes on word for word, with the manager's fact and file set apart from it.
+forward() {
+    task=forward.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
+    mkdir -p "$t/records/manager_mail"; printf 'Subject: [boss] Zulip message\n\nIs it blue?\n' > "$t/records/manager_mail/zulip-1.txt"; echo x > "$t/seen.txt"
+    python3 - "$t/state/amh.sqlite3" "$boss" <<'X'
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], timeout=20)
+data = json.dumps({"to": "omnigent://" + sys.argv[2].removeprefix("omnigent://"), "block": "(record and delegate manager_mail/zulip-1.txt)"})
+db.execute("INSERT INTO events (time, actor, kind, subject, data) VALUES ('2026-01-01T00:00:00Z', 'test', 'message delivered', 'boss.md', ?)", [data]); db.commit()
+X
+    "$amh" forward $task --task-file boss.md --fact "the sky is meant" --attach "$t/seen.txt" > "$t/forwarded" 2>&1 || fail "$task forward: $(cat "$t/forwarded")"
+    within 20 "\"$mh\" read ${at#omnigent://} 50 > \"$t/got\"; grep -q seen.txt \"$t/got\"" "$task did not get the message"
+    for text in "Is it blue?" "boss.md forwarded this from the human" "agent_words from=.boss.md" "the sky is meant" "seen.txt"; do grep -q "$text" "$t/got" || fail "$task did not get: $text"; done
+}
+# A main manager whose session is gone cannot be rotated; started again by hand it is the main manager and keeps its reports.
+recover() {
+    task=lost.md; old=$("$amh" task start $task --task-file boss.md --tool claude --model claude-haiku-5-5 --effort low --dir "$t/work" --prompt "$t/prompt" --as-manager) || fail "$task start"
+    within 45 "said $old READY" "$task did not start"
+    "$amh" task start report.md --task-file $task --tool claude --model claude-haiku-5-5 --effort low --dir "$t/work" --prompt "$t/prompt" > /dev/null || fail "report.md start"
+    sed -i '1i main_manager = "lost.md"' "$t/state/env.toml"
+    "$mh" stop ${old#omnigent://} > /dev/null; mv "$t/mh/agents/${old#omnigent://}" "$t/lost_agent"
+    "$amh" manager rotate $task > "$t/norotate" 2>&1 && fail "$task was rotated without its session"
+    echo "Do nothing. Answer only: ok." > "$t/again"
+    new=$("$amh" task start $task --as-manager --manager human --model claude-haiku-5-5 --dir "$t/work" --prompt "$t/again" 2> "$t/recover_err") || fail "$task again: $(cat "$t/recover_err")"
+    within 20 "\"$mh\" read ${new#omnigent://} 50 | grep -q 'getagentsmd main_manager'" "$task did not get the main manager's instructions"
+    grep -q "^managerat: $new" "$t/records/report.md" || fail "$task lost its report"
+    "$amh" agent org | grep -q "^  lost.md \[manager" || fail "$task is not the main manager"
+}
+# An agent with a role from the settings starts with that role's instructions, others without.
+role() {
+    task=role_a.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
+    "$mh" read ${at#omnigent://} 50 | grep -A9 'the role `tester`' | grep -q "^ *ROLE TEXT" || fail "$task lacks its role"
+    task=norole.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
+    "$mh" read ${at#omnigent://} 50 | grep -q "ROLE TEXT" && fail "$task has a role that is not its own"
 }
 # A manager rotated on Meta Harness.
 rotate() {
@@ -121,7 +163,7 @@ rotate() {
     "$amh" manager rotate $task --model claude-haiku-5-5 --effort low > "$t/rotated" 2>&1 || fail "$task rotate: $(cat "$t/rotated")"
     new=$(sed -n 's/^runat: //p' "$t/records/$task"); [ "$new" != "$old" ] || fail "$task has the old agent"
 }
-cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui rotate "crash 1 claude claude-haiku-5-5")
+cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui forward role rotate recover "crash 1 claude claude-haiku-5-5")
 [ $# -gt 2 ] && cases=("${@:3}")
 jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done
 wait "${jobs[@]}"; kill $watcher

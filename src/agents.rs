@@ -31,7 +31,8 @@ pub struct Start<'a> {
     pub model: &'a str,
     pub effort: &'a str,
     pub workdir: &'a str,
-    pub guides: &'a [&'a str],
+    /// The setting with the command that prints its instructions.
+    pub guide: &'a str,
     pub request: &'a str,
     pub record: &'a str,
 }
@@ -201,30 +202,6 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String>
     })
 }
 
-/// The `getagentsmd` program: from PATH, else where the human's dotfiles install it (`~/.config/bin`), since the watcher's service PATH may lack it.
-// 🧑 on amh failing to start agents with "`getagentsmd` failed: No such file or directory": "That is a bug in amh, so amh needs to be fixed"
-fn getagentsmd() -> Option<std::path::PathBuf> {
-    let on_path = std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .map(|dir| dir.join("getagentsmd"))
-        .find(|file| file.is_file());
-    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    on_path
-        .or_else(|| {
-            [".config/bin/getagentsmd", ".local/bin/getagentsmd"]
-                .iter()
-                .map(|rel| home.join(rel))
-                .find(|file| file.is_file())
-        })
-}
-
-/// What `amh` says when it cannot start agents here because a program is missing.
-// 🤖 delivered_audit.md, from a fresh install: "`amh new` without Omnigent fails with 'getagentsmd failed: No such file'; say what is missing"
-fn missing_guides() -> String {
-    "`getagentsmd` is missing (not on PATH, nor in ~/.config/bin or ~/.local/bin). It prints the instructions each new agent starts with. Get the author's from https://github.com/SichangHe/.config/blob/macos/bin/getagentsmd, or put your own program of that name there: `getagentsmd` prints your general rules, `getagentsmd get NAME` the guide NAME".to_owned()
-}
-
 /// `error`, and what to do about it when Omnigent does not answer.
 fn with_omnigent_hint(error: String) -> String {
     match error.contains("Omnigent is unreachable") {
@@ -233,17 +210,28 @@ fn with_omnigent_hint(error: String) -> String {
     }
 }
 
-/// Run one `getagentsmd` command and return what it printed.
-fn shown(args: &[&str]) -> Result<(String, String), String> {
-    let command = ["getagentsmd"]
-        .iter()
-        .chain(args)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
+/// The user's command that prints what a new agent of this kind reads first; without one no agent starts.
+// 🧑 "It sounds like which command to run is hard coded into AMH. That is unacceptable. ... AMH should allow users to specify which command to run. For everything, and this should be in our configuration instead of be in the core AMH"
+fn instructions<'a>(settings: &'a Settings, key: &str) -> Result<&'a str, String> {
+    match settings::get(settings, key) {
+        "" => Err(format!("`{key}` is not set: put the command that prints what such an agent reads first into config.toml (`amh settings check` names the file), e.g. under [instructions]: {} = \"cat ~/instructions.md\"", key.rsplit('.').next().unwrap_or(key))),
+        command => Ok(command),
+    }
+}
+
+/// The files with the human's last messages to a task; none when the record cannot be read, as that must not stop a start.
+/// Only files that exist here: the records of tasks that moved from another machine name files that stayed there.
+fn human_files(store: &Store, name: &str) -> Vec<String> {
+    crate::database::Database::open(&store.state_dir.join("amh.sqlite3")).and_then(|database| database.human_mail_of(name, 10)).unwrap_or_default().into_iter().filter(|file| store.root.join(file).is_file()).collect()
+}
+
+/// Run the user's command and return it with what it printed.
+fn shown(command: &str) -> Result<(String, String), String> {
+    use std::os::unix::process::CommandExt as _;
     let failed = |why: &dyn std::fmt::Display| format!("amh: `{command}` failed: {why}");
-    let mut child = Command::new(getagentsmd().ok_or_else(|| format!("amh: {}", missing_guides()))?)
-        .args(args)
+    let mut child = Command::new("sh")
+        .args(["-c", command])
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -255,7 +243,8 @@ fn shown(args: &[&str]) -> Result<(String, String), String> {
         match child.try_wait().map_err(|error| failed(&error))? {
             Some(status) => break status,
             None if Instant::now() > deadline => {
-                let _ = child.kill();
+                // The shell and all it started.
+                unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
                 let _ = child.wait();
                 return Err(failed(&"it did not finish in time"));
             }
@@ -267,9 +256,11 @@ fn shown(args: &[&str]) -> Result<(String, String), String> {
         err.join().unwrap_or_default(),
     );
     if !status.success() || out.trim().is_empty() {
-        return Err(failed(&err.trim()));
+        // Some programs print on standard output why it could not fetch its pages.
+        let why = if err.trim().is_empty() { &out } else { &err };
+        return Err(failed(&why.trim()));
     }
-    Ok((command, out))
+    Ok((command.to_owned(), out))
 }
 
 /// Launch an agent for a task, record where it runs in the task file, give it its first prompt, and return its address.
@@ -290,19 +281,18 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
     };
     let model = &pinned_model(account.as_deref(), start.model);
     let agent = |error: String| format!("amh: {error}");
-    if getagentsmd().is_none() {
-        // Both missing programs in one answer, not one per try.
-        let omnigent = omnigent::api(settings, "GET", "/v1/agents?limit=1", None).err().filter(|error| error.contains("Omnigent is unreachable"));
-        let omnigent = omnigent.map(|error| format!("\n{}", with_omnigent_hint(error)));
-        return Err(format!("amh: cannot start an agent: {}{}", missing_guides(), omnigent.unwrap_or_default()));
-    }
-    let commands = [vec![]]
-        .into_iter()
-        .chain(start.guides.iter().map(|guide| vec!["get", guide]));
-    let guides: Vec<(String, String)> = commands
-        .map(|args| shown(&args))
-        .collect::<Result<_, _>>()?;
-    let prompt = work::first_prompt(start.name, &guides, start.request);
+    let instructions = match instructions(settings, start.guide) {
+        Ok(command) => command,
+        Err(missing) => {
+            // Both missing things in one answer, not one per try.
+            let omnigent = omnigent::api(settings, "GET", "/v1/agents?limit=1", None).err().filter(|error| error.contains("Omnigent is unreachable"));
+            let omnigent = omnigent.map(|error| format!("\n{}", with_omnigent_hint(error)));
+            return Err(format!("amh: cannot start an agent: {missing}{}", omnigent.unwrap_or_default()));
+        }
+    };
+    let mut guide = shown(instructions)?;
+    guide.1 = guide.1.trim_end().to_owned() + &crate::roles::instructions(settings, start.name, shown);
+    let prompt = work::first_prompt(start.name, &guide, start.request);
     let title = start.name.strip_suffix(".md").unwrap_or(start.name);
     let flag = |key: &str| {
         start.fields.iter().any(|(k, v)| k == key && v == "true")
@@ -498,7 +488,7 @@ pub fn rotate(
     let effort = effort.or(Some(settings::get(settings, "launch.claude.effort")).filter(|e| !e.is_empty()));
     let [tool, model, effort, workdir] = work::relaunch(&session, tool, model, effort)?;
     let root = store.root.display().to_string();
-    let (guides, request, record) = work::handover(name, &old, &root, is_main);
+    let (request, record) = work::handover(name, &old, &root, &human_files(store, name));
     let start = Start {
         name,
         fields: &[],
@@ -506,7 +496,7 @@ pub fn rotate(
         model: &model,
         effort: &effort,
         workdir: &workdir,
-        guides: &guides,
+        guide: work::guide(true, is_main),
         request: &request,
         record: &record,
     };
@@ -564,12 +554,9 @@ pub fn replace(
     let whole = store
         .load_whole(&task.name)
         .unwrap_or_else(|_| task.clone());
-    let request = work::replacement(&whole, &old, &root, message, &open);
+    let request = work::replacement(&whole, &old, &root, &human_files(store, &task.name), message, &open);
     let is_manager = task.field("is_manager") == Some("true");
-    let mut guides = work::guides(is_manager);
-    if old == settings::get(settings, "main_manager") {
-        guides = work::handover(name, &old, &root, true).0;
-    }
+    let is_main = old == settings::get(settings, "main_manager");
     let record = format!("(agent replaced {why}: {old} handed over to a fresh agent)\n");
     let asked: Vec<(String, String)> = to
         .is_some_and(|to| to.0 == "codex" && why != crate::claude_first::TO_CODEX)
@@ -586,7 +573,7 @@ pub fn replace(
             model: &model,
             effort: &effort,
             workdir: &workdir,
-            guides: &guides,
+            guide: work::guide(is_manager, is_main),
             request: &request,
             record: &record,
         },
@@ -686,14 +673,17 @@ pub fn start_task(settings: &Settings, store: &Store, new: &NewTask) -> Result<S
         fields.retain(|(key, _)| key != CODEX_ASKED);
         fields.push((CODEX_ASKED.to_owned(), "true".to_owned()));
     }
-    let tool = given(new.tool).unwrap_or_else(|| {
-        let tool = work::default_tool(new.as_manager);
-        if new.as_manager || pinned {
-            tool
-        } else {
-            crate::fallback::default_tool(settings, tool)
+    let tool = match given(new.tool) {
+        Some(tool) => tool,
+        None => {
+            let tool = work::default_tool(settings, new.as_manager)?;
+            if new.as_manager || pinned {
+                tool
+            } else {
+                crate::fallback::default_tool(settings, tool)
+            }
         }
-    });
+    };
     let (model, effort) = omnigent::launch_default(settings, tool, new.as_manager)
         .map_err(|error| format!("amh: {error}"))?;
     let quoted = match given(new.email) {
@@ -731,7 +721,8 @@ pub fn start_task(settings: &Settings, store: &Store, new: &NewTask) -> Result<S
             model: given(new.model).unwrap_or(&model),
             effort: given(new.effort).unwrap_or(&effort),
             workdir: new.workdir,
-            guides: &work::guides(new.as_manager),
+            // A main manager started again by hand, as rotation needs its old session.
+            guide: work::guide(new.as_manager, new.as_manager && new.name == settings::get(settings, "main_manager_task")),
             request: &request,
             record: &request,
         },

@@ -24,6 +24,9 @@ port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0));
 run() { env -i HOME="$t/home" PATH="$PATH" USER="$USER" LANG=C.UTF-8 TERM=xterm-256color TMPDIR="$t/tmp" AMH_STATE_DIR="$t/state" AMH_CFG_DIR="$t/config" MH_DIR="$t/mh" "$@"; }
 settings() { cat > "$t/state/env.toml" <<X
 work_logs = "$t/records"
+instructions.worker = "getagentsmd"
+instructions.manager = "getagentsmd manager"
+instructions.main_manager = "getagentsmd main_manager"
 omnigent.url = "$url"
 launch.harness = "$1"
 launch.starts_per_minute = 30

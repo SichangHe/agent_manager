@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{IsTerminal, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
@@ -55,12 +54,17 @@ fn agent_id(who: &str) -> Result<(String, std::collections::BTreeMap<String, Str
     Ok((id.to_owned(), values))
 }
 
-/// Open the conversation in the Neovim UI; without it, or to only watch, print it as it goes on until Ctrl-C.
+/// Open the conversation with the `meta_harness.view` command; without it, or to only watch, print it as it goes on until Ctrl-C.
 // 🧑 "I don't want to use a browser give me a terminal option. Ideally, it would be something like I can type a command within tmux and connect to. And then I can disconnect while it still runs."
 fn watch(values: &BTreeMap<String, String>, id: &str, read_only: bool, page: &serde_json::Value) -> Result<String, String> {
-    if !read_only && on_path("mh-ui") && on_path("nvim") {
-        let error = Command::new("mh-ui").arg(id).env("MH_DIR", crate::meta_harness::dir(values)).exec();
-        return Err(format!("amh: cannot start mh-ui: {error}"));
+    if !read_only && let Ok(mut view) = settings::command(values, "meta_harness.view") {
+        let done = view.arg(id).env("MH_DIR", crate::meta_harness::dir(values)).status();
+        // The settings are shared by all machines, and this one may lack the program (127).
+        match done.map_err(|error| format!("amh: cannot start a shell: {error}"))?.code() {
+            Some(127) => {}
+            Some(0) => return Ok(String::new()),
+            code => return Err(format!("amh: `meta_harness.view` ended with {}", code.map_or("a signal".to_owned(), |code| format!("exit code {code}")))),
+        }
     }
     let print = |text: &str| {
         let mut out = std::io::stdout();
@@ -79,11 +83,6 @@ fn watch(values: &BTreeMap<String, String>, id: &str, read_only: bool, page: &se
     })
     .map(|()| String::new())
     .map_err(|error| format!("amh: {error}"))
-}
-
-fn on_path(program: &str) -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| fs::metadata(dir.join(program)).is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0))
 }
 
 /// Entries of a conversation of an agent that has no terminal.

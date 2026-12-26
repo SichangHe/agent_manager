@@ -132,6 +132,17 @@ pub fn get<'a>(values: &'a BTreeMap<String, String>, key: &str) -> &'a str {
     values.get(key).map(String::as_str).unwrap_or_default()
 }
 
+/// The user's own command in setting `key`, to which the caller adds arguments; a shell reads it, so `~` and arguments of its own work.
+pub fn command(values: &BTreeMap<String, String>, key: &str) -> Result<std::process::Command, String> {
+    let line = get(values, key);
+    if line.is_empty() {
+        return Err(format!("`{key}` is not set in config.toml"));
+    }
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", &format!("{line} \"$@\""), "sh"]);
+    Ok(command)
+}
+
 // 🧑 "The dw rebuttal is now the highest priority. Other tasks must not knock it off"
 pub fn priority_tasks(values: &BTreeMap<String, String>) -> impl Iterator<Item = &str> {
     get(values, "launch.priority_tasks")

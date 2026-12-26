@@ -314,8 +314,12 @@ fn post_message(
     settings: &Settings,
     address: &str,
     text: &str,
+    key: Option<&str>,
     trace: Option<&DeliveryTrace<'_>>,
 ) -> Result<Value, String> {
+    if let Some(sent) = crate::meta_harness::send(settings, session(address)?, text, key) {
+        return sent.map(|()| json!({"queued": true}));
+    }
     api_traced(
         settings,
         "POST",
@@ -392,7 +396,12 @@ pub fn retire(settings: &Settings, address: &str) -> Result<(), String> {
 }
 
 pub fn send(settings: &Settings, address: &str, text: &str) -> Result<(), String> {
-    send_checked(settings, address, text, true, None)
+    send_checked(settings, address, text, true, None, None)
+}
+
+/// `send` for a message that is tried again after an error or a crash: `key` names it, the same at each try, so an agent of Meta Harness gets it once.
+pub fn send_keyed(settings: &Settings, address: &str, text: &str, key: &str) -> Result<(), String> {
+    send_checked(settings, address, text, true, Some(key), None)
 }
 
 /// `send` without waiting for a start slot, for the human's own messages.
@@ -497,7 +506,7 @@ pub fn send_now_traced(
     text: &str,
     trace: Option<&DeliveryTrace<'_>>,
 ) -> Result<(), String> {
-    send_checked(settings, address, text, false, trace)
+    send_checked(settings, address, text, false, None, trace)
 }
 
 fn send_checked(
@@ -505,6 +514,7 @@ fn send_checked(
     address: &str,
     text: &str,
     slot_checked: bool,
+    key: Option<&str>,
     trace: Option<&DeliveryTrace<'_>>,
 ) -> Result<(), String> {
     // A message to a session that moved goes to where the agent lives now; the watcher updates the task file soon after.
@@ -586,7 +596,7 @@ fn send_checked(
     } else {
         text.to_owned()
     };
-    let answer = match post_message(settings, address, text, trace) {
+    let answer = match post_message(settings, address, text, key, trace) {
         Ok(answer) => answer,
         Err(error) => {
             if error.starts_with("Omnigent answered ") {
@@ -1490,7 +1500,7 @@ mod tests {
             zulip_message_id: "638616497",
         };
         let result =
-            super::post_message(&settings, "omnigent://test", "private body", Some(&trace))?;
+            super::post_message(&settings, "omnigent://test", "private body", None, Some(&trace))?;
         assert_eq!(result["queued"], true);
         let headers = receiver.join().map_err(|_| "HTTP receiver panicked")??;
         assert!(

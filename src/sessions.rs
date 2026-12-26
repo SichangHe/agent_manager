@@ -2,7 +2,7 @@
 use crate::{agents, mail, omnigent, replies, settings, store::Store, work, zulip};
 use serde_json::{Value, json};
 use std::{
-    cell::RefCell, collections::BTreeMap, fs, os::unix::fs::DirBuilderExt, process::Command, thread,
+    cell::RefCell, collections::BTreeMap, fs, os::unix::fs::DirBuilderExt, thread,
 };
 
 type Settings = BTreeMap<String, String>;
@@ -41,10 +41,10 @@ const EFFORTS: [&str; 5] = ["Instant", "Medium", "High", "Extra High", "Pro"];
 const MODELS: [&str; 4] = ["Astra", "Sol", "Terra", "Luna"];
 const HOW_TO_CHOOSE: &str = "To change it, write or say one of these, alone or before a question and a colon: `use pro`, `use sol, high`, `use gemini`, `use chatgpt`, `use perplexity`. An effort (instant, medium, high, extra high, pro) or model (astra, sol, terra, luna) without a chatbot means ChatGPT.";
 
-/// The chatbot of a new chat that names none: the user's setting, which `pb-ai-search` keeps.
+/// The chatbot of a new chat that names none: the user's setting, which the search program keeps.
 // 🧑 "I think, new chat should just do. Gemini by default at this point ... it is better that that setting is controlled in user configuration. For, PB AI search"
-fn default_tool() -> String {
-    let said = Command::new("pb-ai-search").arg("default-tool").output();
+fn default_tool(settings: &Settings) -> String {
+    let said = settings::command(settings, "search.command").and_then(|mut search| search.arg("default-tool").output().map_err(|e| e.to_string()));
     known_tool(&said.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default())
 }
 
@@ -387,7 +387,7 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
             if crate::claude_first::allowed(settings, &store.state_dir, "codex", false, false) {
                 crate::fallback::default_tool(settings, "codex")
             } else {
-                work::default_tool(false)
+                work::default_tool(settings, false)?
             };
         let (model, effort) = omnigent::launch_default(settings, tool, false)?;
         let start = agents::Start {
@@ -397,7 +397,7 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
             tool,
             model: &model,
             effort: &effort,
-            guides: &work::guides(false),
+            guide: work::guide(false, false),
             request: &request,
             record: &request,
         };
@@ -419,7 +419,7 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
     }
     if job["new"] == true {
         // Stored, so that an open chat keeps its chatbot when the setting changes.
-        let choice = Choice::from_json(&job["choice"]).opened(default_tool);
+        let choice = Choice::from_json(&job["choice"]).opened(|| default_tool(settings));
         store.set_record(&format!("choice-{topic}"), &choice.json().to_string())?;
     } else if !job["choice"].is_null() {
         let choice = Choice::load(store, topic)?.with(&Choice::from_json(&job["choice"])).settled();
@@ -442,7 +442,7 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
     }
     let history = format!("history-{topic}");
     set_state(store, topic, &format!("running {} {}", replies::now_s(), choice.label()))?;
-    let (answer, notice) = match ask(store, id, &choice, &store.record(&history)?, prompt) {
+    let (answer, notice) = match ask(settings, store, id, &choice, &store.record(&history)?, prompt) {
         Ok(found) => found,
         Err(error) => {
             set_state(store, topic, &format!("failed {} {error}", replies::now_s()))?;
@@ -500,7 +500,7 @@ fn next(tool: &str, code: Option<i32>, stderr: &str) -> Next {
 }
 
 /// Ask the chosen chatbot through the personal browser; returns the answer and, when another one gave it, a sentence saying so.
-fn ask(store: &Store, id: u64, choice: &Choice, history: &str, prompt: &str) -> Result<(String, String), String> {
+fn ask(settings: &Settings, store: &Store, id: u64, choice: &Choice, history: &str, prompt: &str) -> Result<(String, String), String> {
     let dir = store.state_dir.join(format!("pb-turn-{id}"));
     fs::DirBuilder::new()
         .mode(0o700)
@@ -520,7 +520,7 @@ fn ask(store: &Store, id: u64, choice: &Choice, history: &str, prompt: &str) -> 
     let mut resume = None;
     let mut notice = String::new();
     loop {
-        let mut command = Command::new("pb-ai-search");
+        let mut command = settings::command(settings, "search.command")?;
         command
             .args(["ask", "--tool", &choice.tool, "--output"])
             .arg(&output);
@@ -710,7 +710,7 @@ mod tests {
         for (id, text) in (10..).zip(std::env::var("AMH_CHOICES").unwrap_or_default().split(';')) {
             let choice = Choice::split(text).0.ok_or("no choice")?.settled();
             let began = std::time::Instant::now();
-            println!("{}: {:?} in {:?}", choice.label(), ask(&store, id, &choice, "", "What is 17 * 23? Answer with the number only."), began.elapsed());
+            println!("{}: {:?} in {:?}", choice.label(), ask(&settings::load()?, &store, id, &choice, "", "What is 17 * 23? Answer with the number only."), began.elapsed());
         }
         fs::remove_dir_all(store.root).map_err(|e| e.to_string())
     }
@@ -720,11 +720,11 @@ mod tests {
     fn live_chat_context() -> Result<(), String> {
         let store = isolated()?;
         let prompt = "My test marker is cobalt-78193. Answer only OK.";
-        let answer = ask(&store, 1, &Choice::default().settled(), "", prompt)?.0;
+        let answer = ask(&settings::load()?, &store, 1, &Choice::default().settled(), "", prompt)?.0;
         let history = json!({"user":prompt,"assistant":answer}).to_string();
         let follow = "What is my test marker? If not given, answer only unknown.";
-        assert!(ask(&store, 2, &Choice::default().settled(), &history, follow)?.0.contains("cobalt-78193"));
-        assert!(!ask(&store, 3, &Choice::default().settled(), "", follow)?.0.contains("cobalt-78193"));
+        assert!(ask(&settings::load()?, &store, 2, &Choice::default().settled(), &history, follow)?.0.contains("cobalt-78193"));
+        assert!(!ask(&settings::load()?, &store, 3, &Choice::default().settled(), "", follow)?.0.contains("cobalt-78193"));
         fs::remove_dir_all(store.root).map_err(|e| e.to_string())
     }
 }

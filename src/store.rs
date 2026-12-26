@@ -208,7 +208,29 @@ pub struct LockTiming {
 /// neither writes that file nor takes lines from it, so a git sync of the main machine's copy is never read as typing here.
 // amh_maintenance.md #122 (approved by the main manager): "single-writer export of shared human.md on the configured main machine ... Preserve local databases, pending items and reply routing. Do not delete human.md"
 // nslm1's amh kept rewriting human.md from its own database (one item), so every work-log sync conflicted.
-pub static SECONDARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(not(test))]
+static SECONDARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// Tests run at once in one process, each on its own thread, so there each thread is a machine of its own.
+#[cfg(test)]
+thread_local! {
+    static TEST_SECONDARY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_HERE: std::cell::RefCell<Option<BTreeMap<String, String>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn is_secondary() -> bool {
+    #[cfg(test)]
+    return TEST_SECONDARY.get();
+    #[cfg(not(test))]
+    SECONDARY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn set_secondary(value: bool) {
+    #[cfg(test)]
+    TEST_SECONDARY.set(value);
+    #[cfg(not(test))]
+    SECONDARY.store(value, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Whether this machine knows it is not the main one: `zulip.main_bot` is set and this machine's own bot is another.
 /// A machine that cannot read its own bot counts as main, so a passing credential-read failure never stops the main machine's export.
@@ -217,6 +239,67 @@ pub fn secondary(values: &BTreeMap<String, String>) -> bool {
         "" => false,
         main => crate::remote::me(values).is_ok_and(|me| !me.is_empty() && me != main),
     }
+}
+
+/// This machine's name and the settings that name retired machines, as `Store::new` last read them; `None` until then and without a Zulip bot.
+#[cfg(not(test))]
+static HERE: std::sync::RwLock<Option<BTreeMap<String, String>>> = std::sync::RwLock::new(None);
+
+/// Remember whose machine this is, for `elsewhere`.
+pub fn set_here(values: &BTreeMap<String, String>) {
+    if crate::remote::machine(values).is_none() {
+        return;
+    }
+    #[cfg(test)]
+    TEST_HERE.set(Some(values.clone()));
+    #[cfg(not(test))]
+    if let Ok(mut here) = HERE.write() {
+        *here = Some(values.clone());
+    }
+}
+
+/// Whether `test` holds for this machine's settings; false while they are unknown.
+fn here_is(test: impl Fn(&BTreeMap<String, String>) -> bool) -> bool {
+    #[cfg(test)]
+    return TEST_HERE.with_borrow(|here| here.as_ref().is_some_and(test));
+    #[cfg(not(test))]
+    HERE.read().is_ok_and(|here| here.as_ref().is_some_and(test))
+}
+
+/// `remote::task_elsewhere` for code without settings: only amh on that machine reminds, unblocks and notifies the agent of such a task.
+// 2026-12-26: a new watcher on ruby1, with an empty database and a clone of the shared work logs, sent 44 false notices for other machines' tasks, some that a question to the human was resolved.
+pub fn elsewhere(task: &Task) -> bool {
+    here_is(|values| crate::remote::task_elsewhere(values, task))
+}
+
+/// Whether a task file's `machine:` value names another live machine.
+fn elsewhere_named(machine: &str) -> bool {
+    here_is(|values| crate::remote::machine(values).is_some_and(|me| me != machine) && !crate::remote::retired(values, machine))
+}
+
+/// The human's items of a secondary machine that starts with an empty database: none, as the shared human.md is the main machine's.
+/// Numbers go on after every `human.md#N` this machine's own `tasks` name, so an old wait never meets a new item of the same number.
+fn fresh_human(tasks: &[Task]) -> Result<Task, String> {
+    let id = format!("{}#", crate::tasks::HUMAN_TASK);
+    let next = tasks
+        .iter()
+        .filter(|task| task.name != crate::tasks::HUMAN_TASK && !elsewhere(task))
+        .flat_map(|task| {
+            let text = task.render();
+            text.match_indices(&id)
+                .filter_map(|(at, _)| {
+                    let digits: String = text[at + id.len()..].chars().take_while(char::is_ascii_digit).collect();
+                    digits.parse::<u64>().ok()
+                })
+                .collect::<Vec<_>>()
+        })
+        .max()
+        .unwrap_or(0)
+        + 1;
+    Task::parse(
+        crate::tasks::HUMAN_TASK,
+        &format!("---\nstatus: long_running\nrunat: retired\nis_manager: false\nrequest_next: {next}\npending_task_items: []\n---\nItems the human owns. Agents add them with `amh todo ask-human` and wait for them; the human resolves them with `amh human --done ID`.\n"),
+    )
 }
 
 /// Whether an agent at `old` is superseded when its task's agent becomes `new`: both are Omnigent sessions and differ.
@@ -239,15 +322,16 @@ fn like(name: &str, known: &[String]) -> String {
 
 /// Whether amh leaves the file of task `name` alone on this machine: TODO.md everywhere, human.md on a secondary machine.
 pub fn not_exported(name: &str) -> bool {
-    name == "TODO.md" || (name == crate::tasks::HUMAN_TASK && SECONDARY.load(std::sync::atomic::Ordering::Relaxed))
+    name == "TODO.md" || (name == crate::tasks::HUMAN_TASK && is_secondary())
 }
 
 impl Store {
     pub fn new(values: &BTreeMap<String, String>) -> Self {
         // Only ever set: a process runs on one machine, and a later Store made without settings (e.g. in a helper) never clears it.
         if secondary(values) {
-            SECONDARY.store(true, std::sync::atomic::Ordering::Relaxed);
+            set_secondary(true);
         }
+        set_here(values);
         Self {
             root: settings::work_logs(values),
             state_dir: settings::state_dir(),
@@ -328,8 +412,28 @@ impl Store {
             .is_ok_and(|done| done.contains(&(db_path.clone(), existing)));
         if !set_up && !database.initialized()? {
             self.recover_transfer()?;
-            let mut tasks = self.markdown_tasks()?;
+            let (mut tasks, months): (Vec<Task>, Vec<String>) = self.markdown_files()?.into_iter().unzip();
+            // What the files are now: none is written or moved until its task changes here (`imported:`, read by `export`).
+            let mut records = Vec::new();
+            for (task, month) in tasks.iter().zip(&months) {
+                if !month.is_empty() {
+                    records.push((format!("month:{}", task.name), month.clone()));
+                }
+                if let Some(stamp) = file_stamp(&self.root.join(month).join(&task.name)) {
+                    records.push((format!("imported:{}", task.name), stamp));
+                }
+            }
+            if not_exported(crate::tasks::HUMAN_TASK) {
+                let human = fresh_human(&tasks)?;
+                tasks.retain(|task| task.name != crate::tasks::HUMAN_TASK);
+                tasks.push(human);
+            }
             for task in &mut tasks {
+                // Another machine's queued notices are its own to send.
+                if elsewhere(task) {
+                    requests::set_notifications(task, Vec::new());
+                    continue;
+                }
                 let mut records = requests::read(task)?;
                 let mut changed = false;
                 for request in &mut records {
@@ -380,12 +484,7 @@ impl Store {
                     }
                 }
             }
-            database.import(&snapshots, &events)?;
-            for (month, name) in self.month_files() {
-                if !self.root.join(&name).is_file() {
-                    database.set_record(&format!("month:{name}"), &month)?;
-                }
-            }
+            database.import_files(&snapshots, &events, &records)?;
         }
         // 🧑 "Task file rebuild should be lazy. Locking should be in us not ms": the lock only orders writers; the watcher imports typed edits and exports task files (`sync_files`).
         if !set_up && database.record("pending-block-queue-v1")?.is_none() {
@@ -395,8 +494,11 @@ impl Store {
                 if name == "TODO.md" {
                     continue;
                 }
+                if !text.contains(taskfile::MARKER) {
+                    continue;
+                }
                 let task = Task::parse(&name, &text)?;
-                if !taskfile::pending_blocks(&task.body).is_empty() {
+                if !elsewhere(&task) && !taskfile::pending_blocks(&task.body).is_empty() {
                     let (task, queued) = self.prepare(&task)?;
                     snapshots.push((name, task.render()));
                     events.extend(queued);
@@ -494,6 +596,14 @@ impl Store {
         Ok(Some(task))
     }
 
+    /// Where old events and requests go: the shared work logs hold the main machine's, so a secondary machine keeps its own beside its database.
+    pub fn archive_dir(&self) -> PathBuf {
+        match is_secondary() {
+            true => self.state_dir.join("archive"),
+            false => self.root.join("archive"),
+        }
+    }
+
     pub fn database(&self) -> Result<Option<Database>, String> {
         let path = self.state_dir.join("amh.sqlite3");
         if !path.exists() {
@@ -571,11 +681,28 @@ impl Store {
             {
                 continue;
             }
+            let imported = database.record(&format!("imported:{name}"))?;
+            let as_imported = exported && imported.is_some() && imported == file_stamp(&self.root.join(&month).join(&name));
+            if as_imported && !month.is_empty() {
+                continue;
+            }
             // The row as stored, read before the whole text, so `exportrow:` never vouches for a newer row than was exported.
             let row_before = database.task_stored(&name)?;
             let Some(text) = database.task(&name)? else {
                 continue;
             };
+            // Only its own machine writes or moves a task's file. In a secondary machine's clone, imported tasks that name no machine are the main machine's.
+            let machine = crate::history::machine_of(&text);
+            if machine.map_or(imported.is_some() && is_secondary(), elsewhere_named) {
+                if !exported {
+                    database.set_export_text(&name, &text, row_before.as_deref())?;
+                }
+                continue;
+            }
+            // A task that is as it was imported keeps its file as it is: header order, wording and folder. Only a done one in the root is still filed.
+            if as_imported && !Task::parse(&name, &text).is_ok_and(|task| task.status() == "done") {
+                continue;
+            }
             let path = self.settle(database, &name, &text, &mut git)?;
             let recorded = database.export_text(&name)?;
             // A file untouched since the last complete export still holds what that export recorded.
@@ -1468,33 +1595,45 @@ impl Store {
     }
 
     fn markdown_tasks(&self) -> Result<Vec<Task>, String> {
+        Ok(self.markdown_files()?.into_iter().map(|(task, _)| task).collect())
+    }
+
+    /// Every task file, with the month folder it is filed in (empty: the root), by name.
+    fn markdown_files(&self) -> Result<Vec<(Task, String)>, String> {
         let entries = fs::read_dir(&self.root)
             .map_err(|error| format!("amh: cannot read {}: {error}", self.root.display()))?;
-        let mut names: Vec<String> = entries
+        let mut names: BTreeMap<String, Vec<String>> = entries
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .filter(|name| name.ends_with(".md") && !name.starts_with('.'))
+            .map(|name| (name, vec![String::new()]))
             .collect();
-        // A filed task is read from its month folder unless a root file of that name exists.
-        for (_, name) in self.month_files() {
-            if !names.contains(&name) {
-                names.push(name);
+        // A filed task is read from its month folder unless a root file of that name exists. The folders are listed once: doing it for each of 7,500 filed tasks took minutes.
+        for (month, name) in self.month_files() {
+            let months = names.entry(name).or_default();
+            if months.first().is_none_or(|first| !first.is_empty()) {
+                months.push(month);
             }
         }
-        names.sort();
         let mut parsed = Vec::new();
-        for name in names {
-            let text = fs::read_to_string(self.locate(&name))
-                .map_err(|e| format!("amh: cannot read {name}: {e}"))?;
-            match Task::parse(&name, &text) {
-                Ok(task) => parsed.push(task),
-                Err(error)
-                    if text.starts_with("---\n")
-                        && (text.contains("\nrequest_records:")
-                            || (text.contains("\nstatus:") && text.contains("\nrunat:"))) =>
-                {
-                    return Err(format!("amh: {error}"));
+        for (name, months) in names {
+            // Another month may hold a note of the same name that is no task file: 202608/dw_evidence_audit.md, a report, was once overwritten by the task.
+            for month in months {
+                let text = fs::read_to_string(self.root.join(&month).join(&name))
+                    .map_err(|e| format!("amh: cannot read {name}: {e}"))?;
+                match Task::parse(&name, &text) {
+                    Ok(task) => {
+                        parsed.push((task, month));
+                        break;
+                    }
+                    Err(error)
+                        if text.starts_with("---\n")
+                            && (text.contains("\nrequest_records:")
+                                || (text.contains("\nstatus:") && text.contains("\nrunat:"))) =>
+                    {
+                        return Err(format!("amh: {error}"));
+                    }
+                    Err(_) => {}
                 }
-                Err(_) => {}
             }
         }
         Ok(parsed)
@@ -2085,9 +2224,54 @@ mod tests {
     }
 
     #[test]
+    fn human_items_of_a_new_secondary_machine_start_after_every_number_named_before() -> Result<(), String> {
+        let named = Task::parse("a.md", "---\nstatus: blocked\nrunat: omnigent://a\nblocked_on: human.md#35\n---\nsee human.md#7 and human.md#x\n")?;
+        let human = Task::parse("human.md", "---\nstatus: long_running\nrunat: retired\n---\nhuman.md#900\n")?;
+        assert_eq!(fresh_human(&[named, human])?.field("request_next"), Some("36"));
+        assert_eq!(fresh_human(&[])?.field("request_next"), Some("1"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_first_import_leaves_every_file_as_and_where_it_is_until_its_task_changes() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("amh-first-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()));
+        for month in ["202608", "202610"] {
+            fs::create_dir_all(root.join(month))?;
+        }
+        let store = Store { root: root.clone(), state_dir: root.join("state") };
+        // Header lines in an unusual order, a filed task that is not done, and a report that shares a filed task's name.
+        let files = [
+            ("a.md", "---\npending_task_items: []\nrunat: retired\nstatus: running\n---\nbody\n"),
+            ("202608/closed.md", "---\nstatus: closed\nrunat: retired\n---\nbody\n"),
+            ("202608/audit.md", "# A report\n\nnot a task\n"),
+            ("202610/audit.md", "---\nstatus: done\nrunat: retired\n---\nthe task\n"),
+        ];
+        for (name, text) in files {
+            fs::write(root.join(name), text)?;
+        }
+        drop(store.lock()?);
+        for _ in 0..2 {
+            Database::open(&store.state_dir.join("amh.sqlite3"))?.set_record("export:deep_at", "0")?;
+            store.sync_files()?;
+            for (name, text) in files {
+                assert_eq!(fs::read_to_string(root.join(name)).ok().as_deref(), Some(text), "{name}");
+            }
+            assert!(!root.join("closed.md").exists() && !root.join("audit.md").exists());
+        }
+        assert_eq!(store.load("audit.md")?.status(), "done");
+        // A task that changes here is written again.
+        let mut task = store.load("a.md")?;
+        task.body.push_str("more\n");
+        store.save(&task)?;
+        store.sync_files()?;
+        assert!(fs::read_to_string(root.join("a.md"))?.contains("more"));
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
     fn a_secondary_machine_neither_writes_nor_takes_in_the_shared_human_file()
     -> Result<(), Box<dyn std::error::Error>> {
-        use std::sync::atomic::Ordering::Relaxed;
         let root = std::env::temp_dir().join(format!(
             "amh-secondary-{}-{}",
             std::process::id(),
@@ -2101,7 +2285,7 @@ mod tests {
         taskfile::write(&root.join("TODO.md"), "current:\n\nprevious:\n")?;
         drop(store.lock()?);
         store.sync_files()?;
-        SECONDARY.store(true, Relaxed);
+        set_secondary(true);
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             // A git sync brings the main machine's copy; it is neither taken in nor overwritten, however often amh exports.
             let main_copy = "---\nstatus: long_running\nrunat: retired\n---\n\nmain item 4\nmain item 27\n";
@@ -2120,7 +2304,7 @@ mod tests {
             assert!(!kept.contains("main item"), "the main machine's lines are not taken in as typing");
             Ok(())
         })();
-        SECONDARY.store(false, Relaxed);
+        set_secondary(false);
         result?;
         // As the main machine, amh writes the file again from its database.
         store.save(&store.load(crate::tasks::HUMAN_TASK)?)?;

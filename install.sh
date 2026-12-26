@@ -63,7 +63,19 @@ if [ ! -f "$config" ]; then
     else
         cat > "$config" <<'EOF'
 # Settings of amh for all your machines; those of one machine are in env.toml in its state folder. Check them: amh settings check
-# Every line is optional: remove the `#` of what you need.
+# Agents need [instructions]; every other line is optional: remove the `#` of what you need.
+
+[instructions]             # commands that print what each kind of new agent reads first; replace them with your own
+worker = "echo 'Read `amh --help`.'"
+manager = "echo 'Read `amh --help`. You manage other agents.'"
+main_manager = "echo 'Read `amh --help`. You manage other managers.'"
+
+# [launch]
+# tool = "claude"          # or codex, cursor, antigravity
+
+# [role.reviewer]          # a role of your own: these agents also read what the command prints; in env.toml: on that machine only
+# tasks = "review_*, main_manager"
+# instructions = "cat ~/reviewer.md"
 
 # [launch.claude]          # what new agents run
 # model = "claude-opus-5-6"
@@ -76,7 +88,7 @@ if [ ! -f "$config" ]; then
 # human_id = 1             # your own numeric Zulip user ID
 # stream_id = 1            # ID of a private channel with only you and the bot: one topic per agent
 EOF
-        echo "wrote $config (an example; nothing in it is on)"
+        echo "wrote $config (an example; put your own commands under [instructions])"
     fi
 fi
 # 🧑 (via ruby1_manager.md) ruby1 "has no automatic intake/delivery": the watcher runs as a user service (Linux with systemd).

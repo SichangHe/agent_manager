@@ -26,9 +26,22 @@ static MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Machines whose agents are gone for good (`zulip.retired_machines`): this machine writes their task files.
 static RETIRED: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
 
+/// Whether another machine is the main one: a task file that names no machine is then that one's.
+static NOT_MAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a file's `text` is another machine's task by its frontmatter; `not_main`: this is not the main machine. Notes and reports are nobody's.
+// 2026-12-26: a new machine's first start moved and rewrote 107 files of a fresh clone, most of them old tasks without `machine:`.
+fn theirs(text: &str, not_main: bool) -> bool {
+    let task = || text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")).is_some_and(|(front, _)| {
+        ["status:", "runat:"].iter().all(|key| front.lines().any(|line| line.starts_with(key)))
+    });
+    machine_of(text).map_or_else(|| not_main && task(), foreign)
+}
+
 /// Set this machine's name once, before the first commit, and the retired machines.
-pub fn set_machine(name: &str, retired: &str) {
+pub fn set_machine(name: &str, retired: &str, secondary: bool) {
     let _ = MACHINE.set(name.to_owned());
+    NOT_MAIN.store(secondary, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut list) = RETIRED.write() {
         *list = retired.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect();
     }
@@ -48,7 +61,7 @@ pub fn machine_of(text: &str) -> Option<&str> {
 
 /// Whether `path` is another machine's task file, by its frontmatter here or at `head`.
 fn others(shared: &Repo, head: &str, path: &str) -> bool {
-    let theirs = |text: &str| machine_of(text).is_some_and(foreign);
+    let theirs = |text: &str| theirs(text, NOT_MAIN.load(std::sync::atomic::Ordering::Relaxed));
     fs::read_to_string(shared.root.join(path)).is_ok_and(|text| theirs(&text))
         || shared.text(&["show", &format!("{head}:{path}")]).is_ok_and(|text| theirs(&text))
 }
@@ -1229,6 +1242,14 @@ mod tests {
 #[cfg(test)]
 mod frontmatter_tests {
     use super::*;
+
+    #[test]
+    fn a_task_file_without_a_machine_is_the_main_machines() {
+        let task = "---\nstatus: done\nrunat: retired\n---\nbody\n";
+        assert!(theirs(task, true) && !theirs(task, false));
+        assert!(!theirs("# A report\nstatus: x\nrunat: y\n", true));
+    }
+
 
     fn rec(id: &str, resolved: bool) -> String {
         let r = if resolved { "\"x\"" } else { "null" };

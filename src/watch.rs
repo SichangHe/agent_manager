@@ -1719,7 +1719,7 @@ impl Watcher {
 // 🧑 "Sounds good, but should not be the default, which is no question any time at all"
 fn answer_prompts(settings: &Settings, store: &Store) -> Result<(), String> {
     for task in store.active()? {
-        if task.address() == "retired" || omnigent::status(settings, task.address()).0 != "stuck" {
+        if task.address() == "retired" || crate::remote::task_elsewhere(settings, &task) || omnigent::status(settings, task.address()).0 != "stuck" {
             continue;
         }
         ask_human(settings, store, &task);
@@ -1793,7 +1793,7 @@ fn chase_answers(settings: &Settings, store: &Store) -> Result<(), String> {
     }
     let paused: BTreeSet<&str> = active
         .iter()
-        .filter(|task| omnigent::status(settings, task.address()).0 == "paused")
+        .filter(|task| !crate::remote::task_elsewhere(settings, task) && omnigent::status(settings, task.address()).0 == "paused")
         .map(|task| task.name.as_str())
         .collect();
     let (held, ready): (Vec<&str>, Vec<&str>) = awaiting.lines().partition(|row| {
@@ -1892,6 +1892,8 @@ fn scan_agents() {
             let addresses: Vec<String> = store
                 .active()?
                 .iter()
+                // Only amh on its own machine knows how another machine's agent is doing.
+                .filter(|task| !crate::remote::task_elsewhere(&settings, task))
                 .map(|task| task.address().to_owned())
                 .collect();
             omnigent::begin_scan(&settings, &addresses);
@@ -1953,7 +1955,7 @@ fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
         .collect();
     let before = checked.clone();
     checked.retain(|id, _| open.iter().any(|r| &r.id == id));
-    let active: BTreeSet<String> = store.active()?.into_iter().map(|t| t.name).collect();
+    let active: BTreeSet<String> = store.active()?.into_iter().filter(|t| !crate::remote::task_elsewhere(settings, t)).map(|t| t.name).collect();
     let mut by_asker: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in &open {
         let added_s = r.added_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.timestamp());
@@ -1989,13 +1991,13 @@ fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
 /// Record of the human's open item IDs and texts the human-items watcher was last told about, one `ID\tTEXT` per line.
 const HUMAN_ITEMS: &str = "amh-human-items.txt";
 
-/// Tell the task in `human_items.watcher` (default human_mgr.md) which of the human's items (`human.md`) were added or resolved since it was last told.
+/// Tell the human manager which of the human's items (`human.md`) were added or resolved since it was last told.
 // 🧑 "You need a way to know immediately what the human needs to do. I think agents should make \"urgent\" human pending items? Or just human pending items that agents tasks are blocked on? And you watch for those?"
 pub fn tell_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
-    let watcher = match settings::get(settings, "human_items.watcher") {
-        "" => "human_mgr.md",
-        name => name,
+    let Some(watcher) = crate::roles::holder(settings, crate::roles::HUMAN_MANAGER) else {
+        return Ok(());
     };
+    let watcher = watcher.as_str();
     if !store.contains(crate::tasks::HUMAN_TASK)? || !store.contains(watcher)? || crate::remote::task_retired(settings, &store.load(watcher)?) {
         return Ok(());
     }
@@ -2068,13 +2070,12 @@ fn oversize_notice(files: &[(String, u64)]) -> String {
     )
 }
 
-/// Tell the task named by `compress.task` (the human manager) to consolidate agent status, at most every `consolidate.every_h` hours (default 3), and only when agent messages to the human arrived since the last time.
+/// Tell the human manager to consolidate agent status, at most every `consolidate.every_h` hours (default 3), and only when agent messages to the human arrived since the last time.
 // 🧑 "Email compression instructions no longer apply / What really is needed is the human manager should consolidate agents status once in a while and tell human what to handle next and prune any trifle that does not really need the human"
 fn notify_consolidation(settings: &Settings, store: &Store) -> Result<(), String> {
-    let name = settings::get(settings, "compress.task");
-    if name.is_empty() || !crate::zulip::enabled(settings) {
+    let Some(name) = crate::roles::holder(settings, crate::roles::HUMAN_MANAGER).filter(|_| crate::zulip::enabled(settings)) else {
         return Ok(());
-    }
+    };
     let every_s: u64 = settings::get(settings, "consolidate.every_h")
         .parse::<f64>()
         .map_or(3 * 3600, |hours| (hours * 3600.0) as u64);
@@ -2180,7 +2181,7 @@ fn archive_once(_settings: &Settings, store: &Store) -> Duration {
         let mut database = crate::database::Database::open(&store.state_dir.join("amh.sqlite3"))?;
         crate::archive::archive_events(
             &mut database,
-            &store.root.join("archive"),
+            &store.archive_dir(),
             chrono::Utc::now(),
         )?;
         let count = crate::archive::archive_requests(store, chrono::Utc::now())?;
@@ -2230,7 +2231,7 @@ fn commit_once(settings: &Settings, store: &Store) -> Duration {
     let mut notices: Vec<(&str, String, String)> = Vec::new();
     // Building the commit needs only the task files to stay still, which the export lock gives; the store lock stays free for commands (130–200 ms under it before).
     if let Some(machine) = crate::remote::machine(settings) {
-        crate::history::set_machine(&machine, settings::get(settings, "zulip.retired_machines"));
+        crate::history::set_machine(&machine, settings::get(settings, "zulip.retired_machines"), crate::store::secondary(settings));
     }
     match crate::history::commit_and_push(&store.root, || store.export_lock()) {
         Ok(done) => {
@@ -2846,8 +2847,7 @@ pub fn run() -> u8 {
         if crate::daemon::stopping() {
             return 0;
         }
-        // The status consolidation's owner (`compress.task`, human_mgr.md) runs on the main machine only.
-        if crate::remote::is_main(&settings) && last_compress.is_none_or(|last| last.elapsed() > COMPRESS_EVERY) {
+        if last_compress.is_none_or(|last| last.elapsed() > COMPRESS_EVERY) {
             let phase = Instant::now();
             last_compress = Some(Instant::now());
             if let Err(error) = notify_consolidation(&settings, &store) {

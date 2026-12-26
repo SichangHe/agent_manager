@@ -5,7 +5,7 @@
 one program for agents and managers; usage lives in `amh --help`, not here
 - install (Mac, Linux x86-64): `curl -fsSL https://github.com/SichangHe/agent_manager/releases/download/latest/install.sh | sh`
     - it writes a commented example `~/.config/amh/config.toml`; options and more machines: `docs/machine-setup.md`
-    - agents need [Omnigent](https://github.com/omnigent-ai/omnigent) running and a `getagentsmd` program, which prints the instructions they start with
+    - agents need [Omnigent](https://github.com/omnigent-ai/omnigent) running and, under `[instructions]` in `config.toml`, your commands that print what they read first
 - 🧑 standing rule: "in the future. Agents must guarantee that we always stay efficient, at least for CPU and memory."
     - after a change to the daemon or watcher, check its CPU and memory once it runs live
     - 🧑 "Try to make amh take <2% CPU and <20MB RAM at full idle so we have no problem deploying it everywhere across our machines."
@@ -61,7 +61,9 @@ modules
     - 🧑 "Separate config file, which should live in .config or something and get committed, and env, which should be in local state or something and include things like where the work_logs is"
     - `config.toml` in the config folder (`$AMH_CFG_DIR`, else `$XDG_CONFIG_HOME/amh`, else `~/.config/amh`): same on every machine, committed; optional
         - `[launch.TOOL]` `model`, `effort`, `manager_model`, `manager_effort`
-        - `[compress]` `task`: the human manager, nudged to consolidate agent status (unset = off); `[consolidate]` `every_h` (default 3): at most that often, only after new agent messages to the human
+        - `[role.NAME]` `tasks` (task files, `prefix*`, or `main_manager`) and `instructions` (a command): these agents also get what the command prints when they start; in `env.toml` for one machine only (`src/roles.rs`); `amh agent org` shows the roles
+            - role `human_manager`: also told of changes to the human's items and, now and then, to reorder the human's threads
+        - `[consolidate]` `every_h` (default 3): at most that often, only after new agent messages to the human
     - `env.toml` in the state folder (`$AMH_STATE_DIR`, else `$XDG_STATE_HOME/amh`, else `~/.local/state/amh`): this machine only, never committed; required
         - `work_logs`, `main_manager`, `[omnigent] url token`, `[mail] agent_address agent_password human_address human_mailbox_config stored_prefix`, `[guest] address name workdir stored_prefix`
     - both files flatten to dotted keys (`mail.agent_address`); `env.toml` wins
@@ -101,7 +103,7 @@ modules
     - the human's items (`human.md`), kept current: `docs/human-items.md`
     - `src/revive.rs`: resume, then replace, agents that failed or went missing, also after outages and reboots (`docs/revive.md`)
     - `src/busy.rs`: log agents that work for hours without progress; a trial (`docs/busy-agents.md`)
-    - `src/agents.rs`, input and output: `problems`; `start_task` and `start_agent` (run each `getagentsmd` command with a 30 s limit, launch, record under the lock, send the first prompt, wait up to 90 s for it to show in the history); `close_task`; `rotate`
+    - `src/agents.rs`, input and output: `problems`; `start_task` and `start_agent` (run the `[instructions]` command of its kind with a 30 s limit, launch, record under the lock, send the first prompt, wait up to 90 s for it to show in the history); `close_task`; `rotate`
     - `close_task`, in this order: under the lock mark the task done and move its row to `previous`; email the human `Closed ADDRESS` on the task's thread, only when the human gave the task a request themselves (`requests::from_human`; the same rule decides whether a failed or stuck agent is reported to the human besides its manager); for an agent closing itself, print that its session stops and tell its manager; stop the agent
         - a failed email ends the action with the task done and the agent still running; a failed stop fails the action unless `--agent-gone`
     - `rotate`, in this order: read the old Omnigent session; start a fresh agent on the same task file with the same tool, model, effort, and folder unless options say otherwise; under the lock point the active tasks that reported to the old address at the new one, and for the main manager rewrite its address in `env.toml`; stop the old session; print the new address
@@ -168,11 +170,10 @@ modules
             - 🧑 "No need to email me for this, just handle it": `amh mail handled MAIL --because WORDS` takes the caller's row out of `amh-awaiting.txt` and notes the human's words in the task file
             - human notices are sent once per message and outcome, keys in `amh-told-human.txt`
     - nudges: idle agent with open items is reminded at most every 30 min; the settings `remind.idle_s` and, per tool, `remind.TOOL_idle_s` (e.g. `[remind] codex_idle_s = 300`) change that
-    - mailbox compression notice, every 5 min
-        - 🧑 "do a dedicated agent “human manager” who directly gets notification to compress the mailbox and does it"
-        - counts the unread emails from the agent account in the human's inbox, without the item notices (read-only)
-        - more than `unread_over`: the `compress.task` agent is messaged with the count and the count per task tag; again hourly while it stays above, and at once when it reaches `unread_urgent`
-        - `amh-compress.txt` holds the last notice (`EPOCH COUNT`); it is removed when the count is back at or under the threshold
+    - the agent with the role `human_manager` (`src/roles.rs`)
+        - 🧑 "AMH needs to track which. Agent has this thing, in some way that is not intrusive to the rest of the system."
+        - told at once which of the human's items are new or resolved (`watch::tell_human_items`), and every few hours to reorder the threads (`watch::notify_consolidation`)
+        - `amh agent org` names it; its instructions are not amh's
     - agent problems (`missing`, `error`, `stuck`): each is reported once, naming the task file, tool, address, manager, and the harness error
         - to the task's manager; for `error` and `stuck` also by email to the human on the task's thread
         - mail for a `missing` or `stuck` agent goes to its manager instead

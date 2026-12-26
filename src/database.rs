@@ -228,10 +228,17 @@ impl Database {
     }
 
     /// Import markdown only before the first completed migration, including an empty root.
-    pub fn import(
+    #[cfg(test)]
+    pub fn import(&mut self, snapshots: &[(String, String)], events: &[Value]) -> Result<(), String> {
+        self.import_files(snapshots, events, &[])
+    }
+
+    /// The same, with `records` about the files the tasks were read from; each task counts as exported as it is.
+    pub fn import_files(
         &mut self,
         snapshots: &[(String, String)],
         events: &[Value],
+        records: &[(String, String)],
     ) -> Result<(), String> {
         let _bypass = Bypass::new("import");
         let transaction = self.write_transaction()?;
@@ -259,6 +266,16 @@ impl Database {
             }
             for event in events {
                 insert_event(&transaction, event, false)?;
+            }
+            for (name, text) in records {
+                transaction
+                    .execute("INSERT OR REPLACE INTO records (name, text) VALUES (?1, ?2)", params![name, text])
+                    .map_err(error)?;
+                if let Some(task) = name.strip_prefix("imported:") {
+                    transaction
+                        .execute("INSERT OR IGNORE INTO records (name, text) SELECT 'export:' || name, text FROM tasks WHERE name = ?1", [task])
+                        .map_err(error)?;
+                }
             }
             transaction
                 .execute(
@@ -1773,6 +1790,15 @@ impl Database {
         }
         found.reverse();
         Ok(found)
+    }
+
+    /// The stored files of the last `n` messages the human wrote to task `name`, whichever agent ran it then, oldest first.
+    pub fn human_mail_of(&self, name: &str, n: usize) -> Result<Vec<String>, String> {
+        let sql = "SELECT json_extract(data, '$.stored') FROM events WHERE kind = 'human mail received' AND subject = ?1 AND data NOT LIKE '%/routed-%' ORDER BY id DESC LIMIT ?2";
+        let mut query = self.0.prepare(sql).map_err(error)?;
+        let rows = query.query_map(params![name, n as i64], |row| row.get::<_, Option<String>>(0)).map_err(error)?;
+        let found: Vec<Option<String>> = rows.collect::<Result<_, _>>().map_err(error)?;
+        Ok(found.into_iter().flatten().rev().collect())
     }
 
     /// The events before `cutoff`, oldest first. The others are never held: all of them as values took 80 MB at each start.

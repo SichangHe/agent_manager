@@ -59,8 +59,9 @@ fn agents_of(event: &Value) -> impl Iterator<Item = &str> {
 /// Days from `since` on, from the exported events (live and archived) and the samples.
 pub fn days(root: &Path, state_dir: &Path, since: NaiveDate) -> BTreeMap<NaiveDate, Day> {
     // The day folder is the event's UTC date, never before the Pacific one.
-    let mut files: Vec<PathBuf> = fs::read_dir(root.join("archive"))
-        .into_iter()
+    let mut files: Vec<PathBuf> = [root.join("archive"), state_dir.join("archive")]
+        .iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
         .flatten()
         .flatten()
         .filter(|dir| dir.file_name().to_str().and_then(|n| n.parse::<NaiveDate>().ok()).is_some_and(|day| day >= since))
