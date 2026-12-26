@@ -114,6 +114,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("quota.redeem", Switch),
     ("quota.usage_db", File),
     ("remind.*_idle_s", Whole),
+    ("remind.finished_days", Whole),
     ("remind.idle_s", Whole),
     ("remind.repeat_report_s", Whole),
     ("remind.stall_reminders", Whole),

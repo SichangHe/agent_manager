@@ -222,6 +222,10 @@ impl Scanner {
             Ok(lines) => lines.iter().for_each(|line| log(line)),
             Err(error) => log(&format!("compacting idle agents: {error}")),
         }
+        match crate::finished::pass(settings, store, wall_s) {
+            Ok(lines) => lines.iter().for_each(|line| log(line)),
+            Err(error) => log(&format!("finished tasks: {error}")),
+        }
         for line in crate::revive::pass(settings, store, &found, wall_s) {
             log(&line);
         }
