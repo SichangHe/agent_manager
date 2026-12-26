@@ -40,11 +40,12 @@ one() { # TOOL MODEL
     within 45 "\"$mh\" read $boss 50 | grep -A3 'from=\"$at' | grep -q READY" "$1 did not tell its manager"
     within 9 "\"$amh\" agent status $task | grep -q ^ready" "$1 is not ready: $("$amh" agent status $task)"
     printf "With $t/bin/amh, tell your manager the result of 20+22, only the number." | "$amh" tell agent $task --task-file boss.md > "$t/told_$1" 2>&1 || fail "$1 tell: $(cat "$t/told_$1")"
-    within 45 "\"$mh\" read $boss 50 | grep -A3 'from=\"$at' | grep -q 42" "$1 did not answer a message"
+    within 45 "\"$mh\" read $boss 50 | grep -A3 'from=\"$at' | sed 's|omnigent://[0-9a-f]*||g' | grep -q 42" "$1 did not answer a message"
     "$amh" agent stop $task > /dev/null || fail "$1 stop"
 }
 seconds=$((300 + $$ % 250)) # tells the `sleep`s of this run apart
-said() { "$mh" read $boss 200 | grep -A3 "from=\"$1" | grep -q "$2"; }
+# Without the addresses, whose digits could pass for an answer.
+said() { "$mh" read $boss 200 | grep -A3 "from=\"$1" | sed 's|omnigent://[0-9a-f]*||g' | grep -q "$2"; }
 state() { "$amh" agent status $1 | grep -q "^$2"; }
 begin() { # TASK TOOL MODEL
     "$amh" task start $1 --task-file boss.md --tool $2 --model $3 --effort low --dir "$t/work" --prompt "$t/prompt" || fail "$1 start"
@@ -53,12 +54,13 @@ begin() { # TASK TOOL MODEL
 turns() { # TOOL MODEL
     secs=$((seconds + ${#1})); task=$1_turns.md; at=$(begin $task $1 $2); within 45 "said $at READY" "$task did not start"
     echo "What is 30+3? Do not run any command, amh neither: end your turn with only the number." | "$amh" tell agent $task --task-file boss.md --human > /dev/null || fail "$task tell"
-    within 45 "said $at 'end of turn.*33'" "$task: the reply did not go on"
+    reply='end of turn.*33'; [ $1 = codex ] && reply=33 # Codex sometimes tells it with amh nevertheless
+    within 45 "said $at '$reply'" "$task: the reply did not go on"
     echo "Run \`timeout $secs tail -f /dev/null\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
     within 30 "pgrep -f '^timeout $secs tail' > /dev/null && state $task running" "$task does not run the command"
     sleep 1; "$amh" agent interrupt $task --task-file boss.md "Stop that. Tell your manager the result of 50+5, only the number." > /dev/null || fail "$task interrupt"
     within 45 "said $at 55" "$task did not read the message after the interrupt"
-    within 9 "state $task ready" "$task is not ready after the interrupt"
+    within 30 "state $task ready" "$task is not ready after the interrupt" # the state is of the watcher's last scan
     pkill -f "^timeout $secs tail" # Codex lets the command of an interrupted turn go on
 }
 # A question makes the agent `stuck` until it is answered, in the form in which amh passes on the human's answer.
