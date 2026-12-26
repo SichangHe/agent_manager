@@ -47,12 +47,12 @@ turns() { # TOOL MODEL
     secs=$((seconds + ${#1})); task=$1_turns.md; at=$(begin $task $1 $2); within 45 "said $at READY" "$task did not start"
     echo "What is 30+3? Do not run any command, amh neither: end your turn with only the number." | "$amh" tell agent $task --task-file boss.md --human > /dev/null || fail "$task tell"
     within 45 "said $at 'end of turn.*33'" "$task: the reply did not go on"
-    echo "Run \`sleep $secs\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
-    within 30 "pgrep -f '^sleep $secs$' > /dev/null && state $task running" "$task does not run the command"
+    echo "Run \`timeout $secs tail -f /dev/null\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
+    within 30 "pgrep -f '^timeout $secs tail' > /dev/null && state $task running" "$task does not run the command"
     sleep 1; "$amh" agent interrupt $task --task-file boss.md "Stop that. Tell your manager the result of 50+5, only the number." > /dev/null || fail "$task interrupt"
     within 45 "said $at 55" "$task did not read the message after the interrupt"
     within 9 "state $task ready" "$task is not ready after the interrupt"
-    pkill -f "^sleep $secs$" # Codex lets the command of an interrupted turn go on
+    pkill -f "^timeout $secs tail" # Codex lets the command of an interrupted turn go on
 }
 # A question makes the agent `stuck` until it is answered, in the form in which amh passes on the human's answer.
 question() { # TOOL MODEL; Codex asks in passing, so its turn may be over
@@ -73,11 +73,11 @@ replace() {
 # An agent whose program is killed fails, and works again with the next message; killed before it began on a message, it gets that one again.
 crash() { # N TOOL MODEL; one Codex program serves all Codex agents, so killing it hits the other cases too: run Codex alone
     secs=$((seconds + 10 + $1)); task=crash$1.md; at=$(begin $task $2 $3); within 45 "said $at READY" "$task did not start"
-    echo "Run \`sleep $secs\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
-    within 30 "pgrep -f '^sleep $secs$' > /dev/null" "$task does not run the command"
+    echo "Run \`timeout $secs tail -f /dev/null\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
+    within 30 "pgrep -f '^timeout $secs tail' > /dev/null" "$task does not run the command"
     state="$t/mh/agents/${at#omnigent://}/agent.json"; [ $2 = codex ] && state="$t/mh/codex/server.json"
     kill -9 $(grep -o '"pid":[0-9]*' "$state" | cut -d: -f2); sleep 1
-    pkill -f "^sleep $secs$"; echo "after the kill: $("$amh" agent status $task)"
+    pkill -f "^timeout $secs tail"; echo "after the kill: $("$amh" agent status $task)"
     echo "Do not repeat the command. Tell your manager the result of 60+6, only the number." | "$amh" tell agent $task --task-file boss.md > /dev/null || fail "$task tell after the kill"
     within 45 "said $at 66" "$task did not work after its program was killed"
 }
