@@ -218,6 +218,10 @@ impl Scanner {
         for line in crate::compact::pass(settings, &store.state_dir, wall_s) {
             log(&line);
         }
+        match crate::compact::idle_pass(settings, store, wall_s) {
+            Ok(lines) => lines.iter().for_each(|line| log(line)),
+            Err(error) => log(&format!("compacting idle agents: {error}")),
+        }
         for line in crate::revive::pass(settings, store, &found, wall_s) {
             log(&line);
         }

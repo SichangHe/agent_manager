@@ -28,8 +28,12 @@ fn tasks(settings: &Settings, role: &str) -> Vec<String> {
 
 /// The roles of the agent of task `name`, by name.
 pub fn of(settings: &Settings, name: &str) -> Vec<String> {
-    let fits = |entry: &String| entry.strip_suffix('*').map_or(entry == name, |prefix| name.starts_with(prefix));
-    crate::decide::table_names(settings, "role").into_iter().filter(|role| tasks(settings, role).iter().any(fits)).collect()
+    crate::decide::table_names(settings, "role").into_iter().filter(|role| tasks(settings, role).iter().any(|entry| fits(entry, name))).collect()
+}
+
+/// Whether `entry`, a task's name or the start of names and `*`, covers task `name`.
+pub fn fits(entry: &str, name: &str) -> bool {
+    entry.strip_suffix('*').map_or(entry == name, |prefix| name.starts_with(prefix))
 }
 
 /// The first task named for `role`; a `prefix*` names none.

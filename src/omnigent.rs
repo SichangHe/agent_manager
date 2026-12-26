@@ -786,6 +786,12 @@ pub struct Live {
     pub jobs: Vec<String>,
     /// The model it was started on or switched to, when it is not the usual one of its tool.
     pub model: Option<String>,
+    /// The size of its context.
+    pub tokens: Option<i64>,
+    /// When its last turn wrote something, in seconds since the epoch.
+    pub acted_s: Option<i64>,
+    /// A prompt or a message waits for an answer.
+    pub asked: bool,
 }
 
 static LIVE: std::sync::Mutex<BTreeMap<String, Live>> = std::sync::Mutex::new(BTreeMap::new());
@@ -805,6 +811,9 @@ fn live_of(session: &Value) -> Live {
         ended: session["active_response_id"].is_null(),
         jobs,
         model: session_model(session).map(str::to_owned),
+        tokens: session["last_total_tokens"].as_i64(),
+        acted_s: updated_at(session).map(|at| at.timestamp()),
+        asked: ["pending_elicitations", "pending_inputs"].iter().any(|key| session[*key].as_array().is_some_and(|list| !list.is_empty())),
     }
 }
 

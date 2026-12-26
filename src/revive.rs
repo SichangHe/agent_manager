@@ -498,12 +498,12 @@ mod tests {
     }
 
     fn live(online: bool, runner: &str, ended: bool, jobs: &[&str]) -> Live {
-        Live { online, runner: runner.into(), ended, jobs: jobs.iter().map(|&j| j.to_owned()).collect(), model: None }
+        Live { online, runner: runner.into(), ended, jobs: jobs.iter().map(|&j| j.to_owned()).collect(), model: None, tokens: None, acted_s: None, asked: false }
     }
 
     #[test]
     fn meta_harness_says_itself_when_commands_are_lost() {
-        let live = |online: bool, runner: &str, jobs: &[&str]| Live { online, runner: runner.to_owned(), ended: true, jobs: jobs.iter().map(|&job| job.to_owned()).collect(), model: None };
+        let live = |online: bool, runner: &str, jobs: &[&str]| Live { online, runner: runner.to_owned(), ended: true, jobs: jobs.iter().map(|&job| job.to_owned()).collect(), model: None, tokens: None, acted_s: None, asked: false };
         let mut finished = Seen::default();
         assert!(!lost_jobs(&mut finished, &live(true, "meta_harness:0", &["suite"]), 0));
         assert!((1..9).all(|n| !lost_jobs(&mut finished, &live(false, "meta_harness:0", &[]), n * 60)), "its program stopped because it was idle");
