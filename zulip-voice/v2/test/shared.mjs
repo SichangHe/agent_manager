@@ -70,7 +70,7 @@ async function play(ctx, s) {
     open: topic => page.evaluate(t => window.__voice.switchTopic(t, true), topic),
     type: async text => { await page.fill('#draft', text); await app.submit(); },
     net: on => { if (on) fake.clearFault(); else fake.setFault('down'); },
-    async update() { await w.swap(); await spy(); },
+    async update() { await w.swap(undefined, true, true); await spy(); },
     /** A reload of the page by hand; the human's first touch afterwards unlocks audio again. */
     async reload() {
       kept.said.push(...await page.evaluate(() => window.__said));
