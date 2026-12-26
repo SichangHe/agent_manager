@@ -68,9 +68,9 @@ export function createPhotos(ctx) {
       return box;
     }));
   }
-  /** Adds files to the open conversation; what is refused is said. */
-  function add(files, skipped = 0) {
-    const topic = ctx.current(), said = [];
+  /** Adds files to `topic` (the open conversation); what is refused is said. */
+  function add(files, skipped = 0, topic = ctx.current()) {
+    const said = [];
     if (!topic) return;
     const list = of(topic), big = files.filter(f => f.size > MAX_BYTES), empty = files.filter(f => !f.size), good = files.filter(f => f.size && f.size <= MAX_BYTES);
     const room = Math.max(0, MAX_FILES - list.length), taken = good.slice(0, room);

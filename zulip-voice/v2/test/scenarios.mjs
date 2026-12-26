@@ -250,10 +250,14 @@ scenarios.photosFromThePickerGoWithTheText = async ctx => {
   const [post] = await untilPosts(fake, 1);
   assert.match(post, /^here they are\n\[one\.png\]\(\/user_uploads\/fake\/1\/\S+\)\n\[three\.png\]\(\/user_uploads\/fake\/3\/\S+\)\n\[plan\.pdf\]\(\/user_uploads\/fake\/4\/\S+\)$/);
   await sleep(500); assert.equal(ownPosts(fake).length, 1); assert.deepEqual(await tray(app), []);
+  // a text so long that the links would not fit under Zulip's limit: they go in the next message
+  await pick(app, ['long.png']); await app.waitFor('uploaded', () => document.querySelectorAll('.photo[data-state="done"]').length === 1);
+  await app.page.fill('#draft', 'x'.repeat(9990)); await app.page.locator('#send').click();
+  assert.deepEqual((await untilPosts(fake, 3)).slice(1).map(m => m.replace(/\(.*/, '').length), [9990, 10]);
   // photos alone are a message too
   await pick(app, ['four.png']); await app.waitFor('uploaded', () => document.querySelectorAll('.photo[data-state="done"]').length === 1);
   await app.page.locator('#send').click();
-  assert.match((await untilPosts(fake, 2))[1], /^\[four\.png\]\(\S+\)$/);
+  assert.match((await untilPosts(fake, 4))[3], /^\[four\.png\]\(\S+\)$/);
   assert.deepEqual(app.errors, []);
 };
 scenarios.photosAndFoldersDraggedIn = async ctx => {

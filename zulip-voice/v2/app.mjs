@@ -843,9 +843,10 @@ $('attach-input').onchange = e => { const files = [...e.target.files]; e.target.
     mark(false);
     if (!hasFiles(e)) { if (isLocalPath(e.dataTransfer?.getData('text/plain') || e.dataTransfer?.getData('text/uri-list'))) { e.preventDefault(); toast(t('photo.path')); } return; }
     e.preventDefault();   // else the browser leaves the page to show the file
-    if (!current) return;
+    const topic = current;   // reading a folder takes a moment, and another conversation may be open by then
+    if (!topic) return;
     const {files, skipped} = await dropped(e.dataTransfer);
-    photos.add(files, skipped);
+    photos.add(files, skipped, topic);
   }); }
 
 // ---- composer: typing and sending ----
@@ -928,13 +929,15 @@ function enqueue(local) {
   return local;
 }
 function sendLocal(text, items, topic) { return enqueue(newLocal(text, items, topic)); }
+const MAX_MESSAGE = 10000;   // Zulip's limit, in characters
 function send() {
   const text = draftEl.value.trim();
   if (!current || (!text && !photos.any(current))) return;
   if (text) { vctl.closeForManualSend(); draftEl.value = ''; saveDraft(); }
-  const all = [text, ...photos.take(current)].filter(Boolean).join('\n');
+  const links = photos.take(current).join('\n'), all = [text, links].filter(Boolean).join('\n');
   autosize();
-  if (all) enqueue(newLocal(all));
+  if (all.length <= MAX_MESSAGE) { if (all) enqueue(newLocal(all)); }
+  else { enqueue(newLocal(text)); if (links) enqueue(newLocal(links)); }
 }
 
 /** Unsent messages survive a reload: queued/sending/failed locals are saved (voice clips as base64 WAV) and re-sent with the same id. */
