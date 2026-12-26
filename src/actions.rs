@@ -464,7 +464,7 @@ pub fn deliver_requests(settings: &Settings, store: &Store) -> Result<(), String
         let kind = if dead {
             "message dropped"
         } else {
-            match omnigent::send(settings, &address, text) {
+            match omnigent::send_keyed(settings, &address, text, &format!("notice:{id}")) {
                 Ok(()) => {
                     awakened.push(address.clone());
                     "message delivered"

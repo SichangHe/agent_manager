@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -117,19 +118,69 @@ pub fn follow(settings: &Settings, id: &str, from: Option<u64>, mut show: impl F
     Err("Meta Harness ended the connection".to_owned())
 }
 
+/// How long a message whose answer was lost is sent again, e.g. while the service restarts.
+const REPEAT: Duration = Duration::from_secs(5);
+
+/// Give the agent `id` a message, once; `None` when Meta Harness does not run it.
+///
+/// Meta Harness drops a message with the `key` of an earlier one. So a caller that tries again later passes the same key for the same message;
+/// without one, only the repeats made here are safe.
+// amhd_review.md: "Unix proxy forwarded send, read mh {"ok":null}, dropped only reply ... outbox retried. Fake Claude took probe twice"
+pub fn send(settings: &Settings, id: &str, text: &str, key: Option<&str>) -> Option<Result<(), String>> {
+    static N_SENT: AtomicU64 = AtomicU64::new(0);
+    if !runs(settings, id) {
+        return None;
+    }
+    let own = || format!("once:{}:{}:{}", std::process::id(), chrono::Utc::now().timestamp_micros(), N_SENT.fetch_add(1, Ordering::Relaxed));
+    let request = json!({"op": "send", "id": id, "text": text, "key": key.map_or_else(own, str::to_owned)});
+    let began = Instant::now();
+    let mut lost = false;
+    loop {
+        let stream = match connect(settings) {
+            Ok(stream) => stream,
+            Err(error) if !lost => return Some(Err(error)),
+            Err(error) if began.elapsed() >= REPEAT => return Some(Err(error)),
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+        };
+        match exchange(settings, stream, &request) {
+            Ok(answer) => return Some(taken(answer).map(drop)),
+            Err(error) if began.elapsed() >= REPEAT => return Some(Err(error)),
+            Err(_) => lost = true,
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 fn ask(settings: &Settings, request: &Value) -> Result<Value, String> {
-    let path = dir(settings).join("sock");
-    // Worded as for Omnigent, so callers wait. No system error in it: "connection refused" would mean that the agent lives on another machine.
-    let failed = |error: std::io::Error| {
-        format!("Omnigent is unreachable: Meta Harness does not answer at {} ({:?})", path.display(), error.kind())
-    };
-    let mut stream = UnixStream::connect(&path).map_err(failed)?;
+    taken(exchange(settings, connect(settings)?, request)?)
+}
+
+/// Worded as for Omnigent, so callers wait. No system error in it: "connection refused" would mean that the agent lives on another machine.
+fn unreachable(settings: &Settings, error: &std::io::Error) -> String {
+    format!("Omnigent is unreachable: Meta Harness does not answer at {} ({:?})", dir(settings).join("sock").display(), error.kind())
+}
+
+fn connect(settings: &Settings) -> Result<UnixStream, String> {
+    UnixStream::connect(dir(settings).join("sock")).map_err(|error| unreachable(settings, &error))
+}
+
+/// An error means that the request may or may not have been carried out.
+fn exchange(settings: &Settings, mut stream: UnixStream, request: &Value) -> Result<Value, String> {
+    let failed = |error: std::io::Error| unreachable(settings, &error);
     let wait = Some(Duration::from_secs(30));
     stream.set_read_timeout(wait).and_then(|()| stream.set_write_timeout(wait)).map_err(failed)?;
     stream.write_all(format!("{request}\n").as_bytes()).map_err(failed)?;
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).map_err(failed)?;
-    let mut answer: Value = serde_json::from_str(&line).map_err(|error| format!("Meta Harness gave a bad answer: {error}"))?;
+    if BufReader::new(stream).read_line(&mut line).map_err(failed)? == 0 {
+        return Err(failed(std::io::ErrorKind::UnexpectedEof.into()));
+    }
+    serde_json::from_str(&line).map_err(|error| format!("Meta Harness gave a bad answer: {error}"))
+}
+
+fn taken(mut answer: Value) -> Result<Value, String> {
     match answer["error"].as_str() {
         Some(error) => Err(format!("Meta Harness: {error}")),
         None => Ok(answer["ok"].take()),
@@ -139,11 +190,6 @@ fn ask(settings: &Settings, request: &Value) -> Result<Value, String> {
 fn event(settings: &Settings, id: &str, event: &Value) -> Result<Value, String> {
     let data = &event["data"];
     match event["type"].as_str().unwrap_or_default() {
-        "message" => {
-            let parts = data["content"].as_array().into_iter().flatten();
-            let text = parts.filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n");
-            ask(settings, &json!({"op": "send", "id": id, "text": text})).map(|_| json!({"queued": true}))
-        }
         // Only for Codex, which takes `/compact` in a message for words to the model.
         "compact" => compact_codex(settings, id),
         "interrupt" => ask(settings, &json!({"op": "interrupt", "id": id})),
@@ -305,5 +351,32 @@ mod tests {
         assert_eq!(crate::replies::reply(&newest_first(&agent(json!({"queue": ["how is it?"]})), &busy), &[1], true), None);
         let waiting = newest_first(&agent(json!({"queue": ["first", "second"]})), &page("ls"));
         assert_eq!((&waiting[0]["content"][0]["text"], waiting.len()), (&json!("second"), 6));
+    }
+
+    #[test]
+    fn a_message_whose_answer_is_lost_is_repeated_with_its_key() {
+        let home = std::env::temp_dir().join(format!("amh-mh-lost-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("agents/a1")).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(home.join("sock")).unwrap();
+        let settings = Settings::from([("meta_harness.dir".to_owned(), home.display().to_string())]);
+        let service = std::thread::spawn(move || {
+            // The first answer of each message is lost.
+            (0..4).map(|n| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                if n % 2 == 1 {
+                    stream.write_all(b"{\"ok\":null}\n").unwrap();
+                }
+                serde_json::from_str::<Value>(&line).unwrap()["key"].as_str().unwrap().to_owned()
+            }).collect::<Vec<_>>()
+        });
+        assert_eq!(send(&settings, "a1", "hi", Some("outbox:7")), Some(Ok(())));
+        assert_eq!(send(&settings, "a1", "hi", None), Some(Ok(())));
+        assert_eq!(send(&settings, "b2", "hi", None), None);
+        let keys = service.join().unwrap();
+        assert_eq!((&*keys[0], &*keys[1]), ("outbox:7", "outbox:7"));
+        assert!(keys[2] == keys[3] && keys[2] != keys[0], "{keys:?}");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

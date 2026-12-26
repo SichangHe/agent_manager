@@ -116,7 +116,7 @@ fn one(sql: &str, params: Vec<rusqlite::types::Value>) -> Write {
 
 /// Start the delivery worker.
 ///
-/// Delivery is at-least-once: a row is durably marked `sending` (attempts + 1) before its send, and a send's result is retried into the store until it commits, so a commit failure never resends. Only a daemon crash between the send and that commit repeats a message: at boot, rows still `sending` go back to `pending` with `last_error` saying so. Omnigent has no idempotency key to deduplicate that one case.
+/// Delivery is at-least-once: a row is durably marked `sending` (attempts + 1) before its send, and a send's result is retried into the store until it commits, so a commit failure never resends. Only a daemon crash between the send and that commit repeats a message: at boot, rows still `sending` go back to `pending` with `last_error` saying so. Omnigent has no idempotency key to deduplicate that one case; Meta Harness drops the repeat by the row's ID.
 /// Per recipient FIFO; each send runs on its own thread, so a slow recipient blocks only its own rows. A recipient held at send time gets the row dead-lettered, as `amh tell` refuses held agents. A row failing `ATTEMPTS_MAX` times is dead-lettered; otherwise it waits 2^attempts s (at most 10 min).
 pub fn start(settings: Settings, state_dir: std::path::PathBuf) -> Result<(), String> {
     let interrupted = write(
@@ -247,10 +247,11 @@ fn dispatch(
                     match crate::omnigent::held(&sent_to) {
                         Some(why) => Err(why),
                         // env.toml and config.toml as they are now, as the watcher reloads them each pass.
-                        None => Ok(crate::omnigent::send(
+                        None => Ok(crate::omnigent::send_keyed(
                             &crate::settings::load().unwrap_or_else(|_| (*settings).clone()),
                             &sent_to,
                             &body,
+                            &format!("outbox:{sent_id}"),
                         )),
                     }
                 }));
