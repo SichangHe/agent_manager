@@ -130,7 +130,7 @@ db.execute("INSERT INTO events (time, actor, kind, subject, data) VALUES ('2026-
 X
     "$amh" forward $task --task-file boss.md --fact "the sky is meant" --attach "$t/seen.txt" > "$t/forwarded" 2>&1 || fail "$task forward: $(cat "$t/forwarded")"
     within 20 "\"$mh\" read ${at#omnigent://} 50 > \"$t/got\"; grep -q seen.txt \"$t/got\"" "$task did not get the message"
-    for text in "Is it blue?" "not by the human" "the sky is meant" "seen.txt"; do grep -q "$text" "$t/got" || fail "$task did not get: $text"; done
+    for text in "Is it blue?" "boss.md forwarded this from the human" "agent_words from=.boss.md" "the sky is meant" "seen.txt"; do grep -q "$text" "$t/got" || fail "$task did not get: $text"; done
 }
 # A manager rotated on Meta Harness.
 rotate() {

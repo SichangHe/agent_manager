@@ -436,13 +436,19 @@ pub fn stored_mail(subject: &str, body: &str) -> String {
 /// Starts the note on the asker's open items that amh adds to a stored message of the human.
 pub const OPEN_ITEMS_NOTE: &str = "\n\n(amh: your open items for the human are below.";
 
-/// What `amh forward` sends: the human's words, then the forwarding agent's facts, told apart.
+/// What `amh forward` sends: who forwards it, the human's words, and in a block of their own the forwarding agent's facts and files.
 // 🧑 "I think the stronger version of the verbatim forwarding rule is fine. However, we should allow attachment of facts. Does the AMH command allow it?"
-pub fn forwarded(words: &str, facts: &[&str]) -> String {
-    let facts: Vec<String> = facts.iter().map(|fact| fact.trim()).filter(|fact| !fact.is_empty()).map(|fact| format!("- {fact}")).collect();
-    match facts.is_empty() {
-        true => format!("Human (verbatim):\n{words}"),
-        false => format!("Human (verbatim):\n{words}\n(end of the human's words)\n\nFacts added by the agent that forwards this, not by the human:\n{}", facts.join("\n")),
+// 🧑 "AMH should provide a way to attach agent attachments. When forwarding, and it should say who and who forwarded this from the human, and have a separate block for the AI. Agents, words,"
+pub fn forwarded(from: &str, words: &str, facts: &[&str], files: &[&str]) -> String {
+    let mut lines: Vec<String> = facts.iter().map(|fact| fact.trim()).filter(|fact| !fact.is_empty()).map(|fact| format!("- {fact}")).collect();
+    if !files.is_empty() {
+        let names: Vec<_> = files.iter().map(|file| std::path::Path::new(file).file_name().unwrap_or_default().to_string_lossy()).collect();
+        lines.push(format!("- files, named again below with where to find them: {}", names.join(", ")));
+    }
+    let human = format!("{from} forwarded this from the human to you: take it over and answer the human.\n<human_words>\n{words}\n</human_words>");
+    match lines.is_empty() {
+        true => human,
+        false => format!("{human}\n<agent_words from=\"{from}\">\n{}\n</agent_words>", lines.join("\n")),
     }
 }
 
@@ -1465,9 +1471,11 @@ mod tests {
 
     #[test]
     fn facts_stand_apart_from_the_humans_words() {
-        assert_eq!(super::forwarded("Fix it.", &[]), "Human (verbatim):\nFix it.");
-        let both = super::forwarded("Fix it.", &["log: /tmp/a", " ", "it began today"]);
-        assert_eq!(both, "Human (verbatim):\nFix it.\n(end of the human's words)\n\nFacts added by the agent that forwards this, not by the human:\n- log: /tmp/a\n- it began today");
+        let plain = "a.md forwarded this from the human to you: take it over and answer the human.\n<human_words>\nFix it.\n</human_words>";
+        assert_eq!(super::forwarded("a.md", "Fix it.", &[" "], &[]), plain);
+        assert!(relays_human(plain));
+        let all = super::forwarded("a.md", "Fix it.", &["log: /tmp/a", "it began today"], &["/tmp/seen.txt"]);
+        assert_eq!(all, format!("{plain}\n<agent_words from=\"a.md\">\n- log: /tmp/a\n- it began today\n- files, named again below with where to find them: seen.txt\n</agent_words>"));
     }
 
     #[test]
