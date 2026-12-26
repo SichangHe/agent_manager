@@ -170,6 +170,7 @@ modules
             - 🧑 "No need to email me for this, just handle it": `amh mail handled MAIL --because WORDS` takes the caller's row out of `amh-awaiting.txt` and notes the human's words in the task file
             - human notices are sent once per message and outcome, keys in `amh-told-human.txt`
     - nudges: idle agent with open items is reminded at most every 30 min; the settings `remind.idle_s` and, per tool, `remind.TOOL_idle_s` (e.g. `[remind] codex_idle_s = 300`) change that
+    - an agent whose start folder is on a network share that does not answer within 8 s starts in a small local folder instead, with its conversation and a note that names its work folder (`src/folders.rs`); `amh agent folder TASK` does it ahead of time for managers and standing agents. Omnigent has no request for this, so amh changes the folder in its database (`omnigent.database`, default `~/.omnigent/chat.db`)
     - finished tasks still open: a manager in a turn is told, at most once a week, which of its workers have no open item and were idle for `remind.finished_days` days (default 3; 0 = off); standing roles, guests' tasks and tasks that wait on the human are left out
     - idle agents: with `compact.idle_min` (e.g. 50), a Claude agent named in `compact.idle_agents` (tasks or `prefix*`, `*` for all) that was idle so long, with a context of at least `compact.idle_tokens` (default 100000), is compacted before the provider forgets its context after 1 h; never in a turn or with an unanswered message
     - the agent with the role `human_manager` (`src/roles.rs`)

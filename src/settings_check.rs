@@ -100,6 +100,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("manager.tools", Text),
     ("meta_harness.dir", Text),
     ("meta_harness.view", Text),
+    ("omnigent.database", File),
     ("omnigent.token", Text),
     ("omnigent.host_unit", Text),
     ("omnigent.url", Text),

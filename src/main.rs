@@ -25,6 +25,7 @@ mod database;
 mod decide;
 mod fallback;
 mod finished;
+mod folders;
 mod guest;
 mod guest_files;
 mod guest_history;

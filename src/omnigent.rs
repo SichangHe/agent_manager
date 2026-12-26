@@ -402,6 +402,11 @@ pub fn send(settings: &Settings, address: &str, text: &str) -> Result<(), String
 /// What the error of a message says that waits because its agent does (`quota_pause`).
 pub const QUOTA_WAIT: &str = "waits for quota, as a low-priority task";
 
+/// The session at `address` as Omnigent has it, without its history.
+pub fn session_value(settings: &Settings, address: &str) -> Result<Value, String> {
+    api(settings, "GET", &format!("/v1/sessions/{}?include_items=false", session(address)?), None)
+}
+
 /// `send` also to an agent that waits for quota: for a message with the human's words, and those before it in the line, which they may build on.
 pub fn send_through_pause(settings: &Settings, address: &str, text: &str, key: Option<&str>) -> Result<(), String> {
     send_checked(settings, address, text, true, true, key, None)
@@ -572,6 +577,15 @@ fn send_checked(
             return Err(why);
         }
     }
+    let moved = crate::folders::fall_back(settings, address, &current)?;
+    let current = match &moved {
+        Some(_) => {
+            let mut stopped = current;
+            stopped["runner_online"] = json!(false);
+            stopped
+        }
+        None => current,
+    };
     if quota_paused(address, &current, crate::quota::Attempt::Reserve)? {
         return Err(format!(
             "{address} is paused for its provider session quota; keep requests pending"
@@ -600,6 +614,10 @@ fn send_checked(
     let claude = current["harness"]
         .as_str()
         .is_some_and(|harness| harness.contains("claude"));
+    let text = &match &moved {
+        Some(note) if text.trim() != COMPACT => format!("{note}\n\n{text}"),
+        _ => text.to_owned(),
+    };
     let text = &if claude && text.trim().contains('\n') {
         format!("{}\n\n{FOLLOW_UP}", text.trim_end())
     } else {
@@ -1263,8 +1281,12 @@ fn unrestricted(tool: &str) -> Vec<String> {
 fn workspace(
     settings: &BTreeMap<String, String>,
     workdir: &str,
-    _title: &str,
+    title: &str,
 ) -> Result<String, String> {
+    let start = crate::folders::start(&crate::settings::state_dir(), title, workdir)?;
+    if start != workdir {
+        return Ok(start);
+    }
     let logs = crate::settings::work_logs(settings);
     let logs = std::fs::canonicalize(&logs).unwrap_or(logs);
     let dir = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.into());

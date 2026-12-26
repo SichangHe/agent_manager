@@ -2415,7 +2415,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             }
             let started_s = crate::replies::now_s();
             let dir = match text("dir") {
-                Some(dir) if !std::path::Path::new(dir).is_absolute() || !std::path::Path::new(dir).is_dir() => {
+                Some(dir) if !crate::folders::usable(dir) => {
                     return Err(format!("amh: --dir {dir}: give an existing absolute directory"));
                 }
                 dir => dir.map(str::to_owned),
@@ -2441,6 +2441,22 @@ pub fn run(values: &Value) -> Result<u8, String> {
             let name = work::task_name(need("who"));
             let new = agents::move_to_meta_harness(&settings, &store, &name)?;
             format!("{name} now runs at {new}\n")
+        }
+        ("agent", "folder") => {
+            let task = store.load(&work::task_name(need("who")))?;
+            let current = omnigent::session_value(&settings, task.address())?;
+            if omnigent::fetched_status(&settings, task.address()).0 != "ready" || !current["active_response_id"].is_null() {
+                return Err(format!("amh: the agent of {} is not idle; its folder changes only between turns", task.name));
+            }
+            let old = current["workspace"].as_str().unwrap_or_default();
+            let dir = match text("dir") {
+                Some(dir) if !crate::folders::usable(dir) => return Err(format!("amh: {dir}: give an existing absolute folder")),
+                Some(dir) => dir.to_owned(),
+                None if old.starts_with(&*store.state_dir.to_string_lossy()) => return Err(format!("amh: {} starts in the local folder {old} already", task.name)),
+                None => crate::folders::local(&store.state_dir, &task.name, old)?,
+            };
+            crate::folders::change(&settings, task.address(), &current, &dir).map_err(failed)?;
+            format!("{} starts in {dir} from its next message on (before: {old})\n", task.name)
         }
         ("agent", "retire") => {
             let at = need("who").to_owned();
@@ -2933,7 +2949,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             let (tool, model, effort) = (text("tool"), text("model"), text("effort"));
             let started_s = crate::replies::now_s();
             let dir = match text("dir") {
-                Some(dir) if !std::path::Path::new(dir).is_absolute() || !std::path::Path::new(dir).is_dir() => {
+                Some(dir) if !crate::folders::usable(dir) => {
                     return Err(format!("amh: --dir {dir}: give an existing absolute directory"));
                 }
                 dir => dir.map(str::to_owned),

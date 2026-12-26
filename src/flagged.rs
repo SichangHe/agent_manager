@@ -17,7 +17,10 @@ fn transcript(id: &str) -> Option<PathBuf> {
         return None;
     }
     let projects = PathBuf::from(std::env::var_os("HOME")?).join(".claude/projects");
-    let path = std::fs::read_dir(projects).ok()?.flatten().map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.is_file())?;
+    let path = std::fs::read_dir(projects).ok()?.flatten()
+        // A link may lead to a network share that does not answer.
+        .filter(|dir| dir.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.is_file())?;
     FOUND.lock().ok()?.push((id.to_owned(), path.clone()));
     Some(path)
 }
