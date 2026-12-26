@@ -41,10 +41,15 @@ first, on the exact commit to be released.
     It is sent at least once, in order per recipient.
 - After a crash (`kill -9` or abort) at any point, no message and
     no request is lost.
-    The only possible duplicates are sends that were in flight
-    (at most one per recipient) whose result was not yet stored.
-    At boot those rows return to `pending` with `last_error`
-    saying they may be delivered twice.
+    A message may arrive twice (at-least-once) in two cases:
+    - after a crash, a send in flight (at most one per recipient)
+        whose result was not yet stored: at boot its row returns to `pending`,
+        with `last_error` saying it may be delivered twice
+    - without a crash, when Omnigent took the message but
+        the connection broke before its answer: the send counts as failed and
+        is repeated after 2 s
+- A message read from standard input is not queued yet:
+    it can overtake an earlier one that is backing off.
 - A request re-run after a crash queues nothing twice:
     message ids derive from the request id.
 - Failures back off 2^n s, capped at 10 min.
