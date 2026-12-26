@@ -1719,7 +1719,7 @@ impl Watcher {
 // 🧑 "Sounds good, but should not be the default, which is no question any time at all"
 fn answer_prompts(settings: &Settings, store: &Store) -> Result<(), String> {
     for task in store.active()? {
-        if task.address() == "retired" || omnigent::status(settings, task.address()).0 != "stuck" {
+        if task.address() == "retired" || crate::remote::task_elsewhere(settings, &task) || omnigent::status(settings, task.address()).0 != "stuck" {
             continue;
         }
         ask_human(settings, store, &task);
@@ -1793,7 +1793,7 @@ fn chase_answers(settings: &Settings, store: &Store) -> Result<(), String> {
     }
     let paused: BTreeSet<&str> = active
         .iter()
-        .filter(|task| omnigent::status(settings, task.address()).0 == "paused")
+        .filter(|task| !crate::remote::task_elsewhere(settings, task) && omnigent::status(settings, task.address()).0 == "paused")
         .map(|task| task.name.as_str())
         .collect();
     let (held, ready): (Vec<&str>, Vec<&str>) = awaiting.lines().partition(|row| {
@@ -1892,6 +1892,8 @@ fn scan_agents() {
             let addresses: Vec<String> = store
                 .active()?
                 .iter()
+                // Only amh on its own machine knows how another machine's agent is doing.
+                .filter(|task| !crate::remote::task_elsewhere(&settings, task))
                 .map(|task| task.address().to_owned())
                 .collect();
             omnigent::begin_scan(&settings, &addresses);
@@ -1953,7 +1955,7 @@ fn check_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
         .collect();
     let before = checked.clone();
     checked.retain(|id, _| open.iter().any(|r| &r.id == id));
-    let active: BTreeSet<String> = store.active()?.into_iter().map(|t| t.name).collect();
+    let active: BTreeSet<String> = store.active()?.into_iter().filter(|t| !crate::remote::task_elsewhere(settings, t)).map(|t| t.name).collect();
     let mut by_asker: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in &open {
         let added_s = r.added_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.timestamp());

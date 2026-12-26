@@ -85,6 +85,11 @@ pub fn request_effects(store: &Store) -> Result<(), String> {
             let ids: Vec<String> = resolved.iter().map(|(id, ..)| id.clone()).collect();
             let how: BTreeMap<String, String> = resolved.iter().map(|(id, _, evidence)| (id.clone(), evidence.clone())).collect();
             for mut task in store.active_mentioning(&ids)? {
+                // Each machine counts its own human's items: `human.md#35` here is not the item another machine's task waits for.
+                let ids: Vec<String> = match crate::store::elsewhere(&task) {
+                    true => ids.iter().filter(|id| !id.starts_with(&format!("{}#", tasks::HUMAN_TASK))).cloned().collect(),
+                    false => ids.clone(),
+                };
                 let own: Vec<String> = resolved.iter().filter(|(_, actor, _)| actor == task.address()).map(|(id, ..)| id.clone()).collect();
                 if requests::unblock(&mut task, &ids, &own, &how)? {
                     store.save(&task)?;
@@ -316,8 +321,8 @@ pub fn maintain(store: &Store) -> Result<Vec<String>, String> {
     let database = crate::database::Database::open(&store.state_dir.join("amh.sqlite3"))?;
     let now = chrono::Utc::now();
     let mut failed = Vec::new();
-    // A task with no live Omnigent agent gets no reminders: they could never arrive.
-    let live = |task: &Task| task.address().starts_with(omnigent::PREFIX);
+    // A task with no live Omnigent agent gets no reminders: they could never arrive. One of another machine is reminded by amh there.
+    let live = |task: &Task| task.address().starts_with(omnigent::PREFIX) && !crate::store::elsewhere(task);
     // Listed without the store lock; each task then takes it briefly, read fresh, so a pass never holds it for all ~270 tasks (11–23 ms).
     for task in store.active()?.into_iter().filter(live) {
         let name = task.name.clone();
@@ -363,14 +368,16 @@ fn maintain_task(
                 Some((store.load(other)?.status() == "done").then(|| format!("{other} is closed")))
             }
             Some(tasks::Block::Item(id)) => {
-                let open = item_owner(store, id)?.iter().any(|owner| {
-                    requests::read(owner).is_ok_and(|records| {
-                        records
-                            .iter()
-                            .any(|r| r.id == id && r.stage != requests::Stage::Resolved)
-                    })
+                let stage = item_owner(store, id)?.and_then(|owner| {
+                    requests::read(&owner).ok()?.into_iter().find(|r| r.id == id).map(|r| r.stage)
                 });
-                Some((!open).then(|| format!("{id} is resolved")))
+                match stage {
+                    Some(requests::Stage::Resolved) => Some(Some(format!("{id} is resolved"))),
+                    Some(_) => Some(None),
+                    // Resolved items leave their task's text. One found in neither place is unknown (another machine's, or lost with a database), never "resolved".
+                    None if database.resolved_item(id)? => Some(Some(format!("{id} is resolved"))),
+                    None => None,
+                }
             }
             Some(tasks::Block::Date(at)) => Some((at <= now).then(|| format!("{on} has come"))),
             _ => None,
@@ -383,7 +390,7 @@ fn maintain_task(
                 };
                 tasks::set_status(&mut task, status, None)?;
                 let text = format!(
-                    "Your task's block is over ({why}), so it runs again; continue its open items."
+                    "Your task's block is over ({why}), so it runs again; continue its open items. Closed is not approved: where you need a yes, look for it in the words of whoever had to give it."
                 );
                 requests::queue(&mut task, &name, &text)?;
                 changed = true;
@@ -2992,6 +2999,40 @@ mod maintain_tests {
                 .iter()
                 .any(|n| n["to"] == "retired.md")
         );
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_database_beside_shared_work_logs_leaves_other_machines_tasks_alone() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("amh-foreign-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+        std::fs::create_dir(&root)?;
+        let env = root.join("bot.env");
+        std::fs::write(&env, "ZULIP_BOT_EMAIL=foreigntest-bot@example.invalid\nZULIP_BOT_API_KEY=x\nZULIP_SITE=https://example.invalid\n")?;
+        let values: super::Settings = [("zulip.agent_stream", "agents"), ("zulip.env_file", &*env.to_string_lossy())].iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        assert_eq!(crate::remote::machine(&values).as_deref(), Some("foreigntest"));
+        crate::store::set_here(&values);
+        let store = Store { root: root.clone(), state_dir: root.join("state") };
+        let file = |name: &str, machine: &str, on: &str| {
+            let old = r#"[{"to":"NAME","text":"old notice"}]"#.replace("NAME", name);
+            let records = format!(r#"[{{"id":"{name}#1","text":"wait","creator":"{name}","source":"t","stage":"added","evidence":"","blockers":["until: 2026-01-01T00:00:00Z"]}}]"#);
+            taskfile::write(&root.join(name), &format!("---\nstatus: blocked\nrunat: omnigent://{name}\nmachine: {machine}\nblocked_on: {on}\nrequest_next: 2\nrequest_records: '{records}'\nrequest_notifications: '{old}'\npending_task_items:\n  - wait\n---\n"))
+        };
+        file("theirs.md", "foreignother", "human.md#35")?;
+        file("theirs_date.md", "foreignother", "until 2026-01-01T00:00:00Z")?;
+        file("ours.md", "foreigntest", "human.md#35")?;
+        file("ours_date.md", "foreigntest", "until 2026-01-01T00:00:00Z")?;
+        taskfile::write(&root.join("TODO.md"), "current:\n\nhuman pending:\n\nlow priority:\n\nprevious:\n")?;
+        drop(store.lock()?);
+        assert!(super::maintain(&store)?.is_empty());
+        let database = crate::database::Database::open(&store.state_dir.join("amh.sqlite3"))?;
+        let queued = database.pending_messages("agent")?;
+        assert!(queued.iter().all(|m| !m["target"].as_str().unwrap_or_default().starts_with("theirs")), "{queued:?}");
+        assert!(queued.iter().any(|m| m["target"] == "ours.md" && m["text"] == "old notice"));
+        assert!(queued.iter().any(|m| m["target"] == "ours_date.md" && m["text"].as_str().is_some_and(|t| t.contains("block is over"))));
+        // An item found nowhere is not "resolved": the task stays blocked.
+        assert!(!queued.iter().any(|m| m["text"].as_str().is_some_and(|t| t.contains("human.md#35 is resolved"))));
+        assert_eq!((store.load("ours.md")?.status(), store.load("theirs.md")?.status()), ("blocked", "blocked"));
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }

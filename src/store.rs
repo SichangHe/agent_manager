@@ -219,6 +219,49 @@ pub fn secondary(values: &BTreeMap<String, String>) -> bool {
     }
 }
 
+/// This machine's name and the settings that name retired machines, as `Store::new` last read them; `None` until then and without a Zulip bot.
+static HERE: std::sync::RwLock<Option<BTreeMap<String, String>>> = std::sync::RwLock::new(None);
+
+/// Remember whose machine this is, for `elsewhere`.
+pub fn set_here(values: &BTreeMap<String, String>) {
+    if crate::remote::machine(values).is_some()
+        && let Ok(mut here) = HERE.write()
+    {
+        *here = Some(values.clone());
+    }
+}
+
+/// `remote::task_elsewhere` for code without settings: only amh on that machine reminds, unblocks and notifies the agent of such a task.
+// 2026-12-26: a new watcher on ruby1, with an empty database and a clone of the shared work logs, sent 44 false notices for other machines' tasks, some that a question to the human was resolved.
+pub fn elsewhere(task: &Task) -> bool {
+    HERE.read().is_ok_and(|here| here.as_ref().is_some_and(|values| crate::remote::task_elsewhere(values, task)))
+}
+
+/// The human's items of a secondary machine that starts with an empty database: none, as the shared human.md is the main machine's.
+/// Numbers go on after every `human.md#N` this machine's own `tasks` name, so an old wait never meets a new item of the same number.
+fn fresh_human(tasks: &[Task]) -> Result<Task, String> {
+    let id = format!("{}#", crate::tasks::HUMAN_TASK);
+    let next = tasks
+        .iter()
+        .filter(|task| task.name != crate::tasks::HUMAN_TASK && !elsewhere(task))
+        .flat_map(|task| {
+            let text = task.render();
+            text.match_indices(&id)
+                .filter_map(|(at, _)| {
+                    let digits: String = text[at + id.len()..].chars().take_while(char::is_ascii_digit).collect();
+                    digits.parse::<u64>().ok()
+                })
+                .collect::<Vec<_>>()
+        })
+        .max()
+        .unwrap_or(0)
+        + 1;
+    Task::parse(
+        crate::tasks::HUMAN_TASK,
+        &format!("---\nstatus: long_running\nrunat: retired\nis_manager: false\nrequest_next: {next}\npending_task_items: []\n---\nItems the human owns. Agents add them with `amh todo ask-human` and wait for them; the human resolves them with `amh human --done ID`.\n"),
+    )
+}
+
 /// Whether an agent at `old` is superseded when its task's agent becomes `new`: both are Omnigent sessions and differ.
 pub fn superseded_by(old: &str, new: &str) -> bool {
     old.starts_with(crate::omnigent::PREFIX) && new.starts_with(crate::omnigent::PREFIX) && old != new
@@ -248,6 +291,7 @@ impl Store {
         if secondary(values) {
             SECONDARY.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        set_here(values);
         Self {
             root: settings::work_logs(values),
             state_dir: settings::state_dir(),
@@ -329,7 +373,17 @@ impl Store {
         if !set_up && !database.initialized()? {
             self.recover_transfer()?;
             let mut tasks = self.markdown_tasks()?;
+            if not_exported(crate::tasks::HUMAN_TASK) {
+                let human = fresh_human(&tasks)?;
+                tasks.retain(|task| task.name != crate::tasks::HUMAN_TASK);
+                tasks.push(human);
+            }
             for task in &mut tasks {
+                // Another machine's queued notices are its own to send.
+                if elsewhere(task) {
+                    requests::set_notifications(task, Vec::new());
+                    continue;
+                }
                 let mut records = requests::read(task)?;
                 let mut changed = false;
                 for request in &mut records {
@@ -395,8 +449,11 @@ impl Store {
                 if name == "TODO.md" {
                     continue;
                 }
+                if !text.contains(taskfile::MARKER) {
+                    continue;
+                }
                 let task = Task::parse(&name, &text)?;
-                if !taskfile::pending_blocks(&task.body).is_empty() {
+                if !elsewhere(&task) && !taskfile::pending_blocks(&task.body).is_empty() {
                     let (task, queued) = self.prepare(&task)?;
                     snapshots.push((name, task.render()));
                     events.extend(queued);
@@ -1475,15 +1532,23 @@ impl Store {
             .filter(|name| name.ends_with(".md") && !name.starts_with('.'))
             .collect();
         // A filed task is read from its month folder unless a root file of that name exists.
-        for (_, name) in self.month_files() {
-            if !names.contains(&name) {
-                names.push(name);
+        let rooted: std::collections::BTreeSet<String> = names.iter().cloned().collect();
+        // The first month folder holding a name, as `locate` says; asked here once, since listing the folders for each of 7,500 filed tasks took minutes.
+        let mut filed: BTreeMap<String, String> = BTreeMap::new();
+        for (month, name) in self.month_files() {
+            if !rooted.contains(&name) {
+                filed.entry(name).or_insert(month);
             }
         }
+        names.extend(filed.keys().cloned());
         names.sort();
         let mut parsed = Vec::new();
         for name in names {
-            let text = fs::read_to_string(self.locate(&name))
+            let path = match filed.get(&name) {
+                Some(month) => self.root.join(month).join(&name),
+                None => self.root.join(&name),
+            };
+            let text = fs::read_to_string(path)
                 .map_err(|e| format!("amh: cannot read {name}: {e}"))?;
             match Task::parse(&name, &text) {
                 Ok(task) => parsed.push(task),
@@ -2081,6 +2146,15 @@ mod tests {
         assert_eq!(store.load("t.md")?.status(), "done");
         assert!(root.join(&month).join("t.md").is_file() && !root.join("t.md").exists());
         fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn human_items_of_a_new_secondary_machine_start_after_every_number_named_before() -> Result<(), String> {
+        let named = Task::parse("a.md", "---\nstatus: blocked\nrunat: omnigent://a\nblocked_on: human.md#35\n---\nsee human.md#7 and human.md#x\n")?;
+        let human = Task::parse("human.md", "---\nstatus: long_running\nrunat: retired\n---\nhuman.md#900\n")?;
+        assert_eq!(fresh_human(&[named, human])?.field("request_next"), Some("36"));
+        assert_eq!(fresh_human(&[])?.field("request_next"), Some("1"));
         Ok(())
     }
 
