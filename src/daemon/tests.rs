@@ -424,6 +424,30 @@ fn a_request_claimed_by_an_earlier_daemon_run_is_run_again() -> Result {
 }
 
 #[test]
+fn the_humans_words_go_through_a_quota_pause_with_what_waits_before_them() {
+    let row = |id: &str, to: &str, body: &str, next_at: i64, error: &str| super::outbox::Row {
+        id: id.into(),
+        recipient: to.into(),
+        body: body.into(),
+        attempts: 1,
+        next_at,
+        state: "pending".into(),
+        last_error: error.into(),
+    };
+    let wait = format!("a {} (x); keep requests pending", crate::omnigent::QUOTA_WAIT);
+    let quote = "Human (verbatim): \"fix it\"";
+    let rows = vec![
+        row("1", "a", "the log", 900, &wait),
+        row("2", "a", quote, 0, ""),
+        row("3", "b", "the log", 900, &wait),
+        row("4", "c", quote, 900, "Omnigent answered 500"),
+        row("5", "d", "hi", 0, ""),
+    ];
+    let due: Vec<(String, bool)> = super::outbox::due(rows, 100).into_iter().map(|(row, through)| (row.id, through)).collect();
+    assert_eq!(due, [("1".to_owned(), true), ("5".to_owned(), false)]);
+}
+
+#[test]
 fn outbox_failures_back_off_then_dead_letter() -> Result {
     let (store, dir) = store_with_task("outbox-dead")?;
     let id = super::outbox::enqueue(&store.state_dir, "w", "hi", "t.md")?;

@@ -384,6 +384,12 @@ pub fn relays_human(message: &str) -> bool {
         || routed_names(message).is_empty() && message.contains("manager_mail/zulip-")
 }
 
+/// Whether an agent's message carries the human's own words, so that it reaches an agent that waits for quota. A mere mention of the human does not count.
+// oak_main_manager.md, 2026-12-26: "A message that quotes the human must get through the pause like the human's own."
+pub fn quotes_human(message: &str) -> bool {
+    message.to_lowercase().contains("human (verbatim)") || message.contains("<human_words>") || relays_human(message)
+}
+
 /// A closed task whose agent session can be resumed, so the human's message in its thread reopens it.
 pub fn reopens(task: &Task) -> bool {
     task.status() == "done" && task.address().starts_with(crate::omnigent::PREFIX)
@@ -1875,6 +1881,10 @@ mod tests {
         assert!(!relays_human("CPU coordination is now enforced"));
         assert!(relays_human("The human asked for fmtm in all projects."));
         assert!(!relays_human("The human asked for fmtm in all projects. No answer needed."));
+        assert!(!quotes_human("The human asked for fmtm in all projects. No answer needed."));
+        assert!(quotes_human("Human (verbatim): \"fix it\". No answer needed."));
+        assert!(quotes_human(&forwarded("a.md", "Fix it.", &["No reply needed"], &[])));
+        assert!(!quotes_human("I wait for the human."));
     }
 
     #[test]

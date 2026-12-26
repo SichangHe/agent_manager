@@ -141,7 +141,7 @@ fn waiting_in(file: &Value, address: &str, now: i64) -> Option<String> {
     fresh.then(|| file["waiting"][address].as_str().map(str::to_owned))?
 }
 
-/// Why the agent at `address` waits for quota, if it does. It gets only the human's messages meanwhile; a turn already running goes on.
+/// Why the agent at `address` waits for quota, if it does. It gets only messages with the human's words meanwhile (`decide::quotes_human`), and those before them; a turn already running goes on.
 pub fn waiting(address: &str) -> Option<String> {
     waiting_in(&read(&settings::state_dir()), address, chrono::Utc::now().timestamp())
 }
@@ -174,12 +174,14 @@ struct Worker {
 
 /// Each provider's workers, highest priority first, in the order of `amh task priorities`.
 /// Codex workers on a model that an account of the pool `codex-other` serves are left out too.
-/// Managers, the tasks of `hold.never` (intake, watchers), guests and other machines' tasks never wait, so they are not listed.
+/// Managers, the tasks of `hold.never` (intake, watchers) and `launch.priority_tasks`, guests and other machines' tasks never wait, so they are not listed.
 fn workers(settings: &Settings, store: &Store, buckets: &[core::Bucket]) -> Result<BTreeMap<String, Vec<Worker>>, String> {
     let active = store.active()?;
     let main = omnigent::launch_default(settings, "codex", false).map(|(model, _)| model).unwrap_or_default();
     let other = buckets.iter().any(|b| b.pool == core::CODEX_OTHER && b.status == core::Status::Available);
     let awaited = store.awaited()?;
+    // oak_main_manager.md, 2026-12-26: "Pinned tasks should be exempt."
+    let pinned: BTreeSet<&str> = settings::priority_tasks(settings).collect();
     let mut able: BTreeMap<String, (String, Worker)> = active
         .iter()
         .filter(|task| {
@@ -190,6 +192,7 @@ fn workers(settings: &Settings, store: &Store, buckets: &[core::Bucket]) -> Resu
                 && !crate::remote::task_elsewhere(settings, task)
                 && !crate::remote::task_retired(settings, task)
                 && !never(settings, &task.name)
+                && !pinned.contains(task.tag())
                 && omnigent::held(task.address()).is_none()
         })
         .filter_map(|task| {
@@ -203,10 +206,8 @@ fn workers(settings: &Settings, store: &Store, buckets: &[core::Bucket]) -> Resu
             Some((tag.clone(), (pool.to_owned(), Worker { tag, address, busy })))
         })
         .collect();
-    let pinned: Vec<String> = settings::priority_tasks(settings).map(str::to_owned).collect();
-    let pinned: Vec<&str> = pinned.iter().map(String::as_str).collect();
     let mut out: BTreeMap<String, Vec<Worker>> = BTreeMap::new();
-    for (tag, _) in tasks::by_priority(active, &crate::urgent::tags(store), &pinned) {
+    for (tag, _) in tasks::by_priority(active, &crate::urgent::tags(store), &[]) {
         if let Some((pool, worker)) = able.remove(&tag) {
             out.entry(pool).or_default().push(worker);
         }
@@ -282,7 +283,7 @@ fn decide(settings: &Settings, store: &Store, buckets: &[core::Bucket], now: i64
                 lines.push(format!("quota pause {pool}: {} -> {} of {} workers wait ({why}); {} of the {} let back last have worked", count(keep), count(next), ranked.len(), step.worked.len(), step.released.len()));
                 if keep.is_none() || next.is_none() {
                     let text = match next {
-                        Some(_) => format!("amh quota: {why}. {} of {} {pool} workers now wait, lowest `amh task priorities` first; the human's messages still reach them. See `amh quota status`; to change who waits: `amh task priority TASK N` (lower first).", count(next), ranked.len()),
+                        Some(_) => format!("amh quota: {why}. {} of {} {pool} workers now wait, lowest `amh task priorities` first; the human's messages, and those quoting them, still reach them. See `amh quota status`; to change who waits: `amh task priority TASK N` (lower first).", count(next), ranked.len()),
                         None => format!("amh quota: {pool} no longer runs dry before a refill; nobody waits for it now."),
                     };
                     if let Err(error) = omnigent::send(settings, settings::get(settings, "main_manager"), &text) {
@@ -451,7 +452,7 @@ mod tests {
         ]);
         let ranked = workers(&settings, &store, &[]).unwrap();
         let tags: Vec<&str> = ranked["codex"].iter().map(|w| w.tag.as_str()).collect();
-        assert_eq!(tags, ["pinned", "high", "low", "unset"]);
+        assert_eq!(tags, ["high", "low", "unset"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

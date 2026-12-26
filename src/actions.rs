@@ -1546,6 +1546,11 @@ pub fn run(values: &Value) -> Result<u8, String> {
                     return Err(format!("amh: {to} is held ({why}); keep requests pending"));
                 }
                 crate::daemon::outbox::enqueue(&settings::state_dir(), &to, &message, &from)?;
+                if !decide::quotes_human(&message)
+                    && let Some(why) = crate::quota_pause::waiting(&to)
+                {
+                    say(&format!("{} waits for quota, as a low-priority task ({why}): the message is queued and arrives by itself later; do not send it again.\n", need("who")));
+                }
             } else {
                 // 🤖 exxact_migration.md: "amh tell agent hangs for minutes ... some messages never arrive": a tell to an agent whose runner is down waited in the machine-wide start queue (2 a minute) and a caller's `timeout` lost the message.
                 // Now it asks for a start slot without waiting; with none free the message becomes an outbox row that the watcher's outbox worker sends once a slot frees.

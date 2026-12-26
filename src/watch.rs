@@ -2299,18 +2299,25 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
     const WAITING: &str = "amh-zulip-agents-waiting.json";
     let mut waiting: Vec<(u64, String, String)> = serde_json::from_str(&store.record(WAITING)?).unwrap_or_default();
     let before = waiting.len();
-    let mut blocked = std::collections::BTreeSet::new();
+    // Why each agent takes no posts now.
+    let mut blocked: BTreeMap<String, String> = BTreeMap::new();
     // A post that waited while its agent was replaced goes to the new agent.
     for (_, to, _) in &mut waiting {
         if let Some(new) = omnigent::superseded_in(store, to) {
             *to = new;
         }
     }
+    // The human's words go through a quota pause, and with them the posts before them.
+    let quoted: std::collections::BTreeSet<String> = waiting.iter().filter(|(_, _, text)| decide::quotes_human(text)).map(|(_, to, _)| to.clone()).collect();
     waiting.retain(|(id, to, text)| {
-        if blocked.contains(to) {
+        if blocked.contains_key(to) {
             return true;
         }
-        match omnigent::send(settings, to, text) {
+        let sent = match quoted.contains(to) {
+            true => omnigent::send_through_pause(settings, to, text, None),
+            false => omnigent::send(settings, to, text),
+        };
+        match sent {
             Ok(()) => {
                 log(&format!("Zulip agent post {id} -> {to} (after waiting)"));
                 false
@@ -2319,8 +2326,8 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
                 log(&format!("Zulip agent post {id} -> {to} dropped: {error}"));
                 false
             }
-            Err(_) => {
-                blocked.insert(to.clone());
+            Err(error) => {
+                blocked.insert(to.clone(), error);
                 true
             }
         }
@@ -2328,6 +2335,7 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
     if waiting.len() != before {
         store.set_record(WAITING, &serde_json::to_string(&waiting).map_err(|error| error.to_string())?)?;
     }
+    tell_waiting(settings, store, &waiting, &blocked)?;
     let cursor = store.record(CURSOR)?.trim().parse::<u64>().ok();
     let own = crate::remote::me(settings)?;
     for post in crate::zulip::channel_posts(settings, stream, cursor)? {
@@ -2402,7 +2410,7 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
             match target {
                 Some(to) => {
                     let text = agent_post_text(settings, stream, &post);
-                    let sent = match blocked.contains(&to) {
+                    let sent = match blocked.contains_key(&to) {
                         true => Err("earlier posts to it are still waiting".to_owned()),
                         false => omnigent::send(settings, &to, &text),
                     };
@@ -2413,7 +2421,7 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
                         }
                         Err(error) => {
                             log(&format!("Zulip agent post {id} -> {to} waits: {error}"));
-                            blocked.insert(to.clone());
+                            blocked.entry(to.clone()).or_insert(error);
                             waiting.push((id, to, text));
                             store.set_record(
                                 WAITING,
@@ -2432,6 +2440,69 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
         store.set_record(CURSOR, &id.to_string())?;
     }
     crate::unclaimed::check(settings, store, crate::replies::now_s(), &|post| agent_post_text(settings, stream, post))
+}
+
+/// A post that its agent does not take for this long: its sender is told.
+const POST_WAITS_S: i64 = 10 * 60;
+
+/// Since when each waiting post waits, by its ID, and which senders were told about which agents.
+#[derive(Default)]
+struct Waits {
+    since: BTreeMap<u64, i64>,
+    told: std::collections::BTreeSet<(String, String)>,
+}
+
+impl Waits {
+    /// Note the posts that wait at `now_s`; who must be told now: sender, agent and the IDs of the posts. Once per sender and agent until none of its posts wait there.
+    fn note(&mut self, waiting: &[(u64, String, String)], now_s: i64) -> BTreeMap<(String, String), Vec<u64>> {
+        self.since.retain(|id, _| waiting.iter().any(|(waits, ..)| waits == id));
+        let mut pairs: BTreeMap<(String, String), Vec<u64>> = BTreeMap::new();
+        for (id, to, text) in waiting {
+            self.since.entry(*id).or_insert(now_s);
+            if let Some(from) = post_sender(text) {
+                pairs.entry((from.to_owned(), to.clone())).or_default().push(*id);
+            }
+        }
+        self.told.retain(|pair| pairs.contains_key(pair));
+        pairs.retain(|pair, ids| !self.told.contains(pair) && ids.iter().any(|id| now_s - self.since[id] >= POST_WAITS_S));
+        pairs
+    }
+}
+
+/// The agent that sent `text`, when it can be answered: not a script, a person or amh itself.
+fn post_sender(text: &str) -> Option<&str> {
+    let from = text.strip_prefix("<agent_message from=\"")?.split_once('"')?.0;
+    (!from.contains(' ') && (from.starts_with(omnigent::PREFIX) || from.ends_with(".md"))).then_some(from)
+}
+
+/// Tell the senders of posts that wait long that they wait, and why (`blocked`).
+// oak_main_manager.md, 2026-12-26: "If a post waits longer than some minutes, tell its sender that it waits and why."
+fn tell_waiting(settings: &Settings, store: &Store, waiting: &[(u64, String, String)], blocked: &BTreeMap<String, String>) -> Result<(), String> {
+    const WAITS: &str = "amh-zulip-agents-waits.json";
+    let old = store.record(WAITS)?;
+    let (since, told) = serde_json::from_str(&old).unwrap_or_default();
+    let mut waits = Waits { since, told };
+    for ((from, to), ids) in waits.note(waiting, crate::replies::now_s()) {
+        let name = store.active_mentioning(std::slice::from_ref(&to))?.into_iter().find(|task| task.address() == to).map_or(to.clone(), |task| task.name);
+        let why = blocked.get(&to).map_or("no reason known", String::as_str);
+        let ids: Vec<String> = ids.iter().map(|id| format!("zulip:{id}")).collect();
+        let text = format!(
+            "Not delivered yet to {name}: {} ({why}). amh keeps trying and delivers by itself; do not send again. Nobody needs an answer to this.",
+            ids.join(", ")
+        );
+        match crate::remote::post(settings, from.trim_end_matches(".md"), &crate::work::envelope("amh", &text)) {
+            Ok(_) => {
+                log(&format!("told {from} that its posts to {name} wait: {}", ids.join(", ")));
+                waits.told.insert((from, to));
+            }
+            Err(error) => log(&format!("cannot tell {from} that its posts to {name} wait: {error}")),
+        }
+    }
+    let new = serde_json::to_string(&(&waits.since, &waits.told)).map_err(|error| error.to_string())?;
+    if new != old {
+        store.set_record(WAITS, &new)?;
+    }
+    Ok(())
 }
 
 /// Whether `post` is an agent's message, from this machine or another, to a task that neither this machine nor the work logs know.
@@ -3015,6 +3086,25 @@ mod tests {
         super::write_private(&dir.join("manager_mail/zulip-1.txt"), "hello")?;
         assert_eq!(std::fs::metadata(dir.join("manager_mail"))?.permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn the_sender_of_a_long_waiting_post_is_told_once() {
+        let post = |id: u64, from: &str| (id, "omnigent://b".to_owned(), format!("<agent_message from=\"{from}\">\nx\n</agent_message>"));
+        let mut waits = super::Waits::default();
+        let line = vec![post(1, "a.md"), post(2, "mac_wechat"), post(3, "A in Zulip #x > omnigent://b"), post(4, "amh")];
+        assert!(waits.note(&line, 1000).is_empty(), "it has just begun to wait");
+        let pair = ("a.md".to_owned(), "omnigent://b".to_owned());
+        let more = [line, vec![post(5, "a.md")]].concat();
+        let due = waits.note(&more, 1000 + super::POST_WAITS_S);
+        assert_eq!(due, [(pair.clone(), vec![1, 5])].into(), "scripts, people and amh are not told");
+        waits.told.insert(pair);
+        assert!(waits.note(&more, 9000).is_empty(), "told once");
+        let stored = serde_json::to_string(&(&waits.since, &waits.told)).unwrap();
+        let read: (std::collections::BTreeMap<u64, i64>, std::collections::BTreeSet<(String, String)>) = serde_json::from_str(&stored).unwrap();
+        assert_eq!(read, (waits.since.clone(), waits.told.clone()));
+        waits.note(&[], 9001);
+        assert!(waits.told.is_empty() && waits.since.is_empty(), "delivered: a later wait is told again");
     }
 
     #[test]

@@ -159,6 +159,35 @@ pub fn in_flight() -> usize {
         .unwrap_or(0)
 }
 
+/// An open outbox row, oldest first in a list.
+pub(super) struct Row {
+    pub id: String,
+    pub recipient: String,
+    pub body: String,
+    pub attempts: i64,
+    pub next_at: i64,
+    pub state: String,
+    pub last_error: String,
+}
+
+/// The rows to send now, and whether each goes through a quota pause: when its agent's line holds the human's words, which may build on what was sent before. Pure.
+pub(super) fn due(rows: Vec<Row>, now: i64) -> Vec<(Row, bool)> {
+    let quoted: std::collections::BTreeSet<String> = rows.iter().filter(|row| crate::decide::quotes_human(&row.body)).map(|row| row.recipient.clone()).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let through_pause = quoted.contains(&row.recipient);
+        // The retry time of a message that waited for quota no longer counts then.
+        let ready = row.next_at <= now || through_pause && row.last_error.contains(crate::omnigent::QUOTA_WAIT);
+        // FIFO per recipient: only the oldest open row may go, and a `sending` row (in flight) holds the rest back.
+        // Only the dispatcher marks rows `sending`, so a row read as `pending` has no send in flight and its `attempts` is current.
+        if seen.insert(row.recipient.clone()) && row.state == "pending" && ready {
+            out.push((row, through_pause));
+        }
+    }
+    out
+}
+
 /// Start a send for the oldest due row of every recipient without one in flight.
 fn dispatch(
     settings: &std::sync::Arc<Settings>,
@@ -171,20 +200,21 @@ fn dispatch(
         return Ok(());
     }
     let connection = open(state_dir)?;
-    let rows: Vec<(String, String, String, i64, i64, String)> = {
+    let rows: Vec<Row> = {
         let mut query = connection
-            .prepare("SELECT id, recipient, body, attempts, next_at, state FROM outbox WHERE state IN ('pending', 'sending') AND channel = 'agent' ORDER BY created_at, id")
+            .prepare("SELECT id, recipient, body, attempts, next_at, state, last_error FROM outbox WHERE state IN ('pending', 'sending') AND channel = 'agent' ORDER BY created_at, id")
             .map_err(|e| format!("{e}"))?;
         query
             .query_map([], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
+                Ok(Row {
+                    id: row.get(0)?,
+                    recipient: row.get(1)?,
+                    body: row.get(2)?,
+                    attempts: row.get(3)?,
+                    next_at: row.get(4)?,
+                    state: row.get(5)?,
+                    last_error: row.get(6)?,
+                })
             })
             .map_err(|e| format!("{e}"))?
             .collect::<Result<_, _>>()
@@ -192,13 +222,7 @@ fn dispatch(
     };
     drop(connection);
     let now = now_s();
-    let mut seen = std::collections::BTreeSet::new();
-    for (id, recipient, body, attempts, next_at, state) in rows {
-        // FIFO per recipient: only the oldest open row may go, and a `sending` row (in flight) holds the rest back.
-        // Only this thread marks rows `sending`, so a row read as `pending` has no send in flight and its `attempts` is current.
-        if !seen.insert(recipient.clone()) || state != "pending" || next_at > now {
-            continue;
-        }
+    for (Row { id, recipient, body, attempts, .. }, through_pause) in due(rows, now) {
         {
             let mut flying = flying.lock().map_err(|_| "outbox lock poisoned")?;
             if flying.len() >= PARALLEL {
@@ -212,9 +236,9 @@ fn dispatch(
             state_dir,
             Write {
                 preconditions: vec![super::commit::Precondition {
-                    sql: "SELECT EXISTS (SELECT 1 FROM outbox WHERE id = ?1 AND state = 'pending' AND next_at <= ?2)"
+                    sql: "SELECT EXISTS (SELECT 1 FROM outbox WHERE id = ?1 AND state = 'pending')"
                         .into(),
-                    params: vec![id.clone().into(), now.into()],
+                    params: vec![id.clone().into()],
                 }],
                 statements: vec![super::commit::statement(
                     "UPDATE outbox SET state = 'sending', attempts = attempts + 1 WHERE id = ?1",
@@ -247,12 +271,14 @@ fn dispatch(
                     match crate::omnigent::held(&sent_to) {
                         Some(why) => Err(why),
                         // env.toml and config.toml as they are now, as the watcher reloads them each pass.
-                        None => Ok(crate::omnigent::send_keyed(
-                            &crate::settings::load().unwrap_or_else(|_| (*settings).clone()),
-                            &sent_to,
-                            &body,
-                            &format!("outbox:{sent_id}"),
-                        )),
+                        None => {
+                            let settings = crate::settings::load().unwrap_or_else(|_| (*settings).clone());
+                            let key = format!("outbox:{sent_id}");
+                            Ok(match through_pause {
+                                true => crate::omnigent::send_through_pause(&settings, &sent_to, &body, Some(&key)),
+                                false => crate::omnigent::send_keyed(&settings, &sent_to, &body, &key),
+                            })
+                        }
                     }
                 }));
                 super::crash_point("after-send");
