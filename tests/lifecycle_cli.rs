@@ -753,6 +753,32 @@ fn a_fresh_install_keeps_a_list_and_says_what_is_missing() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Several tasks in one call: the finished ones close, each other one is named with what keeps it.
+#[test]
+fn many_tasks_close_in_one_call() -> Result<(), Box<dyn std::error::Error>> {
+    let workspace = Workspace(std::env::temp_dir().join(format!("amh-close-many-{}", std::process::id())));
+    fs::create_dir_all(workspace.0.join("state"))?;
+    let root = workspace.0.join("records");
+    fs::create_dir_all(&root)?;
+    fs::write(workspace.0.join("state/env.toml"), format!("work_logs = {}\n", serde_json::to_string(&root.to_string_lossy())?))?;
+    for (name, extra) in [("m", "is_manager: true\n"), ("one", ""), ("two", ""), ("busy", ""), ("asks", ""), ("over", "")] {
+        let status = if name == "over" { "done" } else { "running" };
+        fs::write(root.join(format!("{name}.md")), format!("---\nstatus: {status}\nrunat: script:{name}\n{extra}pending_task_items: []\n---\n"))?;
+    }
+    workspace.ok(&["todo", "add", "work", "--task-file", "busy"])?;
+    workspace.ok(&["todo", "ask-human", "Pick a name", "--task-file", "asks"])?;
+    let closed = workspace.run(&["task", "close", "one", "busy", "asks", "m", "over", "two.md", "one.md", "none", "--no-email", "--task-file", "m"])?;
+    let (out, error) = (String::from_utf8_lossy(&closed.stdout), String::from_utf8_lossy(&closed.stderr));
+    assert!(!closed.status.success(), "not all were closed");
+    assert!(out.contains("closed 2: one.md, two.md"), "{out}\n{error}");
+    for why in ["busy.md must stay alive", "asks.md still waits on the human", "m.md is a standing role", "over.md is closed already", "none.md"] {
+        assert!(error.contains(why), "{why}: {error}");
+    }
+    let shown = workspace.ok(&["task", "show", "one", "two", "busy", "asks", "m"])?;
+    assert_eq!((shown.matches("done").count(), shown.matches("running").count()), (2, 3), "{shown}");
+    Ok(())
+}
+
 /// What the human types: no message is lost or silently redirected, and nothing is called closed that still runs.
 #[test]
 fn the_humans_messages_survive_and_a_stop_is_true() -> Result<(), Box<dyn std::error::Error>> {

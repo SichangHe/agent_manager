@@ -1995,17 +1995,34 @@ pub fn run(values: &Value) -> Result<u8, String> {
             shown?.concat()
         }
         ("task", "close") => {
-            let name = match text("task") {
-                Some(name) => name.to_owned(),
+            let named = many("task");
+            // Never close the caller for names that did not arrive as a list.
+            if named.is_empty() && !values["task"].is_null() && values["task"] != serde_json::json!([]) {
+                return Err("amh: the task names cannot be read; nothing was closed".to_owned());
+            }
+            if named.len() > 1 {
+                let tag = store.own(text("task_file")).map_or_else(|_| settings::get(&settings, "main_manager_task").trim_end_matches(".md").to_owned(), |me| me.tag().to_owned());
+                let (closed, refused) = agents::close_tasks(&settings, &store, &named, (!flag("no_email")).then_some(tag.as_str()))?;
+                say(&format!("closed {}: {}\n", closed.len(), closed.join(", ")));
+                return match refused.is_empty() {
+                    true => Ok(0),
+                    false => Err(refused.join("\n")),
+                };
+            }
+            let name = match named.first() {
+                Some(name) => (*name).to_owned(),
                 None => store.own(text("task_file"))?.name,
             };
+            if !named.is_empty() && !flag("agent_gone") {
+                agents::in_turn(&settings, &store.load(&name)?)?;
+            }
             let at = agents::close_task(
                 &settings,
                 &store,
                 &name,
                 flag("agent_gone"),
                 !flag("no_email"),
-                text("task").is_none(),
+                named.is_empty(),
             )?;
             format!("closed {name} at {at}\n")
         }

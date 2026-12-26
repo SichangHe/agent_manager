@@ -413,6 +413,95 @@ pub fn report(
     Ok(Some(sink.to_owned()))
 }
 
+/// Mark a task done and move it to `previous`, if none of the unresolved requests `open` keeps it. The caller holds the lock.
+fn mark_done(store: &Store, name: &str, open: &[(String, crate::requests::Request)]) -> Result<crate::tasks::Task, String> {
+    let mut task = store.load(name)?;
+    crate::requests::can_close_among(&task, open)?;
+    if !store.queued_mail(name)?.is_empty() {
+        return Err(format!(
+            "amh: {name} still has an undelivered message; finish or cancel delivery before closing"
+        ));
+    }
+    work::close(&mut task)?;
+    store.save(&task)?;
+    store.place(&task)?;
+    Ok(task)
+}
+
+/// Why another agent may not close `task` now: its agent is in a turn, whose work would be cut off.
+pub fn in_turn(settings: &Settings, task: &crate::tasks::Task) -> Result<(), String> {
+    let own = omnigent::own_address().is_ok_and(|own| own == task.address());
+    if own || !task.address().starts_with(omnigent::PREFIX) || omnigent::status(settings, task.address()).0 != "running" {
+        return Ok(());
+    }
+    Err(format!("amh: the agent of {} is in a turn; close it when that has ended (`amh agent status {}`), or end the turn first with `amh agent interrupt`", task.name, task.name))
+}
+
+/// Why `task` is not closed together with others: only by a call of its own.
+fn only_alone(guests: &std::collections::BTreeSet<String>, task: &crate::tasks::Task) -> Option<String> {
+    let why = if task.status() == "done" {
+        return Some(format!("amh: {} is closed already", task.name));
+    } else if omnigent::own_address().is_ok_and(|own| own == task.address()) {
+        "is your own task"
+    } else if guests.contains(&task.name) || task.name.starts_with("guest_") {
+        "belongs to a guest"
+    } else if task.field("is_manager") == Some("true") || task.status() == "long_running" {
+        "is a standing role"
+    } else {
+        return None;
+    };
+    Some(format!("amh: {} {why}: close it in a call of its own", task.name))
+}
+
+/// Close several finished tasks with one message to the human in the thread `tag`: returns the closed ones, and why others are not (or their agent still runs).
+// 🧑 "One thing managers have been doing poorly is closing agents. I think agents just sit around forever."
+pub fn close_tasks(settings: &Settings, store: &Store, names: &[&str], tag: Option<&str>) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut names = names.to_vec();
+    let mut seen = std::collections::BTreeSet::new();
+    names.retain(|name| seen.insert(work::task_name(name)));
+    let guests = crate::guest::guest_tasks(settings, &store.all()?);
+    let (mut able, mut refused) = (Vec::new(), Vec::new());
+    for name in names {
+        let checked = store.load(name).and_then(|task| match only_alone(&guests, &task) {
+            Some(why) => Err(why),
+            None => in_turn(settings, &task).map(|()| task.name),
+        });
+        match checked {
+            Ok(name) => able.push(name),
+            Err(why) => refused.push(why),
+        }
+    }
+    let mut closed = Vec::new();
+    {
+        let _lock = store.lock()?;
+        let open = crate::requests::unresolved(&store.all()?)?;
+        for name in able {
+            match mark_done(store, &name, &open) {
+                Ok(task) => closed.push(task),
+                Err(why) => refused.push(why),
+            }
+        }
+    }
+    if let Some(tag) = tag.filter(|_| !closed.is_empty()) {
+        let list: String = closed.iter().map(|task| format!("- {}\n", task.tag())).collect();
+        let body = format!("Closed {} finished tasks. Write in the thread of one to open it again.\n{list}", closed.len());
+        if let Err(error) = mail::send(settings, &store.state_dir, tag, "", &body, "amh", &[]) {
+            refused.push(format!("amh: the human was not told: {error}"));
+        }
+    }
+    let rules = crate::mail_routes::rules(settings).unwrap_or_default();
+    for task in &closed {
+        crate::request::say(&crate::mail_routes::still_named(&rules, &task.name));
+        match omnigent::stop(settings, task.address()) {
+            Err(error) if !error.starts_with("Omnigent answered 404") => {
+                refused.push(format!("amh: {} is marked done, but its agent was not stopped: {error}", task.name));
+            }
+            _ => {}
+        }
+    }
+    Ok((closed.into_iter().map(|task| task.name).collect(), refused))
+}
+
 /// Mark a task done, move it to `previous`, tell the human, stop its agent last, and return the agent's address.
 ///
 /// `own` means the agent closes itself: its manager is told, and stopping the session ends the caller.
@@ -427,17 +516,7 @@ pub fn close_task(
     let task = {
         let _lock = store.lock()?;
         let _site = crate::store::Phase::new("agents.line314");
-        let mut task = store.load(name)?;
-        crate::requests::can_close(&task, &store.all()?)?;
-        if !store.queued_mail(name)?.is_empty() {
-            return Err(format!(
-                "amh: {name} still has an undelivered message; finish or cancel delivery before closing"
-            ));
-        }
-        work::close(&mut task)?;
-        store.save(&task)?;
-        store.place(&task)?;
-        task
+        mark_done(store, name, &crate::requests::unresolved(&store.all()?)?)?
     };
     let at = task.address();
     // 🧑 "When closing an agent, use the last email chain the agent used to send an automatic email ‘Closed xx:n’ with the agent’s window."

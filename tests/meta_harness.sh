@@ -158,6 +158,19 @@ role() {
     task=norole.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
     "$mh" read ${at#omnigent://} 50 | grep -q "ROLE TEXT" && fail "$task has a role that is not its own"
 }
+# Finished tasks close together, one whose agent is in a turn does not; a closed one goes on with its conversation.
+many() {
+    a=$(begin many_a.md claude claude-haiku-5-5); b=$(begin many_b.md claude claude-haiku-5-5); within 45 "said $a READY && said $b READY" "many: did not start"
+    secs=$((seconds + 40)); echo "Run \`timeout $secs tail -f /dev/null\` in the foreground, then say nothing. Remember the word KIWI." | "$amh" tell agent many_b.md --task-file boss.md > /dev/null
+    within 30 "pgrep -f '^timeout $secs tail' > /dev/null && state many_b.md running" "many_b.md does not run the command"
+    within 30 "state many_a.md ready" "many_a.md is not ready"
+    "$amh" task close many_a.md many_b.md --no-email --task-file boss.md > "$t/many" 2>&1 && fail "many: closed one in a turn"
+    grep -q "closed 1: many_a.md" "$t/many" && grep -q "many_b.md is in a turn" "$t/many" || fail "many: $(cat "$t/many")"
+    pkill -f "^timeout $secs tail"
+    "$amh" task status many_a.md running > /dev/null || fail "many_a.md cannot be opened again"
+    echo "Tell your manager the first word you were told to tell it, then the result of 90+3." | "$amh" tell agent many_a.md --task-file boss.md > /dev/null || fail "many_a.md takes no message after it was opened again"
+    within 45 "said $a 'READY.*93'" "many_a.md lost its conversation"
+}
 # A manager rotated on Meta Harness.
 rotate() {
     task=rotated.md; old=$("$amh" task start $task --task-file boss.md --tool claude --model claude-haiku-5-5 --effort low --dir "$t/work" --prompt "$t/prompt" --as-manager) || fail "$task start"
@@ -175,7 +188,7 @@ pause() {
     within 45 "said $at 82" "$task did not get the human's words"
     said $at 71 && fail "$task got a message while it waited"
 }
-cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui forward role pause rotate recover "crash 1 claude claude-haiku-5-5")
+cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui forward role pause many rotate recover "crash 1 claude claude-haiku-5-5")
 [ $# -gt 2 ] && cases=("${@:3}")
 jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done
 wait "${jobs[@]}"; kill $watcher

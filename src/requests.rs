@@ -370,27 +370,34 @@ pub fn from_human(task: &Task) -> bool {
 }
 
 pub fn can_close(task: &Task, all: &[Task]) -> Result<(), String> {
+    can_close_among(task, &unresolved(all)?)
+}
+
+/// Every unresolved request with the task that has it, for `can_close_among`: read once for many tasks to close.
+pub fn unresolved(all: &[Task]) -> Result<Vec<(String, Request)>, String> {
+    let mut open = Vec::new();
     for owner in all {
         let mut owner = owner.clone();
-        for request in sync(&mut owner)? {
-            if request.stage != Stage::Resolved
-                && (owner.name == task.name || request.creator == task.name)
-            {
-                // 🧑 "We lost pending items for the human because threads were closed. ... We just need to close the ones that are actually done.": the old hint told tasks to withdraw the human's items so they could close.
-                if owner.name == crate::tasks::HUMAN_TASK {
-                    return Err(format!(
-                        "amh: {} still waits on the human ({}: {}), so it is not done: do not close it, and do not withdraw that item to close it. Withdraw it only if it is truly no longer needed.",
-                        task.name, request.id, request.text
-                    ));
-                }
-                return Err(format!(
-                    "amh: {} must stay alive for unresolved request {}; {} resolves it with `amh todo done`, then {} with `amh todo approve`, which also works alone to withdraw it",
-                    task.name, request.id, owner.name, request.creator
-                ));
-            }
-        }
+        open.extend(sync(&mut owner)?.into_iter().filter(|r| r.stage != Stage::Resolved).map(|r| (owner.name.clone(), r)));
     }
-    Ok(())
+    Ok(open)
+}
+
+pub fn can_close_among(task: &Task, open: &[(String, Request)]) -> Result<(), String> {
+    let Some((owner, request)) = open.iter().find(|(owner, request)| *owner == task.name || request.creator == task.name) else {
+        return Ok(());
+    };
+    // 🧑 "We lost pending items for the human because threads were closed. ... We just need to close the ones that are actually done.": the old hint told tasks to withdraw the human's items so they could close.
+    if owner == crate::tasks::HUMAN_TASK {
+        return Err(format!(
+            "amh: {} still waits on the human ({}: {}), so it is not done: do not close it, and do not withdraw that item to close it. Withdraw it only if it is truly no longer needed.",
+            task.name, request.id, request.text
+        ));
+    }
+    Err(format!(
+        "amh: {} must stay alive for unresolved request {}; {} resolves it with `amh todo done`, then {} with `amh todo approve`, which also works alone to withdraw it",
+        task.name, request.id, owner, request.creator
+    ))
 }
 
 /// Reject missing blockers and cycles before recording any edge.
