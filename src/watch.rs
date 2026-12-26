@@ -2182,7 +2182,7 @@ fn archive_once(_settings: &Settings, store: &Store) -> Duration {
         let mut database = crate::database::Database::open(&store.state_dir.join("amh.sqlite3"))?;
         crate::archive::archive_events(
             &mut database,
-            &store.root.join("archive"),
+            &store.archive_dir(),
             chrono::Utc::now(),
         )?;
         let count = crate::archive::archive_requests(store, chrono::Utc::now())?;
@@ -2232,7 +2232,7 @@ fn commit_once(settings: &Settings, store: &Store) -> Duration {
     let mut notices: Vec<(&str, String, String)> = Vec::new();
     // Building the commit needs only the task files to stay still, which the export lock gives; the store lock stays free for commands (130–200 ms under it before).
     if let Some(machine) = crate::remote::machine(settings) {
-        crate::history::set_machine(&machine, settings::get(settings, "zulip.retired_machines"));
+        crate::history::set_machine(&machine, settings::get(settings, "zulip.retired_machines"), crate::store::secondary(settings));
     }
     match crate::history::commit_and_push(&store.root, || store.export_lock()) {
         Ok(done) => {

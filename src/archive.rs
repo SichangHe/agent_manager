@@ -82,7 +82,7 @@ fn archive_resolved_items(
     }
     let mut count = 0;
     for (day, records) in days {
-        persist_batch(&store.root.join("archive"), &day, "requests", &records)?;
+        persist_batch(&store.archive_dir(), &day, "requests", &records)?;
         count += records.len();
     }
     for id in &moved {
@@ -103,7 +103,8 @@ pub fn archive_requests(store: &Store, now: DateTime<Utc>) -> Result<usize, Stri
     store.for_each(|task| {
         let records = requests::read(&task)?;
         referenced.extend(records.iter().flat_map(|request| request.blockers.iter().cloned()));
-        if records.iter().any(old) {
+        // Another machine's requests are archived there.
+        if records.iter().any(old) && !crate::store::elsewhere(&task) {
             owners.push((task.name, records));
         }
         Ok(())
@@ -138,7 +139,7 @@ pub fn archive_requests(store: &Store, now: DateTime<Utc>) -> Result<usize, Stri
             continue;
         }
         for (day, records) in days {
-            persist_batch(&store.root.join("archive"), &day, "requests", &records)?;
+            persist_batch(&store.archive_dir(), &day, "requests", &records)?;
             count += records.len();
         }
         // Each owner is changed under its own short lock, read fresh: the pass itself runs without the store lock.

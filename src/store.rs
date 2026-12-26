@@ -237,6 +237,13 @@ pub fn elsewhere(task: &Task) -> bool {
     HERE.read().is_ok_and(|here| here.as_ref().is_some_and(|values| crate::remote::task_elsewhere(values, task)))
 }
 
+/// Whether a task file's `machine:` value names another live machine.
+fn elsewhere_named(machine: &str) -> bool {
+    HERE.read().is_ok_and(|here| {
+        here.as_ref().is_some_and(|values| crate::remote::machine(values).is_some_and(|me| me != machine) && !crate::remote::retired(values, machine))
+    })
+}
+
 /// The human's items of a secondary machine that starts with an empty database: none, as the shared human.md is the main machine's.
 /// Numbers go on after every `human.md#N` this machine's own `tasks` name, so an old wait never meets a new item of the same number.
 fn fresh_human(tasks: &[Task]) -> Result<Task, String> {
@@ -372,7 +379,17 @@ impl Store {
             .is_ok_and(|done| done.contains(&(db_path.clone(), existing)));
         if !set_up && !database.initialized()? {
             self.recover_transfer()?;
-            let mut tasks = self.markdown_tasks()?;
+            let (mut tasks, months): (Vec<Task>, Vec<String>) = self.markdown_files()?.into_iter().unzip();
+            // What the files are now: none is written or moved until its task changes here (`imported:`, read by `export`).
+            let mut records = Vec::new();
+            for (task, month) in tasks.iter().zip(&months) {
+                if !month.is_empty() {
+                    records.push((format!("month:{}", task.name), month.clone()));
+                }
+                if let Some(stamp) = file_stamp(&self.root.join(month).join(&task.name)) {
+                    records.push((format!("imported:{}", task.name), stamp));
+                }
+            }
             if not_exported(crate::tasks::HUMAN_TASK) {
                 let human = fresh_human(&tasks)?;
                 tasks.retain(|task| task.name != crate::tasks::HUMAN_TASK);
@@ -434,12 +451,7 @@ impl Store {
                     }
                 }
             }
-            database.import(&snapshots, &events)?;
-            for (month, name) in self.month_files() {
-                if !self.root.join(&name).is_file() {
-                    database.set_record(&format!("month:{name}"), &month)?;
-                }
-            }
+            database.import_files(&snapshots, &events, &records)?;
         }
         // 🧑 "Task file rebuild should be lazy. Locking should be in us not ms": the lock only orders writers; the watcher imports typed edits and exports task files (`sync_files`).
         if !set_up && database.record("pending-block-queue-v1")?.is_none() {
@@ -551,6 +563,14 @@ impl Store {
         Ok(Some(task))
     }
 
+    /// Where old events and requests go: the shared work logs hold the main machine's, so a secondary machine keeps its own beside its database.
+    pub fn archive_dir(&self) -> PathBuf {
+        match SECONDARY.load(std::sync::atomic::Ordering::Relaxed) {
+            true => self.state_dir.join("archive"),
+            false => self.root.join("archive"),
+        }
+    }
+
     pub fn database(&self) -> Result<Option<Database>, String> {
         let path = self.state_dir.join("amh.sqlite3");
         if !path.exists() {
@@ -628,11 +648,28 @@ impl Store {
             {
                 continue;
             }
+            let imported = database.record(&format!("imported:{name}"))?;
+            let as_imported = exported && imported.is_some() && imported == file_stamp(&self.root.join(&month).join(&name));
+            if as_imported && !month.is_empty() {
+                continue;
+            }
             // The row as stored, read before the whole text, so `exportrow:` never vouches for a newer row than was exported.
             let row_before = database.task_stored(&name)?;
             let Some(text) = database.task(&name)? else {
                 continue;
             };
+            // Only its own machine writes or moves a task's file. In a secondary machine's clone, imported tasks that name no machine are the main machine's.
+            let machine = crate::history::machine_of(&text);
+            if machine.map_or(imported.is_some() && SECONDARY.load(std::sync::atomic::Ordering::Relaxed), elsewhere_named) {
+                if !exported {
+                    database.set_export_text(&name, &text, row_before.as_deref())?;
+                }
+                continue;
+            }
+            // A task that is as it was imported keeps its file as it is: header order, wording and folder. Only a done one in the root is still filed.
+            if as_imported && !Task::parse(&name, &text).is_ok_and(|task| task.status() == "done") {
+                continue;
+            }
             let path = self.settle(database, &name, &text, &mut git)?;
             let recorded = database.export_text(&name)?;
             // A file untouched since the last complete export still holds what that export recorded.
@@ -1525,41 +1562,45 @@ impl Store {
     }
 
     fn markdown_tasks(&self) -> Result<Vec<Task>, String> {
+        Ok(self.markdown_files()?.into_iter().map(|(task, _)| task).collect())
+    }
+
+    /// Every task file, with the month folder it is filed in (empty: the root), by name.
+    fn markdown_files(&self) -> Result<Vec<(Task, String)>, String> {
         let entries = fs::read_dir(&self.root)
             .map_err(|error| format!("amh: cannot read {}: {error}", self.root.display()))?;
-        let mut names: Vec<String> = entries
+        let mut names: BTreeMap<String, Vec<String>> = entries
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .filter(|name| name.ends_with(".md") && !name.starts_with('.'))
+            .map(|name| (name, vec![String::new()]))
             .collect();
-        // A filed task is read from its month folder unless a root file of that name exists.
-        let rooted: std::collections::BTreeSet<String> = names.iter().cloned().collect();
-        // The first month folder holding a name, as `locate` says; asked here once, since listing the folders for each of 7,500 filed tasks took minutes.
-        let mut filed: BTreeMap<String, String> = BTreeMap::new();
+        // A filed task is read from its month folder unless a root file of that name exists. The folders are listed once: doing it for each of 7,500 filed tasks took minutes.
         for (month, name) in self.month_files() {
-            if !rooted.contains(&name) {
-                filed.entry(name).or_insert(month);
+            let months = names.entry(name).or_default();
+            if months.first().is_none_or(|first| !first.is_empty()) {
+                months.push(month);
             }
         }
-        names.extend(filed.keys().cloned());
-        names.sort();
         let mut parsed = Vec::new();
-        for name in names {
-            let path = match filed.get(&name) {
-                Some(month) => self.root.join(month).join(&name),
-                None => self.root.join(&name),
-            };
-            let text = fs::read_to_string(path)
-                .map_err(|e| format!("amh: cannot read {name}: {e}"))?;
-            match Task::parse(&name, &text) {
-                Ok(task) => parsed.push(task),
-                Err(error)
-                    if text.starts_with("---\n")
-                        && (text.contains("\nrequest_records:")
-                            || (text.contains("\nstatus:") && text.contains("\nrunat:"))) =>
-                {
-                    return Err(format!("amh: {error}"));
+        for (name, months) in names {
+            // Another month may hold a note of the same name that is no task file: 202608/dw_evidence_audit.md, a report, was once overwritten by the task.
+            for month in months {
+                let text = fs::read_to_string(self.root.join(&month).join(&name))
+                    .map_err(|e| format!("amh: cannot read {name}: {e}"))?;
+                match Task::parse(&name, &text) {
+                    Ok(task) => {
+                        parsed.push((task, month));
+                        break;
+                    }
+                    Err(error)
+                        if text.starts_with("---\n")
+                            && (text.contains("\nrequest_records:")
+                                || (text.contains("\nstatus:") && text.contains("\nrunat:"))) =>
+                    {
+                        return Err(format!("amh: {error}"));
+                    }
+                    Err(_) => {}
                 }
-                Err(_) => {}
             }
         }
         Ok(parsed)
@@ -2155,6 +2196,43 @@ mod tests {
         let human = Task::parse("human.md", "---\nstatus: long_running\nrunat: retired\n---\nhuman.md#900\n")?;
         assert_eq!(fresh_human(&[named, human])?.field("request_next"), Some("36"));
         assert_eq!(fresh_human(&[])?.field("request_next"), Some("1"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_first_import_leaves_every_file_as_and_where_it_is_until_its_task_changes() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("amh-first-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()));
+        for month in ["202608", "202610"] {
+            fs::create_dir_all(root.join(month))?;
+        }
+        let store = Store { root: root.clone(), state_dir: root.join("state") };
+        // Header lines in an unusual order, a filed task that is not done, and a report that shares a filed task's name.
+        let files = [
+            ("a.md", "---\npending_task_items: []\nrunat: retired\nstatus: running\n---\nbody\n"),
+            ("202608/closed.md", "---\nstatus: closed\nrunat: retired\n---\nbody\n"),
+            ("202608/audit.md", "# A report\n\nnot a task\n"),
+            ("202610/audit.md", "---\nstatus: done\nrunat: retired\n---\nthe task\n"),
+        ];
+        for (name, text) in files {
+            fs::write(root.join(name), text)?;
+        }
+        drop(store.lock()?);
+        for _ in 0..2 {
+            Database::open(&store.state_dir.join("amh.sqlite3"))?.set_record("export:deep_at", "0")?;
+            store.sync_files()?;
+            for (name, text) in files {
+                assert_eq!(fs::read_to_string(root.join(name)).ok().as_deref(), Some(text), "{name}");
+            }
+            assert!(!root.join("closed.md").exists() && !root.join("audit.md").exists());
+        }
+        assert_eq!(store.load("audit.md")?.status(), "done");
+        // A task that changes here is written again.
+        let mut task = store.load("a.md")?;
+        task.body.push_str("more\n");
+        store.save(&task)?;
+        store.sync_files()?;
+        assert!(fs::read_to_string(root.join("a.md"))?.contains("more"));
+        fs::remove_dir_all(&root)?;
         Ok(())
     }
 

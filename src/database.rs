@@ -228,10 +228,17 @@ impl Database {
     }
 
     /// Import markdown only before the first completed migration, including an empty root.
-    pub fn import(
+    #[cfg(test)]
+    pub fn import(&mut self, snapshots: &[(String, String)], events: &[Value]) -> Result<(), String> {
+        self.import_files(snapshots, events, &[])
+    }
+
+    /// The same, with `records` about the files the tasks were read from; each task counts as exported as it is.
+    pub fn import_files(
         &mut self,
         snapshots: &[(String, String)],
         events: &[Value],
+        records: &[(String, String)],
     ) -> Result<(), String> {
         let _bypass = Bypass::new("import");
         let transaction = self.write_transaction()?;
@@ -259,6 +266,16 @@ impl Database {
             }
             for event in events {
                 insert_event(&transaction, event, false)?;
+            }
+            for (name, text) in records {
+                transaction
+                    .execute("INSERT OR REPLACE INTO records (name, text) VALUES (?1, ?2)", params![name, text])
+                    .map_err(error)?;
+                if let Some(task) = name.strip_prefix("imported:") {
+                    transaction
+                        .execute("INSERT OR IGNORE INTO records (name, text) SELECT 'export:' || name, text FROM tasks WHERE name = ?1", [task])
+                        .map_err(error)?;
+                }
             }
             transaction
                 .execute(
