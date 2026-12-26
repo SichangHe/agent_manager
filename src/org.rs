@@ -162,6 +162,15 @@ pub fn chart(
     lines.join("\n") + "\n"
 }
 
+/// Name the human manager in a finished chart.
+pub fn with_human_manager(chart: &str, name: &str) -> String {
+    let mark = |line: &str| match line.trim_start().strip_prefix(name).and_then(|rest| rest.strip_prefix(" [")) {
+        Some(rest) => format!("{}{name} [human manager, {rest}\n", &line[..line.len() - line.trim_start().len()]),
+        None => format!("{line}\n"),
+    };
+    chart.lines().map(mark).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +234,8 @@ mod tests {
             out.starts_with("human (CEO)\n  main.md [manager] 1 open; working\n"),
             "{out}"
         );
+        let named = with_human_manager(&out, "main.md");
+        assert_eq!(named, out.replacen("main.md [manager]", "main.md [human manager, manager]", 1));
         assert!(out.contains("near.md [worker] 1 open; state unknown\n") && !out.contains("far.md"), "{out}");
         assert!(
             out.contains("      w.md [worker] 1 open; held: quota"),

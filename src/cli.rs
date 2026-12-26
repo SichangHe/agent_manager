@@ -263,7 +263,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("days").long("days").value_name("N").help("only the last N days"))
                 .arg(Arg::new("html").long("html").value_name("FILE").help("also write a page with charts there"))
             )
-            .subcommand(Command::new("org").about("Show the organization as a company: the human as CEO, managers as departments, each agent's role, open-item count and state, then structural problems.")
+            .subcommand(Command::new("org").about("Show the organization as a company: the human as CEO, managers as departments, who the human manager is, each agent's role, open-item count and state, then structural problems.")
                 .arg(Arg::new("task_file").long("task-file").value_name("NAME.md").help("your task file, when `amh` cannot tell who you are"))
             )
             .subcommand(Command::new("tree").about("Show who reports to whom, with each agent's open items.").long_about("Show who reports to whom, with each agent's open items.\n\nFrom an agent's session or tmux window: the agents under that agent. Elsewhere, or for a main manager: everything, from the main managers down.")

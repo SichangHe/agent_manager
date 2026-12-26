@@ -91,6 +91,18 @@ pub fn is_main_manager(settings: &Settings, task: &crate::tasks::Task) -> bool {
         || crate::settings::main_managers(settings).iter().any(|name| *name == task.name)
 }
 
+/// The task whose agent is the human manager: `human_manager`, else this machine's main manager; none when set to `none`, and none off the main machine.
+/// All else about the role is in that agent's instructions; amh only sends it the human's changed items and the reminder to reorder threads, and names it in `amh agent org`.
+// 🧑 "Currently, the main manager. On Oak also acts as the human manager, and AMH needs to track which. Agent has this thing, in some way that is not intrusive to the rest of the system."
+pub fn human_manager(settings: &Settings) -> Option<String> {
+    let get = |key| crate::settings::get(settings, key);
+    let named = match get("human_manager") {
+        "" => get("main_manager_task"),
+        named => named,
+    };
+    (!named.is_empty() && named != "none" && is_main(settings)).then(|| crate::work::task_name(named))
+}
+
 /// Where a message to this machine's main manager at `recipient` goes when it cannot be delivered here: another machine's main manager, picked by `pick`.
 /// None when `recipient` is not this machine's main manager, or no other main manager is listed.
 // 🧑 "if one of them fails, it would just randomly forward that message to another main manager"
@@ -228,6 +240,16 @@ mod tests {
 
     fn settings(pairs: &[(&str, &str)]) -> super::Settings {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn the_human_manager_is_the_main_manager_unless_named() {
+        let named = |set: &[(&str, &str)]| super::human_manager(&settings(&[&[("main_manager_task", "main.md")], set].concat()));
+        assert_eq!(named(&[]).as_deref(), Some("main.md"));
+        assert_eq!(named(&[("human_manager", "hm")]).as_deref(), Some("hm.md"));
+        assert_eq!(named(&[("human_manager", "none")]), None);
+        assert_eq!(named(&[("zulip.main_bot", "other@example.invalid"), ("zulip.env_file", "/nonexistent")]), None, "another machine is the main one");
+        assert_eq!(super::human_manager(&settings(&[])), None);
     }
 
     #[test]

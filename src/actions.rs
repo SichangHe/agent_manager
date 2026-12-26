@@ -2251,7 +2251,10 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 &decide::parse_stalls(&store.record("amh-stalls.txt").unwrap_or_default()),
             );
             omnigent::end_scan();
-            chart
+            match crate::remote::human_manager(&settings) {
+                Some(name) => crate::org::with_human_manager(&chart, &name),
+                None => chart,
+            }
         }
         ("agent", "tree") => {
             let active = store.active()?;
@@ -2862,7 +2865,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             fs::write(&backup, &text_now)
                 .map_err(|error| format!("amh: cannot back up env.toml: {error}"))?;
             let temp = env.with_file_name("env.toml.new");
-            fs::write(&temp, work::with_main_manager(&text_now, &me))
+            fs::write(&temp, work::with_main_manager(&text_now, &caller.name))
                 .and_then(|()| fs::rename(&temp, &env))
                 .map_err(|error| format!("amh: cannot write env.toml: {error}"))?;
             let mut adopted = 0;

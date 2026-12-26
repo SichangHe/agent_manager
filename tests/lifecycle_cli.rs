@@ -912,7 +912,7 @@ fn an_agent_becomes_main_manager_only_when_the_human_asked()
         String::from_utf8_lossy(&done.stderr)
     );
     let env = fs::read_to_string(workspace.0.join("state/env.toml"))?;
-    assert!(env.contains("main_manager = \"omnigent://new\""));
+    assert!(env.contains("main_manager = \"new.md\""));
     assert!(fs::read_dir(workspace.0.join("state"))?.flatten().any(|e| {
         e.file_name()
             .to_string_lossy()

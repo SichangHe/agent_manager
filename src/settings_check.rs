@@ -29,7 +29,6 @@ use Kind::{Clock, File, Folder, Number, OneOf, Span, Switch, Text, Whole};
 /// Every setting amh reads; `*` stands for one name chosen by the user. `tests::every_setting_read_is_listed` compares this with the source.
 const KNOWN: &[(&str, Kind)] = &[
     ("archive.commit", Switch),
-    ("compress.task", Text),
     ("consolidate.every_h", Number),
     ("fallback.codex_to_claude", Switch),
     ("fallback.proxy_key_file", File),
@@ -54,7 +53,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("human.writer_sessions.*", Text),
     ("human.writer_tasks.*", Text),
     ("human.writers", Text),
-    ("human_items.watcher", Text),
+    ("human_manager", Text),
     ("instructions.main_manager", Text),
     ("instructions.manager", Text),
     ("instructions.worker", Text),
