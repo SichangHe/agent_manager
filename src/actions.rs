@@ -948,7 +948,7 @@ fn short(values: &Value) -> Result<u8, String> {
         "ls" => long(
             "agent",
             "tree",
-            serde_json::json!({"summarize_retired": true}),
+            serde_json::json!({"summarize_retired": true, "all": values["all"]}),
         ),
         "view" => long(
             "agent",
