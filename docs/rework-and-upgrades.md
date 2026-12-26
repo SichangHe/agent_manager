@@ -97,9 +97,11 @@ Clients bridge the restart with retries.
 
 ## Rollback to the CLI-only build
 
-1. `rm ~/.local/state/amh/amhd.client`. New commands run in-process again.
+1. Rollback step 1: `rm ~/.local/state/amh/amhd.client`.
+    New commands run in-process again.
     The daemon keeps delivering what it already queued.
-1. Wait until the outbox is drained, i.e. this query returns 0:
+1. Rollback step 2: Wait until the outbox is drained, i.e.
+    this query returns 0:
     ```
     SELECT COUNT(*) FROM outbox WHERE state IN ('pending','sending')
     ```
@@ -119,12 +121,14 @@ Clients bridge the restart with retries.
     - `held at send time`: leave it; the hold was meant to stop it.
     - otherwise: look whether the recipient still needs it and
         has not received it, then send it again with `amh tell agent`.
-1. Wait 30 s after step 1, so no client is still retrying against the daemon.
+1. Rollback step 3: Wait 30 s after step 1, so
+    no client is still retrying against the daemon.
     Then `systemctl --user stop amhd.service`, then
     `systemctl --user start amh-watch.service`.
     Then `systemctl --user disable amhd.service` and
     `systemctl --user enable amh-watch.service`.
-1. Stop here when amhd is the problem: the same build now runs without it.
+1. Rollback step 4: Skip this one when amhd is the problem:
+    the same build now runs without it, so go on to step 5.
     `amh release --rollback` is only for a fault of the build itself,
     one release at a time.
     It does not leave amhd by itself unless the older release has no `daemon`
@@ -132,9 +136,9 @@ Clients bridge the restart with retries.
     Dec 2026 every kept release has one (`~/.local/lib/amh/history`).
     So never repeat it to look for a CLI-only release: that
     only undoes later fixes.
-1. Verify: exactly one `amh manager watch` process, a task start, a tell that
-    arrives, `agent status`, `agent list`, `todo list`, and no panic in
-    `amh-watch.log`.
+1. Rollback step 5: Verify: exactly one `amh manager watch` process,
+    a task start, a tell that arrives, `agent status`, `agent list`,
+    `todo list`, and no panic in `amh-watch.log`.
 
 Never run `amh release --rollback` to a CLI-only build while `amhd.client`
 exists or `amhd.service` runs.
@@ -155,6 +159,6 @@ status, list and todo:
 
 1. The CLI-only build with `amh-watch`.
 1. `amh release --hotfix` of the daemon build.
-1. The cut-over (steps 5–6 above).
+1. The cut-over (starting amhd, and its checks).
 1. 20 tells across an `amhd` restart, all of which must arrive.
 1. The rollback (steps 1–5 above) to the CLI-only build on the migrated store.
