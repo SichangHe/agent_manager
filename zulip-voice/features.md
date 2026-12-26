@@ -69,6 +69,9 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
 - Cancel word ("potato", only exactly this word): discards the reply or command anywhere. "Cancel", "never mind", "scratch that" and "forget it" leave command mode, and are text in a reply.
   - web: done (grammar.mjs `isCancel`, `hasCancelWord`, `endsWithCancel`)
   - nvim: done (handsfree.lua `ends_with_cancel`, commands.lua)
+- A cancel word only the device heard discards nothing for good: if no transcript holds it (empty, failed, or none within 5 s), the reply is open again. After the end word it does nothing; only the word in a transcript cancels then.
+- A reply never expires on a slow network: after the end word it waits up to 5 min for its transcripts. Speech that cannot be transcribed goes with the reply as audio (web; Neovim streams, so it has no clips to fail).
+- A new version of the web app waits until the open reply has gone (at most 10 min), then swaps in by itself.
 - Restore: the command "restore" (or "undo") opens the last cancelled reply again, with the words that were still being transcribed when it was cancelled. One reply is kept, until another with words is cancelled; it survives a reload.
   - web, nvim: done (the core: `Lost`, `restore` in voice.rs)
 - Command mode, entered with the command word "tornado" (alone or "tornado next two").

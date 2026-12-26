@@ -37,7 +37,8 @@ export async function world(ctx, {seed = () => {}, topic = 'alpha', fakeOpts, pr
   ctx.closers.push(app.close); ctx.page = app.page;
   await app.waitFor('app live', () => window.__voice?.events.info().state === 'live', undefined, 15000);
   /** Publishes a newer build and makes the page look for it now; resolves once the page runs it. */
-  const swap = async (edit, expectBuild = true) => {
+  const swap = async (edit, expectBuild = true, late = false) => {
+    if (late) await app.page.evaluate(() => window.__voice.swapLate?.());   // it has waited for the end of the open reply as long as it may
     const before = await app.page.evaluate(() => window.__voice.build);
     publish(edit);
     await app.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -178,9 +179,7 @@ scenarios.swapWhileDictating = async ctx => {
   const {app, swap} = await world(ctx, {live: true, fakeMic: true});
   await app.page.locator('#mic').click();
   await app.waitFor('recording', () => document.getElementById('composer').classList.contains('rec'));
-  const t0 = Date.now();
-  await swap();
-  assert.ok(Date.now() - t0 < 8000, 'the swap took too long');
+  await swap(undefined, true, true);
   await app.waitFor('dictation carried on', () => document.getElementById('composer').classList.contains('rec'), undefined, 8000);
 };
 scenarios.swapWhileInInputSession = async ctx => {
@@ -188,7 +187,7 @@ scenarios.swapWhileInInputSession = async ctx => {
   await app.unlock();
   await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
   await app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
-  await swap();
+  await swap(undefined, true, true);
   await app.waitFor('session carried on', () => window.__voice.vctl.sessionOpen(), undefined, 8000);
 };
 // 🧑 2026-12-06 (#537) "swap to the new version anytime, even mid-session, and resume where it was ... serialize the core and restore it": a reply half dictated, the open session and its pending timer
@@ -199,10 +198,38 @@ scenarios.swapMidReplyRestoresTheCore = async ctx => {
   await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
   await app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
   await app.page.evaluate(() => { window.__voice.vctl.hear.onset(1); });
-  await swap();
+  await swap(undefined, true, true);
   await app.waitFor('the core was restored', () => /voice core restored from the previous version \(session open\)/.test(window.__voice.log.text()), undefined, 8000);
   assert.ok(await app.page.evaluate(() => window.__voice.vctl.sessionOpen()), 'the session did not carry on');
   assert.ok(await app.page.evaluate(() => document.getElementById('banner').hidden), 'a reload banner was shown');
+};
+
+// 🧑 2026-12-26 "I was cut off mid input again. ... never let this happen again": a newer build waits for the end of the open reply and for its words, then swaps in by itself.
+scenarios.swapWaitsForTheReply = async ctx => {
+  const {fake, app, swap} = await endWordWorld(ctx, 'please fix the blue door');
+  const build = () => app.page.evaluate(() => window.__voice.build), first = await build();
+  const mine = () => fake.messages.filter(m => m.sender_id === HUMAN && m.stream_id === IDS.AMH && /blue door/.test(m.content));
+  await swap(undefined, false);
+  await sleep(6000);
+  assert.equal(await build(), first, 'the page changed version in the middle of a reply');
+  fake.holdRelay(req => req.op === 'stt');   // the last words are slow
+  await app.page.evaluate(() => { window.__micGain.gain.value = 0; window.__voice.vctl.hear.keyword('TOMATO'); });
+  await sleep(6000);
+  assert.equal(await build(), first, 'the page changed version while words of the reply were being transcribed');
+  assert.equal(mine().length, 0, 'the transcript was not held: the test shows nothing');
+  fake.holdRelay(false);
+  await app.waitFor('the page runs the new build', b => window.__voice.build !== b, first, 40000);
+  await sleep(1500);
+  assert.equal(mine().length, 1, 'the reply was lost or sent twice');
+};
+// 🧑 2026-12-26 "I said a lot of things at some point, near the end, and it just did not send it": the last words cannot be transcribed (3 tries, each refused). The reply goes with their audio, once.
+scenarios.failedTranscriptionSendsTheAudio = async ctx => {
+  const {fake, app} = await endWordWorld(ctx, null);
+  const sends = []; fake.holdRelay(req => { if (req.op === 'send') sends.push(req); return false; });
+  await app.page.evaluate(() => { window.__micGain.gain.value = 0; window.__voice.vctl.hear.keyword('TOMATO'); });
+  for (let i = 0; i < 90 && !sends.length; i++) await sleep(500);
+  await sleep(2000);
+  assert.deepEqual(sends.map(s => s.items.some(i => i.uri)), [true], `the reply did not go once with its audio: ${JSON.stringify(sends.map(s => s.items))}`);
 };
 
 // 🧑 2026-12-02 "the command word is less sensitive just after leaving command mode" (log 20:34): the command spotter was rebuilt (~900 ms, page blocked) after every POTATO. Mode changes never rebuild it

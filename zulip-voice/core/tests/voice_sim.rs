@@ -27,6 +27,8 @@ struct Env {
     spoke_ms: Option<u64>, used_utt: u64,
     /// The latest text of each utterance, and a snapshot of it taken when a reply was sent: no session may open from text a send already used.
     texts: std::collections::BTreeMap<u64, String>, used: std::collections::BTreeMap<u64, String>, touched: std::collections::BTreeSet<u64>, opened_by: std::collections::BTreeMap<(u64, String), u64>, evn: u64, last_sent: Option<(String, u64)>,
+    /// Utterances whose audio went with a reply, per send that had some.
+    audio: Vec<Vec<u64>>,
     /// Onset time of each utterance, and when the end word was last heard on the device during a session: speech that began after it is not part of the reply that send carries (seed 2360).
     onset_at: std::collections::BTreeMap<u64, u64>, end_kw: Option<u64>,
     /// Guarantees: when the last urgent notice sounded; a switch since the last keyword (no command earcon may follow it); a delivered-twice final is being replayed (it must change nothing).
@@ -69,7 +71,7 @@ const POLL_MS: u64 = 250;
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { owed: None, done_told: false, owed_say: false, stop_lag: 0, swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, end_thread: None, sent_to: vec![], last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new(), poll: None, run: 0, was_playing: false, was_run: 0, had_content: false, prng: 0x9E37_79B9_7F4A_7C15, unknown_since: None, overlap_since: None };
+        let mut e = Env { audio: vec![], owed: None, done_told: false, owed_say: false, stop_lag: 0, swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, end_thread: None, sent_to: vec![], last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new(), poll: None, run: 0, was_playing: false, was_run: 0, had_content: false, prng: 0x9E37_79B9_7F4A_7C15, unknown_since: None, overlap_since: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -82,7 +84,7 @@ impl Env {
         if let Ev::MessageDeleted { chunk: Some(_), .. } = &ev { self.gap_since = Some(self.now); if self.poll == Some(Poll::Run) { self.was_playing = false; } }   // the core takes it as the reading stopped
         if let Ev::Onset { utt } = &ev { self.onset_at.insert(*utt, self.now); self.clipped.remove(utt); }
         if let Ev::ClipEnd { utt } = &ev { self.clipped.insert(*utt); }
-        if let Ev::Final { utt, .. } | Ev::Failed { utt } = &ev { self.clipped.remove(utt); }
+        if let Ev::Final { utt, .. } | Ev::Failed { utt } | Ev::Unheard { utt } = &ev { self.clipped.remove(utt); }
         if matches!(ev, Ev::Keyword { .. } | Ev::Onset { .. } | Ev::Partial { .. } | Ev::Final { .. }) { self.switched = false; }
         if let Ev::Keyword { word: Kw::Tomato, .. } = &ev { self.end_kw = self.core.session_open().then_some(self.now); if self.core.session_open() && !self.core.in_command() && !self.core.verifying() { self.end_thread = Some(self.shown_thread.clone()); } }
         if let Ev::Tap(Tap::SendDraft) = &ev { self.end_thread = None; }
@@ -93,7 +95,7 @@ impl Env {
         }
         if let Ev::VoiceOn(on) = &ev { self.want_on = *on; }
         if let Ev::VoiceOn(_) = &ev { self.used_utt = 0; self.spoke_ms = None; self.utt = 0; self.heard.clear(); self.onset_at.clear(); self.end_kw = None; self.texts.clear(); self.used.clear(); self.opened_by.clear(); }
-        match &ev { Ev::Onset { utt } => { if !self.typing && !(self.core.suspended() && !self.core.session_open()) { self.heard.insert(*utt, self.now); } } Ev::Final { utt, .. } | Ev::Failed { utt } => { self.heard.remove(utt); } Ev::Dictating(d) => self.typing = *d, _ => {} }
+        match &ev { Ev::Onset { utt } => { if !self.typing && !(self.core.suspended() && !self.core.session_open()) { self.heard.insert(*utt, self.now); } } Ev::Final { utt, .. } | Ev::Failed { utt } | Ev::Unheard { utt } => { self.heard.remove(utt); } Ev::Dictating(d) => self.typing = *d, _ => {} }
         // the web shell keeps a box per thread: in another thread the reply's text is not in the box until the core draws it there (`Act::Draft`)
         if let Ev::ThreadChanged { name, .. } = &ev { if *name != self.shown_thread && self.core.session_open() { self.dict.clear(); } self.shown_thread = name.clone(); }
         let mut q = vec![ev];
@@ -211,10 +213,12 @@ impl Env {
                 self.dict = t.clone();
                 self.draft = t;
             }
+            Act::Unheard(us) => self.audio.push(us),
             Act::Send(t, to) => {
                 // the reply goes to the thread its draft was last put in: the thread shown, or (🧑 2026-12-19 "sent to the wrong thread") the one shown when the end word was heard
-                let to = if to.is_empty() { self.shown_thread.clone() } else { to };
                 let (dt, k) = (self.text_thread.take(), self.end_thread.take());
+                // (said before the run named any thread: the name is empty there too; a real shell names its thread before anything else, `Here`)
+                let to = if to.is_empty() && dt.as_deref().or(k.as_deref()) != Some("") { self.shown_thread.clone() } else { to };
                 if let Some(k) = k { if k != to { self.err(format!("the end word was heard in {k:?} but the reply went to {to:?}")); } }
                 else if let Some(dt) = dt { if dt != to { self.err(format!("reply drafted in {dt:?} but sent to {to:?}")); } }
                 self.sent_to.push(to);
@@ -688,7 +692,7 @@ fn fuzz_run_with(seed: u64, swap: bool, poll: Option<Poll>) -> (Vec<String>, Str
                 if dup_rng.below(3) == 0 { e.after(100 + dup_rng.below(300)); e.ev(Ev::ClipEnd { utt: u }); }
                 for k in 1..=text.len().min(3) { if r.below(2) == 0 { e.after(200); e.ev(Ev::Partial { utt: u, text: text[..k.min(text.len())].join(" ") }); } }
                 if r.below(5) > 0 { e.after(300 + r.below(1500)); e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100 + r.below(2000), no_speech: 0.0, logprob: -0.2 }); if dup_rng.below(6) == 0 { e.dup = true; e.ev(Ev::Final { utt: u, text: full.clone(), speech_ms: 100, no_speech: 0.0, logprob: -0.2 }); e.dup = false; } if r.below(4) == 0 { e.ev(Ev::Partial { utt: u, text: full.clone() }); e.ev(Ev::Final { utt: u, text: full, speech_ms: 800, no_speech: 0.0, logprob: -0.2 }); } }
-                else if r.below(2) == 0 { e.ev(Ev::Failed { utt: u }); }
+                else if r.below(2) == 0 { e.ev(if r.below(2) == 0 { Ev::Failed { utt: u } } else { Ev::Unheard { utt: u } }); }
             }
             // (a polling shell's chunk lasts at least one poll: a chunk is seconds of speech)
             6 => if e.poll.is_none() || !e.playing || e.was_playing { let more = r.below(2) == 0; e.playing = false; e.content = more; if e.poll.is_none() { e.ev(Ev::ChunkEnded { more }); } },
@@ -716,8 +720,8 @@ fn fuzz_run_with(seed: u64, swap: bool, poll: Option<Poll>) -> (Vec<String>, Str
     }
     e.ev(Ev::Dictating(false));
     e.ev(Ev::Waiting(false));
-    // calm: every timer runs out, sounds finish
-    e.run_to(e.now + 200_000);
+    // calm: every timer runs out (a clip never answered is waited for `REPLY_WAIT_MS`), sounds finish
+    e.run_to(e.now + 200_000 + voice_core::voice::REPLY_WAIT_MS);
     let held = e.core.held();
     if poll.is_some() { return (std::mem::take(&mut e.errs), e.acts()); }
     assert!(e.errs.is_empty(), "seed {seed}: {:#?}\n{}", e.errs, e.acts());
@@ -1428,12 +1432,100 @@ fn kw_check_tornado() {
     hit_in(&mut e, Kw::Tornado, "Tornado."); e.after(30_000);
     assert!(e.sent.is_empty() && !e.core.session_open() && e.playing, "{}", e.acts()); e.ok();
 }
-/// A hit with no speech being transcribed (the utterance already ended) has nothing to confirm it: it stands (existing behavior).
+/// A final of `utt`.
+fn said(e: &mut Env, utt: u64, text: &str) { e.ev(Ev::Final { utt, text: text.into(), speech_ms: 900, no_speech: 0.0, logprob: -0.2 }); }
+/// Speech whose clip was cut; its transcript is still to come. Returns its utterance.
+fn clip(e: &mut Env, ms: u64) -> u64 { e.utt += 1; let u = e.utt; e.ev(Ev::Onset { utt: u }); e.after(ms); e.ev(Ev::ClipEnd { utt: u }); u }
+/// 🧑 2026-12-26 "cancellation words should be strict, so they don't happen randomly": what the device alone takes for the cancel word does not discard a reply. No speech was being
+/// transcribed, or its transcript was empty, a filler, or failed: the reply is open again; then the end word sends it.
 #[test]
-fn kw_check_needs_speech_to_check() {
+fn cancel_word_only_the_device_heard_discards_nothing() {
+    for how in ["no speech", "empty", "filler", "too short", "upload failed", "never answered"] {
+        for swap in [false, true] {
+            let mut e = env(); e.swap = swap; e.start();
+            e.kw(Kw::Attention); e.speak("Count the boxes in the blue room");
+            let u = if how == "no speech" { None } else { e.utt += 1; let u = e.utt; e.ev(Ev::Onset { utt: u }); e.after(400); Some(u) };
+            e.kw(Kw::Tornado); e.after(500);
+            if let Some(utt) = u { match how { "empty" => said(&mut e, utt, ""), "filler" => said(&mut e, utt, "嗯。"), "too short" => e.ev(Ev::Failed { utt }), "upload failed" => e.ev(Ev::Unheard { utt }), _ => {} } }
+            e.after(if how == "never answered" { 40_000 } else { 6000 });
+            assert!(e.core.session_open(), "{how}: {}", e.acts());
+            assert_eq!(e.draft, "Count the boxes in the blue room", "{how}: {}", e.acts());
+            e.kw(Kw::Tomato); e.after(3000);
+            assert_eq!(e.sent, ["Count the boxes in the blue room"], "{how}: {}", e.acts()); e.ok();
+        }
+    }
+}
+/// The cancel word the device heard is in a transcript, whichever one: the reply is discarded, and stays so.
+#[test]
+fn cancel_word_heard_and_transcribed_discards() {
     let mut e = env(); e.start();
-    e.kw(Kw::Attention); e.speak("A false alarm so far"); e.kw(Kw::Tornado); e.after(3000);
+    e.kw(Kw::Attention); e.speak("Count the boxes"); e.kw(Kw::Tornado); e.after(1500); e.speak("Tornado."); e.after(60_000);
     assert!(!e.core.session_open() && e.sent.is_empty(), "{}", e.acts()); e.ok();
+}
+/// 🧑 2026-12-26 "after I said the end keyword, it first responded with the normal end notification sound. But almost immediately ... Played the cancellation sound": after the end word
+/// the reply goes, whatever the device takes for the cancel word; only a transcript with the word discards it, and "restore" still has it.
+#[test]
+fn cancel_word_after_the_end_word_needs_a_transcript() {
+    for heard in ["", "Tomato.", "failed", "Tornado."] {
+        let mut e = env(); e.start();
+        e.kw(Kw::Attention); let a = clip(&mut e, 2000); e.kw(Kw::Tomato); e.after(300);
+        e.utt += 1; let b = e.utt; e.ev(Ev::Onset { utt: b }); e.after(200); e.kw(Kw::Tornado); e.after(300); e.ev(Ev::ClipEnd { utt: b });
+        if heard == "failed" { e.ev(Ev::Failed { utt: b }); } else { said(&mut e, b, heard); }
+        e.after(500); said(&mut e, a, "Count the boxes in the blue room. Tomato."); e.after(4000);
+        if heard == "Tornado." {
+            assert!(e.sent.is_empty() && !e.core.session_open(), "{}", e.acts());
+            e.kw(Kw::Potato); e.speak("Restore."); e.after(500);
+            assert!(e.core.session_open(), "{}", e.acts());
+        } else { assert_eq!(e.sent, ["Count the boxes in the blue room."], "{heard}: {}", e.acts()); }
+        e.ok();
+    }
+}
+/// Web log 2026-12-26 02:33: on a slow network the transcript came 43 s after the speech began. The reply was dropped (cancel tone) after 30 s.
+#[test]
+fn slow_network_loses_no_reply() {
+    for (late, swap) in [(27_000, false), (27_000, true), (120_000, false), (240_000, true)] {
+        let mut e = env(); e.swap = swap; e.start();
+        e.kw(Kw::Attention); let u = clip(&mut e, 16_000); e.kw(Kw::Tomato); e.after(late);
+        assert!(e.sent.is_empty(), "{late}: {}", e.acts());
+        said(&mut e, u, "These timers could be set from the network speed. Tomato."); e.after(3000);
+        assert_eq!(e.sent, ["These timers could be set from the network speed."], "{late}: {}", e.acts());
+        assert!(!e.acts().contains("Earcon(Cancel)") && e.audio.is_empty(), "{}", e.acts()); e.ok();
+    }
+    // the same, the reply still open when it comes, and a later part back before an earlier one
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); let a = clip(&mut e, 9000); let b = clip(&mut e, 4000); e.after(40_000);
+    said(&mut e, b, "then the second part"); e.kw(Kw::Tomato); e.after(40_000);
+    said(&mut e, a, "The first part"); e.after(3000);
+    assert_eq!(e.sent, ["The first part then the second part"], "{}", e.acts()); e.ok();
+}
+/// The transcription fails for good: the reply goes with the audio, also when no word of it was transcribed, when it ends by silence, and when nothing answers at all.
+#[test]
+fn reply_that_cannot_be_transcribed_goes_as_audio() {
+    let fail = |e: &mut Env, utt: u64| e.ev(Ev::Unheard { utt });
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); let u = clip(&mut e, 5000); e.kw(Kw::Tomato); e.after(20_000); fail(&mut e, u); e.after(3000);
+    assert_eq!((&e.sent[..], &e.audio[..]), (&[String::new()][..], &[vec![u]][..]), "{}", e.acts()); e.ok();
+    // aside already, with words before it
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.speak("Fix the build"); let u = clip(&mut e, 5000); e.kw(Kw::Tomato); e.after(60_000); assert!(e.sent.is_empty(), "{}", e.acts()); fail(&mut e, u); e.after(3000);
+    assert_eq!((&e.sent[..], &e.audio[..]), (&["Fix the build".to_string()][..], &[vec![u]][..]), "{}", e.acts()); e.ok();
+    // no end word
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); let u = clip(&mut e, 5000); e.after(20_000); fail(&mut e, u); e.after(40_000);
+    assert_eq!((e.sent.len(), &e.audio[..]), (1, &[vec![u]][..]), "{}", e.acts()); e.ok();
+    // never answered
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); let u = clip(&mut e, 5000); e.kw(Kw::Tomato); e.after(400_000);
+    assert_eq!((e.sent.len(), &e.audio[..]), (1, &[vec![u]][..]), "{}", e.acts()); e.ok();
+    // cancelled, then asked back
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); let u = clip(&mut e, 5000); fail(&mut e, u); e.speak("Tornado."); e.after(1000); assert!(!e.core.session_open(), "{}", e.acts());
+    e.kw(Kw::Attention); e.speak("Another one"); e.kw(Kw::Tomato); e.after(3000); assert!(e.audio.is_empty(), "{}", e.acts());
+    e.kw(Kw::Potato); e.speak("Restore."); e.after(500); e.kw(Kw::Tomato); e.after(3000);
+    assert_eq!((e.sent.len(), &e.audio[..]), (2, &[vec![u]][..]), "{}", e.acts()); e.ok();
+    // speech outside a reply is nobody's
+    let mut e = env(); e.start(); let u = clip(&mut e, 2000); fail(&mut e, u); e.after(3000);
+    assert!(e.sent.is_empty() && e.audio.is_empty(), "{}", e.acts()); e.ok();
 }
 /// The check survives a live swap (snapshot v6).
 #[test]

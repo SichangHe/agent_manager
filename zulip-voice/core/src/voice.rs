@@ -80,8 +80,10 @@ pub enum Ev {
     MicLost { reason: String }, MicBack,
     Partial { utt: u64, text: String },
     Final { utt: u64, text: String, speech_ms: u64, no_speech: f64, logprob: f64 },
-    /// The transcription of `utt` failed.
+    /// `utt` is over without a transcript, and nothing of it is missed (too short, a clip not uploaded, a command that acted already).
     Failed { utt: u64 },
+    /// The transcription of `utt` failed for good and the shell keeps its audio: a reply it belongs to goes with that audio (`Act::Unheard`).
+    Unheard { utt: u64 },
     ChunkStarted, ChunkEnded { more: bool },
     /// A message arrived; `here`: in the thread being read. `id` and `sender` (0: unknown) let the core tell a replacement from any other message.
     MessageArrived { here: bool, own: bool, id: u64, sender: u64 },
@@ -142,6 +144,8 @@ pub enum Act {
     /// Send `text` (`.0`) to thread `.1`: the thread shown when the end word was heard, where the reply was dictated (🧑 2026-12-19 "things get sent to the wrong thread":
     /// a click on another thread while the core waited for the reply's last transcript moved the reply there). Empty: the thread shown now.
     Send(String, String),
+    /// Just before a `Send`: utterances of that reply with no transcript, whose audio goes with it.
+    Unheard(Vec<u64>),
     SwitchThread(String), SwitchBack,
     /// "Switch next": the top of the list as the shell gave it (`Topics`) that is not the current thread; the name is empty when there is none. The shells go where the core says; the same rule picks what `Warm` prepares.
     SwitchNext(String),
@@ -186,6 +190,9 @@ const CHOICE_ANSWER_MS: u64 = 10_000;
 const VERIFY_MS: u64 = 8000;
 /// The longest the reply waits after the end word for the transcript of a clip of its own that has ended (an upload retried twice, `voicecontrol.mjs`), within `PENDING_MAX_MS`.
 const TRANSCRIBE_WAIT_MS: u64 = 25_000;
+/// Speech of a reply whose clip has ended is waited for this long, on a network however slow (web 2026-12-26 02:33: 30 s after the speech began its transcript no longer counted, and the
+/// reply went to nobody). After `TRANSCRIBE_WAIT_MS` the reply waits aside (`Late`), then goes with the audio of what is still missing.
+pub const REPLY_WAIT_MS: u64 = 300_000;
 const VERIFY_GRACE_MS: u64 = 1500;   // after the end sound: a transcript without the end word may be followed by the utterance that holds the last words
 const PULSE_MS: u64 = 5000;
 /// A stream delivers the words said before the spotted end word about this much later.
@@ -238,7 +245,7 @@ struct KwCheck { kw: Kw, utt: u64, n: u64, denied: bool, undo: Option<(Session, 
 #[derive(Clone, Debug)]
 struct Lost { s: Session, wait: Vec<(u64, usize)>, back: Option<u64> }
 /// A reply ended by the end word whose last clips were not transcribed yet when a start or command word opened the next session (web log 2026-12-25 19:58:50: the reply was sent 1.3 s
-/// before its last piece of 17 words came back): it goes to `to` when they are in, at the latest `TRANSCRIBE_WAIT_MS` after `at`.
+/// before its last piece of 17 words came back): it goes to `to` when they are in, at the latest `REPLY_WAIT_MS` after `at`, with the audio of what is missing.
 #[derive(Clone, Debug)]
 struct Late { s: Session, to: String, wait: Vec<u64>, at: u64 }
 #[derive(Clone, Debug)]
@@ -315,6 +322,8 @@ pub struct Core {
     /// Their transcript comes after the send: it opens a new reply (dictated words are never dropped, reply.rs R3), less the words already sent (R1).
     hand_late: Vec<(u64, usize)>,
     late: Vec<Late>,
+    /// Utterances of replies not sent yet whose transcription failed (`Ev::Unheard`): each has an empty piece in its reply.
+    unheard: Vec<u64>,
     /// The shell's recognizer streams (it reports `Segment`s, nvim): its transcripts lag the speech and an utterance is numbered only when its first words arrive.
     stream_seen: bool,
     /// The text being added starts with the start word (`add_text`): the utterance's earlier wording was that start word, never kept as unsure text.
@@ -363,6 +372,8 @@ impl Core {
     /// Whether the core believes a reading plays (the shell's `ChunkStarted` or its own `Play`, not yet ended).
     pub fn playing(&self) -> bool { self.playing }
     pub const PLAY_ACK_MS: u64 = PLAY_ACK_MS;
+    /// Words of a reply are still being transcribed, or their audio waits in the shell for the reply to go: a shell that replaces itself now would lose them.
+    pub fn reply_unfinished(&self) -> bool { !self.late.is_empty() || !self.hand_late.is_empty() || self.cancel_open() || self.has_unheard() || self.clipped.iter().any(|u| self.reply_speech(*u)) }
     pub fn choice_open(&self) -> bool { self.choice.is_some() }
     /// How many sessions were opened so far (a send needs one each).
     pub fn sessions_opened(&self) -> u64 { self.n_opened }
@@ -384,8 +395,11 @@ impl Core {
     /// One event at time `now` (ms) -> the actions the shell carries out, in order.
     pub fn step(&mut self, ev: Ev, now: u64) -> Vec<Act> {
         self.now = now;
-        self.pending.retain(|_, t| now.saturating_sub(*t) < PENDING_MAX_MS); self.clipped.retain(|u| self.pending.contains_key(u));
+        // (a stream has no uploads to wait for)
+        let owed: Vec<u64> = self.clipped.iter().filter(|u| !self.stream_seen && self.reply_speech(**u)).copied().collect();
+        self.pending.retain(|u, t| now.saturating_sub(*t) < if owed.contains(u) { REPLY_WAIT_MS } else { PENDING_MAX_MS }); self.clipped.retain(|u| self.pending.contains_key(u));
         self.on_event(ev);
+        self.settle_cancel();
         self.send_late(false);
         // one owner of audio: a chunk the shell's player started while a sound owns the line is paused at once (sounds and chunks are one queue)
         if self.playing && self.cur_sound.is_some_and(|id| id != self.wait_id) { self.pause_msg(); }
@@ -396,12 +410,12 @@ impl Core {
         self.settle();
         self.start_waiting();
         // speech whose transcript never comes expires after PENDING_MAX_MS; something must look again then
-        if (!self.pending.is_empty() || !self.jobs.is_empty() || self.switch_wait() || !self.late.is_empty()) && (self.s.is_none() || !self.late.is_empty()) && !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
+        if (!self.pending.is_empty() || !self.jobs.is_empty() || self.switch_wait() || !self.late.is_empty() || self.cancel_open()) && (self.s.is_none() || !self.late.is_empty()) && !self.armed[Timer::Pulse as usize] { self.arm(Timer::Pulse, URGENT_POLL_MS); }
         std::mem::take(&mut self.out)
     }
 
     /// The one rule for unsolicited sound: the system speaks only in Standby while the human is not speaking (nor typing or dictating, nor holding everything with "pause"), and never over a reading; otherwise it waits here.
-    pub fn may_speak(&self) -> bool { self.mode == Mode::Standby && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && self.pending.is_empty() && !self.playing }
+    pub fn may_speak(&self) -> bool { self.mode == Mode::Standby && !self.cancel_open() && self.s.is_none() && self.choice.is_none() && !self.dictating && !self.suspended && self.pending.is_empty() && !self.playing }
     fn release_urgent(&mut self) {
         if self.urgent.is_empty() { return; }
         if self.may_speak() && !self.sound_busy() && self.last_urgent.is_none_or(|t| self.now.saturating_sub(t) >= URGENT_GAP_MS) {
@@ -430,7 +444,7 @@ impl Core {
             Ev::Topics(t) => { self.topics = t; self.all_threads.clear(); }
             Ev::Threads(t) => { self.all_threads = t; self.topics = rank_threads(&self.all_threads, &self.cur_thread); }
             // utterance ids restart with every take of the recorder: what was numbered before belongs to the old take
-            Ev::VoiceOn(on) => { self.send_late(true); self.lost_new_ids(); self.open_new_ids(); self.last_final = None; self.last_reply_utt = 0; self.start_utt = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.word_done_utt = 0; self.spotted_ms = None; self.done_cmd.clear(); self.closed = None; self.ntok_at.clear(); self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
+            Ev::VoiceOn(on) => { self.send_late(true); self.lost_new_ids(); self.open_new_ids(); self.unheard.clear(); self.last_final = None; self.last_reply_utt = 0; self.start_utt = None; self.on = on; self.hinted = false; if !on { self.close_all(); } self.max_utt = 0; self.floor_utt = 0; self.word_done_utt = 0; self.spotted_ms = None; self.done_cmd.clear(); self.closed = None; self.ntok_at.clear(); self.pending.clear(); self.clipped.clear(); self.held_late.clear(); self.hand_late.clear(); self.cur_utt = 0; self.cur_ntok = 0; self.check = None; }
             Ev::Dictating(d) => self.dictating = d,
             Ev::Keyword { word, end_ms } => { self.out.push(Act::Heard(format!("[{word:?}]").to_uppercase())); self.last_final = None; if let Some(role) = self.role_of(word) { self.on_keyword(role, end_ms) } }
             Ev::Onset { utt } => { self.last_final = None; self.on_onset(utt) }
@@ -442,7 +456,8 @@ impl Core {
                 if self.mode == Mode::Command && self.s.is_some() && !normalize(&text).is_empty() && (self.cmd_heard.0 != utt || self.cmd_heard.1 != *text) { self.cmd_heard = (utt, text.clone(), self.now); } self.on_text(utt, text.clone(), false, None); self.on_missed_word(utt, &text, false); }
             // idempotent: the same final delivered again straight away (a shell retry) changes nothing
             Ev::Final { utt, text, speech_ms, no_speech, logprob } => { if !text.trim().is_empty() { self.out.push(Act::Heard(text.clone())); } if self.last_final.as_ref() != Some(&(utt, text.clone())) { self.last_final = Some((utt, text.clone())); self.on_text(utt, text.clone(), true, Some((speech_ms, no_speech, logprob))); self.on_missed_word(utt, &text, true); } }
-            Ev::Failed { utt } => { for l in &mut self.late { l.wait.retain(|u| *u != utt); } if let Some(c) = &mut self.cmd_end { if utt <= c.1 { c.2 = true; } } self.hand_late.retain(|h| h.0 != utt); if self.check.as_ref().is_some_and(|c| c.utt == utt) { self.check = None; } self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
+            Ev::Failed { utt } => { for l in &mut self.late { l.wait.retain(|u| *u != utt); } if let Some(c) = &mut self.cmd_end { if utt <= c.1 { c.2 = true; } } self.hand_late.retain(|h| h.0 != utt); if self.check.as_ref().is_some_and(|c| c.utt == utt && c.undo.is_none()) { self.check = None; } self.pending.remove(&utt); self.clipped.remove(&utt); self.note_transcript_end(); if self.s.is_some() { self.service_noconn(); } }
+            Ev::Unheard { utt } => { self.keep_unheard(utt); self.on_event(Ev::Failed { utt }); }
             Ev::ChunkStarted => {
                 let asked = self.playing;
                 self.playing = true; self.content = true; self.play_tries = 0; self.disarm(Timer::PlayAck);
@@ -684,6 +699,9 @@ impl Core {
         if matches!(k, Kw::Attention | Kw::Potato) { self.spotted_ms = Some(self.now); }
         if self.suspended && k != Kw::Potato { return; }
         self.kw_ms[i] = Some(self.now);
+        // 🧑 2026-12-26 "after I said the end keyword, it first responded with the normal end notification sound. But almost immediately ... Played the cancellation sound": the reply is said;
+        // only the cancel word in a transcript discards it now, not a sound the device took for it
+        if k == Kw::Tornado && self.s.as_ref().is_some_and(|s| s.verifying) { self.log("the device heard the cancel word after the end word: only a transcript with it cancels the reply"); return; }
         // 🧑 a control word cuts every sound and prompt at once
         if self.cur_sound.is_some() || !self.jobs.is_empty() { self.interrupt(); }
         // a start or command word right after the end word: the reply goes now and the word opens its own session, never swallowed
@@ -702,7 +720,8 @@ impl Core {
                 if let (Some(s), Mode::Input) = (&self.s, self.mode) {
                     let undo = (s.clone(), self.mode, self.floor_utt);
                     self.cancel_session();
-                    if let Some(utt) = bind { self.check = Some(KwCheck { kw: k, utt, n: self.n_opened, denied: false, undo: Some(undo), held: vec![] }); }
+                    // nothing being transcribed: the transcript to come next must hold the word
+                    self.check = Some(KwCheck { kw: k, utt: bind.unwrap_or(self.max_utt + 1), n: self.n_opened, denied: false, undo: Some(undo), held: vec![] });
                     false
                 } else { if self.s.is_some() { self.cancel_session(); } else if self.choice.is_some() { self.cancel_choice(); } false }
             }
@@ -770,15 +789,18 @@ impl Core {
     /// A transcript of the utterance a spotter hit was bound to (`KwCheck`): the keyword in it confirms the hit; a final with words and without it undoes what the hit did.
     /// Returns true when the transcript was used up by the undo (it is not heard as anything else).
     fn check_kw(&mut self, utt: u64, text: &str, fin: bool) -> bool {
+        // the cancel word in any transcript since the reply opened confirms it
+        if self.check.as_ref().is_some_and(|c| c.kw == Kw::Tornado && c.undo.as_ref().is_some_and(|u| utt > u.2)) && self.kw_heard(Kw::Tornado, text) { self.check = None; return false; }
         let Some(c) = self.check.clone().filter(|c| c.utt == utt && !c.denied) else { return false };
         // the end word in another script (a later segment, a short Han tail: `cut_end_word`) is the end word too
         let end_cut = c.kw == Kw::Tomato && self.s.as_ref().is_some_and(|s| Self::cut_end_word(s, text.to_string()).trim() != text.trim());
         if end_cut || self.kw_heard(c.kw, text) { self.check = None; return false; }
         if !fin { return false; }
-        // a transcript without words says nothing about the hit (a streaming recognizer often ends an utterance empty): the hit stands
-        if normalize(text).is_empty() { self.check = None; return false; }
+        // a transcript without words says nothing about the hit (a streaming recognizer often ends an utterance empty): the hit stands (a cancel does not: `settle_cancel`)
+        let none = |c: &mut Core| { if c.check.as_ref().is_some_and(|k| k.undo.is_none()) { c.check = None; } false };
+        if normalize(text).is_empty() { return none(self); }
         // 🧑 2026-12-20 "I get cut off while I speak": a start word transcribed as a lone filler ("嗯。") says nothing about the hit either: it stands
-        if normalize(&drop_han(text)).is_empty() && text.chars().filter(|c| c.is_alphanumeric()).count() <= 2 { self.check = None; return false; }
+        if normalize(&drop_han(text)).is_empty() && text.chars().filter(|c| c.is_alphanumeric()).count() <= 2 { return none(self); }
         let same = self.n_opened == c.n;
         match c.kw {
             Kw::Attention => {
@@ -818,23 +840,70 @@ impl Core {
                 true
             }
             Kw::Tornado => {
-                self.check = None;
-                let Some((s, mode, floor)) = c.undo else { return false };
-                if !(same && self.s.is_none() && self.choice.is_none()) { return false; }
-                self.log(&format!("false cancel word: not in the transcript ({text:?}): the reply comes back"));
-                if !self.open_as(mode, reply::Ev::Undo) { return false; }
-                self.lost = None;   // it is open again: nothing to restore
-                self.s = Some(Session { verifying: false, cut: None, done_played: false, after: vec![], to: String::new(), shown: String::new(), ..s });
-                self.floor_utt = floor.min(self.floor_utt);
-                // 🧑 review of 1c49371 #3: a restored reply is sent only by the end word, never by the silence timer (a misheard cancel word may be a real cancel): the ledger's `restored`
-                for (u, t) in c.held { self.on_text(u, t, true, None); }
-                self.show();
+                self.undo_cancel(&format!("not in the transcript ({text:?})"));
                 false
             }
             // 🧑 2026-12-04 "the end sound means the session is over": a transcript without the end word never takes it back; its words join the reply that goes
             // (1c49371 reopened the reply here, against that rule: web scenario endSoundEndsTheSessionForGood passed only while a repeated VoiceOn lost the utterance)
             Kw::Tomato => { self.check = None; false }
         }
+    }
+    /// The reply a false cancel word discarded is open again, unless another session opened since (then it stays kept for "restore").
+    fn undo_cancel(&mut self, why: &str) {
+        let Some(c) = self.check.take() else { return };
+        let Some((s, mode, floor)) = c.undo else { return };
+        if !(self.n_opened == c.n && self.s.is_none() && self.choice.is_none()) { return; }
+        self.log(&format!("false cancel word: {why}: the reply comes back"));
+        if !self.open_as(mode, reply::Ev::Undo) { return; }
+        self.lost = None;   // it is open again: nothing to restore
+        self.s = Some(Session { verifying: false, cut: None, done_played: false, after: vec![], to: String::new(), shown: String::new(), ..s });
+        self.floor_utt = floor.min(self.floor_utt);
+        // 🧑 review of 1c49371 #3: a restored reply is sent only by the end word, never by the silence timer (a misheard cancel word may be a real cancel): the ledger's `restored`
+        for (u, t) in c.held { self.on_text(u, t, true, None); }
+        self.show();
+        self.arm_session_timer();
+    }
+    /// A cancel word heard on the device that no transcript confirmed yet.
+    fn cancel_open(&self) -> bool { self.check.as_ref().is_some_and(|c| c.undo.is_some()) }
+    /// 🧑 2026-12-26 "cancellation words should be strict, so they don't happen randomly": after every event, a cancel word heard on the device that no transcript holds by the time the
+    /// transcripts are in gives the reply back.
+    fn settle_cancel(&mut self) {
+        let Some(c) = self.check.as_ref().filter(|c| c.undo.is_some()) else { return };
+        if self.n_opened != c.n || !self.on { self.check = None; return; }
+        let floor = c.undo.as_ref().map_or(0, |u| u.2);
+        let waits = self.pending.keys().any(|u| *u > floor && *u <= c.utt);
+        if waits || self.kw_ms[Kw::Tornado as usize].is_some_and(|t| self.now.saturating_sub(t) < SPOT_WAIT_MS) { return; }
+        self.undo_cancel("no transcript holds it");
+    }
+    /// Speech of a reply that is open, waits for its last words, was sent by hand, or was discarded by a cancel word not confirmed yet.
+    fn reply_speech(&self, utt: u64) -> bool {
+        (self.mode == Mode::Input && utt > self.floor_utt && self.s.as_ref().is_some_and(|s| !s.after.contains(&utt))) || self.owed(utt)
+            || self.late.iter().any(|l| l.wait.contains(&utt)) || self.hand_late.iter().any(|h| h.0 == utt)
+            || self.check.as_ref().is_some_and(|c| utt <= c.utt && c.undo.as_ref().is_some_and(|u| utt > u.2))
+    }
+    /// `utt` will have no transcript: its reply keeps an empty piece in its place, and its audio goes with the reply.
+    fn keep_unheard(&mut self, utt: u64) {
+        if self.dictating || !self.reply_speech(utt) { return; }
+        if self.hand_late.iter().any(|h| h.0 == utt) {
+            self.log("speech of the reply sent by hand could not be transcribed: its audio goes by itself");
+            self.out.push(Act::Unheard(vec![utt])); self.out.push(Act::Send(String::new(), self.cur_thread.clone()));
+            return;
+        }
+        let pieces = if let Some(l) = self.late.iter_mut().find(|l| l.wait.contains(&utt)) { &mut l.s.pieces }
+            else if let Some((s, _, _)) = self.check.as_mut().filter(|c| utt <= c.utt).and_then(|c| c.undo.as_mut()) { &mut s.pieces }
+            else if let Some(s) = &mut self.s { &mut s.pieces } else { return };
+        // a preview of it had words: they stay, and the audio goes too
+        pieces.entry(utt).or_default().1 = true;
+        self.unheard.push(utt);
+        self.log(&format!("speech {utt} could not be transcribed: its audio goes with the reply"));
+    }
+    /// The utterances of `s` that go as audio.
+    fn unheard_in(&self, s: &Session) -> Vec<u64> { self.unheard.iter().filter(|u| s.pieces.contains_key(u)).copied().collect() }
+    fn has_unheard(&self) -> bool { self.s.as_ref().is_some_and(|s| !self.unheard_in(s).is_empty()) }
+    fn send_out(&mut self, text: String, to: String, unheard: Vec<u64>) {
+        self.unheard.retain(|u| !unheard.contains(u));
+        if !unheard.is_empty() { self.out.push(Act::Unheard(unheard)); }
+        self.out.push(Act::Send(text, to));
     }
     /// More than 3 words outside Han script: dictation, not a stray noise (background Chinese stays noise: nvim 2026-12-17 16:44).
     fn real_content(text: &str) -> bool { normalize(&drop_han(text)).split_whitespace().count() > 3 }
@@ -930,7 +999,7 @@ impl Core {
         let (Some(s), Mode::Input) = (&self.s, self.mode) else { return };
         // speech after the end word is no part of it
         let wait: Vec<(u64, usize)> = self.pending.keys().filter(|u| (**u > self.floor_utt || self.owed(**u)) && !s.after.contains(u)).map(|u| (*u, self.closed.filter(|c| c.0 == *u).map_or(0, |c| c.1))).collect();
-        if normalize(&Self::compose(s)).is_empty() && (wait.is_empty() || self.lost.as_ref().is_some_and(|l| l.back.is_none() && !normalize(&Self::compose(&l.s)).is_empty())) { return; }
+        if normalize(&Self::compose(s)).is_empty() && self.unheard_in(s).is_empty() && (wait.is_empty() || self.lost.as_ref().is_some_and(|l| l.back.is_none() && !normalize(&Self::compose(&l.s)).is_empty())) { return; }
         self.lost = Some(Lost { s: s.clone(), wait, back: None });
     }
     /// Utterance ids start again: the kept reply no longer waits for transcripts by id; its words stay.
@@ -966,7 +1035,7 @@ impl Core {
     /// The command "restore": the last cancelled reply is open again, as a new reply (its words were never sent, so they go at most once: the ledger's rule); the human goes on speaking, sends or cancels it.
     fn restore(&mut self) {
         self.close_session();
-        let kept = self.lost.take_if(|l| l.back.is_none()).filter(|l| !normalize(&Self::compose(&l.s)).is_empty() || !l.wait.is_empty());
+        let kept = self.lost.take_if(|l| l.back.is_none()).filter(|l| !normalize(&Self::compose(&l.s)).is_empty() || !l.wait.is_empty() || !self.unheard_in(&l.s).is_empty());
         let Some(l) = kept else {
             self.log("restore: no cancelled reply");
             self.say(Prompt::Help(if self.cfg.chinese_ui { "没有可以恢复的内容" } else { "Nothing to restore." }.into()));
@@ -974,7 +1043,7 @@ impl Core {
         };
         self.log("restore: the cancelled reply is open again");
         if !self.open_as(Mode::Input, reply::Ev::Open) { self.lost = Some(l); return; }
-        let waits = |u: &u64| l.wait.iter().any(|w| w.0 == *u);
+        let waits = |u: &u64| l.wait.iter().any(|w| w.0 == *u) || self.unheard.contains(u);
         let fixed = join(&l.s.fixed, l.s.stash.iter().map(|x| x.1.as_str()).chain(l.s.pieces.iter().filter(|p| !waits(p.0)).map(|p| p.1.0.as_str())));
         if let Some(s) = &mut self.s { s.fixed = fixed; s.pieces = l.s.pieces.iter().filter(|p| waits(p.0)).map(|(u, p)| (*u, (p.0.clone(), false))).collect(); }
         self.restore_utt = Some(self.cur_utt);
@@ -986,7 +1055,7 @@ impl Core {
         if s.verifying || self.mode == Mode::Command { return; }
         self.disarm(Timer::End); self.disarm(Timer::Empty);
         let text = self.text();
-        let empty = normalize(&text).is_empty();
+        let empty = normalize(&text).is_empty() && !self.has_unheard();
         if self.has_pending() { self.arm(if empty { Timer::Empty } else { Timer::End }, EMPTY_RETRY_MS); return; }   // speech in progress: its transcript re-arms, the retry is the backstop
         if !empty {
             let ms = if strip_end(&text, &self.cfg.end).is_some() { END_QUIET_MS } else { self.cfg.long_silence_ms };
@@ -1038,7 +1107,7 @@ impl Core {
     fn on_timer(&mut self, t: Timer) {
         match t {
             Timer::Empty => {
-                if self.s.is_none() || self.mode == Mode::Command || !normalize(&self.text()).is_empty() { return; }
+                if self.s.is_none() || self.mode == Mode::Command || !normalize(&self.text()).is_empty() || self.has_unheard() { return; }
                 // 🧑 2026-11-30 "my first input was cut cut off randomly, and then, the first half was thrown out": still talking (or a transcript not back) never closes the session
                 if self.has_pending() || self.now.saturating_sub(self.last_speech_ms) < EMPTY_HOLD_MS { self.arm(Timer::Empty, EMPTY_RETRY_MS); return; }
                 self.close_session();
@@ -1054,7 +1123,7 @@ impl Core {
                 if self.command_end_pending() && waited < TRANSCRIBE_WAIT_MS { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); }
             }
             Timer::Command if self.name_due && !self.has_pending() && self.now.saturating_sub(self.cmd_heard.2) >= EMPTY_RETRY_MS => { self.close_session(); self.drop_command_earcon(); self.switch_to(""); }
-            Timer::Command => { if self.s.is_some() && (!self.pending.is_empty() || (self.now.saturating_sub(self.cmd_heard.2) < EMPTY_HOLD_MS && self.s.as_ref().is_some_and(|s| self.now.saturating_sub(s.opened) < 30_000))) { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
+            Timer::Command => { if self.s.is_some() && (self.pending.keys().any(|u| !self.late.iter().any(|l| l.wait.contains(u))) || (self.now.saturating_sub(self.cmd_heard.2) < EMPTY_HOLD_MS && self.s.as_ref().is_some_and(|s| self.now.saturating_sub(s.opened) < 30_000))) { self.arm(Timer::Command, EMPTY_RETRY_MS); } else { self.end_command(); } }
             // the answer is being said or transcribed
             Timer::Choice if self.pending.values().any(|t| self.now.saturating_sub(*t) < CHOICE_ANSWER_MS) => self.arm(Timer::Choice, EMPTY_RETRY_MS),
             Timer::Choice => self.cancel_choice(),
@@ -1116,6 +1185,8 @@ impl Core {
         if self.s.as_ref().is_some_and(|s| s.verifying) && strip_end(&text, &self.cfg.end).is_some() { self.end_heard = true; }
         if self.s.as_ref().is_some_and(|s| s.verifying && s.after.contains(&utt)) {
             if strip_end(&text, &self.cfg.end).is_some() { if let Some(s) = &mut self.s { s.after.retain(|u| *u != utt); } }
+            // the cancel word said after the end word, while the reply waits for its last words
+            else if fin && has_cancel_word(&self.zh_fix(&text), &self.cfg.cancel) { self.pending.remove(&utt); self.clipped.remove(&utt); self.cancel_session(); return; }
             else { self.held_late.push((utt, text, fin, q)); return; }
         }
         let onset = if fin { self.clipped.remove(&utt); self.pending.remove(&utt) } else { None };
@@ -1709,7 +1780,9 @@ impl Core {
                 .map(|u| (*u, s.pieces.get(u).map_or(0, |p| p.0.split_whitespace().count()))).collect()
         };
         if input { let t = normalize(&self.text()); if !t.is_empty() { self.last_reply = (t, self.now); } }
+        let unheard = self.s.as_ref().map(|s| self.unheard_in(s)).unwrap_or_default();
         self.close_session();
+        if !unheard.is_empty() { self.send_out(String::new(), self.cur_thread.clone(), unheard); }
         if !owed.is_empty() { self.log(&format!("draft sent by hand while {} utterance(s) of the reply were still being transcribed: their words come as a new reply", owed.len())); }
         self.hand_late.extend(owed);
     }
@@ -1741,16 +1814,17 @@ impl Core {
     /// Sends the replies whose last words are in (`all`: every one, with the words there are).
     fn send_late(&mut self, all: bool) {
         // in the order they were said: a later reply waits for the one before it
-        while self.late.first().is_some_and(|l| all || l.wait.is_empty() || self.now.saturating_sub(l.at) >= TRANSCRIBE_WAIT_MS) {
-            let l = self.late.remove(0);
+        while self.late.first().is_some_and(|l| all || l.wait.is_empty() || self.now.saturating_sub(l.at) >= REPLY_WAIT_MS) {
+            let mut l = self.late.remove(0);
             for u in &l.wait { self.pending.remove(u); self.clipped.remove(u); }
+            let mut unheard = self.unheard_in(&l.s); unheard.append(&mut l.wait);
             let raw = Self::cut_end_word(&l.s, Self::compose(&l.s));
             let text = clean(&raw, &self.cfg);
-            if has_cancel_word(&raw, &self.cfg.cancel) { self.log("the late reply ends with the cancel word: not sent"); continue; }
-            if normalize(&text).is_empty() { self.log("the late reply has no words: not sent"); continue; }
+            if has_cancel_word(&raw, &self.cfg.cancel) { self.log("the late reply ends with the cancel word: not sent"); l.s.verifying = false; self.lost = Some(Lost { s: l.s, wait: vec![], back: None }); continue; }
+            if normalize(&text).is_empty() && unheard.is_empty() { self.log("the late reply has no words: not sent"); continue; }
             self.log("the last words are in: sending the reply that waited for them");
             self.last_reply = (normalize(&text), self.now);
-            self.out.push(Act::Send(text, l.to));
+            self.send_out(text, l.to, unheard);
         }
     }
     fn send_reply(&mut self, why: Why) {
@@ -1762,9 +1836,10 @@ impl Core {
         let src = s.pieces.keys().chain(s.stash.iter().map(|x| &x.0)).copied().max();
         let to = if s.verifying && !s.to.is_empty() { s.to.clone() } else { self.cur_thread.clone() };
         // the reply's clips still being transcribed (a stream has none: its words come from the open microphone)
-        let wait: Vec<u64> = if why == Why::ControlAfterEnd && !self.stream_seen { self.pending.keys().filter(|u| **u > self.floor_utt && self.clipped.contains(u) && !s.after.contains(u)).copied().collect() } else { vec![] };
-        let facts = reply::Text { empty: key.is_empty() && wait.is_empty(), cancel_word: has_cancel_word(&raw, &self.cfg.cancel),
-            same_as_last: self.last_reply.0 == key && self.now.saturating_sub(self.last_reply.1) < DUP_MS, new_speech: !wait.is_empty() || src.is_some_and(|u| u > self.last_reply_utt) };
+        let wait: Vec<u64> = if !self.stream_seen { self.pending.keys().filter(|u| (why != Why::EndWord || **u < self.cur_utt) && (**u > self.floor_utt || self.owed(**u)) && self.clipped.contains(u) && !s.after.contains(u)).copied().collect() } else { vec![] };
+        let unheard = self.unheard_in(s);
+        let facts = reply::Text { empty: key.is_empty() && wait.is_empty() && unheard.is_empty(), cancel_word: has_cancel_word(&raw, &self.cfg.cancel),
+            same_as_last: self.last_reply.0 == key && self.now.saturating_sub(self.last_reply.1) < DUP_MS, new_speech: !wait.is_empty() || !unheard.is_empty() || src.is_some_and(|u| u > self.last_reply_utt) };
         let why_s = match why { Why::EndWord => "end word", Why::EndHeard => "end word (heard on device)", Why::ControlAfterEnd => "a control word after the end word", Why::Timer => "end timer" };
         if facts.cancel_word { self.keep_lost(); }
         let verdict = self.reply(reply::Ev::Finish(why, facts));
@@ -1782,7 +1857,7 @@ impl Core {
                 self.last_reply = (key, self.now); self.last_reply_utt = wait.iter().copied().chain(src).max().unwrap_or(self.cur_utt);
                 if !s.done_played { self.earcon(Earcon::Done); }
                 if to != self.cur_thread { self.log(&format!("the reply goes to {to}, where it was dictated (the thread shown changed after the end word)")); }
-                if wait.is_empty() { self.out.push(Act::Send(text, to)); }
+                if wait.is_empty() { self.send_out(text, to, unheard); }
                 else { self.log(&format!("its last words are still being transcribed ({}): it goes when they are there", wait.len())); self.late.push(Late { s, to, wait, at: self.now }); }
             }
             // the very words of the reply just sent, from no newer utterance: a replay, not sent twice
@@ -1955,6 +2030,7 @@ impl Core {
         w.b(self.end_misheard);
         w.list(&[] as &[u64], |w, u| w.u(*u));   // was: the old threads, by age
         w.u(self.choice.as_ref().map_or(0, |c| c.tries) as u64);
+        w.list(&self.unheard, |w, u| w.u(*u));
         w.0.join("\x1f")
     }
 
@@ -2025,7 +2101,8 @@ impl Core {
             c.late = r.list(|r| Some(Late { s: r_session(r)?, to: r.s()?, wait: r.list(|r| r.u())?, at: r.u()? })).unwrap_or_default();
             c.end_misheard = r.b().unwrap_or(false);
             r.list(|r| r.s());
-            if let (Some(c), Some(n)) = (&mut c.choice, r.u()) { c.tries = n as u8; }
+            let tries = r.u(); if let (Some(c), Some(n)) = (&mut c.choice, tries) { c.tries = n as u8; }
+            c.unheard = r.list(|r| r.u()).unwrap_or_default();
         }
         // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
         let l = &c.ledger;
