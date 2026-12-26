@@ -46,12 +46,12 @@ begin() { # TASK TOOL MODEL
 turns() { # TOOL MODEL
     secs=$((seconds + ${#1})); task=$1_turns.md; at=$(begin $task $1 $2); within 45 "said $at READY" "$task did not start"
     echo "What is 30+3? Do not run any command, amh neither: end your turn with only the number." | "$amh" tell agent $task --task-file boss.md --human > /dev/null || fail "$task tell"
-    within 45 "said $at 'end of turn.*33'" "$task: the reply did not go on"
+    within 45 "said $at 33" "$task: the reply did not go on" # some models tell it with amh nevertheless
     echo "Run \`timeout $secs tail -f /dev/null\` in the foreground, then say nothing." | "$amh" tell agent $task --task-file boss.md > /dev/null
     within 30 "pgrep -f '^timeout $secs tail' > /dev/null && state $task running" "$task does not run the command"
     sleep 1; "$amh" agent interrupt $task --task-file boss.md "Stop that. Tell your manager the result of 50+5, only the number." > /dev/null || fail "$task interrupt"
     within 45 "said $at 55" "$task did not read the message after the interrupt"
-    within 9 "state $task ready" "$task is not ready after the interrupt"
+    within 30 "state $task ready" "$task is not ready after the interrupt" # the state is of the watcher's last scan
     pkill -f "^timeout $secs tail" # Codex lets the command of an interrupted turn go on
 }
 # A question makes the agent `stuck` until it is answered, in the form in which amh passes on the human's answer.
