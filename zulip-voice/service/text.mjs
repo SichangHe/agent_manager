@@ -221,20 +221,21 @@ const COMMAND_VOCAB = new Set('attention potato tornado katana tomato macaroni b
 /** Chinese hearings of the start word "attention" by the server's recognizer (2026-11-30 logs: 二天神). */
 export const START_ZH = /^(二天神|二天身|爱天神|阿天神|额天神|艾天神|阿腾神|二腾神)[。.,，!！、]*/;
 const syllables = w => (soundKey(w).match(/a/g) ?? []).length;
-/** `w` (lowercase letters) is the cancel word (or the command word, by the same rule): itself, or a sound-alike with the same number of syllables (the core's `is_cancel_word`). */
-export function isCancelWord(w, cancel) { return !!w && (w === cancel || (soundsLikeWord(cancel, [w]) && syllables(w) === syllables(cancel))); }
+/** `w` (lowercase letters) is the cancel word: only itself (the core's `is_cancel_word`). 🧑 2026-12-26 "cancellation words should be strict": "pollute" sounded like "potato" and the reply was thrown away. */
+export const isCancelWord = (w, cancel) => !!w && w === cancel;
+/** `w` is the command word: itself, or a sound-alike with the same number of syllables (the core's `is_command_word`). */
+export function isCommandWord(w, command) { return !!w && (w === command || (soundsLikeWord(command, [w]) && syllables(w) === syllables(command))); }
 export function assembleReply(texts, {cancelWord = ROLE_TOKEN.cancel, commandWord = ROLE_TOKEN.command} = {}) {
   const tokens = t => t.split(/\s+/).filter(Boolean), flat = w => w.toLowerCase().replace(/[^a-z]/g, '');
   const parts = [];
   for (const raw of texts) {
     const words = tokens(raw ?? '');
-    // 🧑 2026-12-22 "it says reply was cancelled ... fix this bug forever": "we turned a bit off" was taken for the cancel word and the whole reply thrown away. The same rule as the
-    // core's `is_cancel_word` (grammar.rs): the word itself, or a sound-alike with as many syllables ("turned" has one, "tornado" three)
+    // 🧑 2026-12-22 "it says reply was cancelled ... fix this bug forever": "we turned a bit off" was taken for the cancel word and the whole reply thrown away. The core's rule (`is_cancel_word`): only the word itself
     if (words.some(w => isCancelWord(flat(w), cancelWord))) return {text: '', discard: true, why: 'cancel word'};
     if (words.some(w => soundsLikeWord('kangaroo', [flat(w)]))) return {text: '', discard: true, why: 'retired end word (command speech)'};   // "kangaroo" no longer ends a reply: hearing it (Cangaroo, Canguro) means control speech, so nothing is sent
     // 🧑 2026-11-30 "the start word being included in the message and being included as Chinese, 二天神": a leading start word (or its Chinese hearing) is never reply text
     if (!parts.length) { while (words.length && START_ZH.test(words[0])) { const rest = words[0].replace(START_ZH, ''); if (rest) { words[0] = rest; break; } words.shift(); } const c = leadingControlCount('attention', words); if (c) words.splice(0, c); }
-    const at = words.findIndex(w => isCancelWord(flat(w), commandWord));
+    const at = words.findIndex(w => isCommandWord(flat(w), commandWord));
     const kept = stripTrailingControl(removeControlWords(stripTrailingControl(at >= 0 ? words.slice(0, at) : words, 'tomato', ['over'])), 'kangaroo');
     if (kept.length) parts.push(kept.join(' '));
   }

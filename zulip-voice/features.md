@@ -66,7 +66,7 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
 - End word ("tomato"): ends and sends; also ends after silence.
   - web: done (grammar.mjs `stripResumePhrase`, voicecontrol.mjs; long silence default 20 s)
   - nvim: done (handsfree.lua `strip_end_word`; long silence default 6 s, `voice.long_silence_s`)
-- Cancel word ("potato", plus "cancel", "never mind", "scratch that", "forget it"): discards the reply or command anywhere.
+- Cancel word ("potato", only exactly this word): discards the reply or command anywhere. "Cancel", "never mind", "scratch that" and "forget it" leave command mode, and are text in a reply.
   - web: done (grammar.mjs `isCancel`, `hasCancelWord`, `endsWithCancel`)
   - nvim: done (handsfree.lua `ends_with_cancel`, commands.lua)
 - Restore: the command "restore" (or "undo") opens the last cancelled reply again, with the words that were still being transcribed when it was cancelled. One reply is kept, until another with words is cancelled; it survives a reload.

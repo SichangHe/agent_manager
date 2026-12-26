@@ -191,23 +191,22 @@ fn aliased(table: &[(&str, &[&str])], word: &str, n: &str) -> bool { table.iter(
 pub fn is_command_word(w: &str, command: &str) -> bool { let n = normalize(w); is_rare_word(&n, command) || aliased(&COMMAND_ALIASES, command, &n) }
 /// The whole utterance is one mishearing that is also an ordinary word: "potato" said alone came out as "Poor." (nvim log 2026-11-28 10:25:43).
 pub fn is_command_alone(text: &str, command: &str) -> bool { aliased(&COMMAND_ALIASES_ALONE, command, &normalize(text)) }
-/// `n` (normalized) is a hearing of the command or cancel word `word`: the same sound within one edit, and as many syllables (🧑 2026-12-13 web log: "turned" (`tarnad`) cancelled two
+/// `n` (normalized) is a hearing of the command word `word`: the same sound within one edit, and as many syllables (🧑 2026-12-13 web log: "turned" (`tarnad`) cancelled two
 /// replies as "tornado" (`tarnada`); as the command word it would cut the reply off there).
 fn is_rare_word(n: &str, word: &str) -> bool {
     let syllables = |x: &str| sound_key(x).matches('a').count();
     !n.is_empty() && (n == word || (sounds_like_word(word, &[n]) && syllables(n) == syllables(word)))
 }
-pub fn is_cancel_word(w: &str, cancel: &str) -> bool { is_rare_word(&normalize(w), cancel) }
-/// A whole utterance that cancels: "cancel", "never mind", or only the rare cancel word.
-pub fn is_cancel(t: &str, cancel: &str) -> bool {
+/// Only the word itself, never a word that sounds like it: "pollute" was taken for "potato" and threw away two long replies (🧑 2026-12-26 "cancellation words should be strict, so they
+/// don't happen randomly. Typos are unacceptable. I can say the cancellation word several times", "never let this happen again"). It is the only one: "never mind" at the end of a reply is
+/// text (🧑 "Of course, we should only have one cancellation word.").
+pub fn is_cancel_word(w: &str, cancel: &str) -> bool { let n = normalize(w); !n.is_empty() && n == cancel }
+/// In command mode and as the answer to a question, where no reply can be lost: these words leave it too.
+pub fn leaves_command(t: &str, cancel: &str) -> bool {
     matches!(t, "cancel" | "cancel that" | "never mind" | "scratch that" | "forget it") || (!t.is_empty() && t.split(' ').all(|x| is_cancel_word(x, cancel)))
 }
-/// The rare cancel word counts anywhere in an utterance.
+/// The cancel word counts anywhere in an utterance.
 pub fn has_cancel_word(t: &str, cancel: &str) -> bool { normalize(t).split(' ').any(|w| is_cancel_word(w, cancel)) }
-/// The last sentence of `text` is only a cancel phrase ("Some reply. Cancel.").
-pub fn ends_with_cancel(t: &str, cancel: &str) -> bool {
-    t.split(['.', '!', '?']).map(normalize).filter(|x| !x.is_empty()).next_back().is_some_and(|l| is_cancel(&l, cancel))
-}
 /// `ws` without any word that sounds like control word `name`.
 pub fn remove_control(ws: &[&str], name: &str) -> Vec<String> { ws.iter().filter(|w| !sounds_like(name, &[w])).map(|w| w.to_string()).collect() }
 
@@ -467,13 +466,10 @@ pub fn after_restore(t: &str) -> String {
     let i = norm.iter().take_while(|w| RESTORE_TAIL.contains(&w.as_str())).count();
     ws[i..].join(" ")
 }
-/// The text said before the cancel word, or before the cancel phrase it ends with ("Some reply. Cancel.").
+/// The text said before the cancel word.
 pub fn before_cancel(t: &str, cancel: &str) -> String {
     let ws = words(t);
-    if let Some(i) = ws.iter().position(|w| has_cancel_word(w, cancel)) { return ws[..i].join(" "); }
-    if !ends_with_cancel(t, cancel) { return t.to_string(); }
-    let body = t.trim_end_matches(|c: char| !c.is_alphanumeric());
-    body.rfind(['.', '!', '?']).map_or(String::new(), |i| body[..=i].trim().to_string())
+    ws.iter().position(|w| has_cancel_word(w, cancel)).map_or_else(|| t.to_string(), |i| ws[..i].join(" "))
 }
 
 /// Words after the command word, parsed in order: "next three back one switch to human manager". Names after "switch to" take the rest of the utterance.
@@ -513,7 +509,7 @@ pub fn parse_commands(text: &str, command: &str, cancel: &str) -> Vec<Cmd> {
             out.push(Cmd::Help(g));
             continue;
         }
-        if is_cancel(&ts[..ts.len().min(2)].join(" "), cancel) || is_cancel_word(ts[0], cancel) || ts[0] == "cancel" { out.push(Cmd::Cancel); break; }
+        if leaves_command(&ts[..ts.len().min(2)].join(" "), cancel) || is_cancel_word(ts[0], cancel) || ts[0] == "cancel" { out.push(Cmd::Cancel); break; }
         if let Some(take) = (1..=ts.len().min(5)).rev().find(|n| nav_command(&ts[..*n].join(" ")).is_some()) {
             let nav = nav_command(&ts[..take].join(" ")).unwrap_or_else(|| unreachable!());
             ts.drain(..take);

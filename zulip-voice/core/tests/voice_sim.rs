@@ -2006,13 +2006,12 @@ fn a_partial_with_the_word_inside_a_sentence_waits_for_the_final() {
 /// 🧑 2026-12-23 "if I say the cancel word. By mistake, I want to save what I just said earlier. So we need a command to restore previous input."
 #[test]
 fn restore_brings_a_cancelled_reply_back() {
-    for (how, command) in [("spotted", "Restore."), ("spotted", "Restore my previous input."), ("spotted", "Undo."), ("text", "Restore previous input."), ("one utterance", "Restore."), ("phrase", "Undo the cancel.")] {
+    for (how, command) in [("spotted", "Restore."), ("spotted", "Restore my previous input."), ("spotted", "Undo."), ("text", "Restore previous input."), ("one utterance", "Restore."), ("text", "Undo the cancel.")] {
         let mut e = env(); e.start();
         e.kw(Kw::Attention); e.speak("Fix the build first");
         match how {
             "spotted" => { e.kw(Kw::Tornado); e.speak("Tornado."); }
             "text" => e.speak("Tornado."),
-            "phrase" => e.speak("Never mind."),
             _ => { e.say(&["Then run the"], "Then run the tests. Tornado.", 2000); }
         }
         e.after(1500); assert!(!e.core.session_open() && e.sent.is_empty());

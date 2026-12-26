@@ -763,7 +763,7 @@ impl Core {
                 Kw::Attention => (0..ws.len()).any(|i| after_start(&ws[i..].join(" "), &c.start).is_some()),
                 Kw::Potato => ws.iter().any(|w| is_command_word(w, &c.command)) || is_command_alone(t, &c.command),
                 Kw::Tomato => strip_end(t, &c.end).is_some() || split_end(t, &c.end, &c.command).is_some() || ws.iter().any(|w| { let n = normalize(w); n == c.end || sounds_like(&c.end, &[&n]) || (c.end == "tomato" && tomato_by_sound(&n)) }),
-                Kw::Tornado => has_cancel_word(t, &c.cancel) || ends_with_cancel(t, &c.cancel),
+                Kw::Tornado => has_cancel_word(t, &c.cancel),
             }
         })
     }
@@ -1264,7 +1264,7 @@ impl Core {
     fn add_text(&mut self, utt: u64, heard: &str, fin: bool) {
         if self.s.is_none() { return; }
         let cancel = self.cfg.cancel.clone();
-        if has_cancel_word(heard, &cancel) || ends_with_cancel(heard, &cancel) {
+        if has_cancel_word(heard, &cancel) {
             // the words said before the cancel word are kept with the rest of the reply (`Lost`)
             let t = clean(&before_cancel(&self.new_words(heard), &cancel), &self.cfg);
             if let Some(s) = &mut self.s { s.pieces.insert(utt, (t, fin)); }
@@ -1407,7 +1407,7 @@ impl Core {
         });
         let taken = rest.map(|r| (clean(&r, &self.cfg), r)).filter(|(t, r)| {
             // also words that do not resemble the old ones: the first hearing of a sentence is often wrong ("Vocal mill." for "Why do")
-            normalize(t) == normalize(r) && !has_cancel_word(t, &self.cfg.cancel) && !ends_with_cancel(t, &self.cfg.cancel)
+            normalize(t) == normalize(r) && !has_cancel_word(t, &self.cfg.cancel)
         });
         let Some((t, _)) = taken else { self.log(&format!("utterance {utt} worded differently later: not taken")); return };
         self.words_moved |= normalize(&t) != normalize(&piece);
@@ -1642,7 +1642,7 @@ impl Core {
             self.choice = None; self.disarm(Timer::Choice); self.close_session();
             self.voice_switch = Some(self.now); self.switching = true; self.drop_command_earcon(); self.out.push(Act::SwitchThread(name)); return true;
         }
-        if negative(&w) || is_cancel(&w, &self.cfg.cancel) { self.cancel_choice(); self.close_session(); return true; }
+        if negative(&w) || leaves_command(&w, &self.cfg.cancel) { self.cancel_choice(); self.close_session(); return true; }
         if self.s.is_none() {
             // web 2026-12-25 19:57: the name was said twice after "Which agent?", fitted more than one thread, and nothing happened: those threads are offered
             let q = ["switch to ", "go to ", "to ", "agent "].iter().fold(w.clone(), |q, p| q.strip_prefix(p).map(str::to_string).unwrap_or(q));

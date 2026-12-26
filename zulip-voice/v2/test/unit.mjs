@@ -618,7 +618,9 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
   assert.equal(r.discard, false, 'a reply with "turned" in it is not cancelled');
   assert.ok(r.text.startsWith("I'm very confused.") && r.text.includes('we turned a bit'), r.text);
   for (const w of ['turned', 'turn', 'turning']) { assert.equal(isCancelWord(w, 'tornado'), false, w); assert.equal(assembleReply([`Then we ${w} it off, please.`]).text, `Then we ${w} it off, please.`, 'as the command word it cuts nothing off'); }
-  for (const w of ['tornado', 'tornadoes', 'turnado']) assert.equal(isCancelWord(w, 'tornado'), true, w);
+  assert.equal(isCancelWord('tornado', 'tornado'), true);
+  // 🧑 2026-12-26 "cancellation words should be strict": "pollute" threw two long replies away
+  for (const w of ['pollute', 'potatoes', 'polite', 'parity', 'rotate']) { assert.equal(isCancelWord(w, 'potato'), false, w); assert.equal(assembleReply([`Then they ${w} it.`], {commandWord: 'tornado', cancelWord: 'potato'}).text, `Then they ${w} it.`); }
   // a page from before the swap of the default words and one from after it: each reply is read by the words its page sent
   for (const [command, cancel] of [['potato', 'tornado'], ['tornado', 'potato']]) {
     const read = t => assembleReply([canonZh(t, ZH_DEFAULTS, {command, cancel})], {commandWord: command, cancelWord: cancel});
