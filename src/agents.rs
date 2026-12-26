@@ -290,7 +290,8 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
             return Err(format!("amh: cannot start an agent: {missing}{}", omnigent.unwrap_or_default()));
         }
     };
-    let guide = shown(instructions)?;
+    let mut guide = shown(instructions)?;
+    guide.1 = guide.1.trim_end().to_owned() + &crate::roles::instructions(settings, start.name, shown);
     let prompt = work::first_prompt(start.name, &guide, start.request);
     let title = start.name.strip_suffix(".md").unwrap_or(start.name);
     let flag = |key: &str| {

@@ -53,7 +53,6 @@ const KNOWN: &[(&str, Kind)] = &[
     ("human.writer_sessions.*", Text),
     ("human.writer_tasks.*", Text),
     ("human.writers", Text),
-    ("human_manager", Text),
     ("instructions.main_manager", Text),
     ("instructions.manager", Text),
     ("instructions.worker", Text),
@@ -116,6 +115,8 @@ const KNOWN: &[(&str, Kind)] = &[
     ("remind.repeat_report_s", Whole),
     ("remind.stall_reminders", Whole),
     ("report_sink.*", Text),
+    ("role.*.instructions", Text),
+    ("role.*.tasks", Text),
     ("search.command", Text),
     ("stats.usage_db", File),
     ("watch.launchd_label", Text),
@@ -223,6 +224,15 @@ fn joint(values: &BTreeMap<String, String>) -> Vec<String> {
         }
         if !set("run") && !set("tell") {
             found.push(format!("job.{name}: does nothing: it has neither `run` nor `tell`"));
+        }
+    }
+    for role in crate::decide::table_names(values, "role") {
+        let tasks = settings::get(values, &format!("role.{role}.tasks"));
+        if tasks.is_empty() {
+            found.push(format!("role.{role}: nobody has it: `tasks` is not set"));
+        }
+        if tasks.split(',').any(|entry| entry.trim() == crate::roles::MAIN) && !settings::get(values, "main_manager").ends_with(".md") {
+            found.push(format!("role.{role}: `{}` stands for nobody here: `main_manager` must name a task file", crate::roles::MAIN));
         }
     }
     found

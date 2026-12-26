@@ -162,11 +162,14 @@ pub fn chart(
     lines.join("\n") + "\n"
 }
 
-/// Name the human manager in a finished chart.
-pub fn with_human_manager(chart: &str, name: &str) -> String {
-    let mark = |line: &str| match line.trim_start().strip_prefix(name).and_then(|rest| rest.strip_prefix(" [")) {
-        Some(rest) => format!("{}{name} [human manager, {rest}\n", &line[..line.len() - line.trim_start().len()]),
-        None => format!("{line}\n"),
+/// Name the roles of each agent in a finished chart; `roles` gives those of a task file.
+pub fn with_roles(chart: &str, roles: impl Fn(&str) -> Vec<String>) -> String {
+    let mark = |line: &str| match line.trim_start().split_once(" [") {
+        Some((name, rest)) if name.ends_with(".md") => {
+            let roles: String = roles(name).iter().map(|role| format!("{role}, ")).collect();
+            format!("{}{name} [{roles}{rest}\n", &line[..line.len() - line.trim_start().len()])
+        }
+        _ => format!("{line}\n"),
     };
     chart.lines().map(mark).collect()
 }
@@ -234,8 +237,8 @@ mod tests {
             out.starts_with("human (CEO)\n  main.md [manager] 1 open; working\n"),
             "{out}"
         );
-        let named = with_human_manager(&out, "main.md");
-        assert_eq!(named, out.replacen("main.md [manager]", "main.md [human manager, manager]", 1));
+        let named = with_roles(&out, |name| if name == "main.md" { vec!["human_manager".to_owned()] } else { Vec::new() });
+        assert_eq!(named, out.replacen("main.md [manager]", "main.md [human_manager, manager]", 1));
         assert!(out.contains("near.md [worker] 1 open; state unknown\n") && !out.contains("far.md"), "{out}");
         assert!(
             out.contains("      w.md [worker] 1 open; held: quota"),

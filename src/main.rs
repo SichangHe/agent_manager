@@ -51,6 +51,7 @@ mod replies;
 mod request;
 mod requests;
 mod revive;
+mod roles;
 mod settings;
 mod settings_check;
 mod sessions;

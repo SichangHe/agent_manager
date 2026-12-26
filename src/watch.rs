@@ -1994,7 +1994,7 @@ const HUMAN_ITEMS: &str = "amh-human-items.txt";
 /// Tell the human manager which of the human's items (`human.md`) were added or resolved since it was last told.
 // 🧑 "You need a way to know immediately what the human needs to do. I think agents should make \"urgent\" human pending items? Or just human pending items that agents tasks are blocked on? And you watch for those?"
 pub fn tell_human_items(settings: &Settings, store: &Store) -> Result<(), String> {
-    let Some(watcher) = crate::remote::human_manager(settings) else {
+    let Some(watcher) = crate::roles::holder(settings, crate::roles::HUMAN_MANAGER) else {
         return Ok(());
     };
     let watcher = watcher.as_str();
@@ -2073,7 +2073,7 @@ fn oversize_notice(files: &[(String, u64)]) -> String {
 /// Tell the human manager to consolidate agent status, at most every `consolidate.every_h` hours (default 3), and only when agent messages to the human arrived since the last time.
 // 🧑 "Email compression instructions no longer apply / What really is needed is the human manager should consolidate agents status once in a while and tell human what to handle next and prune any trifle that does not really need the human"
 fn notify_consolidation(settings: &Settings, store: &Store) -> Result<(), String> {
-    let Some(name) = crate::remote::human_manager(settings).filter(|_| crate::zulip::enabled(settings)) else {
+    let Some(name) = crate::roles::holder(settings, crate::roles::HUMAN_MANAGER).filter(|_| crate::zulip::enabled(settings)) else {
         return Ok(());
     };
     let every_s: u64 = settings::get(settings, "consolidate.every_h")

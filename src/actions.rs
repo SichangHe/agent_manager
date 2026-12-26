@@ -2251,10 +2251,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 &decide::parse_stalls(&store.record("amh-stalls.txt").unwrap_or_default()),
             );
             omnigent::end_scan();
-            match crate::remote::human_manager(&settings) {
-                Some(name) => crate::org::with_human_manager(&chart, &name),
-                None => chart,
-            }
+            crate::org::with_roles(&chart, |name| crate::roles::of(&settings, name))
         }
         ("agent", "tree") => {
             let active = store.active()?;

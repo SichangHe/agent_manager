@@ -5,9 +5,8 @@
     wait for their IDs
 - posted to
     the urgent channel under the asker's topic (`actions::post_human_item`)
-- the human manager (`remote::human_manager`: the setting `human_manager`,
-    else the main manager of the main machine) is told of each new or
-    resolved item (`watch::tell_human_items`)
+- the agent with the role `human_manager` (`src/roles.rs`) is told of
+    each new or resolved item (`watch::tell_human_items`)
 - kept current
     - 🧑 "You are almost always very outdated.
         Try to find out how to avoid that."

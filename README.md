@@ -61,7 +61,9 @@ modules
     - 🧑 "Separate config file, which should live in .config or something and get committed, and env, which should be in local state or something and include things like where the work_logs is"
     - `config.toml` in the config folder (`$AMH_CFG_DIR`, else `$XDG_CONFIG_HOME/amh`, else `~/.config/amh`): same on every machine, committed; optional
         - `[launch.TOOL]` `model`, `effort`, `manager_model`, `manager_effort`
-        - `human_manager`: the task whose agent manages the human (default: the main manager of the main machine; `none` = nobody); it is told of changes to the human's items and, now and then, to reorder the human's threads; `[consolidate]` `every_h` (default 3): at most that often, only after new agent messages to the human
+        - `[role.NAME]` `tasks` (task files, `prefix*`, or `main_manager`) and `instructions` (a command): these agents also get what the command prints when they start; in `env.toml` for one machine only (`src/roles.rs`); `amh agent org` shows the roles
+            - role `human_manager`: also told of changes to the human's items and, now and then, to reorder the human's threads
+        - `[consolidate]` `every_h` (default 3): at most that often, only after new agent messages to the human
     - `env.toml` in the state folder (`$AMH_STATE_DIR`, else `$XDG_STATE_HOME/amh`, else `~/.local/state/amh`): this machine only, never committed; required
         - `work_logs`, `main_manager`, `[omnigent] url token`, `[mail] agent_address agent_password human_address human_mailbox_config stored_prefix`, `[guest] address name workdir stored_prefix`
     - both files flatten to dotted keys (`mail.agent_address`); `env.toml` wins
@@ -168,7 +170,7 @@ modules
             - 🧑 "No need to email me for this, just handle it": `amh mail handled MAIL --because WORDS` takes the caller's row out of `amh-awaiting.txt` and notes the human's words in the task file
             - human notices are sent once per message and outcome, keys in `amh-told-human.txt`
     - nudges: idle agent with open items is reminded at most every 30 min; the settings `remind.idle_s` and, per tool, `remind.TOOL_idle_s` (e.g. `[remind] codex_idle_s = 300`) change that
-    - human manager (`remote::human_manager`), on the main machine only
+    - the agent with the role `human_manager` (`src/roles.rs`)
         - 🧑 "AMH needs to track which. Agent has this thing, in some way that is not intrusive to the rest of the system."
         - told at once which of the human's items are new or resolved (`watch::tell_human_items`), and every few hours to reorder the threads (`watch::notify_consolidation`)
         - `amh agent org` names it; its instructions are not amh's

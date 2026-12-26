@@ -73,6 +73,10 @@ main_manager = "echo 'Read `amh --help`. You manage other managers.'"
 # [launch]
 # tool = "claude"          # or codex, cursor, antigravity
 
+# [role.reviewer]          # a role of your own: these agents also read what the command prints; in env.toml: on that machine only
+# tasks = "review_*, main_manager"
+# instructions = "cat ~/reviewer.md"
+
 # [launch.claude]          # what new agents run
 # model = "claude-opus-5-6"
 # effort = "high"
