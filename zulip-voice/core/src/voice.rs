@@ -872,6 +872,9 @@ impl Core {
         if self.n_opened != c.n || !self.on { self.check = None; return; }
         let floor = c.undo.as_ref().map_or(0, |u| u.2);
         let waits = self.pending.keys().any(|u| *u > floor && *u <= c.utt);
+        // nothing said, nothing to lose: it stays closed
+        let bare = c.held.is_empty() && c.undo.as_ref().is_some_and(|(s, _, _)| normalize(&Self::compose(s)).is_empty() && self.unheard_in(s).is_empty());
+        if bare && !waits { self.check = None; return; }
         if waits || self.kw_ms[Kw::Tornado as usize].is_some_and(|t| self.now.saturating_sub(t) < SPOT_WAIT_MS) { return; }
         self.undo_cancel("no transcript holds it");
     }

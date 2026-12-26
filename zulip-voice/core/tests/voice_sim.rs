@@ -1455,6 +1455,20 @@ fn cancel_word_only_the_device_heard_discards_nothing() {
         }
     }
 }
+/// An empty reply has nothing to lose: cancelled on the device, it stays closed (web scenario `urgentNoticeWaitsForInputSession`), unless its speech turns out to be words.
+#[test]
+fn cancel_word_on_an_empty_reply_stands() {
+    for how in ["no speech", "empty", "words"] {
+        let mut e = env(); e.start();
+        e.kw(Kw::Attention); e.after(500);
+        if how != "no speech" { e.utt += 1; let u = e.utt; e.ev(Ev::Onset { utt: u }); e.after(300); }
+        e.kw(Kw::Tornado); e.after(500);
+        let u = e.utt; if how == "empty" { said(&mut e, u, ""); } else if how == "words" { said(&mut e, u, "Count the boxes"); }
+        e.after(8000);
+        assert_eq!(e.core.session_open(), how == "words", "{how}: {}", e.acts());
+        assert_eq!(e.opens, if how == "words" { 2 } else { 1 }, "{how}: {}", e.acts()); e.ok();
+    }
+}
 /// The cancel word the device heard is in a transcript, whichever one: the reply is discarded, and stays so.
 #[test]
 fn cancel_word_heard_and_transcribed_discards() {

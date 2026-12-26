@@ -75,6 +75,7 @@ impl Sh {
             Act::StopSound => { if let Some((id, _)) = self.sound { self.sound = Some((id, self.now)); if std::env::var_os("PT_TRACE").is_some() { self.line("STOP", "the sound playing is cut".into()); } } }
             Act::Draft(t) => { if !t.is_empty() { self.line("DRAFT", format!("\"{t}\"")); } }
             Act::Send(t, to) => self.line("SEND", format!("reply to {}: \"{t}\"", if to.is_empty() { &self.current } else { &to })),
+            Act::Unheard(us) => self.line("AUDIO", format!("the audio of speech {us:?} goes with the reply")),
             Act::SwitchThread(n) => { self.line("SWITCH", format!("to \"{n}\"")); self.drop_play(); self.change_thread(n, SWITCH_MS); }
             Act::SwitchBack => { let p = self.prev.clone(); self.line("SWITCH", format!("back to \"{p}\"")); self.drop_play(); self.change_thread(p, SWITCH_MS); }
             Act::SwitchNext(n) => {
