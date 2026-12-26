@@ -377,7 +377,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("because").long("because").value_name("WORDS").help("the human's words, from a message in your own thread, asking you to become the main manager"))
                 .arg(Arg::new("task_file").long("task-file").value_name("NAME.md").help("your task file, when amh cannot tell who you are"))
             )
-            .subcommand(Command::new("rotate").about("Replace a manager with a fresh one that takes over its task and reports.")
+            .subcommand(Command::new("rotate").about("Replace a manager with a fresh one that takes over its task and reports.").long_about("Replace a manager with a fresh one that takes over its task and reports.\n\nTo rotate yourself, give your own task file. The fresh agent runs on the same task file with its open items; the tasks that reported to the old one report to it; a main manager stays the main manager. Then the old agent is stopped, so put what must last into files first.\n\nIt needs the old agent's session. If that is gone:\n  amh task start TASK.md --as-manager --manager human --dir DIR --prompt FILE\nkeeps the task file, the items and the reports just the same.")
                 .arg(Arg::new("who").required(true).value_name("TASK.md").help("the manager's task file"))
                 .arg(Arg::new("tool").long("tool").value_parser(["claude", "codex", "cursor", "antigravity"]).help("default: the same tool"))
                 .arg(Arg::new("model").long("model").help("default: the same model"))

@@ -721,7 +721,8 @@ pub fn start_task(settings: &Settings, store: &Store, new: &NewTask) -> Result<S
             model: given(new.model).unwrap_or(&model),
             effort: given(new.effort).unwrap_or(&effort),
             workdir: new.workdir,
-            guide: work::guide(new.as_manager, false),
+            // A main manager started again by hand, as rotation needs its old session.
+            guide: work::guide(new.as_manager, new.as_manager && new.name == settings::get(settings, "main_manager_task")),
             request: &request,
             record: &request,
         },

@@ -135,6 +135,20 @@ X
     within 20 "\"$mh\" read ${at#omnigent://} 50 > \"$t/got\"; grep -q seen.txt \"$t/got\"" "$task did not get the message"
     for text in "Is it blue?" "boss.md forwarded this from the human" "agent_words from=.boss.md" "the sky is meant" "seen.txt"; do grep -q "$text" "$t/got" || fail "$task did not get: $text"; done
 }
+# A main manager whose session is gone cannot be rotated; started again by hand it is the main manager and keeps its reports.
+recover() {
+    task=lost.md; old=$("$amh" task start $task --task-file boss.md --tool claude --model claude-haiku-5-5 --effort low --dir "$t/work" --prompt "$t/prompt" --as-manager) || fail "$task start"
+    within 45 "said $old READY" "$task did not start"
+    "$amh" task start report.md --task-file $task --tool claude --model claude-haiku-5-5 --effort low --dir "$t/work" --prompt "$t/prompt" > /dev/null || fail "report.md start"
+    sed -i '1i main_manager = "lost.md"' "$t/state/env.toml"
+    "$mh" stop ${old#omnigent://} > /dev/null; mv "$t/mh/agents/${old#omnigent://}" "$t/lost_agent"
+    "$amh" manager rotate $task > "$t/norotate" 2>&1 && fail "$task was rotated without its session"
+    echo "Do nothing. Answer only: ok." > "$t/again"
+    new=$("$amh" task start $task --as-manager --manager human --model claude-haiku-5-5 --dir "$t/work" --prompt "$t/again" 2> "$t/recover_err") || fail "$task again: $(cat "$t/recover_err")"
+    within 20 "\"$mh\" read ${new#omnigent://} 50 | grep -q 'getagentsmd main_manager'" "$task did not get the main manager's instructions"
+    grep -q "^managerat: $new" "$t/records/report.md" || fail "$task lost its report"
+    "$amh" agent org | grep -q "^  lost.md \[manager" || fail "$task is not the main manager"
+}
 # An agent with a role from the settings starts with that role's instructions, others without.
 role() {
     task=role_a.md; at=$(begin $task claude claude-haiku-5-5); within 45 "said $at READY" "$task did not start"
@@ -149,7 +163,7 @@ rotate() {
     "$amh" manager rotate $task --model claude-haiku-5-5 --effort low > "$t/rotated" 2>&1 || fail "$task rotate: $(cat "$t/rotated")"
     new=$(sed -n 's/^runat: //p' "$t/records/$task"); [ "$new" != "$old" ] || fail "$task has the old agent"
 }
-cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui forward role rotate "crash 1 claude claude-haiku-5-5")
+cases=("one claude claude-haiku-5-5" "one codex gpt-6.3-astra" "turns claude claude-haiku-5-5" "turns codex gpt-6.3-astra" "question claude claude-haiku-5-5" "question codex gpt-6.3-astra" replace "manage claude claude-haiku-5-5" "manage codex gpt-6.3-astra" ui forward role rotate recover "crash 1 claude claude-haiku-5-5")
 [ $# -gt 2 ] && cases=("${@:3}")
 jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done
 wait "${jobs[@]}"; kill $watcher
