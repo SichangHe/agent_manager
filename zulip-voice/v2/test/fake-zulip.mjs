@@ -91,6 +91,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
     });
   }
 
+  let uploadSeq = 0;
   let answerMs = 0;   // every answer takes this long (`setAnswerMs`), as on a phone
   const holds = [];   // {pred, after, gate}: `hold()`
   /** One API call from the page. `p` holds the decoded fields. A held call waits for its release: before it is handled (`after: false`), or handled now and answered on release (`after: true`: a stale answer). */
@@ -130,7 +131,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
     if (method === 'POST' && (path === 'user_topics' || path === 'users/me/subscriptions/properties')) return ok({});
     const clip = /^user_uploads\/fake\/tts-(\d+)\.wav$/.exec(path);   // a new link to a clip: links live `linkMs`, about a minute on the real server
     if (method === 'GET' && clip) return ok({url: new URL(audioUrl(Number(clip[1])), origin).href});
-    if (method === 'POST' && path === 'user_uploads') return ok({uri: '/user_uploads/fake/upload.bin'});
+    if (method === 'POST' && path === 'user_uploads') return ok({uri: `/user_uploads/fake/${++uploadSeq}/upload.bin`});
     return err(404, 'BAD_REQUEST', `fake zulip: unhandled ${method} ${path}`);
   }
 

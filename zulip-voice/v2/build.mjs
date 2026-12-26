@@ -7,7 +7,7 @@ import {icon} from './icon.mjs';
 
 const output = process.argv[2];
 if (!output) throw Error('Usage: node build.mjs OUTPUT_DIRECTORY');
-const files = ['index.html', 'using.html', 'latency.mjs', 'playwait.mjs', 'kws.mjs', 'test.html', 'selftest.mjs', 'app.css', 'boot.mjs', 'app.mjs', 'log.mjs', 'model.mjs', 'player.mjs', 'recorder.mjs', 'view.mjs', 'voice.mjs', 'zulip.mjs', 'text.mjs', 'zhpinyin.mjs', 'bpe.mjs', 'store.mjs', 'account.mjs', 'chrome.mjs', 'reads.mjs', 'grammar.mjs', 'gate.mjs', 'turn.mjs', 'ratecap.mjs', 'voicecontrol.mjs', 'vcore.mjs', 'dictation.mjs', 'i18n.mjs', 'recent.mjs', 'keywords.mjs'];
+const files = ['index.html', 'using.html', 'latency.mjs', 'playwait.mjs', 'kws.mjs', 'test.html', 'selftest.mjs', 'app.css', 'boot.mjs', 'app.mjs', 'log.mjs', 'model.mjs', 'player.mjs', 'recorder.mjs', 'view.mjs', 'voice.mjs', 'zulip.mjs', 'text.mjs', 'zhpinyin.mjs', 'bpe.mjs', 'store.mjs', 'account.mjs', 'chrome.mjs', 'reads.mjs', 'grammar.mjs', 'gate.mjs', 'turn.mjs', 'ratecap.mjs', 'voicecontrol.mjs', 'vcore.mjs', 'dictation.mjs', 'i18n.mjs', 'recent.mjs', 'keywords.mjs', 'photos.mjs'];
 const here = name => new URL('./' + name, import.meta.url);
 const nm = name => new URL('./node_modules/' + name, import.meta.url);
 const sources = Object.fromEntries(await Promise.all(files.map(async name => [name, await readFile(here(name), 'utf8')])));

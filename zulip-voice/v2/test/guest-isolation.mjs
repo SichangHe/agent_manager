@@ -45,7 +45,9 @@ function fakeZulip() {
     if (!who) return bad('bad key', 401);
     if (url.pathname.startsWith('/user_uploads/')) {   // download: the uploader, or the relay bot (it sits in every relay channel where uploads are linked)
       const up = uploads.get(url.pathname);
-      return up && (up.owner === who || who === ID.RELAY_BOT) ? new Response(up.bytes) : new Response('no', {status: 404});
+      // or, as in Zulip, whoever sits in a channel where the uploader posted the link (somebody else posting it opens nothing)
+      const linked = up && messages.some(m => m.sender_id === up.owner && m.content.includes(url.pathname) && subs[who]?.has(m.stream_id));
+      return up && (up.owner === who || who === ID.RELAY_BOT || linked) ? new Response(up.bytes) : new Response('no', {status: 404});
     }
     const path = url.pathname.replace('/api/v1/', '');
     const form = opts.body instanceof FormData ? opts.body : null;
@@ -147,6 +149,24 @@ const humanClip = await clip(ID.HUMAN, 'HUMAN SECRET CLIP'), aClip = await clip(
     assert.ok(r.result.error && !r.result.text, 'stt of another user upload fails');
   }
   assert.equal(everywhere('SECRET CLIP').filter(id => id === ID.AR).length, 0, 'no foreign transcript reaches A');
+}
+
+// 3b. Photos in a message (2026-12-26): uploaded with the guest's own key, linked in the guest's own channel. Their agent and the human can open them; another guest cannot, not even by
+// naming the link in a message, nor through the relay, whose bot can read every guest's files.
+{
+  const photo = async who => (await z.api(who).call('POST', 'user_uploads', (() => { const f = new FormData(); f.append('file', new Blob(['PHOTO OF ' + who]), 'trip.png'); return f; })())).uri;
+  const read = async (who, uri) => { const r = await z.fetchImpl(SITE + uri, {headers: {Authorization: 'Basic ' + Buffer.from(z.users[who].email + ':k').toString('base64')}}); return r.ok ? r.text() : null; };
+  const uri = await photo(ID.A);
+  assert.equal(await read(ID.AGENT, uri), null, 'not linked anywhere yet');
+  await z.post(ID.A, ID.ACH, 'chat', `my trip\n[trip.png](${uri})`);
+  for (const who of [ID.A, ID.AGENT, ID.HUMAN]) assert.equal(await read(who, uri), 'PHOTO OF ' + ID.A);
+  assert.equal(await read(ID.B, uri), null, 'B opened the photo of A');
+  const before = z.uploads.size;
+  await ask(ID.B, ID.BR, 'send', {topic: 'chat', items: [{text: `[trip.png](${uri})`}], streamId: ID.BCH});
+  const stt = await ask(ID.B, ID.BR, 'stt', {uri, attachment: `[audio](${uri})`});
+  assert.ok(stt.result.error && !stt.result.text, 'the relay opened the photo of A for B');
+  assert.equal(await read(ID.B, uri), null, 'naming the link opened it');
+  assert.equal(z.uploads.size, before, 'the relay copied a file');
 }
 
 // 4. `send` of a guest goes to that guest's channel as that guest, whatever channel the request names.

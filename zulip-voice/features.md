@@ -184,7 +184,7 @@ Web = `zulip-voice/v2/` (W). Neovim = `/ssd1/sichangheagent/nvim_zulip/lua/zulip
   - web: done (app.mjs `send`)
   - nvim: done (compose buffer, `<CR>`, `:w`)
 - Upload files and photos.
-  - web: done (app.mjs `attach-input`, line ~672)
+  - web: done (photos.mjs): several at once by the paperclip or by dragging them in; of a dragged folder the pictures. Previews with × above the box; at most 30 files of 50 MB. The text goes at once and files still uploading follow in a message of their own, also after a spoken reply
   - nvim: done (`:ZulipUpload PATH` in a compose buffer, conversation.lua `upload`); no photo picker
 - Quote a selection.
   - web: unsure, not found

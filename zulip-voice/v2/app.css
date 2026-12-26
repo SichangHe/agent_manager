@@ -249,3 +249,17 @@ html.side #picker #topics li[aria-current] { background: var(--bg); box-shadow: 
 #kw-help h3 { margin: 8px 0 4px; font-size: 16px; }
 #kw-send { background: var(--accent); color: var(--accent-fg); }
 #kw-send:disabled { opacity: .5; }
+
+/* files added to the message being written */
+#photos { display: flex; gap: 8px; padding: 6px 12px 0; overflow-x: auto; }
+#photos[hidden] { display: none; }
+.photo { position: relative; flex: none; width: 72px; height: 72px; border-radius: 10px; overflow: hidden; background: var(--panel); }
+.photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.photo-name { position: absolute; inset: 24px 4px 4px; font-size: 11px; overflow: hidden; overflow-wrap: anywhere; }
+.photo[data-state="waiting"] img, .photo[data-state="failed"] img { opacity: .4; }
+.photo[data-state="waiting"]::after { content: ''; position: absolute; left: 26px; top: 26px; width: 14px; height: 14px; border-radius: 50%; border: 3px solid var(--fg, currentColor); border-top-color: transparent; animation: spin .8s linear infinite; }
+.photo[data-state="failed"] { outline: 2px solid var(--danger); outline-offset: -2px; }
+.photo-x, .photo-again { position: absolute; z-index: 1; border: 0; border-radius: 50%; width: 28px; height: 28px; font-size: 18px; line-height: 1; background: rgb(0 0 0 / .65); color: #fff; }
+.photo-x { top: 0; right: 0; }
+.photo-again { left: 22px; bottom: 6px; }
+.dropping #composer { outline: 3px dashed var(--accent); outline-offset: -3px; border-radius: 22px; }

@@ -8,6 +8,7 @@ import {createSender, createNav, navFromLegacy, appPolicy, READ, createTap, TAP,
 import {createPlayer} from './player.mjs';
 import {createTurn} from './turn.mjs';
 import {createModel, parsed, itemsOf} from './model.mjs';
+import {createPhotos, dropped, isLocalPath} from './photos.mjs';
 import {hideAllAttachments, agentEl, mineEl, setUnread, topicRow, oldRow, ago} from './view.mjs';
 import {store} from './store.mjs';
 import {ACCOUNT_KEY, login, completeAccount, ensureRelayMuted} from './account.mjs';
@@ -741,7 +742,7 @@ function switchTopic(topic, confirmed = false) {
   store.set('voice2-topic', topic);
   renderPrevButton();
   $('draft').value = store.get('voice2-draft:' + topic, '');
-  autosize();
+  photos.render(); autosize();
   hasEarlier = false;
   renderFeed();
   closePicker();
@@ -826,32 +827,31 @@ function setSide(on) { sideOn = on; store.set('voice2-side', on); applyDock(); }
 $('side-close').onclick = () => { if (docked()) setSide(false); else $('picker').close(); };
 sideMq.addEventListener('change', applyDock);
 
-// ---- attachments: upload to Zulip, then the link goes into the draft like any message text ----
-$('attach').onclick = () => $('attach-input').click();
-$('attach-input').onchange = async e => {
-  const files = [...e.target.files]; e.target.value = '';
-  if (!files.length) return;
-  toast(t('toast.uploading', {n: files.length}));
-  $('attach').classList.add('busy');   // 🧑 buttons show they are loading
-  const links = [];
-  try {
-  for (const file of files) {
+// ---- files added to a message (photos.mjs): previews above the box until it is sent ----
+const photos = createPhotos({tray: $('photos'), current: () => current, urlOf: attUrl, store, log, t, toast, onChange: () => autosize(), voiceBusy: () => vctl.unfinished(), failed: () => cue('upload_failed'),
+  async upload(file) {
     const form = new FormData(); form.append('file', file, file.name || `photo-${Date.now()}`);
     const up = await zulip.call('POST', 'user_uploads', form, {timeoutMs: 120000});
-    log('att', `upload ${file.name} ${file.size}B: ${up.ok ? 'ok' : up.error}`);
-    if (up.ok) links.push(`[${(file.name || 'file').replace(/[\[\]]/g, '')}](${up.data.uri})`);
-    else { cue('upload_failed'); flash('✕'); toast(t('toast.uploadFailed', {name: file.name, error: up.error})); }
-  }
-  } finally { $('attach').classList.remove('busy'); }
-  if (!links.length) return;
-  draftEl.value = [draftEl.value.trimEnd(), ...links].filter(Boolean).join('\n'); autosize(); saveDraft();
-  toast(links.length > 1 ? t('toast.attachedN') : t('toast.attached1'));
-};
+    return up.ok ? {ok: true, uri: up.data.uri} : {ok: false, error: up.error};
+  },
+  post: (topic, text) => enqueue(newLocal(text, null, topic))});
+$('attach').onclick = () => $('attach-input').click();
+$('attach-input').onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) photos.add(files); };
+{ const hasFiles = e => [...e.dataTransfer?.types ?? []].includes('Files'), mark = on => document.documentElement.classList.toggle('dropping', on);
+  document.addEventListener('dragover', e => { if (!hasFiles(e)) return; e.preventDefault(); if (!current) return; e.dataTransfer.dropEffect = 'copy'; mark(true); clearTimeout(mark.t); mark.t = setTimeout(() => mark(false), 300); });   // it fires all the time while something is held over the page
+  document.addEventListener('drop', async e => {
+    mark(false);
+    if (!hasFiles(e)) { if (isLocalPath(e.dataTransfer?.getData('text/plain') || e.dataTransfer?.getData('text/uri-list'))) { e.preventDefault(); toast(t('photo.path')); } return; }
+    e.preventDefault();   // else the browser leaves the page to show the file
+    if (!current) return;
+    const {files, skipped} = await dropped(e.dataTransfer);
+    photos.add(files, skipped);
+  }); }
 
 // ---- composer: typing and sending ----
 const draftEl = $('draft');
 let localCounter = 0;
-function autosize() { draftEl.style.height = 'auto'; $('composer').classList.toggle('tall', dictation.active() || draftEl.value.length > 28 || draftEl.value.includes('\n')); draftEl.style.height = Math.min(draftEl.scrollHeight, innerHeight * 0.4) + 'px'; $('send').disabled = !dictation.active() && !draftEl.value.trim(); }
+function autosize() { draftEl.style.height = 'auto'; $('composer').classList.toggle('tall', dictation.active() || draftEl.value.length > 28 || draftEl.value.includes('\n')); draftEl.style.height = Math.min(draftEl.scrollHeight, innerHeight * 0.4) + 'px'; $('send').disabled = !dictation.active() && !draftEl.value.trim() && !photos.any(current); }
 function saveDraft() { if (current) store.set('voice2-draft:' + current, draftEl.value); }
 draftEl.addEventListener('input', () => { autosize(); saveDraft(); });
 draftEl.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !matchMedia('(pointer: coarse)').matches) { e.preventDefault(); $('composer').requestSubmit(); } });
@@ -924,16 +924,17 @@ function enqueue(local) {
     if (stick) feed.scrollTop = feed.scrollHeight;
   }
   sendStep(0, [local.localId, local.topic, local.text], local.items ? 1 : 0, Number(zulip.isOnline()));
+  if (local.items) photos.follow(local.topic);
   return local;
 }
 function sendLocal(text, items, topic) { return enqueue(newLocal(text, items, topic)); }
 function send() {
   const text = draftEl.value.trim();
-  if (!text || !current) return;
-  vctl.closeForManualSend();
-  draftEl.value = '';
-  saveDraft(); autosize();
-  enqueue(newLocal(text));
+  if (!current || (!text && !photos.any(current))) return;
+  if (text) { vctl.closeForManualSend(); draftEl.value = ''; saveDraft(); }
+  const all = [text, ...photos.take(current)].filter(Boolean).join('\n');
+  autosize();
+  if (all) enqueue(newLocal(all));
 }
 
 /** Unsent messages survive a reload: queued/sending/failed locals are saved (voice clips as base64 WAV) and re-sent with the same id. */
@@ -1460,7 +1461,7 @@ vctl.start();
   if (open && !handoff) { store.set('voice2-open-reply', null); if (open.topic && open.text) { store.set('voice2-draft:' + open.topic, open.text); log('app', 'words of a spoken reply cut off by a reload are back in the box'); } } }
 if (current) draftEl.value = store.get('voice2-draft:' + current, '');
 renderFeed(); renderUnread();
-autosize();
+photos.restore(handoff?.files); autosize();
 if (!handoff) logOpening();
 renderConn(events.info());
 events.start();
@@ -1484,7 +1485,7 @@ window.__voice = {swapLate: () => { swapWaiting = 1; }, saveCache, sendLocal: (t
 /** Tears this version down for a swap and returns what the next one resumes from. Each step is isolated: a failure is logged and the rest still runs. */
 function stop() {
   const wasPlaying = ['playing', 'loading'].includes(player.position().status) && !tap.hold();
-  const handoff = {userHold: tap.hold(), follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD, wasPlaying, vc: vctl.snapshot(), dict: dictation.snapshot()};
+  const handoff = {userHold: tap.hold(), follow, nowMsgId, nowIdx, scrollTop: feed.scrollTop, build: BUILD, wasPlaying, vc: vctl.snapshot(), dict: dictation.snapshot(), files: photos.stop()};
   const step = (what, fn) => { try { fn(); } catch (error) { log('app', `stop ${what}: ${error.message}`); } };
   step('events', () => events.stop());   // the next version registers a fresh queue
   step('cache', () => { clearTimeout(persist.t); saveCache(); });

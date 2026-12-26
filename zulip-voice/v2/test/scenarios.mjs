@@ -222,6 +222,100 @@ scenarios.swapWaitsForTheReply = async ctx => {
   await sleep(1500);
   assert.equal(mine().length, 1, 'the reply was lost or sent twice');
 };
+// A guest, 2026-12-26 "尽快帮我设定对话时可以拖入多张照片的功能": several photos in a message, by the picker or dragged in; a dragged folder had arrived as nothing but its path.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const pick = (app, names) => app.page.setInputFiles('#attach-input', names.map(name => ({name, mimeType: /pdf$/.test(name) ? 'application/pdf' : 'image/png', buffer: PNG})));
+const tray = app => app.page.evaluate(() => [...document.querySelectorAll('#photos .photo')].map(x => `${x.title} ${x.dataset.state}`));
+const ownPosts = fake => fake.messages.filter(m => m.sender_id === HUMAN && m.stream_id === IDS.AMH && m.subject === 'alpha').map(m => m.content);
+const untilPosts = async (fake, n) => { for (let i = 0; i < 200 && ownPosts(fake).length < n; i++) await sleep(50); return ownPosts(fake); };
+/** Drops onto the page what a browser hands over: `{name: size or {folder}}`, folders as entries whose reader gives two at a time. */
+const dropOn = (app, tree) => app.page.evaluate(tree => {
+  const file = (name, size) => { const f = new File([new Uint8Array(Math.min(size, 10))], name, {type: /png$/.test(name) ? 'image/png' : ''}); if (size > 10) Object.defineProperty(f, 'size', {value: size}); return f; };
+  const entry = (name, v) => typeof v === 'number' ? {name, isDirectory: false, file: ok => ok(file(name, v))}
+    : {name, isDirectory: true, createReader: () => { const left = Object.entries(v).map(([n, x]) => entry(n, x)); return {readEntries: ok => setTimeout(() => ok(left.splice(0, 2)))}; }};
+  const e = new Event('drop', {bubbles: true, cancelable: true});
+  Object.defineProperty(e, 'dataTransfer', {value: {types: ['Files'], items: Object.entries(tree).map(([n, v]) => ({kind: 'file', webkitGetAsEntry: () => entry(n, v), getAsFile: () => typeof v === 'number' ? file(n, v) : null}))}});
+  document.getElementById('draft').dispatchEvent(e);
+  return e.defaultPrevented;
+}, tree);
+scenarios.photosFromThePickerGoWithTheText = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: sideSeed});
+  await pick(app, ['one.png', 'two.png', 'three.png', 'plan.pdf']);
+  await app.waitFor('all uploaded', () => document.querySelectorAll('.photo[data-state="done"]').length === 4);
+  assert.equal(await app.page.evaluate(() => document.getElementById('draft').value), '', 'links were put into the text box');
+  await app.waitFor('previews', () => [...document.querySelectorAll('.photo img')].filter(i => i.naturalWidth).length === 3);
+  await app.page.locator('.photo-x').nth(1).click();
+  await app.page.fill('#draft', 'here they are');
+  await app.page.locator('#send').click();
+  const [post] = await untilPosts(fake, 1);
+  assert.match(post, /^here they are\n\[one\.png\]\(\/user_uploads\/fake\/1\/\S+\)\n\[three\.png\]\(\/user_uploads\/fake\/3\/\S+\)\n\[plan\.pdf\]\(\/user_uploads\/fake\/4\/\S+\)$/);
+  await sleep(500); assert.equal(ownPosts(fake).length, 1); assert.deepEqual(await tray(app), []);
+  // photos alone are a message too
+  await pick(app, ['four.png']); await app.waitFor('uploaded', () => document.querySelectorAll('.photo[data-state="done"]').length === 1);
+  await app.page.locator('#send').click();
+  assert.match((await untilPosts(fake, 2))[1], /^\[four\.png\]\(\S+\)$/);
+  assert.deepEqual(app.errors, []);
+};
+scenarios.photosAndFoldersDraggedIn = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: sideSeed});
+  assert.equal(await dropOn(app, {'a.png': 9, trip: {'b.png': 9, 'c.png': 9, 'notes.txt': 9, '.DS_Store': 9, day2: {'d.png': 9}}}), true, 'the browser would have shown the file itself');
+  await app.waitFor('uploaded', () => document.querySelectorAll('.photo[data-state="done"]').length === 4);
+  assert.deepEqual(await tray(app), ['a.png done', 'b.png done', 'c.png done', 'd.png done']);
+  assert.match(await app.page.evaluate(() => document.getElementById('toast').textContent), /only pictures are added; other files left out: 1/);
+  // too many, too big: said, never silently left out
+  await dropOn(app, {'big.png': 60e6, ...Object.fromEntries(Array.from({length: 28}, (_, i) => [`p${i}.png`, 9]))});
+  await app.waitFor('30 at most', () => document.querySelectorAll('.photo').length === 30);
+  assert.match(await app.page.evaluate(() => document.getElementById('toast').textContent), /Too big.*big\.png.*At most 30.*2 not added/);
+  // only the path of a folder arrives: said, not put into the text
+  const prevented = await app.page.evaluate(() => { const e = new Event('drop', {bubbles: true, cancelable: true}); Object.defineProperty(e, 'dataTransfer', {value: {types: ['text/plain'], getData: () => 'file:///Users/someone/Desktop/photos'}}); document.getElementById('draft').dispatchEvent(e); return e.defaultPrevented; });
+  assert.ok(prevented, 'the path went into the message'); assert.match(await app.page.evaluate(() => document.getElementById('toast').textContent), /paperclip/);
+  assert.equal(ownPosts(fake).length, 0); assert.deepEqual(app.errors, []);
+};
+scenarios.textNeverWaitsForPhotos = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: sideSeed});
+  let release = fake.hold((method, path) => path === 'user_uploads');
+  await pick(app, ['slow.png', 'slower.png']);
+  await app.page.fill('#draft', 'the text first'); await app.page.locator('#send').click();
+  assert.deepEqual(await untilPosts(fake, 1), ['the text first'], 'the text waited for the upload');
+  assert.deepEqual(await tray(app), ['slow.png waiting', 'slower.png waiting']);
+  // in another conversation meanwhile: they still go where they were added
+  await app.page.evaluate(() => { [...document.querySelectorAll('#topics li')].find(li => /beta/.test(li.textContent))?.click(); });
+  release();
+  assert.match((await untilPosts(fake, 2))[1], /^\[slow\.png\]\(\S+\)\n\[slower\.png\]\(\S+\)$/);
+  await sleep(500); assert.equal(ownPosts(fake).length, 2);
+  assert.equal(fake.messages.filter(m => m.sender_id === HUMAN && m.subject === 'beta').length, 0);
+  assert.deepEqual(app.errors, []);
+};
+scenarios.spokenReplyNeverWaitsForPhotos = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: sideSeed});
+  const release = fake.hold((method, path) => path === 'user_uploads');
+  await pick(app, ['said.png']);
+  await app.page.evaluate(() => window.__voice.sendLocal('a spoken reply', [{text: 'a spoken reply'}]));
+  assert.deepEqual(await untilPosts(fake, 1), ['a spoken reply'], 'the reply waited for the upload, or its words changed');
+  release();
+  assert.match((await untilPosts(fake, 2))[1], /^\[said\.png\]\(\S+\)$/);
+  assert.deepEqual(app.errors, []);
+};
+scenarios.photosSurviveAFailureAndASwap = async ctx => {
+  const {fake, app, swap} = await world(ctx, {live: true, topic: 'alpha', seed: sideSeed});
+  await pick(app, ['kept.png']); await app.waitFor('uploaded', () => document.querySelectorAll('.photo[data-state="done"]').length === 1);
+  const release = fake.hold((method, path) => path === 'user_uploads');
+  await pick(app, ['under way.png']); await sleep(300);
+  await swap();
+  assert.deepEqual(await tray(app), ['kept.png done', 'under way.png waiting'], 'a new version of the page lost files');
+  release();
+  await app.waitFor('uploaded by the new version', () => document.querySelectorAll('.photo[data-state="done"]').length === 2);
+  await app.page.locator('#send').click();
+  assert.match((await untilPosts(fake, 1))[0], /^\[kept\.png\]\(\S+\)\n\[under way\.png\]\(\S+\)$/);
+  // no connection for the upload: it stays, marked, and goes by a tap on ↻
+  await app.page.route('**/api/v1/user_uploads', r => r.abort());
+  await pick(app, ['again.png']);
+  await app.waitFor('failed', () => document.querySelector('.photo[data-state="failed"] .photo-again'), undefined, 20000);
+  await app.page.unroute('**/api/v1/user_uploads');
+  await app.page.locator('.photo-again').click();
+  await app.waitFor('uploaded after all', () => document.querySelectorAll('.photo[data-state="done"]').length === 1);
+  assert.deepEqual(app.errors, []);
+};
 // Web log 2026-12-26 04:03: the event poll died silently for 65 s, and transcripts were read back 8 s late. The page notices by its own post, whose event does not come, and polls anew.
 scenarios.deadPollIsNoticedByOurOwnPost = async ctx => {
   const {fake, app} = await world(ctx);
