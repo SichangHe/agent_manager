@@ -1150,6 +1150,20 @@ scenarios.soundRightAfterTheFirstTapIsNotCut = async ctx => {
   await sleep(400);
   assert.equal(await app.page.evaluate(() => window.__cut), 0, 'the tone was cut off by the unlocking');
 };
+// 2026-12-26: Chromium itself pauses a prompt as it starts, 1 in 240 right after the first tap, and it was lost (messageWaitsForAppSpeech): it goes on. One we stop stays stopped
+scenarios.promptPausedByTheBrowserGoesOn = async ctx => {
+  const {app} = await world(ctx, {fakeOpts: {ttsMsPerChunk: 1500}});
+  await app.unlock(); await sleep(500);
+  const said = stop => app.page.evaluate(async stop => {
+    const p = window.__voice.player, proto = HTMLMediaElement.prototype, play = proto.play; let left = 1;
+    proto.play = function () { const r = play.call(this); if (left && !this.src.startsWith('data:')) { left = 0; r.then(() => stop ? p.stopSay() : this.pause()).catch(() => {}); } return r; };
+    await p.say('Now on alpha' + (stop ? ' again' : ''));
+    const t = performance.now(); while (p.saying() && performance.now() - t < 5000) await new Promise(d => setTimeout(d, 20));
+    proto.play = play; return performance.now() - t;
+  }, stop);
+  const on = await said(false), off = await said(true);
+  assert.ok(on > 1000, `the prompt was over after ${on} ms`); assert.ok(off < 1000, `the stopped prompt went on for ${off} ms`);
+};
 // A stopped sound's `pause` event comes late: it is not the end of the sound started after it on the same element, and the stopped
 // one's end does not take away the next one's (Chromium counted that one as playing for 1.5 s after it had ended, and reading waited).
 scenarios.lateEventOfAStoppedSoundDoesNotEndTheNext = async ctx => {
