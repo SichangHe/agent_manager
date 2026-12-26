@@ -1125,6 +1125,63 @@ impl Store {
         database.set_record("export:stamp", &next_stamp.to_string())
     }
 
+    /// Take in the file of each open task of another machine when it changed: that machine alone writes it, and the shared work logs bring it here.
+    // Dec 2026: Exxact closed 126 tasks on Dec 11, and Oak still had them as running two weeks later, as nothing read their files again.
+    pub fn follow_other_machines(&self) -> Result<(), String> {
+        let Some(database) = self.database()? else {
+            return Ok(());
+        };
+        let mut changed = Vec::new();
+        for (name, text) in database.active_tasks()? {
+            if name == crate::tasks::HUMAN_TASK || !crate::history::machine_of(&text).is_some_and(elsewhere_named) {
+                continue;
+            }
+            let known = database.record(&format!("month:{name}"))?.unwrap_or_default();
+            let at_root = file_stamp(&self.root.join(&name)).map(|stamp| (String::new(), stamp));
+            let now = at_root.or_else(|| file_stamp(&self.root.join(&known).join(&name)).map(|stamp| (known.clone(), stamp)));
+            if now.is_none() || now.as_ref().map(|(_, stamp)| stamp) != database.record(&format!("followed:{name}"))?.as_ref() {
+                changed.push((name, now));
+            }
+        }
+        if changed.is_empty() {
+            return Ok(());
+        }
+        // A closed task's file moved to a month folder.
+        let filed = match changed.iter().any(|(_, now)| now.is_none()) {
+            true => self.month_files(),
+            false => Vec::new(),
+        };
+        let _lock = self.lock()?;
+        let Some(mut database) = self.database()? else {
+            return Ok(());
+        };
+        for (name, now) in changed {
+            let now = now.or_else(|| {
+                let (month, _) = filed.iter().rev().find(|(_, file)| *file == name)?;
+                Some((month.clone(), file_stamp(&self.root.join(month).join(&name))?))
+            });
+            let Some((month, stamp)) = now else {
+                continue;
+            };
+            let Ok(text) = fs::read_to_string(self.root.join(&month).join(&name)) else {
+                continue;
+            };
+            // Another machine's still, and not a half-written file or a note of the same name.
+            let Some(mut task) = Task::parse(&name, &text).ok().filter(|task| elsewhere(task) && !task.status().is_empty()) else {
+                continue;
+            };
+            requests::set_notifications(&mut task, Vec::new());
+            let new = task.render();
+            if database.task(&name)?.as_deref() != Some(&new) {
+                database.commit(&[(name.clone(), new.clone())], &[])?;
+            }
+            database.set_record(&format!("month:{name}"), &month)?;
+            database.set_export_text(&name, &text, None)?;
+            database.set_record(&format!("followed:{name}"), &stamp)?;
+        }
+        Ok(())
+    }
+
     pub fn contains(&self, name: &str) -> Result<bool, String> {
         match self.database()? {
             Some(database) => Ok(database.task(name)?.is_some()),
@@ -2229,6 +2286,41 @@ mod tests {
         let human = Task::parse("human.md", "---\nstatus: long_running\nrunat: retired\n---\nhuman.md#900\n")?;
         assert_eq!(fresh_human(&[named, human])?.field("request_next"), Some("36"));
         assert_eq!(fresh_human(&[])?.field("request_next"), Some("1"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_task_closed_on_another_machine_is_closed_here_too() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("amh-follow-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()));
+        fs::create_dir_all(root.join("202612"))?;
+        let pair = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+        let env = root.join("zulip.env");
+        fs::write(&env, "ZULIP_SITE=https://example.invalid\nZULIP_BOT_EMAIL=oak-bot@example.invalid\nZULIP_BOT_API_KEY=x\n")?;
+        super::set_here(&[pair("zulip.agent_stream", "agents"), pair("zulip.env_file", &env.to_string_lossy())].into());
+        assert!(super::elsewhere_named("a"), "this machine has a name");
+        let store = Store { root: root.clone(), state_dir: root.join("state") };
+        let text = |status: &str, machine: &str, body: &str| format!("---\nstatus: {status}\nrunat: omnigent://a\nmachine: {machine}\npending_task_items: []\n---\n{body}\n");
+        for (name, machine) in [("far.md", "a"), ("grows.md", "a"), ("here.md", "oak")] {
+            fs::write(root.join(name), text("running", machine, "work"))?;
+        }
+        drop(store.lock()?);
+        store.sync_files()?;
+        assert_eq!(store.active()?.len(), 3);
+        // The other machine closes one and writes to another; the files come with a git pull.
+        fs::remove_file(root.join("far.md"))?;
+        fs::write(root.join("202612/far.md"), text("done", "a", "work"))?;
+        fs::write(root.join("grows.md"), text("running", "a", "work\nmore"))?;
+        fs::write(root.join("here.md"), text("done", "oak", "work"))?;
+        for _ in 0..2 {
+            store.follow_other_machines()?;
+            store.sync_files()?;
+            let open: Vec<String> = store.active()?.into_iter().map(|task| task.name).collect();
+            assert_eq!(open, ["grows.md", "here.md"], "a header typed into this machine's own file changes nothing");
+            assert_eq!(store.load("grows.md")?.body.matches("more").count(), 1);
+            assert_eq!(fs::read_to_string(root.join("202612/far.md"))?, text("done", "a", "work"), "the other machine's file is only read");
+            assert!(!root.join("far.md").exists());
+        }
+        fs::remove_dir_all(&root)?;
         Ok(())
     }
 

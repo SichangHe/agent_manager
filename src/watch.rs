@@ -180,6 +180,9 @@ impl Scanner {
             .lines()
             .map(str::to_owned)
             .collect();
+        if let Err(error) = store.follow_other_machines() {
+            log(&format!("tasks of other machines: {error}"));
+        }
         for line in agents::follow_moves(settings, store)? {
             log(&line);
         }
