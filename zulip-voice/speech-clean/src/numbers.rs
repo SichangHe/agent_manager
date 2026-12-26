@@ -152,7 +152,7 @@ impl Numbers {
         Self {
             dimension: re(&format!(r"(?<![A-Za-z0-9_.:/])({NUM})[ ]?[x×X][ ]?({NUM})(?:[ ]?({spaced}))?(?![A-Za-z0-9_])")),
             glued: re(r"(?<![A-Za-z0-9_.:/])([0-9]+(?:[.,][0-9]+)*)([A-Za-z]+)(?![A-Za-z0-9_])"),
-            money: re(&format!(r"(?<![A-Za-z0-9_])([-−]?)\$({NUM})(?![0-9])")),
+            money: re(&format!(r"(?<![A-Za-z0-9_])([-−]?)([$€£¥])({NUM})(?![0-9])")),
             number: re(&format!(
                 r"(?<![A-Za-z0-9_.:/])([-−]?)([0-9]{{1,3}}(?:,[0-9]{{3}})+|[0-9]+)(?:\.([0-9]+))?(?:(%)|[ ]?({spaced})|({touching}))?(?![A-Za-z0-9_%]|[.:][0-9])"
             )),
@@ -179,12 +179,18 @@ impl Numbers {
         });
         // 🧑 "where it screws up all the numbers. That's after a dollar sign"
         let text = sub(&self.money, &text, |m| {
-            let (minus, amount) = (!m.g(1).is_empty(), m.g(2));
+            let (minus, amount) = (!m.g(1).is_empty(), m.g(3));
+            let (one, more, chinese) = match m.g(2) {
+                "€" => ("euro", "euros", "欧元"),
+                "£" => ("pound", "pounds", "英镑"),
+                "¥" => ("yuan", "yuan", "元"),
+                _ => ("dollar", "dollars", "美元"),
+            };
             // blanks between do not matter, as for every other number: "这个要 $5.5" was read in English
             if in_chinese(m.before(), m.after()) {
-                return format!("{}{}美元", if minus { "负" } else { "" }, zh_words(amount));
+                return format!("{}{}{chinese}", if minus { "负" } else { "" }, zh_words(amount));
             }
-            format!("{}{} {}", if minus { "minus " } else { "" }, words(amount), if amount == "1" { "dollar" } else { "dollars" })
+            format!("{}{} {}", if minus { "minus " } else { "" }, words(amount), if amount == "1" { one } else { more })
         });
         sub(&self.number, &text, |m| {
             let (minus, whole, frac, percent) = (!m.g(1).is_empty(), m.g(2), m.g(3), !m.g(4).is_empty());

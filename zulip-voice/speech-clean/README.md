@@ -15,7 +15,7 @@ One copy of the rules for both apps. 🧑 2026-12-23 "I think we've been having 
     - fullwidth digits, letters, `％`, `．` become ASCII; the Chinese pause marks `，。！？；：、` stay (see pauses below).
     - `‐‑‒` become `-`; a dash between digits is `range` (` to `); other dashes (`—–―`) become `dash` (`dash_han` beside Han).
     - ellipses (`…`, `⋯`, 2+ dots outside words, numbers, paths): dropped beside other punctuation ("Really…?" is "Really?"); `ellipsis_han` after Han; `ellipsis_end` at the end; else `ellipsis`.
-    - `[clean.symbols]`: arrows `→` `->` `=>` are ` to `, `←` is ` from `, `↔` is ` and `.
+    - `[clean.symbols]`: arrows `→` `->` `=>` are ` to `, `←` is ` from `, `↔` is ` and `. The engine has words only for `% & + @` and currency before a number, so every other symbol needs one here or in a `[[clean.replace]]` rule (`<`, `#`, `~`, `×`, `²`, ... depend on what is beside them); `Settings > Sound` is a pause, `Vec<T>` has silent brackets.
     - slash: beside Han it is `、`; alone it is `, `; inside a word or path each `/` is ` slash ` and `\` is ` backslash `, a URL scheme is dropped, and `.` inside a path is ` dot ` (not between digits, not a final period).
     - numbers (`src/numbers.rs`): a decimal ("63.7" is "sixty-three point seven"), a percent and a number with a `[clean.units]` unit after it ("68.4 FPS") are spelled as words; plain integers stay digits.
     - identifiers and codes (`spell_codes`): in-word `-` and `_` are spaces, camelCase and letter-digit runs are split; a word the engine's lexicon lacks is split into known words or spelled letter by letter with pauses.

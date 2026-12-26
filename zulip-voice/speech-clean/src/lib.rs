@@ -165,6 +165,8 @@ struct Fixed {
     word: Re,
     apostrophe: Re,
     blanks: Re,
+    /// Left where a silent symbol or a word for one stood before a mark ("∞, ").
+    blank_before_mark: Re,
     question: Re,
 }
 
@@ -188,6 +190,7 @@ impl Fixed {
             word: built_in(r"(?<![0-9])(?<![0-9] )(?<!['‘’])\b[A-Za-z]+\b(?!['’][A-Za-z])"),
             apostrophe: built_in(r"(?<=[A-Za-z])['’](?=[A-Za-z])"),
             blanks: built_in(r"\s+"),
+            blank_before_mark: built_in(r"(?<=\w) (?=[,.:!?)](?:\s|\z))|(?<=\() "),
             question: built_in(r"(?<=\?)\s+|(?<=？)"),
         }
     }
@@ -314,7 +317,8 @@ impl Cleaner {
     /// Quotation marks become noise or a long pause in Kokoro; apostrophes inside words such as don't stay.
     fn strip_quotes(&self, text: &str) -> String {
         let text: String = put(&self.fixed.apostrophe, text, "\0").chars().filter(|&c| !self.quotes.contains(c)).collect();
-        put(&self.fixed.blanks, &text.replace('\0', "'"), " ").trim().into()
+        let text = put(&self.fixed.blanks, &text.replace('\0', "'"), " ");
+        put(&self.fixed.blank_before_mark, &text, "").trim().into()
     }
 
     /// `text` cut after each `?` that is followed by a space and after each `？`, so each question can get its own pause.

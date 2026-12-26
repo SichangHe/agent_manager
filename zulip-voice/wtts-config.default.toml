@@ -70,6 +70,59 @@ ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
 ">=" = " at least "
 "≥" = " at least "
 "≈" = " about "
+# Symbols with one meaning everywhere; the engine has no word for them either.
+"√" = " square root of "
+"∞" = " infinity "
+"∈" = " in "
+"∉" = " not in "
+"∑" = " sum of "
+"∏" = " product of "
+"∫" = " integral of "
+"∂" = " partial "
+"∀" = " for all "
+"∃" = " there exists "
+"∅" = " empty set "
+"∧" = " and "
+"∨" = " or "
+"¬" = " not "
+"∪" = " union "
+"∩" = " intersection "
+"⊂" = " subset of "
+"⊆" = " subset of "
+"≡" = " identical to "
+"≪" = " much less than "
+"≫" = " much more than "
+"∝" = " proportional to "
+"≅" = " about "
+"↑" = " up "
+"↓" = " down "
+"§" = " section "
+"¶" = " paragraph "
+"‰" = " per thousand "
+"ζ" = " zeta "
+"η" = " eta "
+"ι" = " iota "
+"κ" = " kappa "
+"ν" = " nu "
+"ξ" = " xi "
+"ρ" = " rho "
+"υ" = " upsilon "
+"χ" = " chi "
+"ψ" = " psi "
+"Θ" = " theta "
+"Λ" = " lambda "
+"Ξ" = " xi "
+"Π" = " pi "
+"Φ" = " phi "
+"Ψ" = " psi "
+"©" = " "
+"✅" = " check mark "
+"❌" = " cross mark "
+"⚠" = " warning "
+"️" = " "
+"®" = " "
+"™" = " "
+"↳" = " "
 
 # Units written right after a number (a space may separate them, except the one-letter units): "68.4 FPS" is read
 # "sixty-eight point four frames per second". Words after "|" are the plural; the singular is used for exactly 1.
@@ -199,6 +252,128 @@ with = "等于"
 [[clean.replace]]
 regex = '\s*(?<![=<>!])={1,2}\s*(?=[一-鿿])'
 with = "等于"
+
+# Symbols the engine has no word for. Its lexicon knows only % & + @ (and $ £ before a number); every other symbol goes to a fallback, which differs between the web (espeak) and Neovim and guesses:
+# "=" became "X"; on the web "5²" was "fifty-two", and < > ∈ ∀ ∧ | # were silent
+# (🧑 2026-12-16 "complain ... about the pronunciation of symbols as X"). Those with one meaning everywhere are in [clean.symbols]; here are those that depend on what is beside them.
+# "about 5" for "~5"; "~/src" is "tilde slash src"; any other tilde is silent.
+[[clean.replace]]
+regex = '''(?:\b[Aa]bout\s+|约\s*)?[~∼～]\s?(?=[$€£¥+−-]?\d)'''
+with = "about "
+with_han = "约"
+[[clean.replace]]
+regex = '''~(?=/)'''
+with = "tilde"
+[[clean.replace]]
+regex = '''[~∼～](?![=>-])'''
+with = " "
+# "a && b", "a || b"; a lone bar is a pause.
+[[clean.replace]]
+regex = '''\s*&&\s*'''
+with = " and "
+[[clean.replace]]
+regex = '''\s*\|\|\s*'''
+with = " or "
+[[clean.replace]]
+regex = '''^\s*\|\s*|\s*\|\s*$'''
+with = ""
+[[clean.replace]]
+regex = '''\s*\|\s*'''
+with = ", "
+# "issue #5", "C#"; any other "#" is silent.
+[[clean.replace]]
+regex = '''#(?=\d)'''
+with = "number "
+with_han = "编号"
+[[clean.replace]]
+regex = '''\b([CF])#(?!\w)'''
+with = "$1 sharp"
+[[clean.replace]]
+regex = '''#'''
+with = " "
+# "x <- y" is an assignment, "x<-5" is not.
+[[clean.replace]]
+regex = '''\s<-\s'''
+with = " from "
+# A menu path or "channel > topic" ("Settings > Sound"): a capitalized word on either side.
+[[clean.replace]]
+regex = '''\b([A-Z]\w+|[a-z]+[A-Z]\w*|[a-z]\w+(?=[ \t]+>[ \t]+[A-Z]\w))[ \t]+>[ \t]+(?=[A-Za-z])'''
+with = "$1, "
+# Comparisons have spaces around them or a number after them; the brackets of "Vec<T>" or "<br>" are silent. Arrows, "<=" and ">=" are not touched.
+[[clean.replace]]
+regex = '''(?<=[\w)\]%])[ \t]+<[ \t]+(?=[\w($€£¥+−-])|(?<![\w<-])<\s?(?=[$€£¥+−-]?\d)|(?<=\w)<(?=\d)'''
+with = " less than "
+with_han = " 小于 "
+[[clean.replace]]
+regex = '''(?<=[\w)\]%])[ \t]+>[ \t]+(?=[\w($€£¥+−-])|(?<![\w>=~-])>\s?(?=[$€£¥+−-]?\d)|(?<=\w)>(?=\d)'''
+with = " more than "
+with_han = " 大于 "
+[[clean.replace]]
+regex = '''<(?![=~-])|(?<![=~-])>(?!=)'''
+with = " "
+# Times: "a * b", "5*3", "2× faster"; "3 × 3" is a dimension (above). Any other star is silent ("*args").
+[[clean.replace]]
+regex = '''(?<=[\w)\]])\s+\*\s+(?=[\w(])|(?<=\d)\*(?=\d)'''
+with = " times "
+with_han = " 乘 "
+[[clean.replace]]
+regex = '''\*(?!=)'''
+with = " "
+[[clean.replace]]
+regex = '''(?<=\d)\s?×(?!\s*\d)'''
+with = " times"
+with_han = "倍"
+[[clean.replace]]
+regex = '''\s*×\s*(?!\s*\d)|(?<!\d)(?<!\d\s)\s*×\s*'''
+with = " times "
+with_han = " 乘 "
+# Degrees, powers and fractions.
+[[clean.replace]]
+regex = '''\s?°\s?C\b|\s?℃'''
+with = " degrees Celsius"
+with_han = " 摄氏度"
+[[clean.replace]]
+regex = '''\s?°\s?F\b|\s?℉'''
+with = " degrees Fahrenheit"
+with_han = " 华氏度"
+[[clean.replace]]
+regex = '''\s?°'''
+with = " degrees"
+with_han = " 度"
+[[clean.replace]]
+regex = '''²(?![⁰¹²³⁴-⁹])'''
+with = " squared"
+with_han = "平方"
+[[clean.replace]]
+regex = '''³(?![⁰¹²³⁴-⁹])'''
+with = " cubed"
+with_han = "立方"
+[[clean.replace]]
+regex = '''(?<=\d)\s?½'''
+with = " and a half"
+[[clean.replace]]
+regex = '''½'''
+with = "one half"
+[[clean.replace]]
+regex = '''(?<=\d)\s?¼'''
+with = " and a quarter"
+[[clean.replace]]
+regex = '''¼'''
+with = "one quarter"
+[[clean.replace]]
+regex = '''(?<=\d)\s?¾'''
+with = " and three quarters"
+[[clean.replace]]
+regex = '''¾'''
+with = "three quarters"
+[[clean.replace]]
+regex = '''\s*±\s*'''
+with = " plus or minus "
+with_han = " 正负 "
+[[clean.replace]]
+regex = '''\s*÷\s*'''
+with = " divided by "
+with_han = " 除以 "
 
 # The color difference ΔE00 (CIEDE2000) is "delta E 2000"; other Greek letters are read by name ([clean.symbols]).
 [[clean.replace]]

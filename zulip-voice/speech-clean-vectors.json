@@ -75,7 +75,7 @@
   },
   {
    "in": "~/.config/nvim/init.lua",
-   "out": "~ slash dot config slash nvim slash init dot lua"
+   "out": "tilde slash dot config slash nvim slash init dot lua"
   },
   {
    "in": "https://example.com/a/b?x=1",
@@ -708,6 +708,114 @@
   {
    "in": "降到 5。",
    "out": "降到 五。"
+  },
+  {
+   "in": "5 ± 3 left",
+   "out": "5 plus or minus 3 left"
+  },
+  {
+   "in": "about ~5 left, ~$3",
+   "out": "about 5 left, about three dollars"
+  },
+  {
+   "in": "5 < 3 is false, a<5 or b>3",
+   "out": "5 less than 3 is false, a less than 5 or b more than 3"
+  },
+  {
+   "in": "x <- y, a -> b => c <= d >= e",
+   "out": "x from y, a to b to c at most d at least e"
+  },
+  {
+   "in": "Vec<T> here",
+   "out": "Vec T here"
+  },
+  {
+   "in": "6 ÷ 3 is two, 5 * 3, 5*3",
+   "out": "6 divided by 3 is two, 5 times 3, 5 times 3"
+  },
+  {
+   "in": "*args is a list",
+   "out": "args is a list"
+  },
+  {
+   "in": "2× faster, 3 × 3 grid",
+   "out": "2 times faster, three by three grid"
+  },
+  {
+   "in": "20° now, 20 °C or -5°F",
+   "out": "20 degrees now, 20 degrees Celsius or minus 5 degrees Fahrenheit"
+  },
+  {
+   "in": "√9, ∞, x ∈ S, ∀ x, a ∧ b",
+   "out": "square root of 9, infinity, x in S, for all x, a and b"
+  },
+  {
+   "in": "go ↑ now",
+   "out": "go up now"
+  },
+  {
+   "in": "5² is 25",
+   "out": "5 squared is 25"
+  },
+  {
+   "in": "½ of it, 2½ cups",
+   "out": "one half of it, 2 and a half cups"
+  },
+  {
+   "in": "it costs €5.50, £1 or ¥20",
+   "out": "it costs five point five zero euros, one pound or twenty yuan"
+  },
+  {
+   "in": "see § 3",
+   "out": "see section 3"
+  },
+  {
+   "in": "a || b && c",
+   "out": "a or b and c"
+  },
+  {
+   "in": "issue #5, C# code",
+   "out": "issue number 5, C sharp code"
+  },
+  {
+   "in": "the η value",
+   "out": "the eta value"
+  },
+  {
+   "in": "气温 20°C，误差 ±3",
+   "out": "气温 二十 摄氏度，误差 正负 三"
+  },
+  {
+   "in": "价格 €5",
+   "out": "价格 五欧元"
+  },
+  {
+   "in": "当 a < b 时，约 ~5 个",
+   "out": "当 a 小于 b 时，约五 个"
+  },
+  {
+   "in": "用了 2× 时间",
+   "out": "用了 二倍 时间"
+  },
+  {
+   "in": "Settings > Sound > AirPods, AMH > beta",
+   "out": "Settings, Sound, Air Pods, A, M, H, beta"
+  },
+  {
+   "in": "count > 3, x > y",
+   "out": "count more than 3, x more than y"
+  },
+  {
+   "in": "| a | b |",
+   "out": "a, b"
+  },
+  {
+   "in": "done ✅",
+   "out": "done check mark"
+  },
+  {
+   "in": "He said\n> hello",
+   "out": "He said hello"
   }
  ]
 }
