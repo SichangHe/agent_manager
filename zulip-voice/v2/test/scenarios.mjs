@@ -206,7 +206,7 @@ scenarios.swapMidReplyRestoresTheCore = async ctx => {
 
 // 🧑 2026-12-26 "I was cut off mid input again. ... never let this happen again": a newer build waits for the end of the open reply and for its words, then swaps in by itself.
 scenarios.swapWaitsForTheReply = async ctx => {
-  const {fake, app, swap} = await endWordWorld(ctx, 'please fix the blue door');
+  const {fake, app, swap} = await endWordWorld(ctx, 'please fix the blue door', undefined, {live: true});
   const build = () => app.page.evaluate(() => window.__voice.build), first = await build();
   const mine = () => fake.messages.filter(m => m.sender_id === HUMAN && m.stream_id === IDS.AMH && /blue door/.test(m.content));
   await swap(undefined, false);
@@ -740,8 +740,8 @@ scenarios.pauseSuspendsEverythingUntilCommandResume = async ctx => {
 // 2026-11-30 🧑 "Why does the app wait? For silence ... so that cut immediately when the end word is detected. On the client side. ... it should be instant." and
 // "I do like the instant. Notification ... if the server thinks that's not the end word, we would send that message information back to the client, which would play a notification sound."
 // The microphone here carries continuous noise, so there is never a quiet moment.
-const endWordWorld = async (ctx, stt, seed) => {
-  const w = await world(ctx, {fakeMic: true, seed, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+const endWordWorld = async (ctx, stt, seed, extra = {}) => {
+  const w = await world(ctx, {fakeMic: true, seed, prefs: {'voice2-vc': true, 'voice2-kws': true}, ...extra});
   w.fake.setStt(stt);
   await w.app.unlock();
   await w.app.waitLog(/command spotter: \d+ phrases/, 40000);   // Firefox blocks the page for 5 s building it, longer than the empty-session timer
