@@ -222,6 +222,15 @@ scenarios.swapWaitsForTheReply = async ctx => {
   await sleep(1500);
   assert.equal(mine().length, 1, 'the reply was lost or sent twice');
 };
+// Web log 2026-12-26 04:03: the event poll died silently for 65 s, and transcripts were read back 8 s late. The page notices by its own post, whose event does not come, and polls anew.
+scenarios.deadPollIsNoticedByOurOwnPost = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.waitFor('a poll is open', () => window.__voice.events.info().pollAgeMs > 300, undefined, 15000);
+  fake.stallPolls();
+  const r = await app.page.evaluate(async () => { const t = performance.now(), r = await window.__voice.voice.ping(); return {ok: !!r.ok, ms: Math.round(performance.now() - t)}; });
+  assert.ok(r.ok && r.ms < 6000, `the answer took ${r.ms} ms`);
+  assert.match(await app.page.evaluate(() => window.__voice.log.text()), /the poll is dead/);
+};
 // 🧑 2026-12-26 "I said a lot of things at some point, near the end, and it just did not send it": the last words cannot be transcribed (3 tries, each refused). The reply goes with their audio, once.
 scenarios.failedTranscriptionSendsTheAudio = async ctx => {
   const {fake, app} = await endWordWorld(ctx, null);

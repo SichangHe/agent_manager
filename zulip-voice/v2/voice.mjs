@@ -21,7 +21,7 @@ export function packParts(items) {
   return out;
 }
 
-export function createVoice({zulip, cfg, log, onDelay}) {
+export function createVoice({zulip, cfg, log, onDelay, onPosted}) {
   const pending = new Map();
   const bundles = new Map();
 
@@ -82,6 +82,7 @@ export function createVoice({zulip, cfg, log, onDelay}) {
     const post = () => zulip.call('POST', 'messages', {type: 'stream', to: cfg.relayStreamId, topic: op, content: JSON.stringify({voice: 1, id, op, ...fields})});
     const posted = await (patient ? patiently(post) : post());
     if (!posted.ok) { pending.delete(id); return {ok: false, error: posted.error}; }
+    onPosted?.();
     for (const at of [8000, timeoutMs - 3000]) if (at > 0 && at < timeoutMs) setTimeout(() => { if (pending.has(id)) catchUp(); }, at);   // a missed result is read back before giving up
     setTimeout(() => { if (pending.delete(id)) giveUp(null); }, timeoutMs);
     const postedMs = performance.now() - sentMs;

@@ -86,7 +86,7 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
     if (ready().length || p.dont_block === true) return ok({events: ready()});
     return new Promise(resolve => {
       const timer = setTimeout(() => { pollers.delete(entry); resolve(ok({events: [{id: p.last_event_id, type: 'heartbeat'}]})); }, 4000);   // real Zulip sends a heartbeat after ~50 s
-      const entry = {lastEventId: p.last_event_id, resolve: () => { clearTimeout(timer); resolve(ok({events: ready()})); }, abort: () => { clearTimeout(timer); resolve({abort: true}); }};
+      const entry = {lastEventId: p.last_event_id, stall: () => clearTimeout(timer), resolve: () => { clearTimeout(timer); resolve(ok({events: ready()})); }, abort: () => { clearTimeout(timer); resolve({abort: true}); }};
       pollers.add(entry);
     });
   }
@@ -167,6 +167,8 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
     /** Every link to a clip given so far is dead (the real server's live about a minute); a new one can be asked for. */
     expireLinks: () => { deadLinks.set(links, minted); },
     expireQueue: () => { queues.clear(); },
+    /** The polls open now never answer (the network dropped them without a word); later ones work. */
+    stallPolls: () => { for (const p of pollers) p.stall(); pollers.clear(); },
     setAnswerMs: ms => { answerMs = ms; },
     setPriorities: (priorities, closed = []) => { routing.priorities = priorities; routing.closed = closed; },
     isRead: id => byId(id).flags.includes('read'),

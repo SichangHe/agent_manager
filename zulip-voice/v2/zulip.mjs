@@ -142,6 +142,13 @@ export function createEvents({core, zulip, log, eventTypes, onInit, onEvent, onS
     else if (r.status === 429) { await zulip.gateClear(); feed(6, Date.now()); }   // rate limited: wait out the shared gate; not a connection failure
     else feed(7);
   }
+  /** The page just posted a message whose event must come by this connection: a poll open since before the post that has not returned `ECHO_MS` later is dead, and is asked again at once.
+   * (web log 2026-12-26 04:03: the network dropped a poll silently; its timeout came after 65 s, and until then transcripts were read back only 8 s late.) */
+  const ECHO_MS = 3000;
+  function posted() {
+    const poll = pollStartMs;
+    if (poll) setTimeout(() => { if (running && pollStartMs === poll) kick(`no event for ${ECHO_MS / 1000}s after a post: the poll is dead`); }, ECHO_MS);
+  }
   function kick(reason) {
     log('conn', `kick: ${reason}`);
     feed(1);
@@ -165,6 +172,7 @@ export function createEvents({core, zulip, log, eventTypes, onInit, onEvent, onS
     /** Ends this connection (an app swap): no poll or timer continues, the in-flight poll is cut. The next version registers a fresh queue. */
     stop() { running = false; clearTimeout(timer); abort?.abort(); },
     kick,
+    posted,
     info,
     queueId: () => core.conn_has_queue(h) ? queueId : null,
     sleepMs,
