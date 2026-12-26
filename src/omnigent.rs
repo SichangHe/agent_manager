@@ -396,12 +396,20 @@ pub fn retire(settings: &Settings, address: &str) -> Result<(), String> {
 }
 
 pub fn send(settings: &Settings, address: &str, text: &str) -> Result<(), String> {
-    send_checked(settings, address, text, true, None, None)
+    send_checked(settings, address, text, true, false, None, None)
+}
+
+/// What the error of a message says that waits because its agent does (`quota_pause`).
+pub const QUOTA_WAIT: &str = "waits for quota, as a low-priority task";
+
+/// `send` also to an agent that waits for quota: for a message with the human's words, and those before it in the line, which they may build on.
+pub fn send_through_pause(settings: &Settings, address: &str, text: &str, key: Option<&str>) -> Result<(), String> {
+    send_checked(settings, address, text, true, true, key, None)
 }
 
 /// `send` for a message that is tried again after an error or a crash: `key` names it, the same at each try, so an agent of Meta Harness gets it once.
 pub fn send_keyed(settings: &Settings, address: &str, text: &str, key: &str) -> Result<(), String> {
-    send_checked(settings, address, text, true, Some(key), None)
+    send_checked(settings, address, text, true, false, Some(key), None)
 }
 
 /// `send` without waiting for a start slot, for the human's own messages.
@@ -506,7 +514,7 @@ pub fn send_now_traced(
     text: &str,
     trace: Option<&DeliveryTrace<'_>>,
 ) -> Result<(), String> {
-    send_checked(settings, address, text, false, None, trace)
+    send_checked(settings, address, text, false, true, None, trace)
 }
 
 fn send_checked(
@@ -514,6 +522,7 @@ fn send_checked(
     address: &str,
     text: &str,
     slot_checked: bool,
+    through_pause: bool,
     key: Option<&str>,
     trace: Option<&DeliveryTrace<'_>>,
 ) -> Result<(), String> {
@@ -527,9 +536,9 @@ fn send_checked(
     if let Some(why) = held(address) {
         return Err(format!("{address} is held ({why}); keep requests pending"));
     }
-    // The human's own messages (sent without a slot check) always go through.
-    if slot_checked && let Some(why) = crate::quota_pause::waiting(address) {
-        return Err(format!("{address} waits for quota, as a low-priority task ({why}); keep requests pending"));
+    // The human's words go through, sent by them or passed on by an agent.
+    if !through_pause && !crate::decide::quotes_human(text) && let Some(why) = crate::quota_pause::waiting(address) {
+        return Err(format!("{address} {QUOTA_WAIT} ({why}); keep requests pending"));
     }
     let current = match api(
         settings,
