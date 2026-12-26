@@ -5,7 +5,7 @@ One copy of the rules for both apps. 🧑 2026-12-23 "I think we've been having 
 
 - why: until 2026-12-23 the rules existed twice (Python for the web, Swift for Neovim); a fix for dollar amounts reached only the web
 - web: the speech server's `speech_clean.py` calls it through `ctypes`, and builds it at start when it is missing or older than its sources
-- Neovim: wtts links it (branch `shared-clean`, in no release yet: releases up to v0.4.8 have their own Swift copy), built from a pinned commit (works-tts `scripts/speech-clean`): a new rule reaches Neovim with the next wtts release that moves the pin
+- Neovim: wtts links it (from release v0.4.9 on; older ones have their own Swift copy), built from a pinned commit (works-tts `scripts/speech-clean`): a new rule reaches Neovim with the next wtts release that moves the pin
 - input: `wtts-config.default.toml` and `speech-clean-words.txt` (built in), over them the user's config text; config format: works-tts README
 - rules, in this order:
     - the user's `[[clean.replace]]` rules, on the raw text.
