@@ -208,7 +208,29 @@ pub struct LockTiming {
 /// neither writes that file nor takes lines from it, so a git sync of the main machine's copy is never read as typing here.
 // amh_maintenance.md #122 (approved by the main manager): "single-writer export of shared human.md on the configured main machine ... Preserve local databases, pending items and reply routing. Do not delete human.md"
 // nslm1's amh kept rewriting human.md from its own database (one item), so every work-log sync conflicted.
-pub static SECONDARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(not(test))]
+static SECONDARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// Tests run at once in one process, each on its own thread, so there each thread is a machine of its own.
+#[cfg(test)]
+thread_local! {
+    static TEST_SECONDARY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_HERE: std::cell::RefCell<Option<BTreeMap<String, String>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn is_secondary() -> bool {
+    #[cfg(test)]
+    return TEST_SECONDARY.get();
+    #[cfg(not(test))]
+    SECONDARY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn set_secondary(value: bool) {
+    #[cfg(test)]
+    TEST_SECONDARY.set(value);
+    #[cfg(not(test))]
+    SECONDARY.store(value, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Whether this machine knows it is not the main one: `zulip.main_bot` is set and this machine's own bot is another.
 /// A machine that cannot read its own bot counts as main, so a passing credential-read failure never stops the main machine's export.
@@ -220,28 +242,39 @@ pub fn secondary(values: &BTreeMap<String, String>) -> bool {
 }
 
 /// This machine's name and the settings that name retired machines, as `Store::new` last read them; `None` until then and without a Zulip bot.
+#[cfg(not(test))]
 static HERE: std::sync::RwLock<Option<BTreeMap<String, String>>> = std::sync::RwLock::new(None);
 
 /// Remember whose machine this is, for `elsewhere`.
 pub fn set_here(values: &BTreeMap<String, String>) {
-    if crate::remote::machine(values).is_some()
-        && let Ok(mut here) = HERE.write()
-    {
+    if crate::remote::machine(values).is_none() {
+        return;
+    }
+    #[cfg(test)]
+    TEST_HERE.set(Some(values.clone()));
+    #[cfg(not(test))]
+    if let Ok(mut here) = HERE.write() {
         *here = Some(values.clone());
     }
+}
+
+/// Whether `test` holds for this machine's settings; false while they are unknown.
+fn here_is(test: impl Fn(&BTreeMap<String, String>) -> bool) -> bool {
+    #[cfg(test)]
+    return TEST_HERE.with_borrow(|here| here.as_ref().is_some_and(test));
+    #[cfg(not(test))]
+    HERE.read().is_ok_and(|here| here.as_ref().is_some_and(test))
 }
 
 /// `remote::task_elsewhere` for code without settings: only amh on that machine reminds, unblocks and notifies the agent of such a task.
 // 2026-12-26: a new watcher on ruby1, with an empty database and a clone of the shared work logs, sent 44 false notices for other machines' tasks, some that a question to the human was resolved.
 pub fn elsewhere(task: &Task) -> bool {
-    HERE.read().is_ok_and(|here| here.as_ref().is_some_and(|values| crate::remote::task_elsewhere(values, task)))
+    here_is(|values| crate::remote::task_elsewhere(values, task))
 }
 
 /// Whether a task file's `machine:` value names another live machine.
 fn elsewhere_named(machine: &str) -> bool {
-    HERE.read().is_ok_and(|here| {
-        here.as_ref().is_some_and(|values| crate::remote::machine(values).is_some_and(|me| me != machine) && !crate::remote::retired(values, machine))
-    })
+    here_is(|values| crate::remote::machine(values).is_some_and(|me| me != machine) && !crate::remote::retired(values, machine))
 }
 
 /// The human's items of a secondary machine that starts with an empty database: none, as the shared human.md is the main machine's.
@@ -289,14 +322,14 @@ fn like(name: &str, known: &[String]) -> String {
 
 /// Whether amh leaves the file of task `name` alone on this machine: TODO.md everywhere, human.md on a secondary machine.
 pub fn not_exported(name: &str) -> bool {
-    name == "TODO.md" || (name == crate::tasks::HUMAN_TASK && SECONDARY.load(std::sync::atomic::Ordering::Relaxed))
+    name == "TODO.md" || (name == crate::tasks::HUMAN_TASK && is_secondary())
 }
 
 impl Store {
     pub fn new(values: &BTreeMap<String, String>) -> Self {
         // Only ever set: a process runs on one machine, and a later Store made without settings (e.g. in a helper) never clears it.
         if secondary(values) {
-            SECONDARY.store(true, std::sync::atomic::Ordering::Relaxed);
+            set_secondary(true);
         }
         set_here(values);
         Self {
@@ -565,7 +598,7 @@ impl Store {
 
     /// Where old events and requests go: the shared work logs hold the main machine's, so a secondary machine keeps its own beside its database.
     pub fn archive_dir(&self) -> PathBuf {
-        match SECONDARY.load(std::sync::atomic::Ordering::Relaxed) {
+        match is_secondary() {
             true => self.state_dir.join("archive"),
             false => self.root.join("archive"),
         }
@@ -660,7 +693,7 @@ impl Store {
             };
             // Only its own machine writes or moves a task's file. In a secondary machine's clone, imported tasks that name no machine are the main machine's.
             let machine = crate::history::machine_of(&text);
-            if machine.map_or(imported.is_some() && SECONDARY.load(std::sync::atomic::Ordering::Relaxed), elsewhere_named) {
+            if machine.map_or(imported.is_some() && is_secondary(), elsewhere_named) {
                 if !exported {
                     database.set_export_text(&name, &text, row_before.as_deref())?;
                 }
@@ -2239,7 +2272,6 @@ mod tests {
     #[test]
     fn a_secondary_machine_neither_writes_nor_takes_in_the_shared_human_file()
     -> Result<(), Box<dyn std::error::Error>> {
-        use std::sync::atomic::Ordering::Relaxed;
         let root = std::env::temp_dir().join(format!(
             "amh-secondary-{}-{}",
             std::process::id(),
@@ -2253,7 +2285,7 @@ mod tests {
         taskfile::write(&root.join("TODO.md"), "current:\n\nprevious:\n")?;
         drop(store.lock()?);
         store.sync_files()?;
-        SECONDARY.store(true, Relaxed);
+        set_secondary(true);
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             // A git sync brings the main machine's copy; it is neither taken in nor overwritten, however often amh exports.
             let main_copy = "---\nstatus: long_running\nrunat: retired\n---\n\nmain item 4\nmain item 27\n";
@@ -2272,7 +2304,7 @@ mod tests {
             assert!(!kept.contains("main item"), "the main machine's lines are not taken in as typing");
             Ok(())
         })();
-        SECONDARY.store(false, Relaxed);
+        set_secondary(false);
         result?;
         // As the main machine, amh writes the file again from its database.
         store.save(&store.load(crate::tasks::HUMAN_TASK)?)?;

@@ -430,6 +430,15 @@ fn maintain_task(
     Ok(())
 }
 
+/// The key of a queued notice, the same at each try. With its text, as a restored or new database gives a used number to another notice, which
+/// Meta Harness would else drop as a repeat of the old one.
+fn notice_key(id: i64, text: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    format!("notice:{id}:{:016x}", hasher.finish())
+}
+
 /// Send the queued request notifications; only the watcher calls this, so each message has one sender.
 ///
 /// The network send runs without the amh lock; the lock is taken only to record each delivery.
@@ -464,7 +473,7 @@ pub fn deliver_requests(settings: &Settings, store: &Store) -> Result<(), String
         let kind = if dead {
             "message dropped"
         } else {
-            match omnigent::send_keyed(settings, &address, text, &format!("notice:{id}")) {
+            match omnigent::send_keyed(settings, &address, text, &notice_key(id, text)) {
                 Ok(()) => {
                     awakened.push(address.clone());
                     "message delivered"
@@ -3001,6 +3010,13 @@ mod maintain_tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn a_notice_has_one_key_and_another_notice_of_its_number_a_different_one() {
+        assert_eq!(super::notice_key(7, "a"), super::notice_key(7, "a"));
+        assert_ne!(super::notice_key(7, "a"), super::notice_key(7, "b"));
+        assert_ne!(super::notice_key(7, "a"), super::notice_key(8, "a"));
     }
 
     #[test]
