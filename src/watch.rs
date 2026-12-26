@@ -2332,10 +2332,11 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
             }
         }
     });
+    let failed = tell_waiting(settings, store, &waiting, &blocked)?;
+    waiting.retain(|(id, ..)| !failed.contains(id));
     if waiting.len() != before {
         store.set_record(WAITING, &serde_json::to_string(&waiting).map_err(|error| error.to_string())?)?;
     }
-    tell_waiting(settings, store, &waiting, &blocked)?;
     let cursor = store.record(CURSOR)?.trim().parse::<u64>().ok();
     let own = crate::remote::me(settings)?;
     for post in crate::zulip::channel_posts(settings, stream, cursor)? {
@@ -2445,6 +2446,9 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
 /// A post that its agent does not take for this long: its sender is told.
 const POST_WAITS_S: i64 = 10 * 60;
 
+/// A post that its agent does not take for this long fails, unless the agent only waits for quota.
+const POST_FAILS_S: i64 = 24 * 3600;
+
 /// Since when each waiting post waits, by its ID, and which senders were told about which agents.
 #[derive(Default)]
 struct Waits {
@@ -2467,6 +2471,27 @@ impl Waits {
         pairs.retain(|pair, ids| !self.told.contains(pair) && ids.iter().any(|id| now_s - self.since[id] >= POST_WAITS_S));
         pairs
     }
+
+    /// The posts of `waiting` that fail at `now_s`, with the sender to tell. One of a person, whom amh cannot tell, waits on.
+    fn hopeless(&self, waiting: &[(u64, String, String)], blocked: &BTreeMap<String, String>, now_s: i64) -> Vec<(u64, String, Option<String>)> {
+        waiting
+            .iter()
+            .filter(|(id, to, _)| {
+                self.since.get(id).is_some_and(|since| now_s - since >= POST_FAILS_S)
+                    && blocked.get(to).is_some_and(|why| !why.contains(omnigent::QUOTA_WAIT))
+            })
+            .filter_map(|(id, to, text)| {
+                let from = post_sender(text).map(str::to_owned);
+                (from.is_some() || script_post(text)).then(|| (*id, to.clone(), from))
+            })
+            .collect()
+    }
+}
+
+/// Whether a script or amh itself sent `text`, not an agent or a person.
+fn script_post(text: &str) -> bool {
+    let from = text.strip_prefix("<agent_message from=\"").and_then(|rest| rest.split_once('"')).map(|(from, _)| from);
+    from.is_some_and(|from| !from.contains(' ')) && post_sender(text).is_none() && !decide::quotes_human(text)
 }
 
 /// The agent that sent `text`, when it can be answered: not a script, a person or amh itself.
@@ -2475,19 +2500,46 @@ fn post_sender(text: &str) -> Option<&str> {
     (!from.contains(' ') && (from.starts_with(omnigent::PREFIX) || from.ends_with(".md"))).then_some(from)
 }
 
-/// Tell the senders of posts that wait long that they wait, and why (`blocked`).
+/// Tell the senders of posts that wait long that they wait, and why (`blocked`); after a day, that they failed. The IDs of those that failed.
 // oak_main_manager.md, 2026-12-26: "If a post waits longer than some minutes, tell its sender that it waits and why."
-fn tell_waiting(settings: &Settings, store: &Store, waiting: &[(u64, String, String)], blocked: &BTreeMap<String, String>) -> Result<(), String> {
+fn tell_waiting(settings: &Settings, store: &Store, waiting: &[(u64, String, String)], blocked: &BTreeMap<String, String>) -> Result<Vec<u64>, String> {
     const WAITS: &str = "amh-zulip-agents-waits.json";
     let old = store.record(WAITS)?;
     let (since, told) = serde_json::from_str(&old).unwrap_or_default();
     let mut waits = Waits { since, told };
-    for ((from, to), ids) in waits.note(waiting, crate::replies::now_s()) {
-        let name = store.active_mentioning(std::slice::from_ref(&to))?.into_iter().find(|task| task.address() == to).map_or(to.clone(), |task| task.name);
+    let now_s = crate::replies::now_s();
+    let due = waits.note(waiting, now_s);
+    let name_of = |to: &String| -> Result<String, String> {
+        let named = store.active_mentioning(std::slice::from_ref(to))?.into_iter().find(|task| task.address() == to);
+        Ok(named.map_or(to.clone(), |task| task.name))
+    };
+    // oak_main_manager.md, 2026-12-26: "More such posts should fail with word to the sender, not wait for ever."
+    let mut failed = Vec::new();
+    for (id, to, from) in waits.hopeless(waiting, blocked, now_s) {
+        let name = name_of(&to)?;
+        let why = blocked.get(&to).map_or("no reason known", String::as_str);
+        if let Some(from) = from {
+            let text = format!(
+                "Not delivered to {name}, and amh has stopped trying after a day: zulip:{id} ({why}). If it still matters, tell another agent that works on this, or the manager."
+            );
+            if let Err(error) = crate::remote::post(settings, from.trim_end_matches(".md"), &crate::work::envelope("amh", &text)) {
+                log(&format!("cannot tell {from} that its post {id} to {name} failed; it waits on: {error}"));
+                continue;
+            }
+        }
+        log(&format!("Zulip agent post {id} -> {to} dropped after a day: {why}"));
+        failed.push(id);
+    }
+    for ((from, to), mut ids) in due {
+        ids.retain(|id| !failed.contains(id));
+        if ids.is_empty() {
+            continue;
+        }
+        let name = name_of(&to)?;
         let why = blocked.get(&to).map_or("no reason known", String::as_str);
         let ids: Vec<String> = ids.iter().map(|id| format!("zulip:{id}")).collect();
         let text = format!(
-            "Not delivered yet to {name}: {} ({why}). amh keeps trying and delivers by itself; do not send again. Nobody needs an answer to this.",
+            "Not delivered yet to {name}: {} ({why}). amh keeps trying and delivers by itself, and tells you if it gives up; do not send again. Nobody needs an answer to this.",
             ids.join(", ")
         );
         match crate::remote::post(settings, from.trim_end_matches(".md"), &crate::work::envelope("amh", &text)) {
@@ -2502,7 +2554,7 @@ fn tell_waiting(settings: &Settings, store: &Store, waiting: &[(u64, String, Str
     if new != old {
         store.set_record(WAITS, &new)?;
     }
-    Ok(())
+    Ok(failed)
 }
 
 /// Whether `post` is an agent's message, from this machine or another, to a task that neither this machine nor the work logs know.
@@ -3105,6 +3157,25 @@ mod tests {
         assert_eq!(read, (waits.since.clone(), waits.told.clone()));
         waits.note(&[], 9001);
         assert!(waits.told.is_empty() && waits.since.is_empty(), "delivered: a later wait is told again");
+    }
+
+    #[test]
+    fn a_post_that_nobody_takes_for_a_day_fails() {
+        let post = |id: u64, to: &str, from: &str, text: &str| (id, to.to_owned(), format!("<agent_message from=\"{from}\">\n{text}\n</agent_message>"));
+        let line = [
+            post(1, "held", "a.md", "x"),
+            post(2, "held", "mac_wechat", "x"),
+            post(3, "held", "A in Zulip #x > held", "x"),
+            post(4, "quota", "a.md", "x"),
+            post(5, "held", "amh", "Human (verbatim): x"),
+        ];
+        let blocked = [("held".to_owned(), "held: y".to_owned()), ("quota".to_owned(), format!("quota {} (z)", crate::omnigent::QUOTA_WAIT))].into();
+        let mut waits = super::Waits::default();
+        waits.note(&line, 1000);
+        assert!(waits.hopeless(&line, &blocked, 1000 + super::POST_FAILS_S - 1).is_empty());
+        let failed = waits.hopeless(&line, &blocked, 1000 + super::POST_FAILS_S);
+        let expected = vec![(1, "held".to_owned(), Some("a.md".to_owned())), (2, "held".to_owned(), None)];
+        assert_eq!(failed, expected, "a person's post, the human's words and one that waits for quota stay");
     }
 
     #[test]
