@@ -2124,7 +2124,8 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 &task,
                 flag("agent_gone"),
                 !flag("no_email"),
-                named.is_empty(),
+                // An agent may also name its own task.
+                named.is_empty() || omnigent::own_address().is_ok_and(|own| own == task.address()),
             )?;
             format!("closed {name} at {at}\n")
         }
@@ -2404,8 +2405,10 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 true => store.active_mentioning(&[who.to_owned()])?.into_iter().find(|task| task.address() == who),
                 false => store.load(who).ok(),
             };
+            // A closed task's stopped agent still answers as idle, which reads as if it was never closed.
+            let closed = if task.as_ref().is_some_and(|task| task.status() == "done") { "the task is closed; its agent: " } else { "" };
             if let Some(task) = task.filter(|task| crate::remote::task_elsewhere(&settings, task)) {
-                say(&format!("elsewhere: {}\n", crate::remote::where_it_runs(&task)));
+                say(&format!("elsewhere: {closed}{}\n", crate::remote::where_it_runs(&task)));
                 return Ok(0);
             }
             let at = agents::address_of(&store, need("who"))?;
@@ -2426,7 +2429,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             };
             let (state, evidence) = omnigent::status(&settings, &at);
             omnigent::end_scan();
-            format!("{state}: {evidence}{note}\n")
+            format!("{state}: {closed}{evidence}{note}\n")
         }
         ("agent", "stop") => {
             let at = agents::address_of(&store, need("who"))?;

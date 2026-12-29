@@ -762,6 +762,22 @@ fn batch_close_spares_its_explicit_caller() -> Result<(), Box<dyn std::error::Er
 }
 
 #[test]
+fn an_agent_that_closes_itself_by_name_is_told_and_its_status_says_closed() -> Result<(), Box<dyn std::error::Error>> {
+    let workspace = Workspace(std::env::temp_dir().join(format!("amh-close-named-{}", std::process::id())));
+    let root = workspace.0.join("records");
+    fs::create_dir_all(&root)?;
+    fs::create_dir_all(workspace.0.join("state"))?;
+    fs::write(workspace.0.join("state/env.toml"), format!("work_logs = {}\nomnigent.url = \"http://127.0.0.1:1\"\n", serde_json::to_string(&root)?))?;
+    fs::write(root.join("me.md"), "---\nstatus: running\nrunat: omnigent://me\npending_task_items: []\n---\n")?;
+    assert!(!workspace.ok(&["agent", "status", "me.md"])?.contains("closed"));
+    let result = workspace.command(&["task", "close", "me", "--no-email"]).env("OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "me").output()?;
+    assert!(String::from_utf8_lossy(&result.stdout).contains("stopping your own session now"), "{result:?}");
+    let status = workspace.ok(&["agent", "status", "me.md"])?;
+    assert!(status.contains(": the task is closed; its agent: "), "{status}");
+    Ok(())
+}
+
+#[test]
 fn batch_close_rechecks_a_task_promoted_during_the_status_scan() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::{BufRead, Write};
     let workspace = Workspace(std::env::temp_dir().join(format!("amh-close-race-{}", std::process::id())));

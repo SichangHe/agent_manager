@@ -34,7 +34,8 @@ exits non-zero with one line `amh: ...` on a refusal
     - `amh agent list`: one line per active task: `STATE: NAME.md [status]
         ADDRESS evidence`; states `running`, `ready`, `stuck`, `error`,
         `missing`
-    - `amh agent status WHO`
+    - `amh agent status WHO`: `STATE: evidence`; for the name of
+        a closed task, `STATE: the task is closed; its agent: evidence`
     - `amh task show NAME.md...`: the fields and open items
     - `amh agent view WHO [--read-only]`: attaches the calling terminal to
         the agent's own tmux terminal; needs a real terminal, e.g.
