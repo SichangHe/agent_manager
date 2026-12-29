@@ -1,0 +1,23 @@
+# amh's message delivery in a simulation with faults and invented texts only: the short part on each push (sim/run.sh).
+# The long part runs at night on a machine with amh (docs/internals/delivery-simulation.md).
+name: delivery-sim
+on:
+  push:
+    branches: ['**']
+    paths: [src/**, base/**, sim/**, Cargo.toml, Cargo.lock, .github/workflows/delivery-sim.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: delivery-sim-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      # The same seeds each time, so a red run is the fault of the push; the nights try new ones.
+      - run: sim/run.sh 180 1

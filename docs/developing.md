@@ -67,8 +67,9 @@
         a task record or prints, the refusals, the texts, the tree, closing,
         replacing a manager, mail threads and building and parsing,
         the watcher, the guest mailbox, starting agents
-    - no fake Omnigent or mail server: input and output is tested in
-        production
+    - no fake Omnigent or mail server here: input and output is tested in
+        production, but message delivery in
+        a [simulation](internals/delivery-simulation.md): `sim/run.sh`
     - before deploying a change, try it on a copy that touches nothing live:
         `AMH_STATE_DIR` = a temporary folder holding a copy of `env.toml`
         whose `work_logs` is a temporary root, whose `mail.human_address`

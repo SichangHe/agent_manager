@@ -61,7 +61,8 @@ Commands are explained by `amh --help`, not here.
         [mail routing](internals/mail-routing.md),
         [guests](internals/guests.md), [quota](internals/quota-manager.md)
 - messages
-    - [delivery timing](internals/delivery-timing.md)
+    - [delivery timing](internals/delivery-timing.md),
+        [simulation](internals/delivery-simulation.md)
     - [turn replies](internals/turn-replies.md): who
         gets the text an agent ends its turn with
     - [message input](internals/tell-input.md): how `amh tell` reads its text

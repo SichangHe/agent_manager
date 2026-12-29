@@ -10,7 +10,7 @@ license = "UPL-1.0"
 include = ["docs"]
 
 [workspace]
-members = ["base"]
+members = ["base", "sim"]
 # `cargo build` and `cargo test` take both crates.
 default-members = [".", "base"]
 

@@ -1,0 +1,50 @@
+# The delivery simulation
+(authored by agents)
+
+what
+- `sim/` runs the unchanged `amh` binary, daemon and clients, in
+    a simulated world: Omnigent, Meta Harness, Zulip, agents and a human
+    - a preloaded library (`sim/shim.c`) gives it a simulated clock,
+        random numbers, threads (1 at a time) and network
+    - 1 number, the seed, decides everything, so a wrong run can be repeated
+- it checks, for messages between agents and from the human
+    - none is lost, none is given to an agent twice
+    - none of the human's is answered twice, and no answer is lost
+    - none overtakes the one before it
+- faults, mixed or alone
+    - Omnigent hangs, refuses, is slow, answers 503 before or
+        after it did the work, hangs up before or after, or
+        its answer breaks off; Zulip has the same, but does not hang
+    - amhd is killed anywhere, right before or after a post, or is stopped
+- it touches nothing live: files in `/dev/shm`, no real network,
+    no signals to other programs; all texts are invented
+
+use
+- `sim/run.sh [SECONDS [FIRST_SEED]]`: about 1 seed per second and processor
+- `sim/run.sh seed N [only=FAULT]` repeats 1 run and keeps its folder with
+    `trace`, amhd's output and the state
+    - first the trace: `grep` the word of the message, `sim-N` or `wish-N`
+- each push: `.github/workflows/delivery-sim.yml`, 3 minutes, the same seeds
+- at night: a job in `config.toml`, new seeds each time
+    ```toml
+    [job.delivery-sim]
+    at = "03:00"
+    dir = "CLONE"
+    run = "JOBS=4 AMH=$(which amh) nice -n 19 sim/run.sh 7200 > night.log 2>&1 || amh tell agent TASK 'The delivery simulation went wrong at night: see night.log'"
+    ```
+- after a change of delivery: run it before the release; a fault that
+    it did not find is first added to `sim/src/main.rs`
+
+what it cannot show
+- that the real Omnigent, Meta Harness and Zulip behave as
+    the simulated ones, which were written after their code and answers
+    - assumed: Omnigent keeps a message word for word in the history, and
+        lists it within the time of a retry; it drops a repeat with
+        the same ID only until the agent has read the message
+    - assumed: Zulip shows a saved post at once, and keeps it
+    - a new release of either can change this;
+        only a look at the real one shows it
+- what a model does with a message: simulated agents always answer
+- power loss and a full or broken disk: files survive a kill here
+- 2 threads at the very same moment, other machines, email, voice and guests
+- that no fault is left: it shows faults that it finds
