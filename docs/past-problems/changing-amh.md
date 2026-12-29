@@ -67,6 +67,8 @@ acting on agents
 - the human's message to a task that just got a fresh agent went unanswered
     - only the old agent had it;
         the fresh one's prompt had been written before
+    - again, when the agent was replaced right between the check for this and
+        the note "delivered": check and note under 1 lock
     - it comes with the prompt (`human_files`), or is sent again to
         the fresh agent; never named while still queued
 - an agent answered a new message with the text of its last turn

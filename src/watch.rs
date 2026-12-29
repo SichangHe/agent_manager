@@ -1265,7 +1265,7 @@ fn attempt(
 }
 
 /// Try to deliver one pending block of a task and record the outcome: whether it is settled (else the task is retried later), and whether it is not
-/// because Omnigent or Meta Harness gave no answer. While `patient`, nobody else gets or hears of a message for want of an answer.
+/// because Omnigent or Meta Harness gave no answer, and whether the task's own agent got it. While `patient`, nobody else gets or hears of a message for want of an answer.
 fn deliver_block(
     settings: &Settings,
     store: &Store,
@@ -1274,7 +1274,7 @@ fn deliver_block(
     block: &[String],
     key: &str,
     patient: bool,
-) -> (bool, bool) {
+) -> (bool, bool, bool) {
     let name = &task.name;
     let zulip_id = match decide::source_of(&block[0]) {
         Source::Mail(file) => Path::new(file)
@@ -1331,7 +1331,7 @@ fn deliver_block(
         {
             log(&error);
         }
-        return (false, false);
+        return (false, false, false);
     }
     let reply = match decide::source_of(&block[0]) {
         Source::Mail(file) => {
@@ -1346,7 +1346,7 @@ fn deliver_block(
             log(&format!(
                 "a block in {name} names a stored email that cannot be read: {error}"
             ));
-            return (false, false);
+            return (false, false, false);
         }
     };
     let (outcome, sent_s) = attempt(
@@ -1363,7 +1363,7 @@ fn deliver_block(
     // Replaced while this was on its way: the fresh agent, whose prompt does not name a message that is still queued, gets it at the next try.
     if matches!(outcome, Outcome::Delivered) && crate::renew::replaced_by_hand(store, &plan.target) {
         log(&format!("{name} got another agent while a message went to {}; it goes to the new one too", plan.target));
-        return (false, true);
+        return (false, true, false);
     }
     if let (Outcome::Delivered, Source::Mail(_)) = (&outcome, decide::source_of(&block[0]))
         && let Err(error) = crate::replies::expect(&store.state_dir, &plan.target, sent_s)
@@ -1412,7 +1412,7 @@ fn deliver_block(
         Outcome::Unreachable { error, .. } => omnigent::no_answer(error),
         Outcome::Delivered | Outcome::Rerouted { .. } => false,
     };
-    (settled.delivered, no_answer)
+    (settled.delivered, no_answer, matches!(outcome, Outcome::Delivered))
 }
 
 impl MailIntake {
@@ -1763,13 +1763,21 @@ impl Watcher {
             let began = Instant::now();
             let since = self.no_answer_since.get(name).copied().unwrap_or(began);
             let (patient, _) = decide::no_answer_retry(since.elapsed().as_secs(), 0);
-            let (settled, no_answer) = deliver_block(settings, store, task, &plan, &block, &key, patient);
+            let (settled, no_answer, got) = deliver_block(settings, store, task, &plan, &block, &key, patient);
             if !no_answer {
                 self.no_answer_since.remove(name);
             }
             if settled {
                 self.retry_at.remove(name);
                 let _lock = store.lock()?;
+                // `deliver_block` asked too, but without the lock: a replacement since then left the message out of the fresh agent's prompt, as it was still queued.
+                if got && crate::renew::replaced_by_hand(store, &plan.target) {
+                    log(&format!("{name} got another agent when a message had gone to {}; it goes to the new one too", plan.target));
+                    if let Err(error) = database.finish_message(id, false, "its agent was replaced") {
+                        log(&error);
+                    }
+                    continue;
+                }
                 let _site = crate::store::Phase::new("watch.line1232");
                 // `amh stop` may have dropped the message meanwhile; a crash before this line delivers it again.
                 let finishing = crate::store::Phase::new("deliver.finish_message");

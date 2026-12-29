@@ -11,6 +11,8 @@ what
     - none is lost, none is given to an agent twice
     - none of the human's is answered twice, and no answer is lost
     - none overtakes the one before it
+        - only counted: the one before went to an agent that was replaced,
+            and Omnigent could not say at once whether it had read it
     - a fresh agent gets its first prompt before anything else, and
         the one it replaced is stopped
     - agents' messages that a replaced agent had not read reach the fresh one

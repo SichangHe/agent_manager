@@ -64,6 +64,8 @@ struct Tell {
     code: Option<Option<i32>>,
     /// Told only after this one was done.
     after: Option<usize>,
+    /// How many agents its task had had when it was done.
+    n_homes: usize,
 }
 
 /// A post of the human in the thread of an agent.
@@ -393,7 +395,12 @@ impl Amh {
                     && let (Some(first), Some(second)) = (self.arrivals(tell.agent, &before.text).first(), arrived.first())
                     && first > second
                 {
-                    wrong.push(format!("tell {n} overtook the one before it"));
+                    // Whether the replaced agent had read the one before is known only once Omnigent answers again; meanwhile the fresh agent gets the next.
+                    let late = self.homes[tell.agent].iter().skip(before.n_homes).any(|id| self.sessions[id].items.iter().any(|(at, text)| at == first && text.contains(&before.text)));
+                    match late {
+                        true => *self.counts.entry("overtook one that a replaced agent had not read").or_default() += 1,
+                        false => wrong.push(format!("tell {n} overtook the one before it")),
+                    }
                 }
             }
         }
@@ -620,6 +627,7 @@ impl World for Amh {
             }
         } else if let Some(n) = self.tells.iter().position(|t| t.proc == Some(proc)) {
             self.tells[n].code = Some(code);
+            self.tells[n].n_homes = self.homes[self.tells[n].agent].len();
             for next in 0..self.tells.len() {
                 if self.tells[next].after == Some(n) && self.tells[next].proc.is_none() {
                     let pause = sim.rng.between(MS, 3 * S);
@@ -749,7 +757,7 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
         let text = if same { world.tells[n - 1].text.clone() } else { format!("sim-{n}-word. {}", dice.pick(&["Go on.", "First line.\nSecond line.", "Please answer?"])) };
         let after = (n > 0 && dice.chance(500)).then(|| n - 1);
         let from = format!("sender{}", if same { 0 } else { dice.below(2) });
-        world.tells.push(Tell { agent, text, from, proc: None, code: None, after });
+        world.tells.push(Tell { agent, text, from, proc: None, code: None, after, n_homes: 0 });
         if after.is_none() {
             let at = 2 * S + dice.below(spread);
             world.plan(&mut sim, at, Event::Tell(n));
