@@ -578,6 +578,33 @@ fn suspended_by_pause_until_resume() {
     e.kw(Kw::Potato); e.speak("resume"); e.after(3000);
     assert!(!e.core.suspended() && e.playing, "{}", e.acts()); e.ok();
 }
+/// The end tone of an empty session waits behind a prompt; speech that begins then stops the prompt, not the tone.
+#[test]
+fn timed_out_tone_survives_speech() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention);
+    for _ in 0..200 { if !e.core.session_open() { break; } if !e.core.sound_busy() { e.ev(Ev::LogDone { ok: false }); } e.after(50); }
+    assert!(!e.core.session_open() && !sounds(&e).iter().any(|s| s.contains("Empty")), "the tone does not wait here: the test tests nothing\n{}", e.acts());
+    e.utt += 1; let u = e.utt; e.ev(Ev::Onset { utt: u }); e.after(1000);
+    assert!(sounds(&e).iter().any(|s| s.contains("Empty")), "{}", e.acts());
+}
+/// Speech after the end word waits until the reply has gone. Sent by hand: it is heard then, and the next reply does not wait for it.
+#[test]
+fn speech_after_the_end_word_is_heard_after_a_send_by_hand() {
+    let mut e = env(); e.start();
+    e.kw(Kw::Attention); e.after(300);
+    e.utt += 1; let u = e.utt; e.ev(Ev::Onset { utt: u }); e.after(300); e.ev(Ev::ClipEnd { utt: u });
+    e.kw(Kw::Tomato); e.after(400);
+    e.utt += 1; let v = e.utt; e.ev(Ev::Onset { utt: v }); e.after(500); e.ev(Ev::ClipEnd { utt: v });
+    e.ev(Ev::Final { utt: v, text: "blue lamps".into(), speech_ms: 900, no_speech: 0.0, logprob: -0.1 });
+    assert!(e.core.pending_utts().contains(&v), "not held: the test tests nothing\n{}", e.acts());
+    e.hand_send();
+    assert!(!e.core.pending_utts().contains(&v), "{}", e.acts());
+    e.ev(Ev::Final { utt: u, text: "".into(), speech_ms: 900, no_speech: 0.0, logprob: -0.1 }); e.after(1000);
+    if !e.core.session_open() { e.kw(Kw::Attention); }
+    e.after(30_000);
+    assert!(!e.core.session_open(), "{}", e.acts());
+}
 #[test]
 fn tap_send_by_hand_closes_the_session() {
     let mut e = env(); e.start();

@@ -3,6 +3,12 @@
 
 above: [all bugs](../BUGS.md)
 
+## An empty reply stayed open for minutes after a send by hand (found by the daily fuzz, seed 22233)
+- symptom: end word, more speech, then the draft sent by hand: the next reply did not time out for up to 5 minutes, and the speech after the end word was not acted on
+- cause: speech after the end word is held (`held_late`) until the reply has gone; only `send` let it go, not `hand_sent`, so its transcripts counted as still to come
+- fix: both call `hear_held`
+- kept fixed by: core `speech_after_the_end_word_is_heard_after_a_send_by_hand`
+
 ## Neovim sent a reply after 6 s of silence, the web app after 20 s (found by an agent)
 - cause: two defaults. The web's had been raised (a short silence had ended replies too early), the plugin's `voice.long_silence_s` was not, and it went into the saved settings with every save
 - fix: 20 s in the plugin too; a saved 6 counts as the old default

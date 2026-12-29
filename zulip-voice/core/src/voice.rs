@@ -267,8 +267,8 @@ struct Late { s: Session, to: String, wait: Vec<u64>, at: u64 }
 struct Choice { names: Vec<String>, confirm: bool, tries: u8 }
 /// One queue owns all audio: a sound, a reading (message chunks: `Play`), or an action that waits its turn.
 enum Job { Sound(Sound), Chunk, Then(Act) }
-/// The answer to a control word: the start, command, done and cancel tones. The human's speech neither cuts nor drops them.
-fn is_cue(s: &Sound) -> bool { matches!(s, Sound::Earcon(Earcon::Ready | Earcon::Command | Earcon::Done | Earcon::Cancel)) }
+/// The answer to a control word: the start, command, done, cancel and timed-out tones. The human's speech neither cuts nor drops them.
+fn is_cue(s: &Sound) -> bool { matches!(s, Sound::Earcon(Earcon::Ready | Earcon::Command | Earcon::Done | Earcon::Cancel | Earcon::Empty)) }
 
 impl Default for Mode { fn default() -> Self { Mode::Standby } }
 #[derive(Default)]
@@ -1154,7 +1154,7 @@ impl Core {
         self.pending.insert(utt, self.now); self.clipped.remove(&utt);
         // 🧑 the human's speech wins at once: whatever the app is saying stops
         // (not an urgent notice: a noisy room would cut it for ever; a control word still does)
-        // (nor the start, command, done or cancel sound: the answer to the control word just said, cut by the speech that holds it, or the start sound goes missing)
+        // (nor the start, command, done, cancel or timed-out sound: the answer to the control word just said, cut by the speech that holds it, or the start sound goes missing)
         if self.cur_sound.is_some() && self.cur_urgent.is_none() && !self.cur_cue { self.out.push(Act::StopSound); if std::mem::take(&mut self.cur_waiting) { self.free_waiting(); } self.keep_notices(); }
         self.keep_queued_notices();
         // the sounds go, what they were announcing (a navigation, reading) still happens; so does the answer to a control word, which waits here while the sound that word stopped ends
@@ -1862,6 +1862,7 @@ impl Core {
         }
         if !owed.is_empty() { self.log(&format!("draft sent by hand while {} utterance(s) of the reply were still being transcribed: their words come as a new reply", owed.len())); }
         self.hand_late.extend(owed);
+        self.hear_held();
     }
     fn on_tap(&mut self, t: Tap) {
         match t {
@@ -1886,8 +1887,10 @@ impl Core {
     fn send(&mut self, why: Why) {
         if self.s.is_none() { return; }
         self.send_reply(why);
-        for (utt, text, fin, q) in std::mem::take(&mut self.held_late) { self.on_text(utt, text, fin, q); }
+        self.hear_held();
     }
+    /// The reply has gone: what was said after its end word is heard now, as new utterances.
+    fn hear_held(&mut self) { for (utt, text, fin, q) in std::mem::take(&mut self.held_late) { self.on_text(utt, text, fin, q); } }
     /// Sends the replies whose last words are in (`all`: every one, with the words there are).
     fn send_late(&mut self, all: bool) {
         // in the order they were said: a later reply waits for the one before it

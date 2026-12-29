@@ -3,6 +3,12 @@
 
 above: [all bugs](../BUGS.md)
 
+## Tone of a timed-out session lost when speech begins (found by the daily fuzz, seed 2825)
+- symptom: a session with nothing said closed without its tone
+- cause: the tone waited behind a spoken prompt; speech that began then dropped it, because `is_cue` (tones that speech never drops) did not name `Earcon::Empty`
+- fix: `is_cue` names it
+- kept fixed by: core `timed_out_tone_survives_speech`
+
 ## End tone lost when the spotter confirms the end word after the transcript (found by an agent)
 - symptom (nvim e2e `end_word_kws_and_final`, `end_word_final_twice` on a Mac, every run): after "... tomato" the reply was sent but no end tone played
 - cause: the transcript carried the end word first, so the core sent the reply and queued the end tone behind the start tone still playing. A moment later the on-device spotter's TOMATO hit arrived with no session open, and every control word "cuts every sound" (`on_keyword` -> `interrupt`), so the queued end tone was dropped. On a faster machine the start tone had already ended and the end tone was playing (it was cut but still logged as started), so Linux CI passed

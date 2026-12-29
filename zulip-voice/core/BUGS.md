@@ -13,6 +13,7 @@ what went wrong before, its cause, fix and what keeps it fixed; read the file of
     - Start word's first hearing sent with the reply
     - A lag after leaving input or command mode; words said just before the next command lost
 - [spoken replies: cut, dropped, sent again](bugs/replies.md)
+    - An empty reply stayed open for minutes after a send by hand
     - Neovim sent a reply after 6 s of silence, the web app after 20 s
     - A cancelled reply could not come back
     - The same words said again in a new reply were dropped
@@ -53,6 +54,7 @@ what went wrong before, its cause, fix and what keeps it fixed; read the file of
     - No loading sound after a switch or after voice input
     - Sounds about the connection and a reload though voice control was off
 - [start, end and problem tones](bugs/tones.md)
+    - Tone of a timed-out session lost when speech begins
     - End tone lost when the spotter confirms the end word after the transcript
     - Indicator sounds sometimes disappear
     - Useless "something went wrong" tone
