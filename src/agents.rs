@@ -842,8 +842,14 @@ pub fn replace_with(
             _ => return Err(error),
         },
     };
-    if let Err(error) = omnigent::stop(settings, &old) {
-        eprintln!("amh: {name}: the replaced agent {old} was not stopped: {error}");
+    // `stop_owed` does both again later, as either may fail here.
+    match omnigent::stop(settings, &old) {
+        Err(error) => eprintln!("amh: {name}: the replaced agent {old} was not stopped: {error}"),
+        Ok(_) => {
+            if let Err(error) = crate::daemon::outbox::pass_on_unread(settings, store, &old) {
+                eprintln!("amh: {name}: what {old} had not read is looked up later: {error}");
+            }
+        }
     }
     if let Some(manager) = task
         .field("managerat")

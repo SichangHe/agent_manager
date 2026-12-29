@@ -375,10 +375,6 @@ impl Amh {
             match tell.code {
                 None => wrong.push(format!("tell {n} never ended")),
                 Some(code) if code != Some(0) && last && std::env::var_os("FAILS").is_some() => wrong.push(format!("tell {n} failed: {code:?}")),
-                // What a replaced agent had not read yet is dropped on purpose (`renew::follow`).
-                Some(Some(0)) if arrived.len() < told && self.homes[tell.agent].len() > 1 => {
-                    *self.counts.entry("tells dropped with a replaced agent").or_default() += u64::from(last);
-                }
                 Some(Some(0)) if arrived.len() < told => wrong.push(format!("tell {n} was lost: {:?} arrived {} times of {told}", tell.text, arrived.len())),
                 _ => {}
             }

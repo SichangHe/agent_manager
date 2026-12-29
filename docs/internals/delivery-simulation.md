@@ -13,8 +13,8 @@ what
     - none overtakes the one before it
     - a fresh agent gets its first prompt before anything else, and
         the one it replaced is stopped
-    - what is dropped on purpose is only counted: agents' messages that
-        a replaced agent had not read; sessions whose start was cut off
+    - agents' messages that a replaced agent had not read reach the fresh one
+    - sessions whose start was cut off are only counted
 - faults, mixed or alone
     - Omnigent hangs, refuses, is slow, answers 503 before or
         after it did the work, hangs up before or after, or

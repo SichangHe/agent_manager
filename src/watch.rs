@@ -2431,6 +2431,11 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
     // for other agents; it is retried on every poll, in order, before newer posts to the same agent. Each entry: [id, to, text].
     let mut waiting = waiting_posts(store)?;
     let before = waiting.len();
+    for (_, to, text) in &mut waiting {
+        if let Some(new) = crate::renew::heir(store, to, text) {
+            *to = new;
+        }
+    }
     // Why each agent takes no posts now.
     let mut blocked: BTreeMap<String, String> = BTreeMap::new();
     // The human's words go through a quota pause, and with them the posts before them.

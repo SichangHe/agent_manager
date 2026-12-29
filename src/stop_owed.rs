@@ -34,6 +34,15 @@ pub fn pass(settings: &Settings, store: &Store, now_s: i64) -> Result<Vec<String
                 }
                 Err(error) => log.push(format!("the replaced agent {address} could not be stopped: {error}")),
             }
+            match crate::daemon::outbox::pass_on_unread(settings, store, &address) {
+                Ok(0) => {}
+                Ok(n) => log.push(format!("{n} messages that the replaced agent {address} had not read go to the fresh agent")),
+                Err(error) if age_s < GIVE_UP_S => {
+                    log.push(format!("what the replaced agent {address} had not read is not known yet: {error}"));
+                    continue;
+                }
+                Err(error) => log.push(format!("what the replaced agent {address} had not read could not be found out: {error}")),
+            }
         }
         database.delete_record(&key(&address))?;
     }

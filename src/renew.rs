@@ -366,7 +366,7 @@ fn on_message_in(settings: &Settings, store: &Store, handover: Handover<'_>, cur
 
 /// The agent that took over from `address` by this module, through later handovers too; waits for one that is starting, whose first prompt must come first.
 ///
-/// Also follows a conversation moved to another session. Manual replacements still refuse old messages.
+/// Also follows a conversation moved to another session. After a replacement by hand only the messages of other agents go on: see `heir`.
 pub fn follow(store: &Store, address: &str) -> Option<String> {
     follow_inner(store, address, true)
 }
@@ -379,6 +379,29 @@ pub fn destination(store: &Store, address: &str) -> Option<String> {
 /// Whether the task of the agent at `address` has a fresh agent that did not take over its messages: what only the old one got, the fresh one does not know.
 pub fn replaced_by_hand(store: &Store, address: &str) -> bool {
     omnigent::superseded_in(store, address).is_some() && destination(store, address).is_none()
+}
+
+/// The agent that has the task of the replaced agent at `address` now; `None` when no agent has it any more.
+pub fn successor(store: &Store, address: &str) -> Option<String> {
+    let mut at = address.to_owned();
+    let mut seen = std::collections::BTreeSet::new();
+    while seen.insert(at.clone()) {
+        match omnigent::superseded_in(store, &at) {
+            Some(new) => at = new,
+            None => return (at != address).then_some(at),
+        }
+    }
+    None
+}
+
+/// The agent that gets `text`, sent to the agent at `address`, which was replaced before it read it: what another agent wrote is still to be done.
+/// `None` for amh's own words, such as reminders.
+pub fn heir(store: &Store, address: &str, text: &str) -> Option<String> {
+    let sender = text.trim_start().strip_prefix("<agent_message from=\"")?.split('"').next()?;
+    if sender == "amh" || sender.starts_with("job ") {
+        return None;
+    }
+    successor(store, address)
 }
 
 fn follow_inner(store: &Store, address: &str, wait: bool) -> Option<String> {
@@ -504,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn later_messages_follow_a_handover_but_no_other_replacement() -> Result<(), Box<dyn std::error::Error>> {
+    fn all_messages_follow_a_handover_and_other_agents_messages_any_replacement() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("amh-renew-{}", std::process::id()));
         let store = crate::store::Store { root: root.clone(), state_dir: root.join("state") };
         std::fs::create_dir_all(&store.state_dir)?;
@@ -518,6 +541,12 @@ mod tests {
         }
         let follow = |id: &str| super::follow(&store, &format!("omnigent://{id}"));
         assert_eq!(follow("1"), None, "replaced by hand");
+        let heir = |id: &str, text: &str| super::heir(&store, &format!("omnigent://{id}"), text);
+        let said = crate::work::envelope("b.md", "do it");
+        assert_eq!(heir("1", &said).as_deref(), Some("omnigent://3"), "through two replacements");
+        assert_eq!(heir("3", &said), None, "not replaced");
+        assert_eq!(heir("1", &crate::work::envelope("amh", "a reminder")), None);
+        assert_eq!(heir("1", "the human's words have their own way"), None);
         store.set_record("renew:omnigent://2", &Replaced.text())?;
         assert_eq!(follow("2").as_deref(), Some("omnigent://3"));
         store.set_record("renew:omnigent://1", &Replaced.text())?;

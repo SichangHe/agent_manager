@@ -95,6 +95,11 @@ a message once
         a try that was refused, e.g. for quota, counts as not sent
     - an agent replaced between 2 tries: the old agent's history is asked,
         except for the human's: the fresh agent gets those in any case
+- an agent replaced by hand before it read an agent's message
+    - the row gets the fresh agent as `recipient` and is sent anew,
+        after its first prompt: at once if it was still queued, else when
+        the old agent is stopped and its history lacks it (`pass_on_unread`)
+    - amh's own words, such as reminders, do not go on (`renew::heir`)
 - the human's own messages are sent by the watcher, not from the outbox, but
     keep a row there too (`outbox::human_try`, ID `message:ROW:MAIL:AGENT`)
     - the row is `dead` until the agent has the message, so

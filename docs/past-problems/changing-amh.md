@@ -59,6 +59,11 @@ acting on agents
     - what must still be done is noted with the task's new address, in
         1 transaction, and the watcher finishes it (`stop_owed`,
         `renew::deliver_first`)
+- an agent's message was lost when the agent was replaced before reading it
+    - Omnigent had taken it, so amh counted it as delivered; or
+        it was still queued and was dropped, so that
+        it does not start the old agent again
+    - "taken" is not "read": only the agent's history shows that
 - the human's message to a task that just got a fresh agent went unanswered
     - only the old agent had it;
         the fresh one's prompt had been written before

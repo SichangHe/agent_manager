@@ -244,8 +244,8 @@ fn dispatch(
     let mut redirected = std::collections::BTreeSet::new();
     if rows.len() > 1 {
         let mut query = connection.prepare(
-            "SELECT DISTINCT recipient FROM outbox JOIN records ON name = 'renew:' || recipient
-             WHERE state IN ('pending', 'sending') AND channel = 'agent' AND text = 'replaced'"
+            "SELECT DISTINCT recipient FROM outbox JOIN records ON name = 'superseded:' || recipient
+             WHERE state IN ('pending', 'sending') AND channel = 'agent'"
         ).map_err(|e| e.to_string())?;
         for address in query.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())? {
             redirected.insert(address.map_err(|e| e.to_string())?);
@@ -255,7 +255,8 @@ fn dispatch(
     let now = now_s();
     let redirect = |to: &str| {
         if !redirected.contains(to) { return None; }
-        crate::renew::destination(&crate::store::Store::new(settings), to)
+        let store = crate::store::Store::new(settings);
+        crate::renew::destination(&store, to).or_else(|| crate::renew::successor(&store, to))
     };
     for (Row { id, recipient, body, attempts, created_at, .. }, through_pause) in due(rows, now, redirect) {
         {
@@ -350,6 +351,13 @@ fn dispatch(
                     Err(_) => Err("send panicked".to_owned()),
                 };
                 if let Err(error) = &result
+                    && error.starts_with(crate::omnigent::SUPERSEDED)
+                    && let Some(new) = crate::renew::heir(&crate::store::Store::new(&settings), &sent_to, &body)
+                {
+                    eprintln!("amhd: outbox {sent_id} to {sent_to}: that agent was replaced; it goes to {new}");
+                    return store_result(&dir, &sent_id, Write { preconditions: vec![], statements: vec![to_heir(&sent_id, &new)] });
+                }
+                if let Err(error) = &result
                     && let Some(note) = fail_over(&settings, &sent_to, attempts + 1, error, &body)
                 {
                     eprintln!("amhd: outbox {sent_id} to {sent_to}: {note}");
@@ -382,6 +390,88 @@ fn dispatch(
         }
     }
     Ok(())
+}
+
+/// Message `id` goes to `new`, as nobody read it: a new message to that agent, in its old place.
+fn to_heir(id: &str, new: &str) -> crate::database::Statement {
+    super::commit::statement(
+        "UPDATE outbox SET recipient = ?2, state = 'pending', attempts = 0, next_at = 0, item_id = NULL, first_sent_at = NULL, last_error = 'its agent was replaced before it read this' WHERE id = ?1",
+        vec![id.to_owned().into(), new.to_owned().into()],
+    )
+}
+
+/// The messages of other agents that the agent at `old` had been sent, but had not read when it was replaced by hand and stopped, go to the agent that has its task now.
+///
+/// Omnigent takes a message at once, but the agent reads it only at its next step. How many went on; an error when Omnigent does not answer.
+pub fn pass_on_unread(settings: &Settings, store: &crate::store::Store, old: &str) -> Result<usize, String> {
+    let failed = |e: rusqlite::Error| format!("amh: SQLite: {e}");
+    if !crate::renew::replaced_by_hand(store, old) {
+        return Ok(0);
+    }
+    // Newest first. The last day is enough: a message waits for 1 step of its agent.
+    let sent: Vec<(String, String, i64)> = open(&store.state_dir)?
+        .prepare("SELECT id, trim(body, char(9, 10, 13, 32)), CAST(strftime('%s', created_at) AS INTEGER) FROM outbox
+            WHERE recipient = ?1 AND channel = 'agent' AND state = 'delivered' AND last_error = '' AND created_at >= ?2 ORDER BY created_at DESC, id DESC")
+        .map_err(failed)?
+        .query_map(rusqlite::params![old, stamp(now_s() - 86400)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(failed)?
+        .gather::<Result<_, _>>()
+        .map_err(failed)?;
+    if sent.is_empty() {
+        return Ok(0);
+    }
+    let (read, whole_since_s) = match crate::omnigent::received(settings, old) {
+        Err(error) if transient(&error) => return Err(error),
+        // Such as an agent that Omnigent does not know any more: what it read cannot be known.
+        Err(_) => return Ok(0),
+        Ok(received) => received,
+    };
+    let mut statements = vec![];
+    for (id, new) in unread(&sent, &read, whole_since_s).into_iter().filter_map(|(id, body)| Some((id, crate::renew::heir(store, old, body)?))) {
+        eprintln!("amhd: outbox {id} to {old}: that agent was replaced before it read this; it goes to {new}");
+        statements.push(to_heir(id, &new));
+    }
+    let n = statements.len();
+    if n > 0 {
+        write(&store.state_dir, Write { preconditions: vec![], statements })?;
+        if let Some(wake) = WAKE.get() {
+            let _ = wake.send(());
+        }
+    }
+    Ok(n)
+}
+
+/// Of the messages `sent` (id, words, time of writing; newest first), those that are not in what the agent `read`, which is complete from `whole_since_s` on. Pure.
+fn unread<'a>(sent: &'a [(String, String, i64)], read: &[(i64, String)], whole_since_s: i64) -> Vec<(&'a str, &'a str)> {
+    // The same words may have been sent twice: the agent read the older ones.
+    let mut n_unread: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
+    let recent = || sent.iter().filter(|(_, _, at)| *at >= whole_since_s);
+    for (_, body, _) in recent() {
+        *n_unread.entry(body).or_default() += 1;
+    }
+    for (_, words) in read.iter().filter(|(at, _)| *at >= whole_since_s) {
+        if let Some(n) = n_unread.get_mut(words.as_str()) {
+            *n -= 1;
+        }
+    }
+    recent()
+        .filter(|(_, body, _)| {
+            let Some(n) = n_unread.get_mut(body.as_str()) else { return false };
+            *n -= 1;
+            *n >= 0
+        })
+        .map(|(id, body, _)| (id.as_str(), body.as_str()))
+        .gather()
+}
+
+#[test]
+fn only_what_a_replaced_agent_had_not_read_goes_on() {
+    let sent = |id: &str, body: &str, at| (id.to_owned(), body.to_owned(), at);
+    let all = [sent("5", "again", 50), sent("4", "new", 40), sent("3", "again", 30), sent("2", "read", 20), sent("1", "old", 10)];
+    let read = [(31, "again".to_owned()), (21, "read".to_owned())];
+    assert_eq!(unread(&all, &read, 0), [("5", "again"), ("4", "new"), ("1", "old")]);
+    assert_eq!(unread(&all, &read, 15), [("5", "again"), ("4", "new")], "what is not on the page is not known to be unread");
+    assert!(unread(&all, &[], i64::MAX).is_empty());
 }
 
 /// Failed sends to this machine's main manager before the message goes to another machine's main manager instead.
