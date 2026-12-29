@@ -3,6 +3,8 @@
 
 above: [all bugs](../BUGS.md)
 
+"Now on X" below is the announcement of a switch. It says only the name of X since the words before it delayed the reading; the relay makes the same text ahead (`prerenderAnnounces`), so relay and web change together.
+
 ## "Now on X" came only after the thread had loaded
 - symptom: the announcement must come as soon as a thread opens, with the waiting sound while it loads; it came only after the first message had loaded
 - cause, both apps: an announcement still running 1.5 s after it began, while the reading loaded, was stopped for the waiting sound and said after loading. That also cut one already being spoken

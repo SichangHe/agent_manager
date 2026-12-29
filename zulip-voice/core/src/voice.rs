@@ -51,7 +51,7 @@ pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Hel
 pub enum Sound {
     Earcon(Earcon),
     Say(Prompt),
-    /// 🧑 after a voice switch the core announces the target; every shell only speaks "Now on <name>" (same in both apps).
+    /// 🧑 after a voice switch the core announces the target; every shell speaks only its name (same in both apps; "Now on X" in these files is this announcement).
     Announce(String),
     /// An urgent message arrived in `topic`: three high beeps, then (`speak`) the topic said. Unsolicited, so the core releases it only when the human is neither speaking nor in a session.
     Urgent(String, bool),
