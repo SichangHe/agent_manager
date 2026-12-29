@@ -78,6 +78,7 @@ jobs:
         with: {fetch-depth: 0}   # history, to compare with the commit of the current release
       - uses: actions/download-artifact@v4
         with:
+          pattern: '{aarch64,x86_64}-*'   # the libraries only: a rerun also holds the browser logs of its failed attempt
           path: dist
           merge-multiple: true
       - env:
@@ -89,5 +90,5 @@ jobs:
           prev=$(gh release view $tag --json body --jq .body 2>/dev/null | sed -n 's/.*built from \([0-9a-f]\{40\}\).*/\1/p')
           if [ -n "$prev" ] && git merge-base --is-ancestor "$GITHUB_SHA" "$prev" 2>/dev/null; then echo "$tag already has $prev, which contains $GITHUB_SHA: not uploading"; exit 0; fi
           gh release view $tag >/dev/null 2>&1 || gh release create $tag --title "voice core, ABI $abi" --notes "Native library of zulip-voice/core for amh.nvim." --prerelease
-          gh release upload $tag dist/* --clobber
+          gh release upload $tag dist/*-libvoice_core.* --clobber
           gh release edit $tag --notes "Native library of zulip-voice/core for amh.nvim, built from ${GITHUB_SHA} by .github/workflows/voice-core.yml."

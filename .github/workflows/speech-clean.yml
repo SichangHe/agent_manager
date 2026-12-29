@@ -2,6 +2,7 @@
 name: speech-clean
 on:
   push:
+    branches: ['**']   # not tags: a release's tag would only repeat its commit's run
     paths: [zulip-voice/speech-clean/**, zulip-voice/*.json, zulip-voice/*.toml, zulip-voice/*.py, zulip-voice/speech-clean-words.txt, .github/workflows/speech-clean.yml]
   workflow_dispatch:
 permissions:

@@ -4,6 +4,7 @@
 name: web-tests
 on:
   push:
+    branches: ['**']   # not tags: a release's tag would only repeat its commit's run
     paths: [zulip-voice/**, .github/workflows/web-tests.yml]
   pull_request:
     paths: [zulip-voice/**, .github/workflows/web-tests.yml]

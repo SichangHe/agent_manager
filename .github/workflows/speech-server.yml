@@ -2,6 +2,7 @@
 name: speech-server
 on:
   push:
+    branches: ['**']   # not tags: a release's tag would only repeat its commit's run
     paths: [zulip-voice/audio-service.py, zulip-voice/speech_clean.py, zulip-voice/zh_g2p.py, zulip-voice/speech-clean/**, zulip-voice/speech-clean-words.txt, zulip-voice/wtts-config.default.toml, zulip-voice/speech-server-test.py, .github/workflows/speech-server.yml]
   workflow_dispatch:
 permissions:
