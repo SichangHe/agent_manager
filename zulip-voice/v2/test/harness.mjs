@@ -63,6 +63,8 @@ async function answer(fake, route) {
 export const FIREFOX_PREFS = {'media.autoplay.default': 0, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true};
 
 export async function openApp({srv, fake, prefs = {}, fakeMic = false, phone = false, trackTimers = false, installed = false, browserName = process.env.BROWSER || 'chromium'}) {
+  // a tone counts as speech that never ends: a test says which of the two it wants
+  if (![false, 'tone', 'silent'].includes(fakeMic)) throw Error(`fakeMic: 'tone' or 'silent', not ${fakeMic}`);
   fake.setOrigin?.(srv.url);
   const browser = await pw[browserName].launch({headless: true, args: browserName === 'chromium' ? ['--autoplay-policy=no-user-gesture-required'] : [], ...(browserName === 'firefox' ? {firefoxUserPrefs: FIREFOX_PREFS} : {})});
   const context = await browser.newContext({serviceWorkers: installed ? 'allow' : 'block',   // a page behind a service worker hides its requests from `route` below, which is the fake Zulip

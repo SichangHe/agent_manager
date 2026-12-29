@@ -34,14 +34,15 @@ const kwsHash = createHash('sha1').update(wasmJs); for (const b of kwsBlobs) kws
 const kwsDir = 'kws-' + kwsHash.digest('hex').slice(0, 10);
 // what makes it an installable app: the manifest, its icons, and the service worker, which keeps the files of this version
 const sw = await readFile(here('sw.js'), 'utf8'), manifest = await readFile(here('manifest.webmanifest'), 'utf8'), icons = [180, 192, 512].map(n => [`icon-${n}.png`, icon(n)]);
-// the spotter's files count too: a spotter-only change once kept the old version, so open pages never learned of it
-const version = createHash('sha1').update(files.map(n => sources[n]).join('\0')).update(coreWasm).update(kwsDir).update(sw).update(manifest).update(icons.map(i => i[1]).reduce((h, b) => h.update(b), createHash('sha1')).digest()).digest('hex').slice(0, 10);
 await mkdir(resolve(output, kwsDir), {recursive: true});
 await writeFile(resolve(output, kwsDir, 'sherpa-onnx-wasm-web.js'), wasmJs);
 for (const [i, [, to]] of kwsFiles.entries()) await writeFile(resolve(output, kwsDir, to), kwsBlobs[i]);
 await mkdir(output, {recursive: true});
 const early = [], follow = name => { if (early.includes(name)) return; early.push(name); for (const [, next] of sources[name].matchAll(/^(?:import|export)[^;]*? from '\.\/([\w-]+\.mjs)'/gm)) follow(next); };
 follow('boot.mjs'); follow('app.mjs');
+/** Every file of the build but the spotter's (their directory is named by their hash, and the page names it). */
+function render(version) {
+const out = new Map();
 for (const name of files) {
   let text = sources[name];
   if (name.endsWith('.mjs')) text = text.replace(/(from '\.\/[\w-]+\.mjs)'/g, `$1?v=${version}'`).replace(/(import\('\.\/[\w-]+\.mjs)'\)/g, `$1?v=${version}')`);
@@ -52,14 +53,20 @@ for (const name of files) {
   if (name === 'app.mjs') text = text.replace("const BUILD = 'v2.0'", `const BUILD = 'v2.0-${version}'`);
   // every script and the core are asked for with the page, not one import level after another
   if (name === 'index.html') text = text.replace('</head>', [...text.includes('modulepreload') ? [] : early.map(n => `<link rel="modulepreload" href="${n}?v=${version}">`), `<link rel="preload" as="fetch" crossorigin href="voice_core.wasm?v=${version}">`, '</head>'].join('\n'));
-  await writeFile(resolve(output, name), text);
+  out.set(name, text);
 }
-await writeFile(resolve(output, 'voice_core.wasm'), coreWasm);
-for (const [name, png] of icons) await writeFile(resolve(output, name), png);
-await writeFile(resolve(output, 'manifest.webmanifest'), manifest);
+out.set('voice_core.wasm', coreWasm);
+for (const [name, png] of icons) out.set(name, png);
+out.set('manifest.webmanifest', manifest);
 const swHead = "const VERSION = 'dev', FILES = [];";
 if (!sw.includes(swHead)) throw Error('sw.js changed: its version and files cannot be filled in');
 const kept = [...files.filter(n => /\.(mjs|css)$/.test(n) && n !== 'selftest.mjs').map(n => `${n}?v=${version}`), `voice_core.wasm?v=${version}`, 'manifest.webmanifest', ...icons.map(i => i[0])];
-await writeFile(resolve(output, 'sw.js'), sw.replace(swHead, `const VERSION = '${version}', FILES = ${JSON.stringify(kept)};`));
-await writeFile(resolve(output, 'version.txt'), version + '\n');   // the page polls this to tell the user a newer build exists
+out.set('sw.js', sw.replace(swHead, `const VERSION = '${version}', FILES = ${JSON.stringify(kept)};`));
+out.set('version.txt', version + '\n');   // the page polls this to tell the user a newer build exists
+return out;
+}
+// The version is the hash of the whole build: open pages learn of a new build by it, so no file can be left out.
+const hash = createHash('sha1'); for (const [name, data] of render('0'.repeat(10))) hash.update(name + '\0').update(data);
+const version = hash.digest('hex').slice(0, 10);
+for (const [name, data] of render(version)) await writeFile(resolve(output, name), data);
 console.log(`Built ${files.length} files, version ${version}, into ${output}; nothing published.`);

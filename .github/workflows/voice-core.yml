@@ -11,6 +11,9 @@ permissions:
 concurrency:
   group: voice-core
   cancel-in-progress: true
+defaults:
+  run:
+    shell: bash   # with pipefail: `test | tee log` must fail when the test does
 jobs:
   build:
     strategy:
@@ -87,7 +90,7 @@ jobs:
           abi=$(sed -n 's/^pub const ABI: u32 = \([0-9]*\);/\1/p' zulip-voice/core/src/ffi.rs)
           tag=voice-core-abi$abi
           # scripts/release-local.sh may have uploaded this commit or a newer one already: never clobber it with an older build.
-          prev=$(gh release view $tag --json body --jq .body 2>/dev/null | sed -n 's/.*built from \([0-9a-f]\{40\}\).*/\1/p')
+          prev=$(gh release view $tag --json body --jq .body 2>/dev/null | sed -n 's/.*built from \([0-9a-f]\{40\}\).*/\1/p') || true   # no release of this ABI yet
           if [ -n "$prev" ] && git merge-base --is-ancestor "$GITHUB_SHA" "$prev" 2>/dev/null; then echo "$tag already has $prev, which contains $GITHUB_SHA: not uploading"; exit 0; fi
           gh release view $tag >/dev/null 2>&1 || gh release create $tag --title "voice core, ABI $abi" --notes "Native library of zulip-voice/core for amh.nvim." --prerelease
           gh release upload $tag dist/*-libvoice_core.* --clobber

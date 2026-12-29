@@ -176,7 +176,7 @@ scenarios.swapWhilePlaying = async ctx => {
   await app.waitFor('playback carried on', () => ['playing', 'loading'].includes(window.__voice.player.snapshot().status), undefined, 8000);
 };
 scenarios.swapWhileDictating = async ctx => {
-  const {app, swap} = await world(ctx, {live: true, fakeMic: true});
+  const {app, swap} = await world(ctx, {live: true, fakeMic: 'tone'});
   await app.page.locator('#mic').click();
   await app.waitFor('recording', () => document.getElementById('composer').classList.contains('rec'));
   await swap(undefined, true, true);
@@ -184,7 +184,7 @@ scenarios.swapWhileDictating = async ctx => {
 };
 // Seen in a GitHub run (Firefox, once): swapped while the microphone was still starting, the old version saw a failed start and switched off the recording display of the new one, which was recording.
 scenarios.swapWhileTheMicrophoneStarts = async ctx => {
-  const {app, swap} = await world(ctx, {live: true, fakeMic: true});
+  const {app, swap} = await world(ctx, {live: true, fakeMic: 'tone'});
   await app.page.exposeFunction('slowMic', () => sleep(1500));   // not a timer of the page: a swap clears those
   await app.page.evaluate(() => { const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = async c => { await window.slowMic(); return real(c); }; });
   await app.page.locator('#mic').click();
@@ -194,7 +194,7 @@ scenarios.swapWhileTheMicrophoneStarts = async ctx => {
   assert.equal(await app.page.evaluate(() => document.getElementById('composer').className.split(' ').filter(c => c === 'rec' || c === 'warming').join(' ')), 'rec', 'the recording display was lost, or still says starting');
 };
 scenarios.swapWhileInInputSession = async ctx => {
-  const {app, swap} = await world(ctx, {live: true, fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  const {app, swap} = await world(ctx, {live: true, fakeMic: 'tone', prefs: {'voice2-vc': true, 'voice2-kws': true}});
   await app.unlock();
   await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
   await app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
@@ -204,7 +204,7 @@ scenarios.swapWhileInInputSession = async ctx => {
 // A swap to the new version may come at any time, even mid-session, and everything resumes where it was (the core is serialized and restored): a reply half dictated, the open session and its pending timer
 // are the old core's state, saved and loaded by the next build: the words said before the swap and after it are one reply, and no "tap to reload" is shown.
 scenarios.swapMidReplyRestoresTheCore = async ctx => {
-  const {app, swap} = await world(ctx, {live: true, fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  const {app, swap} = await world(ctx, {live: true, fakeMic: 'tone', prefs: {'voice2-vc': true, 'voice2-kws': true}});
   await app.unlock();
   await app.page.evaluate(() => { window.__voice.vctl.hear.on(); window.__voice.vctl.hear.keyword('ATTENTION'); });
   await app.waitFor('session open', () => window.__voice.vctl.sessionOpen());
@@ -420,7 +420,7 @@ scenarios.failedTranscriptionSendsTheAudio = async ctx => {
 // The command word was less sensitive just after leaving command mode: the command spotter was rebuilt (~900 ms, page blocked) after every command. Mode changes never rebuild it
 // while the phrase list is the same, and "skip backward"/"skip forward" are not spotted on-device (the number after them would be lost).
 scenarios.commandModeDoesNotRebuildTheSpotter = async ctx => {
-  const {fake, app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true, seed: fake => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: 'tone', seed: fake => {
     fake.post({topic: 'alpha', content: report('Here'), unread: false}); fake.post({topic: 'beta', content: report('There'), unread: false});
   }});
   await app.unlock();
@@ -444,7 +444,7 @@ scenarios.commandModeDoesNotRebuildTheSpotter = async ctx => {
 
 // Sending the log by voice seemed to do nothing (the relay received none): every command, said after the command word with no pause, reaches its action.
 const commandWorld = async (ctx, extra = {}) => {
-  const w = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true, seed: fake => {
+  const w = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: 'tone', seed: fake => {
     fake.post({topic: 'alpha', content: report('Here'), unread: false}); fake.post({topic: 'beta', content: report('There'), unread: false}); fake.post({topic: 'gamma', content: report('New one')});
   }, ...extra});
   await w.app.unlock();
@@ -493,7 +493,7 @@ scenarios.sendLogQuoteHeavyLog = async ctx => {
 // with "Keep recent voice" on and the microphone open, a sent log is followed by a log carrying the recent voice upload; the debug sheet plays the segments;
 // on cellular the audio stays on the phone and the log says why.
 scenarios.recentVoiceGoesWithALog = async ctx => {
-  const {fake, app} = await world(ctx, {fakeMic: true, prefs: {'voice2-recent': true}});
+  const {fake, app} = await world(ctx, {fakeMic: 'tone', prefs: {'voice2-recent': true}});
   await app.page.locator('#mic').click();
   await app.waitFor('recording', () => document.getElementById('composer').classList.contains('rec'));
   await sleep(2500);
@@ -537,7 +537,7 @@ scenarios.commandsEndToEnd = async ctx => {
 // Command mode could not be entered and start words were missed (phone, very quiet speech): the microphone is asked for without noise suppression (iOS voice processing
 // gates quiet speech), and the speech gate sits below such levels.
 scenarios.microphoneKeepsQuietSpeech = async ctx => {
-  const {app} = await world(ctx, {fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  const {app} = await world(ctx, {fakeMic: 'tone', prefs: {'voice2-vc': true, 'voice2-kws': true}});
   await app.unlock();
   await app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen());
   const c = await app.page.evaluate(() => window.__gumConstraints?.audio);
@@ -847,7 +847,7 @@ scenarios.offlineButtonsRefuse = async ctx => {
 // The web app never refreshes itself: a new build is live reloaded, since a page reload loses the microphone until a tap, and in voice control nobody taps:
 // a newer build is swapped in without a reload, so the microphone stream, the audio context, the unlocked audio elements and the voice mode are the very same objects.
 scenarios.liveSwapKeepsMicAudioAndVoiceMode = async ctx => {
-  const {app, swap} = await world(ctx, {live: true, fakeMic: true});
+  const {app, swap} = await world(ctx, {live: true, fakeMic: 'tone'});
   await app.unlock();
   await app.page.locator('#listen').click();
   await app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen());
@@ -964,7 +964,7 @@ scenarios.pauseSuspendsEverythingUntilCommandResume = async ctx => {
 // disagrees, the message comes back to the client with a notification sound.
 // The microphone here carries continuous noise, so there is never a quiet moment.
 const endWordWorld = async (ctx, stt, seed, extra = {}) => {
-  const w = await world(ctx, {fakeMic: true, seed, prefs: {'voice2-vc': true, 'voice2-kws': true}, ...extra});
+  const w = await world(ctx, {fakeMic: 'tone', seed, prefs: {'voice2-vc': true, 'voice2-kws': true}, ...extra});
   w.fake.setStt(stt);
   await w.app.unlock();
   await w.app.waitLog(/command spotter: \d+ phrases/, 40000);   // Firefox blocks the page for 5 s building it, longer than the empty-session timer
@@ -1551,7 +1551,7 @@ scenarios.dailyUrgentWhileReading = async ctx => {
 };
 // Timeline: the microphone is gone (NotFoundError) when voice control is switched on: the app says so and turns voice control off, nothing crashes; with the microphone back, switching it on opens the mic and the start word opens a session.
 scenarios.dailyMicLossAndRecovery = async ctx => {
-  const {app} = await world(ctx, {fakeMic: true, prefs: {'voice2-vc': true, 'voice2-kws': true}});
+  const {app} = await world(ctx, {fakeMic: 'tone', prefs: {'voice2-vc': true, 'voice2-kws': true}});
   await app.unlock();
   await app.waitFor('microphone open', () => window.__voice.vctl.recorder.micOpen(), undefined, 15000);
   await app.page.evaluate(() => {
@@ -1654,7 +1654,7 @@ scenarios.keepAliveBeatsWhileSpeaking = async ctx => {
 const watchBlocking = page => page.evaluate(() => { window.__gaps = {max: 0, last: performance.now()}; setInterval(() => { const n = performance.now(); window.__gaps.max = Math.max(window.__gaps.max, n - window.__gaps.last - 10); window.__gaps.last = n; }, 10); });
 // Firefox froze for seconds rebuilding the on-device spotter on the main thread: the spotter lives in a Web Worker, so a rebuild never blocks the page.
 scenarios.spotterRebuildNeverBlocksThePage = async ctx => {
-  const {app} = await world(ctx, {prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true});
+  const {app} = await world(ctx, {prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: 'tone'});
   await app.page.evaluate(() => window.__voiceStart = performance.now());
   await watchBlocking(app.page);
   await app.waitFor('spotter ready', () => window.__voice.log.text().includes('kws    ready in'), undefined, 40000);
@@ -1878,7 +1878,7 @@ scenarios.endOfQueueIsABeep = async ctx => {
 // Switching to it says "Now on X", then the end-of-messages beep; the message counts read once reached, so the next "switch next" moves on.
 scenarios.footerOnlyMessageIsReadOnSwitch = async ctx => {
   let footer;
-  const {fake, app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true, seed: f => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: 'tone', seed: f => {
     f.post({topic: 'alpha', content: report('Here', 'Only paragraph.'), unread: false});
     f.post({topic: 'gamma', content: report('Gamma news', 'Gamma paragraph.')});
     footer = f.post({topic: 'beta', content: '[beta] beta: items\n\npending item created:\n- "check the build"\n\nopen items:\n- "check the build"'});   // the newest: beta is listed first
@@ -2017,7 +2017,7 @@ scenarios.soundsAreLogged = async ctx => {
 // A switch must be named aloud: a voice switch to a thread
 // with something to read says "Now on X" before the reading.
 scenarios.voiceSwitchSaysNowOn = async ctx => {
-  const {app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: true, seed: f => {
+  const {app} = await world(ctx, {topic: 'alpha', prefs: {'voice2-vc': true, 'voice2-kws': true}, fakeMic: 'tone', seed: f => {
     f.post({topic: 'alpha', content: report('Here', 'Only paragraph.'), unread: false});
     f.post({topic: 'beta', content: report('Beta news', 'Beta paragraph.')});
   }});

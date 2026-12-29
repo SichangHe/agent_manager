@@ -20,7 +20,7 @@ export async function rig(dist, {seed = () => {}, topic = 'alpha', ttsMs = 4000,
   const fake = createFake({ttsMsPerChunk: ttsMs});
   seed(fake);
   const srv = await serve(dist);
-  const app = await openApp({srv, fake, fakeMic: mic === 'tone', browserName, prefs: {'voice2-topic': topic, 'voice2-vc': true, 'voice2-kws': true}});
+  const app = await openApp({srv, fake, fakeMic: mic === 'tone' && 'tone', browserName, prefs: {'voice2-topic': topic, 'voice2-vc': true, 'voice2-kws': true}});
   if (mic !== 'tone') {   // a live microphone with nothing in it (or noise): the harness's own fake carries a constant tone that the page takes for speech
     await app.page.context().addInitScript(level => {
       window.__gum = 0;

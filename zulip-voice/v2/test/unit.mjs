@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {execFile, execFileSync} from 'node:child_process';
 import {parseAgentMessage, messageChunks, speechPieces, speechText, useCore, assembleReply, isCancelWord, canonZh, ZH_DEFAULTS} from '../text.mjs';
 import {loadCore as loadWasmCore} from '../zulip.mjs';
-import {parseRequest, sttWithRetry, wavDurationMs} from '../../service/relay.mjs';
+import {parseRequest, sttWithRetry, wavDurationMs, coreIsStale} from '../../service/relay.mjs';
 import {createModel, itemsOf} from '../model.mjs';
 import {packParts} from '../voice.mjs';
 import {spelling, compose, ready, does, valid} from '../keywords.mjs';
@@ -703,6 +703,20 @@ await import('./guest-isolation.mjs');   // the relay's guests: isolation betwee
 { // no on-device "stop", "pause" or "wait" phrase: "stop" fired on names that sound like it; these commands come only from the transcript
   const G = await import('../grammar.mjs');
   assert.ok(G.commandPhrases(['shell_list_sort']).every(p => !['stop', 'pause', 'wait'].includes(p.text)), 'an on-device stop or pause phrase');
+}
+{ // a `git pull` changes the core's sources, not its build: the relay says so at its start
+  const {mkdtemp, mkdir, writeFile, utimes} = await import('node:fs/promises'), {tmpdir} = await import('node:os'), {pathToFileURL} = await import('node:url');
+  const dir = pathToFileURL(await mkdtemp(tmpdir() + '/core-') + '/'), src = new URL('src/', dir), wasm = new URL('core.wasm', dir);
+  await mkdir(src); await writeFile(new URL('voice.rs', src), ''); await writeFile(wasm, '');
+  await utimes(wasm, 1000, 1000); assert.equal(await coreIsStale(wasm, src), true, 'sources newer than the core');
+  await utimes(wasm, 4e9, 4e9); assert.equal(await coreIsStale(wasm, src), false, 'a core built after its sources');
+}
+{ // defaults that the web app and the Neovim plugin must share; the plugin checks its own against the same file (tests/e2e/shared.sh there)
+  const want = JSON.parse(readFileSync(new URL('../../shared-tests/defaults.json', import.meta.url))), read = f => readFileSync(new URL(f, import.meta.url), 'utf8');
+  const {LONG_SILENCE_DEFAULT_S} = await import('../grammar.mjs');
+  const got = {autoplay: read('../app.mjs').match(/'voice2-autoplay', (\w+)\)/)?.[1] === 'true', join: read('../voicecontrol.mjs').match(/'voice2-join', (\w+)\)/)?.[1] === 'true',
+    long_silence_s: LONG_SILENCE_DEFAULT_S, empty_s: Number(read('../../core/src/voice.rs').match(/const EMPTY_MS: u64 = (\d+);/)?.[1]) / 1000};
+  assert.deepEqual(got, want, 'shared defaults: change both apps and shared-tests/defaults.json');
 }
 console.log('unit ok');
 process.exit(0);   // the player under test keeps timers

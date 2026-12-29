@@ -227,6 +227,13 @@ function createPool(limit) {
   return {add(priority, fn) { waiting.push({priority, fn, seq: seq++}); pump(); }, stats: () => ({running, waiting: waiting.length})};
 }
 
+/** Whether the core at `wasm` was built before the newest of its sources in `src`: it is not in Git, so a `git pull` leaves the old one. */
+export async function coreIsStale(wasm, src) {
+  const built = (await stat(wasm)).mtimeMs;
+  const times = await Promise.all((await readdir(src)).filter(n => n.endsWith('.rs')).map(async n => (await stat(new URL(n, src))).mtimeMs));
+  return times.some(t => t > built);
+}
+
 export async function createRelay({api, humanId, botId, agentBotId = botId, streamId, taskStreamId = 0, extraStreamIds = [], stateDir, workers = {stt: 'http://127.0.0.1:8771', tts: 'http://127.0.0.1:8770'}, fetchImpl = fetch, now = Date.now, ttlMs = 30 * 86400000, maxActive = 200, maxUploadBytes = 100 * 1024 * 1024, humanApi = null, orphanTtlMs = 120000, guests = []}) {
   await ensureNodeCore();   // message chunking is the core's (WASM): `core/target/wasm32-unknown-unknown/release/voice_core.wasm`
   if (!Number.isSafeInteger(streamId) || streamId <= 0) throw Error('Relay channel required');
@@ -874,6 +881,8 @@ export async function readGuests(env) {
 }
 
 export async function run(env = process.env) {
+  const core = new URL('../core/', import.meta.url);
+  if (await coreIsStale(new URL('target/wasm32-unknown-unknown/release/voice_core.wasm', core), new URL('src/', core)).catch(() => false)) console.error('ERROR: the voice core is older than its sources: run `cargo build --release --target wasm32-unknown-unknown` in zulip-voice/core, then restart');
   const humanId = Number(env.VOICE_HUMAN_ID);
   if (!Number.isSafeInteger(humanId) || humanId <= 0 || !env.VOICE_RELAY_STATE) throw Error('Set VOICE_HUMAN_ID and VOICE_RELAY_STATE');
   const api = createAPI({site: env.ZULIP_SITE, email: env.ZULIP_BOT_EMAIL, key: env.ZULIP_BOT_API_KEY, cap: Number(env.VOICE_BOT_CAP || 150)});   // a bot only the relay uses (voice-relay-bot), so this cap is the whole load on it
