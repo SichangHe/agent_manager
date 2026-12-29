@@ -298,7 +298,6 @@ fn prompt_fields(p: &Prompt) -> String {
         // Released shells already render `help` as literal core-supplied text.
         Prompt::Notice(t) => join("help", std::slice::from_ref(t)),
         Prompt::Choices(ns) => join("choices", &ns.iter().map(|n| spoken_name(n)).collect::<Vec<_>>()),
-        Prompt::Nav(n) => join("nav", &[n.dir.to_string(), n.count.to_string(), (n.whole as u8).to_string(), (n.unread as u8).to_string(), (n.restart as u8).to_string(), (n.end as u8).to_string()]),
         Prompt::Many(ps) => join("many", &[ps.iter().map(prompt_fields).collect::<Vec<_>>().join("\u{1c}")]),
     }
 }

@@ -1424,13 +1424,20 @@ fn complete_command_runs_from_its_partial() {
     assert!(e.acts.iter().any(|(t, a)| *t == at && matches!(a, Act::SwitchBack)), "{}", e.acts());
     e.after(1500); e.ev(Ev::Final { utt, text: "Switch back.".into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
     assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::SwitchBack)).count(), 1, "{}", e.acts());
-    let mut e = env(); e.start();
-    e.kw(Kw::Potato); e.after(100);
-    e.utt += 1; let utt = e.utt;
-    e.ev(Ev::Onset { utt }); e.after(300); e.ev(Ev::Partial { utt, text: "Next".into() });
-    assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_) | Act::SwitchNext(_))), "{}", e.acts());
-    e.after(300); e.ev(Ev::Final { utt, text: "Next message.".into(), speech_ms: 900, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
-    assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::Navigate(_))).count(), 1, "{}", e.acts());
+    // "next" alone runs at once where a partial comes after a pause, and what follows it corrects the move; in a stream it waits for "message" or "agent"
+    for (stream, rest) in [(false, "message"), (true, "message"), (false, "agent"), (true, "agent")] {
+        let mut e = env(); e.start();
+        if stream { e.ev(Ev::Segment { start_ms: 0, text: "Hm.".into() }); }
+        e.kw(Kw::Potato); e.after(500);
+        e.utt += 1; let utt = e.utt;
+        e.ev(Ev::Onset { utt }); e.after(300); e.ev(Ev::Partial { utt, text: "Next".into() }); e.after(300);
+        assert_eq!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_) | Act::SwitchNext(_))), !stream, "{}", e.acts());
+        e.ev(Ev::Final { utt, text: format!("Next {rest}."), speech_ms: 900, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
+        let by = |w: bool| e.acts.iter().filter_map(|(_, a)| if let Act::Navigate(n) = a { (n.whole == w).then_some(n.dir * n.count as i32) } else { None }).sum::<i32>();
+        let switches = e.acts.iter().filter(|(_, a)| matches!(a, Act::SwitchNext(_))).count();
+        if rest == "message" { assert_eq!((by(false), by(true), switches), (0, 1, 0), "{stream} {}", e.acts()); } else { assert_eq!((by(true), switches), (0, 1), "{stream} {}", e.acts()); }
+        assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Notify(_))), "{}", e.acts());
+    }
 }
 
 /// A switch to a thread whose final message is only a pending-item footer still asks to play, so the end sounds: the web told the core such a thread had nothing to read
@@ -2437,16 +2444,19 @@ fn words_heard_again_as_one() {
     let mut e = env(); e.start(); e.kw(Kw::Attention); e.speak("Fix the build please."); e.speak("It is red. Tomato."); e.after(6000);
     let n = e.sent.len(); e.ev(Ev::JoinedText { old: "Fix the build please. It is red.".into(), new: "Fix the build please, it is red.".into() }); e.after(6000); assert_eq!(e.sent.len(), n); assert!(!e.core.session_open());
 }
-/// A number attached to a command counts: the words of a move arrive one by one ("back." -> "back three." -> "back three messages."): it runs once, whole.
+/// A number attached to a command counts, and a move does not wait for it: the words arrive one by one ("back." -> "back three."): it moves at the first, then by what is added.
 #[test]
 fn a_number_after_a_move_counts() {
     for (parts, count, whole) in [(vec!["back."], 1, false), (vec!["back.", "back three."], 3, false), (vec!["Next.", "Next 2.", "Next 2 messages."], 2, true), (vec!["skip", "skip forward", "skip forward twenty", "skip forward twenty five"], 25, false),
                                   (vec!["back.", "back three.", "back three. Okay."], 3, false)] {
         let mut e = env(); e.start(); e.kw(Kw::Potato); e.after(100); e.utt += 1; let utt = e.utt; e.ev(Ev::Onset { utt });
+        let heard_first = e.now + 900;
         for p in &parts { e.after(900); e.ev(Ev::Partial { utt, text: p.to_string() }); }
         e.after(900); e.ev(Ev::Final { utt, text: parts.last().unwrap().to_string(), speech_ms: 1500, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
-        let navs: Vec<_> = e.acts.iter().filter_map(|(_, a)| if let Act::Navigate(n) = a { Some((n.count, n.whole)) } else { None }).collect();
-        assert_eq!(navs, [(count, whole)], "{parts:?}\n{}", e.acts());
+        let navs: Vec<_> = e.acts.iter().filter_map(|(t, a)| if let Act::Navigate(n) = a { Some((*t, n.dir * n.count as i32, n.whole)) } else { None }).collect();
+        let sum = |w: bool| navs.iter().filter(|n| n.2 == w).map(|n| n.1).sum::<i32>().unsigned_abs();
+        assert_eq!((sum(whole), sum(!whole)), (count, 0), "{parts:?}\n{}", e.acts());
+        assert!(parts[0].starts_with("skip") || parts[0] == "Next 2." || navs[0].0 < heard_first + 900, "waited for more words: {parts:?}\n{}", e.acts()); e.ok();
     }
 }
 /// A command after the command word is not ignored: words invented over our reading, used up when the command word was spotted, are rewritten into the command itself.
@@ -2828,4 +2838,65 @@ fn a_command_waits_for_a_slow_recognizer() {
             assert_eq!(e.core.sessions_opened(), 1, "opened again by the word already acted on: {}", e.acts()); e.ok();
         }
     }
+}
+
+fn answers(e: &Env) -> Vec<String> {
+    e.acts.iter().filter_map(|(_, a)| if let Act::Sound { sound: Sound::Say(voice_core::voice::Prompt::Many(ps)), .. } = a { ps.iter().find_map(|p| if let voice_core::voice::Prompt::Help(t) = p { Some(t.clone()) } else { None }) } else { None }).collect()
+}
+fn threads(unread_here: u32, unread_other: u32) -> Ev {
+    Ev::Topics(vec![Topic { name: "weather_viz".into(), max_id: 2, unread: unread_here, ..Default::default() }, Topic { name: "human_mgr".into(), max_id: 1, unread: unread_other, ..Default::default() }])
+}
+/// "status" says why nothing is read as it was before the command, which itself holds the reading, and the way out; reading then goes on as before.
+#[test]
+fn status_says_what_voice_control_is_doing() {
+    let ask = |e: &mut Env| { let n = answers(e).len(); e.kw(Kw::Potato); e.speak("status"); e.after(8000); let a = answers(e); assert_eq!(a.len(), n + 1, "{}", e.acts()); assert!(!e.core.session_open(), "{}", e.acts()); a[n].clone() };
+    let here = |e: &mut Env, playable: bool| e.ev(Ev::ThreadChanged { name: "weather_viz".into(), playable });
+
+    let mut e = env(); e.start(); assert!(e.playing);
+    assert!(ask(&mut e).starts_with("Reading "), "{}", e.acts());
+    assert!(e.playing, "the reading goes on: {}", e.acts()); e.ok();
+    e.kw(Kw::Potato); e.speak("pause"); e.after(4000);
+    assert!(ask(&mut e).starts_with("Paused, "), "{}", e.acts());
+    assert!(!e.playing && e.core.suspended(), "asking does not resume: {}", e.acts());
+
+    let mut e = Env::new(Cfg { autoplay: false, ..Cfg::default() }, &["weather_viz"]);
+    here(&mut e, true); e.ev(threads(4, 0)); e.after(3000);
+    assert_eq!(ask(&mut e), "Autoplay is off, 4 unread. Say autoplay on.");
+    assert!(!e.playing, "asking starts no reading: {}", e.acts());
+
+    let mut e = env(); here(&mut e, false); e.ev(threads(0, 2)); e.after(3000);
+    assert_eq!(ask(&mut e), "Idle. Nothing to read in weather viz. 1 other agent has unread messages. Say next agent.");
+}
+/// "find command WORDS" names commands by related words and runs none of them, not even one whose own word is in the question.
+#[test]
+fn find_command_names_and_runs_nothing() {
+    let mut e = env(); e.start();
+    for (said, named) in [("find command undo", "restore: "), ("Find commands for switch back.", "switch back: ")] {
+        let n = e.acts.len();
+        e.kw(Kw::Potato); e.speak(said); e.after(20_000);
+        assert!(answers(&e).last().is_some_and(|a| a.starts_with(named)), "{said}: {:?}", answers(&e));
+        assert!(!e.acts[n..].iter().any(|(_, a)| matches!(a, Act::SwitchBack | Act::SwitchNext(_) | Act::SwitchThread(_) | Act::Navigate(_) | Act::Notify(_))), "{said}: {}", e.acts());
+    }
+    e.ok();
+}
+/// "back" moves the reading after a tick, with no spoken "back 1" before it, which had to be made and heard first.
+#[test]
+fn back_and_next_say_nothing() {
+    for said in ["back", "next two", "previous message"] {
+        let mut e = env(); e.start(); e.kw(Kw::Potato);
+        let n = e.acts.len();
+        e.speak(said); e.after(3000);
+        assert!(e.acts[n..].iter().any(|(_, a)| matches!(a, Act::Navigate(_))) && !e.acts[n..].iter().any(|(_, a)| matches!(a, Act::Sound { sound: Sound::Say(_), .. })), "{said}: {}", e.acts());
+        e.ok();
+    }
+}
+/// The waiting sound does not begin between a spoken switch and the agent's name, which would cut it off at once; it plays after the name while the speech loads.
+#[test]
+fn no_waiting_sound_is_cut_by_the_name() {
+    let mut e = env(); e.start(); e.ev(Ev::Waiting(true)); e.after(1000);
+    e.kw(Kw::Potato); let n = e.acts.len(); e.speak("switch to human mgr");
+    e.ev(Ev::Waiting(true)); e.after(8000);
+    let sounds: Vec<_> = e.acts[n..].iter().filter_map(|(_, a)| if let Act::Sound { sound, .. } = a { Some(sound.clone()) } else { None }).collect();
+    let at = sounds.iter().position(|s| matches!(s, Sound::Announce(_))).unwrap_or_else(|| panic!("{}", e.acts()));
+    assert!(!sounds[..at].iter().any(|s| matches!(s, Sound::Waiting)), "{}", e.acts());
 }

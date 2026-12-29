@@ -46,7 +46,7 @@ pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCo
     AutoplayHeld, AutoplayOff, AutoplayOn }
 /// Spoken prompts, rendered (language, wording) by the shell. `Unrecognized` is only shown (toast and log), never spoken; `Help` carries its text, from the core's command table in the interface language.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), Notice(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, LogFailed, MicLost(String), Nav(Nav), Ignored(String), Many(Vec<Prompt>) }
+pub enum Prompt { NoConn, Unrecognized(String), DidYouMean(String), TryHelp, Help(String), Notice(String), NotCommand(String), Which, SwitchTo(String), Choices(Vec<String>), NoAgent(String), Paused, Playing, SendingLog, LogFailed, MicLost(String), Ignored(String), Many(Vec<Prompt>) }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sound {
     Earcon(Earcon),
@@ -283,6 +283,8 @@ pub struct Core {
     /// and whether a transcript came since. The command said before it runs as soon as its transcript is there; then command mode ends.
     cmd_end: Option<(u64, u64, bool)>,
     /// The command offered by "did you mean ...?", run when the next utterance agrees; and whether "say help" was already said since voice control went on.
+    /// `status_text` as the open command session began: opening it holds the reading, which would hide why nothing was read.
+    before: String,
     suggest: Option<String>, hinted: bool, mic_lost: bool,
     jobs: VecDeque<Job>, cur_sound: Option<u64>, next_id: u64, urgent: Vec<String>, last_urgent: Option<u64>,
     armed: [bool; 9], armed_at: [u64; 9], armed_ms: [u64; 9],
@@ -324,7 +326,9 @@ pub struct Core {
     /// A thread was just arrived on and its reading has not started; why it has not (`None`: it may).
     cur_urgent: Option<String>, cur_spoken: bool,
     /// The sound playing is the answer to a control word (start, command, done, cancel): speech does not cut it.
-    cur_cue: bool, cur_cmd_cue: bool, early_cmd: Option<(u64, String)>, gate_since: Option<u64>, want_wait: bool, cur_waiting: bool, wait_id: u64,
+    cur_cue: bool, cur_cmd_cue: bool, early_cmd: Option<(u64, String)>,
+    /// The utterance whose move by sentence ran before it had surely ended, and how far it moved (back: negative).
+    jumped: Option<(u64, i64)>, gate_since: Option<u64>, want_wait: bool, cur_waiting: bool, wait_id: u64,
     arrived: bool, last_why: Option<&'static str>,
     /// Reading is due and held only until the human's speech or a switch settles: the human waits for the next message (the waiting sound plays).
     held_for_speech: bool,
@@ -598,7 +602,8 @@ impl Core {
         if self.s.is_none() && !self.user_held && !self.suspended && !self.dictating { self.chunk(); } else { self.resume_pending = true; }
     }
     /// Queue a sound; the line plays one at a time, and reading is paused first.
-    fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) { return; } self.jobs.push_back(Job::Sound(s)); self.stop_waiting(); self.pump(); }
+    /// While paused only the pause itself, its end and the answer to "status" are heard.
+    fn sound(&mut self, s: Sound) { if self.suspended && !matches!(s, Sound::Earcon(Earcon::Command | Earcon::Tick) | Sound::Say(Prompt::Paused | Prompt::Playing)) && !matches!(&s, Sound::Say(Prompt::Many(ps)) if ps.iter().all(|p| matches!(p, Prompt::Help(_)))) { return; } self.jobs.push_back(Job::Sound(s)); self.stop_waiting(); self.pump(); }
     /// The waiting sound starts when the shell waits for audio and the line is empty and the human is silent (after `settle`, so a reading that starts first is not cut at once).
     /// It also plays while the core holds reading that is due for the human's speech or a switch (else it is silent after a switch or a reply until reading begins).
     /// Silent here: no speech began in the last `WAIT_SPEECH_HOLD_MS` without its clip ending. An onset cuts the sound at once; speech that goes on longer outside a session is not
@@ -613,7 +618,8 @@ impl Core {
             }
         }
         if (!loading && !self.held_for_speech) || self.offline { self.stop_waiting(); }
-        if (loading || self.held_for_speech) && !self.offline && self.cur_sound.is_none() && self.jobs.is_empty() && (self.s.is_none() || self.reply_tail()) && self.choice.is_none() && !self.dictating && !self.suspended && !self.speech_recent() {
+        if (loading || self.held_for_speech) && !self.offline && self.cur_sound.is_none() && self.jobs.is_empty() && (self.s.is_none() || self.reply_tail()) && self.choice.is_none() && !self.dictating && !self.suspended && !self.speech_recent()
+            && !self.switch_wait() {   // the name of the agent comes in a moment and would cut it off
             self.next_id += 1; let id = self.next_id; self.cur_sound = crate::sound::start(self.cur_sound, id); self.cur_waiting = true; self.wait_id = id; self.out.push(Act::Sound { id, sound: Sound::Waiting });
         }
     }
@@ -722,6 +728,27 @@ impl Core {
         if self.arrived && self.last_why != why { self.last_why = why; self.log(&match why { None => format!("autoplay: reading {}", self.cur_thread), Some(w) => format!("autoplay: not reading {}: {w}", self.cur_thread) }); }
         self.held_for_speech = matches!(why, Some("the human is speaking") | Some("switching"));
         if why.is_none() { self.arrived = false; self.play(); }
+    }
+    /// What voice control is doing now, in one or two short sentences: the first reason that applies, and the way out of it.
+    fn status_text(&self) -> String {
+        let zh = self.cfg.chinese_ui;
+        let say = |en: String, cn: String| if zh { cn } else { en };
+        let name = self.cur_thread.rsplit(" > ").next().unwrap_or("").replace(['_', '-'], " ");
+        let here = self.topics.iter().find(|t| t.name == self.cur_thread).map_or(0, |t| t.unread);
+        let others = self.topics.iter().filter(|t| t.name != self.cur_thread && t.unread > 0).count();
+        let elsewhere = match (others, zh) { (0, _) => String::new(), (1, false) => " 1 other agent has unread messages. Say next agent.".into(), (n, false) => format!(" {n} other agents have unread messages. Say next agent."), (n, true) => format!("另有{n}个智能体有未读消息。说下一个智能体。") };
+        if self.offline { return say("No connection.".into(), "没有连接。".into()); }
+        if self.switch_wait() { return say("Switching to another agent.".into(), "正在切换智能体。".into()); }
+        if self.suspended || self.user_held { return say(format!("Paused, {here} unread. Say play."), format!("已暂停，{here}条未读。说继续。")); }
+        if self.dictating { return say("Waiting while you type.".into(), "正在等你打字。".into()); }
+        if self.pending.keys().any(|u| *u != self.cur_utt && self.clipped.contains(u)) { return say("Still working on what you said before.".into(), "还在处理你之前说的话。".into()); }
+        if self.replace.is_some() { return say("Waiting for a message that is being replaced.".into(), "正在等待一条消息被替换。".into()); }
+        if self.loading_since.is_some() { return say(format!("Loading the speech of {name}."), format!("正在加载{name}的语音。")); }
+        if self.playing || self.resume_pending && self.midway { return say(format!("Reading {name}."), format!("正在朗读{name}。")); }
+        if !self.cfg.autoplay && here > 0 { return say(format!("Autoplay is off, {here} unread. Say autoplay on."), format!("自动播放已关闭，{here}条未读。说打开自动播放。")); }
+        if self.content && self.cfg.autoplay { return say(format!("About to read {name}."), format!("即将朗读{name}。")); }
+        let off = if self.cfg.autoplay { "" } else if zh { "自动播放已关闭。" } else { " Autoplay is off." };
+        say(format!("Idle. Nothing to read in {name}.{off}"), format!("空闲。{name}没有可朗读的内容。{off}")) + &elsewhere
     }
     fn switch_wait(&self) -> bool { self.switching && self.voice_switch.is_some_and(|t| self.now.saturating_sub(t) < SWITCH_WAIT_MS) }
     fn close_all(&mut self) { self.close_session(); self.choice = None; self.disarm_all(); self.interrupt(); }
@@ -1038,6 +1065,7 @@ impl Core {
         self.mode = mode::step(self.mode, Move::Close);
         self.mode = mode::step(self.mode, if kind == Mode::Command { Move::OpenCommand } else { Move::OpenInput });
         let quiet = kind == Mode::Command;
+        if quiet { self.before = self.status_text(); }
         self.interrupt(); self.disarm_all();
         // reading that was going on, or held by a switch, comes back when the session ends
         // with autoplay off, leaving input mode must not start playback: something to read in the thread is no
@@ -1288,6 +1316,12 @@ impl Core {
         }
         // paused: only "{command} resume" acts. The spotter opens command mode for it; without one (start word heard in the text only) the words themselves do
         if self.suspended && self.s.is_none() && !(fin && self.says_resume(&text)) { return; }
+        if self.s.is_none() && self.jumped.is_some_and(|j| j.0 == utt) {
+            let whole = self.zh_fix(&text);
+            self.grow_jump(utt, &zh_to_en(&whole), fin);
+            // the move is all that was said, unless a reply follows it
+            if !normalize(&whole).split(' ').any(|w| sounds_like(&self.cfg.start, &[w])) { if fin { self.note_transcript_end(); } return; }
+        }
         let mut heard = self.zh_fix(&text);
         if has_han(&heard) {
             // a closed session's leftover words (skip > 0) were handled, Han dropped, when first delivered: a repeated final must not turn their Chinese tail (二天神) into a start word (fuzz seed 1125)
@@ -1369,7 +1403,7 @@ impl Core {
                 if let Some(i) = ws.iter().position(|w| is_command_word(&normalize(w), &self.cfg.command)).filter(|i| *i > 0) { heard = ws[i..].join(" "); }
             }
             // so that commands do not start seconds late, a partial that already is one complete command, which no longer command extends ("next" waits for "next message"), runs now; its final is then skipped (`done_cmd`)
-            if !fin { if after_start(&heard, &self.cfg.start).is_none() && self.complete_command(&heard) { self.clipped.insert(utt); if self.cur_cmd_cue { self.early_cmd = Some((utt, heard)); } else { self.command_final(utt, &heard); } } return; }   // the command is said: its speech no longer holds sounds (the waiting sound after a switch)
+            if !fin { if after_start(&heard, &self.cfg.start).is_none() && self.complete_command(&heard) { self.clipped.insert(utt); if self.cur_cmd_cue { self.early_cmd = Some((utt, heard)); } else { self.command_early(utt, &heard); } } return; }   // the command is said: its speech no longer holds sounds (the waiting sound after a switch)
             let first_is_cmd = normalize(&heard).split(' ').next().is_some_and(|w| is_command_word(w, &self.cfg.command));
             // The spotter mistook the start word for the command word, or a reply follows the start word: never a mode switch inside a session; this one ends and a new input session opens.
             // the start word in command mode with no command is a reply, never thrown away
@@ -1608,10 +1642,10 @@ impl Core {
         let cmds = parse_commands(&body, &self.cfg.command, &self.cfg.cancel);
         // switching agents must be quick: the whole name of one thread, which no other thread's name goes on from, needs no silence after it
         if let [Cmd::SwitchTo(name)] = &cmds[..] { return self.whole_name(name); }
-        if cmds.len() != 1 || matches!(cmds[0], Cmd::Unknown(_)) { return false; }
-        // a number added to a command must count: "back." ran at once and the "three" of the next partial was ignored. Moves by sentence can go on
-        // ("back" -> "back three" -> "back three messages"): they run when the words stay the same
-        if matches!(&cmds[0], Cmd::Nav(n) if n.dir != 0 && !n.whole && !n.unread && !n.restart && !n.end) { return false; }
+        if cmds.len() != 1 || matches!(cmds[0], Cmd::Unknown(_) | Cmd::Find(_)) { return false; }   // what to find can go on
+        // a move by sentence runs at once although it can go on ("back" -> "back three" -> "back three messages"): `grow_jump` moves by what is added.
+        // Without a number only the words "back" and "next" do ("skip backward" is waiting for its number), and "next" not in a stream: there a partial comes in the middle of "next agent"
+        if let Cmd::Nav(n) = &cmds[0] { if by_sentence(n) { return n.count > 1 || body == "back" || body == "next" && !self.stream_seen; } }
         let prefix = format!("{body} ");
         !crate::grammar::COMMANDS.iter().any(|d| d.en.starts_with(&prefix))
     }
@@ -1632,7 +1666,39 @@ impl Core {
     /// A command said while the command earcon still plays runs when it ends: a switch run under it found the sound slot busy, so no waiting sound came while beta loaded (e2e loading_sound_after_switch).
     fn run_early_cmd(&mut self) {
         let Some((utt, heard)) = self.early_cmd.take() else { return };
-        if self.mode == Mode::Command && self.s.is_some() { self.command_final(utt, &heard); }
+        if self.mode == Mode::Command && self.s.is_some() { self.command_early(utt, &heard); }
+    }
+    /// Runs a command before its speech has surely ended.
+    fn command_early(&mut self, utt: u64, heard: &str) {
+        let new = !self.done_cmd.contains(&utt);
+        self.command_final(utt, heard);
+        if let (true, [Cmd::Nav(n)]) = (new, &self.commands_in(heard)[..]) { if by_sentence(n) { self.jumped = Some((utt, n.dir as i64 * n.count as i64)); } }
+    }
+    /// The commands said after the last command word of `heard`, or in all of it.
+    fn commands_in(&self, heard: &str) -> Vec<Cmd> {
+        let t = normalize(heard);
+        let ws: Vec<&str> = t.split(' ').collect();
+        let from = ws.iter().rposition(|w| is_command_word(w, &self.cfg.command)).map_or(0, |i| i + 1);
+        parse_commands(&ws[from..].join(" "), &self.cfg.command, &self.cfg.cancel)
+    }
+    /// The words of a move that ran early have changed: moves on by the difference, so "back", then "two", is two sentences in all, never three.
+    fn grow_jump(&mut self, utt: u64, heard: &str, fin: bool) {
+        let Some((_, done)) = self.jumped else { return };
+        if fin { self.jumped = None; }
+        let by = |n: i64| Act::Navigate(Nav { dir: n.signum() as i32, whole: false, count: n.unsigned_abs() as u32, unread: false, restart: false, end: false });
+        match self.commands_in(heard).into_iter().next() {
+            Some(Cmd::Nav(n)) if by_sentence(&n) => {
+                let all = n.dir as i64 * n.count as i64;
+                if all == done { return; }
+                if !fin { self.jumped = Some((utt, all)); }
+                self.earcon(Earcon::Tick); self.then(by(all - done));
+            }
+            // "back three", then "messages": back to where it was, then by messages
+            Some(Cmd::Nav(n)) => { self.jumped = None; self.earcon(Earcon::Tick); self.then(by(-done)); self.then(Act::Navigate(n)); }
+            // "next", then "agent"
+            Some(Cmd::NextAgent) => { self.jumped = None; self.run_ended("next agent", heard, true); }
+            _ => {}
+        }
     }
 
     fn command_final(&mut self, utt: u64, heard: &str) {
@@ -1671,8 +1737,9 @@ impl Core {
     fn run_ended(&mut self, text: &str, raw: &str, ended: bool) {
         let mut cmds = parse_commands(text, &self.cfg.command, &self.cfg.cancel);
         if self.suspended {   // only resume counts; everything else is ignored without a sound
-            if !cmds.contains(&Cmd::Play) { self.arm(Timer::Command, COMMAND_MS); return; }
-            cmds = vec![Cmd::Play];
+            // paused is one answer to "why is nothing read", so the status is said too
+            let Some(c) = cmds.into_iter().find(|c| matches!(c, Cmd::Play | Cmd::Status)) else { self.arm(Timer::Command, COMMAND_MS); return };
+            cmds = vec![c];
         }
         let (mut said, mut navs, mut ignored, mut done, mut pausing, mut forced, mut wait_ms) = (vec![], vec![], vec![], 0, false, false, COMMAND_MS);
         let (mut left, mut waiting) = (false, false);
@@ -1692,7 +1759,10 @@ impl Core {
                 Cmd::SwitchTo(name) => { done += 1; self.close_session(); self.drop_command_earcon(); self.switch_to(&name); left = true; }
                 Cmd::Cancel => { self.cancel_session(); return; }
                 Cmd::Restore => { self.restore(); return; }
-                Cmd::Nav(n) => { done += 1; said.push(Prompt::Nav(n.clone())); navs.push(n); }
+                // a tick, not its words: a spoken "back 2" had to be made and heard before the reading moved
+                Cmd::Nav(n) => { done += 1; self.earcon(Earcon::Tick); navs.push(n); }
+                Cmd::Status => { done += 1; let t = self.before.clone(); if self.offline { self.out.push(Act::Notify(Prompt::Help(t.clone()))); } said.push(Prompt::Help(t)); }   // offline speech may not be made: also shown
+                Cmd::Find(q) => { let t = find_text(&q, self.cfg.chinese_ui); wait_ms += t.len() as u64 * SPEECH_MS_PER_CHAR; said.push(Prompt::Help(t)); }
                 Cmd::Pause | Cmd::Stop => { done += 1; self.want_play = false; self.pause_msg(); self.user_held = true; if c == Cmd::Stop { self.earcon(Earcon::Tick); } said.push(Prompt::Paused); pausing |= c == Cmd::Pause; }
                 Cmd::Play => { done += 1; self.want_play = true; if self.suspended { self.suspended = false; } self.user_held = false; self.earcon(Earcon::Tick); said.push(Prompt::Playing); forced = true; }
                 // commands must be discoverable by voice: help speaks the command list and the command window stays open for "help <group>"
@@ -2064,6 +2134,9 @@ fn u_mode(u: u64) -> Mode { match u { 1 => Mode::Input, 2 => Mode::Command, _ =>
 fn w_topic(w: &mut W, t: &Topic) { w.s(&t.name); w.u(t.max_id); w.u(t.unread as u64); w.o(t.prio.map(|p| p as u64)); w.b(t.closed); w.b(t.urgent); }
 fn r_topic(r: &mut R) -> Option<Topic> { Some(Topic { name: r.s()?, max_id: r.u()?, unread: r.u()? as u32, prio: r.o()?.map(|p| p as i64), closed: r.b()?, urgent: r.b()? }) }
 
+/// A plain move by sentences ("back", "next 3").
+fn by_sentence(n: &Nav) -> bool { n.dir != 0 && !n.whole && !n.unread && !n.restart && !n.end }
+
 impl Core {
     /// The state a swap must keep: configuration, thread list, the open session and question, what was heard and done. Not kept: sounds queued or playing (a swap cuts them), the actions not yet taken. Whether reading plays is kept: the next shell carries on the reading, or reports it ended.
     pub fn save(&self) -> String {
@@ -2120,6 +2193,7 @@ impl Core {
         w.u(self.choice.as_ref().map_or(0, |c| c.tries) as u64);
         w.list(&self.unheard, |w, u| w.u(*u));
         w.list(&self.hand_late, |w, (_, _, to)| w.s(to));
+        w.s(&self.before); w.b(self.jumped.is_some()); let (u, n) = self.jumped.unwrap_or_default(); w.u(u); w.u(n as u64);
         w.0.join("\x1f")
     }
 
@@ -2195,6 +2269,8 @@ impl Core {
             if let Some(topics) = r.list(|r| r.s()) {
                 for (h, to) in c.hand_late.iter_mut().zip(topics) { h.2 = to; }
             }
+            c.before = r.s().unwrap_or_default();
+            if let (Some(true), Some(u), Some(n)) = (r.b(), r.u(), r.u()) { c.jumped = Some((u, n as i64)); }
         }
         // a damaged snapshot whose ledger breaks its invariant is refused (the caller keeps a fresh core)
         let l = &c.ledger;
