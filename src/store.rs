@@ -1360,11 +1360,10 @@ impl Store {
     /// Publish the new address, the redirect and its undelivered first prompt in one transaction.
     pub fn save_handover(&self, task: &Task, old: &str, handover: Option<crate::renew::Handover<'_>>, prompt: &str, message: &str) -> Result<(), String> {
         let first = serde_json::to_string(&(prompt, message)).map_err(|e| e.to_string())?;
-        let mut records = vec![
-            (format!("first:{old}"), None),
-            (format!("first:{}", task.address()), Some(first.as_str())),
-            (format!("superseded:{old}"), Some(task.address())),
-        ];
+        let mut records = vec![(format!("first:{}", task.address()), Some(first.as_str()))];
+        if !old.is_empty() {
+            records.add_all([(format!("first:{old}"), None), (format!("superseded:{old}"), Some(task.address()))]);
+        }
         if let Some(handover) = handover {
             records.push((format!("renew:{old}"), Some("replaced")));
             if let Some(id) = handover.message_key {
@@ -1392,7 +1391,12 @@ impl Store {
             if !task.is_active() || before.as_deref().is_some_and(|old| old != task.address()) {
                 database.delete_record(&crate::last_task::key(&task.name))?;
             }
-            database.commit_with_records(&[(task.name.clone(), task.render())], &events, records)?;
+            let mut records = records.to_vec();
+            let replaced_s = crate::replies::now_s().to_string();
+            if let Some(old) = before.as_deref().filter(|old| superseded_by(old, task.address())) {
+                records.push((crate::stop_owed::key(old), Some(&replaced_s)));
+            }
+            database.commit_with_records(&[(task.name.clone(), task.render())], &events, &records)?;
             // A task whose agent moved to a new session: the old session is superseded, so nothing queued for it starts it again.
             if let Some(old) = before.filter(|old| superseded_by(old, task.address())) {
                 database.set_record(&format!("superseded:{old}"), task.address())?;

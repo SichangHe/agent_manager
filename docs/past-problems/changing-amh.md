@@ -53,6 +53,17 @@ acting on agents
     - make the `Meant` from the task that was judged: made from
         one loaded later, it means the wrong agent; `stop`, `interrupt` and
         `send` take an address, for which the same holds
+- after a replacement 2 agents worked on 1 task, or
+    the fresh one never got its first prompt: Omnigent was away for 1 call, or
+    amh was killed in between
+    - what must still be done is noted with the task's new address, in
+        1 transaction, and the watcher finishes it (`stop_owed`,
+        `renew::deliver_first`)
+- the human's message to a task that just got a fresh agent went unanswered
+    - only the old agent had it;
+        the fresh one's prompt had been written before
+    - it comes with the prompt (`human_files`), or is sent again to
+        the fresh agent; never named while still queued
 - an agent answered a new message with the text of its last turn
     - Omnigent records a message up to 1 s after it was sent
     - do not take the end of the running turn for the answer

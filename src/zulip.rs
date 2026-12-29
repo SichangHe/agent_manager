@@ -1620,6 +1620,11 @@ fn digest(tag: &str, subject: &str, body: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// Whether the task sent exactly this within the window, or amh is still sending it.
+pub fn already_sent(state: &Path, tag: &str, subject: &str, body: &str) -> bool {
+    recent_duplicate(state, tag, subject, body).is_err()
+}
+
 /// Refuse an identical send from the same task within the window.
 fn recent_duplicate(state: &Path, tag: &str, subject: &str, body: &str) -> Result<(), String> {
     let digest = digest(tag, subject, body);

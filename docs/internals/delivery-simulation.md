@@ -11,29 +11,34 @@ what
     - none is lost, none is given to an agent twice
     - none of the human's is answered twice, and no answer is lost
     - none overtakes the one before it
+    - a fresh agent gets its first prompt before anything else, and
+        the one it replaced is stopped
+    - what is dropped on purpose is only counted: agents' messages that
+        a replaced agent had not read; sessions whose start was cut off
 - faults, mixed or alone
     - Omnigent hangs, refuses, is slow, answers 503 before or
         after it did the work, hangs up before or after, or
         its answer breaks off; Zulip has the same, but does not hang
     - amhd is killed anywhere, right before or after a post, or is stopped
+    - tasks get a fresh agent (`amh agent replace`) while messages are on
+        their way
 - it touches nothing live: files in `/dev/shm`, no real network,
     no signals to other programs; all texts are invented
 
 use
 - `sim/run.sh [SECONDS [FIRST_SEED]]`: about 1 seed per second and processor
-- `sim/run.sh seed N [only=FAULT]` repeats 1 run and keeps its folder with
+- `sim/run.sh seed N [only=FAULT,…]` repeats 1 run and keeps its folder with
     `trace`, amhd's output and the state
+    - it needs the same binary, at a path of the same length
     - first the trace: `grep` the word of the message, `sim-N` or `wish-N`
 - a release and the way back: `simrun AMH 1 40 only=stop other=OLD_AMH`
     starts the 2 versions in turn on the same state
 - each push: `.github/workflows/delivery-sim.yml`, 3 minutes, the same seeds
-- at night: a job in `config.toml`, new seeds each time
-    ```toml
-    [job.delivery-sim]
-    at = "03:00"
-    dir = "CLONE"
-    run = "JOBS=4 AMH=$(which amh) nice -n 19 sim/run.sh 7200 > night.log 2>&1 || amh tell agent TASK 'The delivery simulation went wrong at night: see night.log'"
-    ```
+- at night: 2 hours from 03:00 with new seeds, by a timer of
+    the machine at low priority; what goes wrong goes to the agent that
+    maintains amh
+    - not as a `[job.…]` in `config.toml`: that
+        would run inside amhd's own limit of 1 processor and slow down amhd
 - after a change of delivery: run it before the release; a fault that
     it did not find is first added to `sim/src/main.rs`
 

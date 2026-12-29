@@ -1427,6 +1427,17 @@ impl Database {
             .map_err(error)
     }
 
+    /// The records whose names begin with `prefix`, which has no `*`, `?` or `[`: the rest of the name and the text.
+    pub fn records_from(&self, prefix: &str) -> Result<Vec<(String, String)>, String> {
+        self.0
+            .prepare("SELECT substr(name, length(?1) + 1), text FROM records WHERE name GLOB ?1 || '*'")
+            .map_err(error)?
+            .query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(error)?
+            .collect::<Result<_, _>>()
+            .map_err(error)
+    }
+
     pub fn set_record(&self, name: &str, text: &str) -> Result<(), String> {
         if let Some(done) = one(
             "INSERT INTO records (name, text) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET text = excluded.text",
@@ -1817,6 +1828,15 @@ impl Database {
         let rows = query.query_map(params![name, n as i64], |row| row.get::<_, Option<String>>(0)).map_err(error)?;
         let found: Vec<Option<String>> = rows.gather::<Result<_, _>>().map_err(error)?;
         Ok(found.into_iter().flatten().rev().gather())
+    }
+
+    /// The files of the last `n` messages of the human that were queued for the task `name`, oldest first, and whether each was delivered.
+    pub fn human_mail_queued(&self, name: &str, n: usize) -> Result<Vec<(String, bool)>, String> {
+        let sql = "SELECT text, state = 'sent' FROM messages WHERE channel = 'human' AND target = ?1 AND text NOT LIKE 'routed-%' ORDER BY id DESC LIMIT ?2";
+        let mut query = self.0.prepare(sql).map_err(error)?;
+        let rows = query.query_map(params![name, n as i64], |row| Ok((row.get::<_, String>(0)?, row.get(1)?))).map_err(error)?;
+        let found: Vec<(String, bool)> = rows.gather::<Result<_, _>>().map_err(error)?;
+        Ok(found.into_iter().rev().map(|(file, sent)| (format!("manager_mail/{file}"), sent)).gather())
     }
 
     /// The events before `cutoff`, oldest first. The others are never held: all of them as values took 80 MB at each start.
