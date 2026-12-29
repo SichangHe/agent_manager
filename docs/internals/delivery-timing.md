@@ -85,7 +85,12 @@ a message once
     - Meta Harness gives its agent a message with a known ID only once
     - Omnigent drops a repeat only until the agent has read the first copy
         (a repeat sent after that is delivered again)
-- so before every further try the outbox looks for the text in
-    the agent's history since the message was written (`omnigent::saw_since`)
+- so before every further try to an agent on Omnigent the outbox looks for
+    the text in the agent's history since
+    the message was written (`outbox::reached`, `omnigent::saw_since`)
+    - Omnigent cannot say: the message waits; sending it now may repeat it
+    - another message with the same words went there within a day:
+        it is sent, since the text found may be the other one's;
+        a repeat is better than a loss
 - text from standard input is read by the caller and queued like any other,
     so it cannot overtake an earlier message

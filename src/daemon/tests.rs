@@ -540,6 +540,57 @@ fn outbox_failures_back_off_then_dead_letter() -> Result {
     Ok(())
 }
 
+/// Before a further try: whether an earlier one reached the agent. "Cannot tell" is neither yes (a loss) nor no (a repeat).
+#[test]
+fn a_further_try_neither_loses_nor_repeats_a_message() -> Result {
+    use std::io::{BufRead, Write};
+    let (store, dir) = store_with_task("outbox-reached")?;
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let settings = std::collections::BTreeMap::from([("omnigent.url".to_owned(), format!("http://{}", server.local_addr()?))]);
+    let history = std::thread::spawn(move || -> std::io::Result<()> {
+        let body = r#"{"data": [{"role": "user", "created_at": 4000000000, "content": [{"text": "go on"}]}]}"#;
+        for status in ["200 OK", "503 Unavailable"] {
+            let (mut socket, _) = server.accept()?;
+            let mut lines = std::io::BufReader::new(socket.try_clone()?).lines();
+            while lines.next().transpose()?.is_some_and(|line| !line.is_empty()) {}
+            write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+        }
+        Ok(())
+    });
+    let connection = Connection::open(store.state_dir.join("amh.sqlite3"))?;
+    let to = "omnigent://a";
+    let queue = |text: &str| -> std::result::Result<(String, String), Box<dyn std::error::Error>> {
+        let id = super::outbox::enqueue(&store.state_dir, to, text, "t.md")?;
+        connection.execute("UPDATE outbox SET attempts = 1 WHERE id = ?1", [&id])?;
+        let at = connection.query_row("SELECT created_at FROM outbox WHERE id = ?1", [&id], |row| row.get(0))?;
+        Ok((id, at))
+    };
+    let reached = |(id, at): &(String, String), text: &str| super::outbox::reached(&settings, &store.state_dir, id, to, text, at);
+    let first = queue("go on")?;
+    assert_eq!(reached(&first, "go on"), Ok(true));
+    let unknown = reached(&first, "go on");
+    assert!(unknown.as_ref().is_err_and(|error| super::outbox::transient(error)), "Omnigent could not say: {unknown:?}");
+    let second = queue("go on")?;
+    assert_eq!(reached(&second, "go on"), Ok(false), "what the agent has may be the first message");
+    history.join().map_err(|_| "server panicked")??;
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// However Omnigent or Meta Harness fails to answer, the message waits; 2 messages were lost after 8 tries in an outage.
+#[test]
+fn no_message_dies_of_an_outage() {
+    for error in [
+        "Omnigent is unreachable at http://127.0.0.1:1/v1/x: timeout: global",
+        "Omnigent is unreachable: Meta Harness does not answer at /x/sock (NotFound)",
+        "Omnigent is unreachable: Meta Harness does not answer at /x/sock (WouldBlock)",
+        "Omnigent answered 503 for GET /v1/x: {}",
+    ] {
+        assert!(super::outbox::transient(error), "{error}");
+    }
+    assert!(!super::outbox::transient("Omnigent answered 400 for POST /v1/x: {}"));
+}
+
 /// A task's agent replaced (its session changed) marks the old session superseded, durably; a queued message to it dies at
 /// once with its reason only, a transient failure to the current agent still retries, and a session that is current again is not superseded.
 #[test]

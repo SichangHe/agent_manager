@@ -12,6 +12,16 @@ messages
     - the answer got lost, not the message
     - give each message one key, kept over retries; put a hash of the text in
         it, as a restored database hands out row numbers again
+- a message was taken for delivered because an earlier one had the same words
+    - found by a simulation; `outbox::reached` asks the text only when
+        no other message has it
+- a message came up to 6 times: the check for an earlier arrival failed, and
+    that counted as "not arrived"
+    - "cannot tell" is a third answer: wait
+- messages died after 8 tries (about 8 minutes) while Omnigent hung, and
+    nobody was told: the list of errors to
+    wait out did not have amh's own words "Omnigent is unreachable"
+    - test `no_message_dies_of_an_outage`
 - 1 refused or unreadable message stopped all later ones
     - a loop or cursor ended at the first failure
     - set that one aside with a log line, go on with the next

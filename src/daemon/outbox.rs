@@ -310,9 +310,15 @@ fn dispatch(
                             let settings = crate::settings::load().unwrap_or_else(|_| (*settings).clone());
                             let key = format!("outbox:{sent_id}");
                             // The answer to an earlier try may have been lost after the agent got the message. Omnigent drops the repeat only until the agent reads it (`message_event`).
-                            if attempts > 0 && crate::omnigent::saw_since(&settings, &sent_to, &body, &created_at).unwrap_or(false) {
-                                eprintln!("amhd: outbox {sent_id} to {sent_to}: an earlier try had reached the agent; not sent again");
-                                return Ok(Ok(()));
+                            if attempts > 0 {
+                                match reached(&settings, &dir, &sent_id, &sent_to, &body, &created_at) {
+                                    Ok(false) => {}
+                                    Ok(true) => {
+                                        eprintln!("amhd: outbox {sent_id} to {sent_to}: an earlier try had reached the agent; not sent again");
+                                        return Ok(Ok(()));
+                                    }
+                                    Err(error) => return Ok(Err(error)),
+                                }
                             }
                             Ok(match through_pause {
                                 true => crate::omnigent::send_through_pause(&settings, &sent_to, &body, Some(&key)),
@@ -492,14 +498,42 @@ fn store_result(state_dir: &Path, id: &str, update: Write) {
     }
 }
 
+/// Whether an earlier try of message `id` reached the agent at `recipient`; an error when that cannot be known now, so the message waits.
+pub(super) fn reached(settings: &Settings, state_dir: &Path, id: &str, recipient: &str, body: &str, created_at: &str) -> Result<bool, String> {
+    // Meta Harness drops a repeat by its key. The lookup goes by the text, so it cannot tell this message from another with the same words:
+    // then a repeat is better than a loss.
+    if crate::meta_harness::runs(settings, recipient.trim_start_matches(crate::omnigent::PREFIX)) || has_twin(&open(state_dir)?, id, recipient, body, created_at)? {
+        return Ok(false);
+    }
+    match crate::omnigent::saw_since(settings, recipient, body, created_at) {
+        // Omnigent may have the message and only fail to say so.
+        Err(error) if transient(&error) => Err(error),
+        // Such as an agent that Omnigent does not know: `send_checked` decides.
+        seen => Ok(seen.unwrap_or(false)),
+    }
+}
+
+/// Whether another message with the same words went to `recipient` in the day before `created_at` or later, or may have.
+fn has_twin(connection: &Connection, id: &str, recipient: &str, body: &str, created_at: &str) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM outbox WHERE recipient = ?2 AND body = ?3 AND id <> ?1 AND attempts > 0 AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?4, '-1 day'))",
+            [id, recipient, body, created_at],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("amh: SQLite: {e}"))
+}
+
 /// A failure that says nothing about the message: the agent is paused or held for quota, no start slot, its runner is offline, or Omnigent is unreachable. Such rows keep retrying (backoff at most 10 min) and never become dead letters, as in the watcher's queue.
-fn transient(error: &str) -> bool {
+pub(super) fn transient(error: &str) -> bool {
     error.contains("keep requests pending")
         || error == crate::omnigent::NO_SLOT
         || error.contains("runner")
         || error.contains("onnect")
         || error.contains("timed out")
         || error.contains("Omnigent answered 5")
+        // Its own words for a request without an answer, such as "timeout: global".
+        || error.contains("Omnigent is unreachable")
 }
 
 /// This daemon run; a request claimed by an earlier run that never stored its outcome is run again.
