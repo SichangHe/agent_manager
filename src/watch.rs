@@ -225,6 +225,10 @@ impl Scanner {
             Ok(lines) => lines.iter().for_each(|line| log(line)),
             Err(error) => log(&format!("last tasks: {error}")),
         }
+        match crate::stop_owed::pass(settings, store, wall_s) {
+            Ok(lines) => lines.iter().for_each(|line| log(line)),
+            Err(error) => log(&format!("replaced agents to stop: {error}")),
+        }
         match crate::renew::pass(settings, store, wall_s) {
             Ok(lines) => lines.iter().for_each(|line| log(line)),
             Err(error) => log(&format!("records of idle agents: {error}")),
@@ -1356,6 +1360,11 @@ fn deliver_block(
         patient,
         trace.as_ref(),
     );
+    // Replaced while this was on its way: the fresh agent, whose prompt does not name a message that is still queued, gets it at the next try.
+    if matches!(outcome, Outcome::Delivered) && crate::renew::replaced_by_hand(store, &plan.target) {
+        log(&format!("{name} got another agent while a message went to {}; it goes to the new one too", plan.target));
+        return (false, true);
+    }
     if let (Outcome::Delivered, Source::Mail(_)) = (&outcome, decide::source_of(&block[0]))
         && let Err(error) = crate::replies::expect(&store.state_dir, &plan.target, sent_s)
     {

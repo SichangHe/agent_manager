@@ -2,7 +2,7 @@
 //!
 //! The decisions and texts are the pure functions of `work`; this module does the input and output around them.
 
-use crate::shared::{GatherExt as _};
+use crate::shared::{AddAll as _, GatherExt as _};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -254,7 +254,16 @@ fn instructions<'a>(settings: &'a Settings, key: &str) -> Result<&'a str, String
 /// The files with the human's last messages to a task; none when the record cannot be read, as that must not stop a start.
 /// Only files that exist here: the records of tasks that moved from another machine name files that stayed there.
 fn human_files(store: &Store, name: &str) -> Vec<String> {
-    crate::database::Database::open(&store.state_dir.join("amh.sqlite3")).and_then(|database| database.human_mail_of(name, 10)).unwrap_or_default().into_iter().filter(|file| store.root.join(file).is_file()).gather()
+    let Ok(database) = crate::database::Database::open(&store.state_dir.join("amh.sqlite3")) else { return vec![] };
+    let mut files = database.human_mail_of(name, 10).unwrap_or_default();
+    // A kill between storing a message and its event leaves only the message.
+    let new = |file: &String| fs::metadata(store.root.join(file)).and_then(|data| data.modified()).is_ok_and(|at| at.elapsed().map_or(true, |age| age < Duration::from_secs(24 * 3600)));
+    let stored = database.human_mail_queued(name, 10).unwrap_or_default();
+    let missing: Vec<String> = stored.iter().filter(|(file, _)| !files.contains(file) && new(file)).map(|(file, _)| file.clone()).gather();
+    files.add_all(missing);
+    // One still on its way comes to the fresh agent as a message. Its answer to one that it only read about would go to nobody.
+    files.retain(|file| !stored.iter().any(|(other, sent)| other == file && !sent));
+    files.into_iter().filter(|file| store.root.join(file).is_file()).gather()
 }
 
 /// Run the user's command and return it with what it printed.
@@ -325,6 +334,7 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
 
 fn launch_agent(settings: &Settings, store: &Store, start: &Start, renewing: Option<crate::renew::Handover<'_>>, message: &str, launched: &mut Option<String>) -> Result<String, String> {
     let previous = start.over.map(|meant| meant.load(store)).transpose()?;
+    let known = human_files(store, start.name);
     if let Some(existing) = &previous
         && omnigent::status(settings, existing.address()).0 == "paused"
         && existing.field("tool") == Some(start.tool)
@@ -352,7 +362,6 @@ fn launch_agent(settings: &Settings, store: &Store, start: &Start, renewing: Opt
     let mut guide = shown(instructions)?;
     guide.1 = guide.1.trim_end().to_owned() + &crate::roles::instructions(settings, start.name, shown);
     let mut prompt = work::first_prompt(start.name, &guide, start.request);
-    let durable;
     let title = start.name.strip_suffix(".md").unwrap_or(start.name);
     let flag = |key: &str| {
         start.fields.iter().any(|(k, v)| k == key && v == "true")
@@ -429,15 +438,18 @@ fn launch_agent(settings: &Settings, store: &Store, start: &Start, renewing: Opt
             task.fields.retain(|(key, _)| key != "machine");
             task.fields.push(("machine".to_owned(), machine));
         }
-        durable = renewing.is_some() || pending.is_some();
+        // The old agent got these while this one was being started, and may be stopped before it answers.
+        let meanwhile: Vec<String> = human_files(store, start.name).into_iter().filter(|file| !known.contains(file) && !prompt.contains(file.as_str())).gather();
+        if !meanwhile.is_empty() {
+            prompt.push_str(&format!("\n\nThe human wrote this while you were being started, in {}: {}", store.root.display(), meanwhile.join(", ")));
+        }
+        // The prompt is kept with the new address, so the watcher delivers it if this fails: otherwise the agent works without knowing its task.
         if let Some(first) = &pending {
             let earlier = &first.message;
             prompt.push_str(&format!("\n\nEarlier undelivered message:\n{earlier}"));
             store.save_handover(&task, &old, renewing, &prompt, &format!("{earlier}\n{message}"))?;
-        } else if durable {
-            store.save_handover(&task, &old, renewing, &prompt, message)?;
         } else {
-            store.save(&task)?;
+            store.save_handover(&task, &old, renewing, &prompt, message)?;
         }
         drop(pending);
         store.place(&task)?;
@@ -455,11 +467,8 @@ fn launch_agent(settings: &Settings, store: &Store, start: &Start, renewing: Opt
         }
     }
     // Starting the session and giving the first prompt are two steps, and the prompt's arrival is checked.
-    if durable {
-        crate::renew::deliver_first(settings, store, &address).map_err(agent)?;
-    } else {
-        omnigent::send(settings, &address, &prompt).map_err(agent)?;
-    }
+    crate::renew::deliver_first(settings, store, &address)
+        .map_err(|error| format!("amh: {} now runs at {address}, but could not get its first prompt yet; amh gives it as soon as it can, so do not send it: {error}", start.name))?;
     let deadline = Instant::now() + PROMPT_WAIT;
     while !omnigent::saw_message(settings, &address, &prompt).map_err(agent)? {
         if Instant::now() > deadline {

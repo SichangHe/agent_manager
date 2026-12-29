@@ -1,6 +1,6 @@
 //! amh's message delivery under simulation: the installed `amh` with its daemon, unchanged, between a simulated Omnigent and clients.
 //!
-//! `simrun AMH FIRST COUNT [seconds=N] [jobs=N] [only=FAULT] [off=FAULT] [other=AMH] [trace] [keep] [base=DIR]`: seeds FIRST.., no new one after N seconds;
+//! `simrun AMH FIRST COUNT [seconds=N] [jobs=N] [only=FAULT,…] [off=FAULT] [other=AMH] [trace] [keep] [base=DIR]`: seeds FIRST.., no new one after N seconds;
 //! prints the wrong ones and a summary; exit 1 when one was wrong. `run.sh` builds and runs it.
 mod zulip;
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ const MANAGER: &str = "manager";
 const N_AGENTS: usize = 3;
 
 /// Faults and how many of 1000 chances they take in a seed that has them.
-const FAULTS: [&str; 13] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off"];
+const FAULTS: [&str; 14] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace"];
 
 struct Session {
     harness: String,
@@ -31,6 +31,10 @@ struct Session {
     busy_until: u64,
     /// Run by Meta Harness, with the keys of all messages it ever took.
     keys: Option<Vec<String>>,
+    /// What amh asked for when it started the agent.
+    made: Value,
+    /// Its task was given to another agent, and this one was stopped.
+    stopped: bool,
 }
 
 enum Event {
@@ -48,6 +52,8 @@ enum Event {
     Calm,
     Check,
     Command(Vec<String>),
+    /// Someone gives a task a fresh agent.
+    Replace(usize),
 }
 
 struct Tell {
@@ -78,6 +84,9 @@ struct Amh {
     events: Vec<Option<Event>>,
     sessions: BTreeMap<String, Session>,
     names: Vec<String>,
+    /// All agents each task ever had, the newest last.
+    homes: Vec<Vec<String>>,
+    replaces: Vec<ProcId>,
     daemon: Option<ProcId>,
     daemon_runs: u32,
     commands: HashMap<ProcId, Option<i32>>,
@@ -88,6 +97,8 @@ struct Amh {
     /// Until then Omnigent takes connections and never answers.
     outage: (u64, u64),
     wrong: Vec<String>,
+    /// Wrong steps that the end state does not show.
+    late: Vec<String>,
     counts: BTreeMap<&'static str, u64>,
     done: bool,
     quiet_checks: u32,
@@ -205,7 +216,8 @@ impl Amh {
                 let id = format!("{:032x}", 0xabbf + self.sessions.len());
                 let tool = body["agent_id"].as_str().unwrap_or("agent-claude").trim_start_matches("agent-");
                 let created_s = EPOCH_S + now / S;
-                self.sessions.insert(id.clone(), Session { harness: format!("{tool}-native-ui"), items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s, busy_until: 0, keys: None });
+                self.sessions.insert(id.clone(), Session { harness: format!("{tool}-native"), items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s, busy_until: 0, keys: None, made: body.clone(), stopped: false });
+                self.joins(sim, &id);
                 return (200, json!({"id": id}));
             }
             _ => {}
@@ -215,6 +227,16 @@ impl Amh {
         let Some(session) = self.sessions.get_mut(id) else { return (404, json!({"error": "no such session"})) };
         match (method, sub) {
             ("POST", "events") => {
+                if body["type"] == "stop_session" {
+                    session.stopped = true;
+                    session.busy_until = 0;
+                    session.to_answer.clear();
+                    session.pending.clear();
+                    sim.note(&format!("agent {id} is stopped"));
+                }
+                if body["type"] == "message" && session.stopped {
+                    self.late.push(format!("a message started the replaced agent {id} again"));
+                }
                 if body["type"] != "message" {
                     return (200, json!({"queued": true}));
                 }
@@ -238,11 +260,12 @@ impl Amh {
                     .collect();
                 (200, json!({"data": items}))
             }
-            ("GET", "resources") => (200, json!({"data": []})),
+            ("GET", "resources") => (200, json!({"data": [{"type": "terminal", "metadata": {"running": !session.stopped}}]})),
             _ => {
                 let status = if session.busy_until > now { "running" } else { "idle" };
                 let updated = session.items.last().map_or(session.created_s, |(at, _)| EPOCH_S + at / S);
-                (200, json!({"id": id, "status": status, "runner_online": true, "harness": session.harness, "labels": {}, "updated_at": updated, "pending_elicitations": []}))
+                (200, json!({"id": id, "status": status, "runner_online": true, "harness": session.harness, "labels": {}, "updated_at": updated, "pending_elicitations": [],
+                    "title": session.made["title"], "workspace": session.made["workspace"], "model_override": session.made["model_override"], "reasoning_effort": session.made["reasoning_effort"], "terminal_launch_args": session.made["terminal_launch_args"]}))
             }
         }
     }
@@ -277,7 +300,8 @@ impl Amh {
             let id = format!("{:032x}", 0xabbf + self.sessions.len());
             std::fs::create_dir_all(sim.dir.join("mh/agents").join(&id)).expect("an agent folder");
             let harness = format!("{}-native", body["tool"].as_str().unwrap_or_default());
-            self.sessions.insert(id.clone(), Session { harness, items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s: EPOCH_S + now / S, busy_until: 0, keys: Some(vec![]) });
+            self.sessions.insert(id.clone(), Session { harness, items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s: EPOCH_S + now / S, busy_until: 0, keys: Some(vec![]), made: body.clone(), stopped: false });
+            self.joins(sim, &id);
             return json!({"ok": {"id": id}});
         }
         let id = body["id"].as_str().unwrap_or_default().to_owned();
@@ -300,7 +324,7 @@ impl Amh {
                 let updated = session.items.last().map_or(session.created_s * 1000, |(at, _)| ms(*at));
                 let queue: Vec<&str> = session.pending.iter().map(|(_, text)| text.as_str()).collect();
                 json!({"ok": {"id": id, "title": "t", "tool": session.harness.trim_end_matches("-native"), "status": if running { "running" } else { "idle" },
-                    "archived": false, "created_ms": session.created_s * 1000, "updated_ms": updated, "loaded": true, "n_lost": 0, "background": [], "queue": queue}})
+                    "archived": false, "created_ms": session.created_s * 1000, "updated_ms": updated, "loaded": true, "n_lost": 0, "background": [], "dir": session.made["dir"], "model": session.made["model"], "effort": session.made["effort"], "queue": queue}})
             }
             "history" => {
                 let mut items: Vec<(u64, bool, &str)> = session.items.iter().map(|(at, text)| (*at, false, text.as_str())).chain(session.said.iter().map(|(at, text)| (*at, true, text.as_str()))).collect();
@@ -308,18 +332,42 @@ impl Amh {
                 let items: Vec<Value> = items.iter().map(|(at, own, text)| json!({"kind": if *own { "agent" } else { "human" }, "text": text, "ms": ms(*at)})).collect();
                 json!({"ok": {"items": items}})
             }
+            "stop" | "archive" => {
+                session.stopped = true;
+                session.busy_until = 0;
+                session.to_answer.clear();
+                session.pending.clear();
+                sim.note(&format!("agent {id} is stopped"));
+                json!({"ok": {}})
+            }
             _ => json!({"ok": {}}),
         }
     }
 
-    fn arrivals(&self, agent: usize, text: &str) -> Vec<usize> {
-        let session = &self.sessions[&self.names[agent]];
-        session.items.iter().enumerate().filter(|(_, (_, item))| item.contains(text)).map(|(i, _)| i).collect()
+    /// When the agents of the task read `text`, in order.
+    fn arrivals(&self, agent: usize, text: &str) -> Vec<u64> {
+        let mut times: Vec<u64> = self.homes[agent].iter().flat_map(|id| &self.sessions[id].items).filter(|(_, item)| item.contains(text)).map(|(at, _)| *at).collect();
+        times.sort();
+        times
+    }
+    /// A new agent whose title names a task may become the task's agent.
+    fn joins(&mut self, sim: &mut Sim, id: &str) {
+        let title = self.sessions[id].made["title"].as_str().unwrap_or_default().to_owned();
+        sim.note(&format!("agent {id} starts: {title}"));
+        if let Some(agent) = (0..self.homes.len()).find(|n| title.contains(&format!("task{n}"))) {
+            self.homes[agent].push(id.to_owned());
+        }
     }
 
     /// Whether all is as promised; what is wrong is what waiting cannot cure or did not.
-    fn check(&mut self, last: bool) -> Vec<String> {
-        let mut wrong = vec![];
+    fn check(&mut self, dir: &Path, last: bool) -> Vec<String> {
+        for (n, name) in self.names.iter_mut().enumerate() {
+            let task = std::fs::read_to_string(dir.join(format!("root/task{n}.md"))).unwrap_or_default();
+            if let Some(id) = task.lines().find_map(|line| line.strip_prefix("runat: omnigent://")) {
+                *name = id.trim().to_owned();
+            }
+        }
+        let mut wrong = if last { self.late.clone() } else { vec![] };
         for (n, tell) in self.tells.iter().enumerate() {
             let arrived = self.arrivals(tell.agent, &tell.text);
             let same = self.tells.iter().filter(|t| t.agent == tell.agent && t.text == tell.text);
@@ -327,6 +375,10 @@ impl Amh {
             match tell.code {
                 None => wrong.push(format!("tell {n} never ended")),
                 Some(code) if code != Some(0) && last && std::env::var_os("FAILS").is_some() => wrong.push(format!("tell {n} failed: {code:?}")),
+                // What a replaced agent had not read yet is dropped on purpose (`renew::follow`).
+                Some(Some(0)) if arrived.len() < told && self.homes[tell.agent].len() > 1 => {
+                    *self.counts.entry("tells dropped with a replaced agent").or_default() += u64::from(last);
+                }
                 Some(Some(0)) if arrived.len() < told => wrong.push(format!("tell {n} was lost: {:?} arrived {} times of {told}", tell.text, arrived.len())),
                 _ => {}
             }
@@ -349,14 +401,31 @@ impl Amh {
                 }
             }
         }
+        for (n, homes) in self.homes.iter().enumerate() {
+            for id in homes.iter().filter(|id| **id != self.names[n]) {
+                // One whose start was cut off never got a prompt: it only takes up memory.
+                let session = &self.sessions[id];
+                if session.items.is_empty() {
+                    *self.counts.entry("agents left without a task").or_default() += u64::from(last && !session.stopped);
+                } else if !session.stopped {
+                    wrong.push(format!("the replaced agent {id} of task{n} still runs"));
+                }
+            }
+        }
+        for (n, name) in self.names.iter().enumerate().filter(|(n, name)| self.homes[*n].first() != Some(name)) {
+            match self.sessions[name].items.first() {
+                Some((_, text)) if text.contains("You replace the agent") => {}
+                _ => wrong.push(format!("the fresh agent {name} of task{n} did not get its first prompt first")),
+            }
+        }
         for (n, wish) in self.wishes.iter().enumerate() {
             let came = |id: &str| self.sessions[id].items.iter().filter(|(_, item)| item.contains(&wish.text)).count();
-            let (own, manager) = (came(&self.names[wish.agent]), came(MANAGER));
-            if own + manager == 0 {
-                wrong.push(format!("the human's message {n} was lost"));
-            }
+            let (own, manager) = (self.homes[wish.agent].iter().map(|id| came(id)).max().unwrap_or(0), came(MANAGER));
             let word = format!("<{}>", wish.text.split_whitespace().next().unwrap_or_default());
             let answers = self.zulip.posts.iter().filter(|post| post.sender == zulip::BOT && post.content.contains(&word)).count();
+            if own + manager + answers == 0 {
+                wrong.push(format!("the human's message {n} was lost"));
+            }
             if own > 0 && answers == 0 {
                 wrong.push(format!("the answer to the human's message {n} was lost"));
             }
@@ -461,7 +530,17 @@ impl World for Amh {
                 if !known.pending.is_empty() {
                     let (_, text) = known.pending.remove(0);
                     sim.note(&format!("agent {session} reads {:?}", text.chars().take(80).collect::<String>()));
-                    known.to_answer.extend(text.split_whitespace().filter(|word| word.starts_with("wish-")).map(str::to_owned));
+                    // The first prompt of a fresh agent names the files with the human's words; the agent answers what is open there.
+                    for path in text.split([' ', ',', '\n']).filter(|word| word.starts_with("manager_mail/")) {
+                        let words = std::fs::read_to_string(sim.dir.join("root").join(path.trim_end_matches('.'))).unwrap_or_default();
+                        for word in words.split_whitespace().filter(|word| word.starts_with("wish-")) {
+                            let answer = format!("<{word}>");
+                            if !known.said.iter().any(|(_, text)| text.contains(&answer)) && !self.zulip.posts.iter().any(|post| post.sender == zulip::BOT && post.content.contains(&answer)) {
+                                known.to_answer.push(word.to_owned());
+                            }
+                        }
+                    }
+                    known.to_answer.extend(text.split_whitespace().filter(|word| word.starts_with("wish-") && !known.said.iter().any(|(_, said)| said.contains(&format!("<{word}>")))).map(str::to_owned));
                     known.items.push((now, text));
                     known.busy_until = known.busy_until.max(now + sim.rng.between(2 * S, 40 * S));
                     let at = known.busy_until;
@@ -470,7 +549,7 @@ impl World for Amh {
             }
             Event::TurnEnd { session } => {
                 let known = self.sessions.get_mut(&session).expect("a session");
-                if known.busy_until <= now && known.said.last().is_none_or(|(at, _)| *at < known.items.last().map_or(0, |(at, _)| *at)) {
+                if !known.stopped && known.busy_until <= now && known.said.last().is_none_or(|(at, _)| *at < known.items.last().map_or(0, |(at, _)| *at)) {
                     let words = std::mem::take(&mut known.to_answer);
                     let text = if words.is_empty() { "Noted.".to_owned() } else { format!("Done: {}", words.iter().map(|w| format!("<{w}>")).collect::<Vec<_>>().join(" ")) };
                     sim.note(&format!("agent {session} says {text}"));
@@ -511,14 +590,21 @@ impl World for Amh {
                 self.plan(sim, now + 10 * S, Event::Check);
             }
             Event::Check => {
-                let wrong = self.check(false);
+                let wrong = self.check(&sim.dir, false);
                 self.quiet_checks = if wrong.is_empty() { self.quiet_checks + 1 } else { 0 };
                 if self.quiet_checks >= 2 || now > self.calm_at + 2000 * S {
-                    self.wrong = self.check(true);
+                    self.wrong = self.check(&sim.dir, true);
                     self.done = true;
                     sim.stopped = true;
                 } else {
                     self.plan(sim, now + 15 * S, Event::Check);
+                }
+            }
+            Event::Replace(agent) => {
+                if !self.calm {
+                    *self.counts.entry("replace").or_default() += 1;
+                    let proc = self.command(sim, "replace", &["agent", "replace", &format!("task{agent}.md"), "It went the wrong way."]);
+                    self.replaces.push(proc);
                 }
             }
             Event::Command(args) => {
@@ -544,6 +630,9 @@ impl World for Amh {
                     self.plan(sim, now + pause, Event::Tell(next));
                 }
             }
+        } else if self.replaces.contains(&proc) {
+            sim.note(&format!("replace ended: {code:?}"));
+            *self.counts.entry("replaces that failed").or_default() += u64::from(code != Some(0));
         } else if let Some(command) = self.commands.get_mut(&proc) {
             *command = Some(code.unwrap_or(-1));
             sim.stopped = true;
@@ -568,13 +657,13 @@ fn write_settings(dir: &Path) {
 
 fn world(amh: &Path, shim: &Path, dir: &Path) -> Amh {
     Amh {
-        zulip: zulip::Zulip::default(), wishes: vec![], amh: amh.to_owned(), other: None, shim: shim.to_owned(), env: environment(dir), events: vec![], sessions: BTreeMap::new(), names: vec![], daemon: None, daemon_runs: 0,
-        commands: HashMap::new(), tells: vec![], rate: HashMap::new(), calm: true, calm_at: 0, outage: (0, 0), wrong: vec![], counts: BTreeMap::new(), done: false, quiet_checks: 0,
+        zulip: zulip::Zulip::default(), wishes: vec![], amh: amh.to_owned(), other: None, shim: shim.to_owned(), env: environment(dir), events: vec![], sessions: BTreeMap::new(), names: vec![], homes: vec![], replaces: vec![], daemon: None, daemon_runs: 0,
+        commands: HashMap::new(), tells: vec![], rate: HashMap::new(), calm: true, calm_at: 0, outage: (0, 0), wrong: vec![], late: vec![], counts: BTreeMap::new(), done: false, quiet_checks: 0,
     }
 }
 
 /// A state folder with tasks and their agents, made by amh itself in a run without faults; the names of the sessions.
-fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool)> {
+fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool, Value)> {
     let _ = std::fs::remove_dir_all(dir);
     for name in ["root", "state", "cfg", "tmp", "home", "bin", "work", "mh"] {
         std::fs::create_dir_all(dir.join(name)).expect("folders");
@@ -592,7 +681,7 @@ fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool)> 
     let mut sim = Sim::new(dir, 1, Config { switch_every: 0, stall_per_mille: 0, stall_max: 0 }).expect("a simulation");
     sim.trace = std::fs::File::create(dir.join("trace")).ok();
     let mut world = world(amh, shim, dir);
-    world.sessions.insert(MANAGER.to_owned(), Session { harness: "claude-native-ui".to_owned(), items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: None });
+    world.sessions.insert(MANAGER.to_owned(), Session { harness: "claude-native".to_owned(), items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: None, made: Value::Null, stopped: false });
     world.start_daemon(&mut sim);
     let (work, prompt) = (dir.join("work").display().to_string(), dir.join("work/prompt.md").display().to_string());
     for n in 0..N_AGENTS {
@@ -609,7 +698,7 @@ fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool)> 
     sim.signal(daemon, 15);
     sim.run(&mut world, 200 * S);
     assert!(!sim.alive(daemon), "the daemon does not stop: {}", sim.threads());
-    world.sessions.iter().map(|(id, session)| (id.clone(), session.harness.clone(), session.keys.is_some())).collect()
+    world.sessions.iter().map(|(id, session)| (id.clone(), session.harness.clone(), session.keys.is_some(), session.made.clone())).collect()
 }
 
 struct Outcome {
@@ -620,22 +709,23 @@ struct Outcome {
     steps: u64,
 }
 
-fn run(options: &Options, seed: u64, sessions: &[(String, String, bool)], dir: &Path) -> Outcome {
+fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)], dir: &Path) -> Outcome {
     let _ = std::fs::remove_dir_all(dir);
     copy(&options.template, dir);
     write_settings(dir);
     let mut dice = Rng(seed ^ 0x5eed);
     let mut world = world(&options.amh, &options.shim, dir);
     world.other = options.other.clone();
-    for (id, harness, on_harness) in sessions {
-        world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new) });
+    for (id, harness, on_harness, made) in sessions {
+        world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new), made: made.clone(), stopped: false });
         if id != MANAGER {
             world.names.push(id.clone());
+            world.homes.push(vec![id.clone()]);
         }
     }
     for fault in FAULTS {
         let on = match &options.only {
-            Some(only) => only == fault,
+            Some(only) => only.split(',').any(|name| name == fault),
             None => options.off.as_deref() != Some(fault) && dice.chance(400),
         };
         if on {
@@ -674,6 +764,12 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool)], dir: &
         world.wishes.push(Wish { agent, text: format!("wish-{n}-word. Please do it."), posted: None });
         let at = 2 * S + dice.below(spread);
         world.plan(&mut sim, at, Event::Human(n));
+    }
+    if world.rate.contains_key("replace") {
+        for _ in 0..dice.between(1, 3) {
+            let at = 2 * S + dice.below(spread + 10 * S);
+            world.plan(&mut sim, at, Event::Replace(dice.below(N_AGENTS as u64) as usize));
+        }
     }
     for (fault, event) in [("kill", (|| Event::KillDaemon) as fn() -> Event), ("stop", || Event::StopDaemon)] {
         if world.rate.contains_key(fault) {

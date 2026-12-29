@@ -554,7 +554,7 @@ pub enum Tried {
 
 /// Which agent has the message `key` of the human from an earlier try, or may have it; `None` if none has.
 ///
-/// Every agent that it was sent to counts, as the task's agent may have been replaced since.
+/// Every agent that it was sent to counts, except one that was replaced since: the fresh agent must get the message too.
 pub fn human_tried(settings: &Settings, state_dir: &Path, key: &str) -> Result<Option<(String, Tried)>, String> {
     type Row = (String, String, String, String, Option<i64>);
     let failed = |e: rusqlite::Error| format!("amh: SQLite: {e}");
@@ -567,7 +567,11 @@ pub fn human_tried(settings: &Settings, state_dir: &Path, key: &str) -> Result<O
         rows.collect::<Result<_, _>>().map_err(failed)?
     };
     let mut unknown = None;
+    let store = crate::store::Store { state_dir: state_dir.to_owned(), ..crate::store::Store::new(settings) };
     for (id, recipient, body, created_at, known_s) in tries {
+        if crate::renew::replaced_by_hand(&store, &recipient) {
+            continue;
+        }
         let got_s = match known_s {
             Some(_) => Ok(known_s),
             None => reached(settings, state_dir, &id, &recipient, &body, &created_at),

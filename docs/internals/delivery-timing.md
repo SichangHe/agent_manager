@@ -93,7 +93,8 @@ a message once
     - Omnigent cannot say: the message waits; sending it now may repeat it
     - `item_id` is `sent?` in the outbox row of a try whose answer was lost;
         a try that was refused, e.g. for quota, counts as not sent
-    - an agent replaced between 2 tries: the old agent's history is asked
+    - an agent replaced between 2 tries: the old agent's history is asked,
+        except for the human's: the fresh agent gets those in any case
 - the human's own messages are sent by the watcher, not from the outbox, but
     keep a row there too (`outbox::human_try`, ID `message:ROW:MAIL:AGENT`)
     - the row is `dead` until the agent has the message, so

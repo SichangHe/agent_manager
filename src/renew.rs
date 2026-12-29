@@ -376,6 +376,11 @@ pub fn destination(store: &Store, address: &str) -> Option<String> {
     follow_inner(store, address, false)
 }
 
+/// Whether the task of the agent at `address` has a fresh agent that did not take over its messages: what only the old one got, the fresh one does not know.
+pub fn replaced_by_hand(store: &Store, address: &str) -> bool {
+    omnigent::superseded_in(store, address).is_some() && destination(store, address).is_none()
+}
+
 fn follow_inner(store: &Store, address: &str, wait: bool) -> Option<String> {
     let mut at = address.to_owned();
     let mut seen = std::collections::BTreeSet::new();

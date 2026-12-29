@@ -356,7 +356,7 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
             }
             continue;
         }
-        match send(settings, store, &address, &text) {
+        match send(settings, store, &address, &text, answered.len() > 1) {
             Ok(to) => settle(&mut log, format!("turn reply of {address} sent to {to}")),
             Err(error) if error.contains("already sent this exact message") => settle(
                 &mut log,
@@ -400,11 +400,13 @@ fn failed_notice(settings: &Settings, store: &Store, address: &str, evidence: &s
         store,
         address,
         &format!("(amh) The agent's turn on your message failed, so it has no reply: {why}"),
+        false,
     )
 }
 
 /// Send `text`, the end-of-turn reply of the agent at `address`, to the human, or to its manager when it may not write to the human or its task is closed; returns who got it.
-fn send(settings: &Settings, store: &Store, address: &str, text: &str) -> Result<String, String> {
+/// `several`: the text joins the ends of several turns; amh may have been killed right after it sent the first ones.
+fn send(settings: &Settings, store: &Store, address: &str, text: &str, several: bool) -> Result<String, String> {
     // A replaced agent's notice goes out under its task, now run by the new agent.
     let current = omnigent::superseded_in(store, address).unwrap_or_else(|| address.to_owned());
     // A closed task must not make its agent's reply fail over and over and be dropped.
@@ -413,6 +415,8 @@ fn send(settings: &Settings, store: &Store, address: &str, text: &str) -> Result
         return Ok("nobody: no task has this agent".to_owned());
     };
     if task.is_active() && actions::writes_to_human(settings, &task)? {
+        let sent = text.rmatch_indices("\n\n").find(|(at, _)| several && crate::zulip::already_sent(&store.state_dir, task.tag(), "", &text[..*at]));
+        let text = sent.map_or(text, |(at, gap)| &text[at + gap.len()..]);
         let (receipt, reminder) = actions::tell_human(settings, &task, "", text, &[], &[], false)?;
         if !reminder.is_empty() {
             let note = format!(

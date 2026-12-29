@@ -660,6 +660,9 @@ fn a_replaced_session_gets_nothing_and_is_not_restarted() -> Result {
     let restarted = Store { root: store.root.clone(), state_dir: store.state_dir.clone() };
     assert_eq!(crate::omnigent::superseded_in(&restarted, old).as_deref(), Some(new));
     assert_eq!(crate::omnigent::superseded_in(&restarted, new), None);
+    // The old agent is still to be stopped, should the replacing command have failed at it.
+    let owed = store.database()?.ok_or("no database")?.records_from("stop:")?;
+    assert!(owed.len() == 1 && owed[0].0 == old, "{owed:?}");
     // The send refuses with the SUPERSEDED error; the outbox dead-letters it on the first attempt, recording no message text.
     let error = format!("{} {old} was replaced by {new}; not sent, and its runner is not started", crate::omnigent::SUPERSEDED);
     super::outbox::finish(&store.state_dir, &queued, old, 1, Err(error));
