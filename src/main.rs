@@ -70,6 +70,47 @@ use serde_json::{Map, Value};
 /// The values that name a task file.
 const TASK_KEYS: [&str; 5] = ["task", "who", "source", "to", "task_file"];
 
+/// Copies of what only the calling process can read, removed when the daemon has answered.
+#[derive(Default)]
+struct Copies(Option<std::path::PathBuf>, usize);
+impl Drop for Copies {
+    fn drop(&mut self) {
+        if let Some(folder) = &self.0 {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+impl Copies {
+    /// `path` as the daemon can read it: standard input, `/dev/fd/N`, `/proc/self/...` and pipes mean something else, or
+    /// nothing, in another process, so their contents are copied into a private folder under `state_dir`.
+    fn readable(&mut self, path: &str, state_dir: &std::path::Path) -> Result<String, String> {
+        use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
+        let own = ["/dev/stdin", "/dev/fd/", "/proc/self/", "/proc/thread-self/"]
+            .iter()
+            .any(|start| path.starts_with(start))
+            || std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_fifo());
+        if !own {
+            return Ok(path.to_owned());
+        }
+        let failed = |error: std::io::Error| format!("amh: cannot read {path}: {error}");
+        let mut from = std::fs::File::open(path).map_err(failed)?;
+        let folder = match &self.0 {
+            Some(folder) => folder.clone(),
+            None => {
+                let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+                let folder = state_dir.join(format!("input-{}-{nanos}", std::process::id()));
+                std::fs::DirBuilder::new().mode(0o700).create(&folder).map_err(failed)?;
+                self.0.insert(folder).clone()
+            }
+        };
+        self.1 += 1;
+        let copy = folder.join(format!("{}-{}", self.1, path.rsplit('/').next().unwrap_or_default()));
+        let mut to = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&copy).map_err(failed)?;
+        std::io::copy(&mut from, &mut to).map_err(failed)?;
+        Ok(copy.display().to_string())
+    }
+}
+
 /// Turn the chosen action and its values into one JSON object: `group`, `action`, and each value under its name.
 /// Send this command to amhd and print its answer; `None` when it should run here (no daemon, opted out, or a command that needs this terminal).
 fn through_daemon(values: &Value) -> Option<ExitCode> {
@@ -140,18 +181,35 @@ fn through_daemon(values: &Value) -> Option<ExitCode> {
         _ if path.starts_with('/') => path.to_owned(),
         _ => cwd.join(path).display().to_string(),
     };
+    // Those of the path flags that name something to read.
+    const READ_FLAGS: [&str; 4] = ["--file", "--attach", "--prompt", "--image"];
+    let state_dir = settings::state_dir();
+    let mut copies = Copies::default();
+    let mut given = |flag: &str, path: &str| {
+        let path = absolute(path);
+        if READ_FLAGS.contains(&flag) { copies.readable(&path, &state_dir) } else { Ok(path) }
+    };
     let mut argv: Vec<String> = Vec::new();
-    let mut path_next = false;
+    let mut flag_before: Option<String> = None;
+    let mut only_text = false;
     for arg in std::env::args() {
-        let given = match arg.split_once('=') {
-            Some((flag, path)) if PATH_FLAGS.contains(&flag) => {
-                format!("{flag}={}", absolute(path))
+        let shown = match (flag_before.take(), arg.split_once('=')) {
+            _ if only_text => Ok(arg.clone()),
+            (Some(flag), _) => given(&flag, &arg),
+            (None, Some((flag, path))) if PATH_FLAGS.contains(&flag) => given(flag, path).map(|path| format!("{flag}={path}")),
+            _ => {
+                only_text = arg == "--";
+                flag_before = PATH_FLAGS.contains(&arg.as_str()).then(|| arg.clone());
+                Ok(arg)
             }
-            _ if path_next => absolute(&arg),
-            _ => arg.clone(),
         };
-        path_next = PATH_FLAGS.contains(&arg.as_str());
-        argv.push(given);
+        match shown {
+            Ok(shown) => argv.push(shown),
+            Err(error) => {
+                eprintln!("{error}");
+                return Some(ExitCode::FAILURE);
+            }
+        }
     }
     if let Some(body) = body {
         if !argv.iter().any(|arg| arg == "--") {

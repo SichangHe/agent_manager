@@ -977,3 +977,77 @@ fn an_agent_becomes_main_manager_only_when_the_human_asked()
     assert!(!forged.status.success());
     Ok(())
 }
+
+#[test]
+fn the_client_copies_what_only_it_can_read() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{BufRead, Write};
+    use std::process::Stdio;
+    let workspace = Workspace(std::env::temp_dir().join(format!("amh-input-{}", std::process::id())));
+    let state = workspace.0.join("state");
+    fs::create_dir_all(&state)?;
+    let kept = workspace.0.join("kept.txt");
+    fs::write(&kept, "a file of its own")?;
+    let kept = kept.to_string_lossy().into_owned();
+    let listener = std::os::unix::net::UnixListener::bind(state.join("amhd.sock"))?;
+    for (args, index, expected) in [
+        (vec!["tell", "agent", "a.md", "--file", "/dev/stdin"], 5, "typed here"),
+        (vec!["tell", "human", "--file=/dev/fd/0"], 3, "typed here"),
+        (vec!["tell", "agent", "a.md", "hello", "--attach", "/proc/self/fd/0"], 6, "typed here"),
+        (vec!["tell", "agent", "a.md", "--file", &kept], 5, "a file of its own"),
+    ] {
+        let mut client = workspace
+            .command(&args)
+            .env("AMH_CLIENT", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        client.stdin.take().ok_or("no input")?.write_all(b"typed here")?;
+        let (mut stream, _) = listener.accept()?;
+        let mut line = String::new();
+        std::io::BufReader::new(stream.try_clone()?).read_line(&mut line)?;
+        let request: serde_json::Value = serde_json::from_str(&line)?;
+        let given = request["argv"][index].as_str().ok_or("no such argument")?;
+        let path = given.trim_start_matches("--file=").to_owned();
+        assert_eq!(fs::read_to_string(&path)?, expected, "{args:?}");
+        stream.write_all(b"{\"code\":0,\"out\":\"\",\"err\":\"\"}\n")?;
+        assert!(client.wait()?.success());
+        assert_eq!(std::path::Path::new(&path).exists(), path == kept, "only copies are removed");
+    }
+    // Text after `--` is a message, whatever it looks like.
+    let mut client = workspace
+        .command(&["tell", "agent", "a.md", "--", "--file=/dev/stdin"])
+        .env("AMH_CLIENT", "1")
+        .stdin(Stdio::null())
+        .spawn()?;
+    let (mut stream, _) = listener.accept()?;
+    let mut line = String::new();
+    std::io::BufReader::new(stream.try_clone()?).read_line(&mut line)?;
+    assert!(line.contains("\"--file=/dev/stdin\""), "{line}");
+    stream.write_all(b"{\"code\":0,\"out\":\"\",\"err\":\"\"}\n")?;
+    assert!(client.wait()?.success());
+    Ok(())
+}
+
+#[test]
+fn an_empty_message_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let workspace = Workspace(std::env::temp_dir().join(format!("amh-empty-{}", std::process::id())));
+    let root = workspace.0.join("records");
+    fs::create_dir_all(&root)?;
+    fs::create_dir_all(workspace.0.join("state"))?;
+    fs::write(
+        workspace.0.join("state/env.toml"),
+        format!("work_logs = {}\n", serde_json::to_string(&root.to_string_lossy())?),
+    )?;
+    fs::write(root.join("TODO.md"), "current:\na.md omnigent://a\n\nhuman pending:\n\nlow priority:\n\nprevious:\n")?;
+    fs::write(root.join("a.md"), "---\nstatus: running\nrunat: omnigent://a\nmanagerat: omnigent://m\npending_task_items: []\n---\n")?;
+    for who in [vec!["agent", "omnigent://b"], vec!["human"], vec!["manager"]] {
+        for text in [vec!["--file", "/dev/null"], vec![" \n"], vec![]] {
+            let args: Vec<&str> = ["tell"].into_iter().chain(who.clone()).chain(text).chain(["--task-file", "a.md"]).collect();
+            let output = workspace.command(&args).stdin(std::process::Stdio::null()).output()?;
+            assert!(!output.status.success(), "{args:?}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("nothing sent") && error.contains("is empty"), "{args:?}: {error}");
+        }
+    }
+    Ok(())
+}

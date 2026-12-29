@@ -589,6 +589,23 @@ fn read(path: &str) -> Result<String, String> {
         .map_err(|error| format!("amh: cannot read {path}: {error}"))
 }
 
+/// The text of a message, from TEXT, `--file` or standard input. An empty one is refused, since it means that the caller's
+/// input got lost, unless the call carries something else to send (`carries_more`).
+fn message_text(text: Option<&str>, file: Option<&str>, carries_more: bool) -> Result<String, String> {
+    let body = match (text, file) {
+        (Some(text), None) => text.to_owned(),
+        (None, Some(file)) => read(file)?,
+        (None, None) => io::read_to_string(io::stdin())
+            .map(|body| work::unix_lines(&body))
+            .map_err(|error| format!("amh: cannot read standard input: {error}"))?,
+        _ => return Err("amh: give TEXT or --file, not both".to_owned()),
+    };
+    if body.trim().is_empty() && !carries_more {
+        return Err(format!("amh: nothing sent: {} is empty", file.unwrap_or("the message")));
+    }
+    Ok(body)
+}
+
 /// Run `systemctl --user` with the caller's terminal and return its exit status.
 fn systemctl(args: &[&str]) -> Result<u8, String> {
     let mut command = Command::new("systemctl");
@@ -1252,6 +1269,9 @@ fn tell_guest(
             .map_err(|error| format!("amh: cannot read {}: {error}", path.display()))
     };
     let body = read(Path::new(file))?;
+    if body.trim().is_empty() {
+        return Err(format!("amh: nothing sent: {file} is empty"));
+    }
     let name = Path::new(mail_name).file_name().unwrap_or_default();
     // Each guest's messages live in that guest's own folder; the answer goes back to that guest only.
     let view = guest::profile_of_stored(settings, &store.root, &name.to_string_lossy())
@@ -1373,14 +1393,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 (_, true) => "done",
                 _ => "",
             };
-            let body = match (text("text"), text("file")) {
-                (Some(message), None) => message.to_owned(),
-                (None, Some(file)) => read(file)?,
-                (None, None) => io::read_to_string(io::stdin())
-                    .map(|body| work::unix_lines(&body))
-                    .map_err(|error| format!("amh: cannot read standard input: {error}"))?,
-                _ => return Err("amh: give TEXT or --file, not both".to_owned()),
-            };
+            let body = message_text(text("text"), text("file"), false)?;
             let (manager, message) = work::manager_message(&task, &body, state)?;
             // A manager recorded by task name that this machine lacks is on another machine (e.g. that machine's own
             // manager reporting to `main_manager.md`, whose session address changes on rotation): go through Zulip.
@@ -1403,14 +1416,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             }
         }
         ("tell", "human") => {
-            let body = match (text("text"), text("file")) {
-                (Some(message), None) => message.to_owned(),
-                (None, Some(file)) => read(file)?,
-                (None, None) => io::read_to_string(io::stdin())
-                    .map(|body| work::unix_lines(&body))
-                    .map_err(|error| format!("amh: cannot read standard input: {error}"))?,
-                _ => return Err("amh: give TEXT or --file, not both".to_owned()),
-            };
+            let body = message_text(text("text"), text("file"), ["add", "done", "attach"].iter().any(|name| !many(name).is_empty()))?;
             let mut lock = store.lock()?;
             let mut task = store.own(text("task_file"))?;
             if !writes_to_human(&settings, &task)? {
@@ -1529,14 +1535,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             }
         }
         ("tell", "agent") => {
-            let message = match (text("text"), text("file")) {
-                (Some(text), None) => text.to_owned(),
-                (None, Some(file)) => read(file)?,
-                (None, None) => io::read_to_string(io::stdin())
-                    .map(|body| work::unix_lines(&body))
-                    .map_err(|error| format!("amh: cannot read standard input: {error}"))?,
-                _ => return Err("amh: give the message as TEXT or as --file, not both".to_owned()),
-            };
+            let message = message_text(text("text"), text("file"), ["attach"].iter().any(|name| !many(name).is_empty()))?;
             let attached: Vec<String> = many("attach").into_iter().map(str::to_owned).gather();
             let attached = crate::agent_files::checked(&attached).map_err(|e| format!("amh: {e}"))?;
             // A task this machine does not have is on another machine: the message goes there through the agents' Zulip channel (`remote`).
@@ -1674,7 +1673,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             if !many("image").is_empty() {
                 return Err("amh: images in Zulip posts to guests are not supported yet; describe them in words".to_owned());
             }
-            let body = fs::read_to_string(need("file")).map_err(|e| format!("amh: cannot read {}: {e}", need("file")))?;
+            let body = message_text(None, Some(need("file")), false)?;
             let id = crate::zulip::post_in(&settings, channel, topic, &body).map_err(|e| format!("amh: {e}"))?;
             format!("Posted in {channel}, topic {topic}.\nMessage-ID: {id}\nThe topic's own agent starts on the guest's first post there; write its context first to {}\n", guest::context_file(&settings, topic).display())
         }
@@ -1989,6 +1988,9 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 return Err("amh: --email and --lines go together".to_owned());
             }
             let goal = read(need("prompt"))?;
+            if goal.trim().is_empty() {
+                return Err(format!("amh: nothing started: {} is empty", need("prompt")));
+            }
             let manager = match text("manager") {
                 Some(manager) => manager.to_owned(),
                 None => omnigent::own_address().or_else(|_| {

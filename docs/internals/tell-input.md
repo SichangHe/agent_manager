@@ -4,6 +4,12 @@
 message input
 - `amh tell manager`, `human`, and `agent` accept `TEXT`, `--file FILE`, or
     standard input
+    - an empty message is refused, unless the call carries files or
+        item changes
+    - what only the calling process can read (`/dev/stdin`, `/dev/fd/N` as
+        from `<(...)`, a named pipe) is copied by
+        the client before it hands the command to `amhd`; so are `--attach`,
+        `--prompt`, and `--image`
 - human messages need no subject: the thread is the task tag; `--subject`
     is otherwise accepted and ignored
     - except a report: a message whose `--subject` is a name in
