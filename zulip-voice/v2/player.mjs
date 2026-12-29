@@ -270,6 +270,9 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const known = bundleOf(items[i]);
     const held = known && slots.find(s => s.bundleId === variantId(known.part) && s.ready);
     if (held) { held.used = Date.now(); wait.mark('in-slot'); return {slot: held, seekMs: known.startMs, bundle: known}; }
+    const early = known && opening?.id === variantId(known.part) ? await Promise.race([opening.done, new Promise(r => setTimeout(r, pace.audioLoadMs(LOAD_TIMEOUT_MS), null))]) : null;   // its load goes on: a second one would start over
+    if (myGen !== gen()) return {stale: true};
+    if (early?.ready && early.bundleId === variantId(known.part)) { early.used = Date.now(); wait.mark('in-slot', 'loaded since the switch'); return {slot: early, seekMs: known.startMs, bundle: known}; }
     wait.mark('not-loaded-ahead', aheadNote);
     // one budget for the whole load (speech made, URL, element playable), the core's `LOAD_TIMEOUT_MS`; nvim times its load the same. A timed-out request keeps running
     // (its clip stays cached), so the core's retry joins it instead of asking again.
@@ -292,6 +295,22 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     if (loaded === 'timeout') { clips.delete(i); return {error: 'audio load timed out'}; }   // the clip itself is fine: the retry loads it again, no new speech
     if (!loaded) { clips.delete(i); for (const [k, p] of localParts) if (p === r.bundle.part) localParts.delete(k); voice.dropPart?.(r.bundle.part); return {error: 'audio failed to load'}; }
     return {slot, seekMs: r.bundle.startMs, bundle: r.bundle};
+  }
+
+  let opening = null;   // `{id, done}`: the bundle loading for the first chunk after a switch, `done` its slot or null
+  /** Loads the speech of `it` into an idle element while the agent's name is said, so that reading begins when the name ends, not after a download. One small file. */
+  async function openAhead(it) {
+    const bundle = bundleOf(it);
+    if (!bundle || opening?.id === variantId(bundle.part) || slots.some(s => s.bundleId === variantId(bundle.part) && s.ready)) return;
+    const mine = opening = {id: variantId(bundle.part), done: (async () => {
+      const link = await voice.clipUrl(bundle.part, URL_FRESH_MS);
+      const slot = link.ok ? slots.filter(s => s !== active && !(s.loadingUrl && !s.ready)).sort((a, b) => (a.ready ? 1 : 0) - (b.ready ? 1 : 0) || a.used - b.used)[0] : null;
+      if (!slot || await load(slot, link.url) !== true || !fill(slot, link.url, bundle)) return null;
+      log('audio', `loaded ${it.msgId}:${it.idx} before its turn`);
+      return slot;
+    })().catch(() => null)};
+    await mine.done;
+    if (opening === mine) opening = null;
   }
 
   /** Once the playing bundle is fully buffered, loads the next bundle into the idle slot so the hand-over is instant and survives a dead network. */
@@ -539,7 +558,12 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       pumpWarm();
     },
     /** Asks for the audio of `it`, which will be waited for in a moment; `play` finds it, or joins the request. */
-    prepare(it) { if (it && navigator.onLine !== false && !['service', 'local', 'join'].includes(sourceOf(it).source)) { log('audio', `chunk ${it.msgId}:${it.idx} asked for before its turn`); sendBatch([it]); } },
+    async prepare(it) {
+      if (!it || navigator.onLine === false) return;
+      if (!['service', 'local', 'join'].includes(sourceOf(it).source)) { log('audio', `chunk ${it.msgId}:${it.idx} asked for before its turn`); await sendBatch([it]); }
+      else await batches.find(b => b.msgId === it.msgId && it.idx >= b.from && it.idx <= b.to)?.done;
+      await openAhead(it);
+    },
     /** Replaces the queue and plays `startIndex`. */
     play(newItems, startIndex = 0) { items = newItems; clips.clear(); pausedMs = null; feed(PLAY, items.length, startIndex); },
     /** Adds items; if the queue had drained, plays the first new one. */
