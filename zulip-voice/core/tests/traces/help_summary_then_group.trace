@@ -6,4 +6,4 @@ topics alpha|beta
 12000 onset 2
 12800 final 2 help agents
 expect act Help("Reading: play, stop, next, back, latest message, autoplay.
-expect act Help("Agents: next agent, switch to a name, switch back, send log.
+expect act Help("Agents: next agent, switch to a name, switch back, send log, status, find command.

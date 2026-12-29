@@ -56,3 +56,10 @@ above: [all bugs](../BUGS.md)
 - fix: `voice.rs` `on_onset`: the start, command, done and cancel sounds (`cur_cue`) are not stopped by speech; spoken sounds still are
 - kept fixed by: trace `the_start_sound_is_not_cut_by_the_speech_that_follows`
 - deployment: core pushed
+
+## A tone or the waiting sound was cut in the middle, with a click
+- symptom: at a switch the waiting sound began and was cut a moment later; a cut at full level is a jump in the wave, heard as a click or a bang in the speaker
+- cause: the waiting sound could start between a spoken switch and the agent's name, whose start stops it (seen 10 ms after its start); and every stop was hard: `src.stop()` or `pause()` on the web, the end of `ffplay` in Neovim
+- fix: no waiting sound while a switch is being carried out (`switch_wait`), it plays after the name; the web's tones and waiting sound fade out in 20 ms when stopped (`fadingSource`), as long as the microphone's audio context runs
+- not fixed: speech stopped on an `<audio>` element, tones with no microphone open, and all of Neovim, where ending `ffplay` cuts at once
+- kept fixed by: core `no_waiting_sound_is_cut_by_the_name`, web scenario `stoppedToneFadesOut` (rendered samples)

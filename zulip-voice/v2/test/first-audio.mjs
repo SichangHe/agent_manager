@@ -70,5 +70,14 @@ assert.deepEqual(starts.map(s => s.i), [0, 1, 2, 3], 'every chunk plays once, in
 assert.ok(starts[0].ms < NETWORK_MS + LOAD_MS + WORK_MS[0] * 1.6, `first audio after ${Math.round(starts[0].ms)} ms, expected about ${Math.round(NETWORK_MS + LOAD_MS + WORK_MS[0])} ms`);
 for (let i = 1; i < 4; i++) assert.ok(starts[i].ms - starts[i - 1].ms < SOUND_MS[i - 1] + 70, `silence before chunk ${i}: it started ${Math.round(starts[i].ms - starts[i - 1].ms)} ms after a chunk of ${SOUND_MS[i - 1]} ms`);
 assert.equal(rendered.length, 4, `each chunk rendered once: ${rendered.length}`);
+// a switch: the speech is loaded while the agent's name is said, so reading starts at once; a reading that comes during the load joins it
+const NAME_MS = NETWORK_MS + LOAD_MS + 150, JOIN_MS = 150;
+for (const [msgId, waitMs, limitMs] of [[200, NAME_MS, 60], [201, NETWORK_MS + JOIN_MS, LOAD_MS - JOIN_MS + 60]]) {
+  const item = {msgId, idx: 0, text: `switched to ${msgId}.`};
+  player.prepare(item);
+  await new Promise(r => setTimeout(r, waitMs));
+  await read(msgId, [item.text]);
+  assert.ok(starts[0]?.ms < limitMs, `after a switch reading waited ${Math.round(starts[0]?.ms)} ms, expected under ${limitMs} ms`);
+}
 console.log('ok: first audio after one chunk, nothing rendered twice');
 process.exit(0);

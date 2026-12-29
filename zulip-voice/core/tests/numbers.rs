@@ -121,7 +121,7 @@ fn help_commands() {
 fn help_text_summary_and_group() {
     use voice_core::grammar::{help_text, Group};
     let w = ["attention", "tomato", "tornado"];
-    assert_eq!(help_text(None, false, w), "Reading: play, stop, next, back, latest message, autoplay. Agents: next agent, switch to a name, switch back. Replies: say attention to dictate, tomato to send, tornado to cancel. The command restore brings a cancelled reply back. Say help reading, help agents or help replies for more.");
+    assert_eq!(help_text(None, false, w), "Reading: play, stop, next, back, latest message, autoplay. Agents: next agent, switch to a name, switch back, status, find command. Replies: say attention to dictate, tomato to send, tornado to cancel. The command restore brings a cancelled reply back. Say help reading, help agents or help replies for more.");
     let r = help_text(Some(Group::Reading), false, w);
     assert!(r.starts_with("Reading: play, stop, pause, next, back, latest message, next message, previous message, first unread, restart, again, autoplay, autoplay on, autoplay off."), "{r}");
     assert!(help_text(None, true, w).starts_with("阅读：继续、暂停、下一个、上一个、最新消息、自动播放。"));
@@ -150,4 +150,23 @@ fn yes_in_both_languages() {
 fn lone_latest_or_newest_is_the_newest_message() {
     use voice_core::grammar::{parse_commands, Cmd};
     for w in ["latest", "newest"] { assert!(matches!(parse_commands(w, "potato", "tornado").as_slice(), [Cmd::Nav(n)] if n.end), "{w}"); }
+}
+
+/// Commands are found by related words, in both languages; a word related to none finds none.
+#[test]
+fn commands_are_found_by_related_words() {
+    use voice_core::grammar::{find_commands, find_text, parse_commands, zh_to_en, Cmd, COMMANDS, FOUND_MAX};
+    for d in COMMANDS.iter() {
+        assert!(d.related.split(' ').any(|w| w.is_ascii()) && d.related.split(' ').any(|w| !w.is_ascii()) && d.does.iter().all(|t| !t.is_empty()), "{} has no related words in one language", d.en);
+        if d.en != "find command" { assert!(find_commands(&d.en.replace("NAME", "")).iter().any(|f| f.en == d.en), "{} does not find itself", d.en); }
+    }
+    for (q, en) in [("undo", "restore"), ("save", "restore"), ("saving", "restore"), ("canceled reply", "restore"), ("rewind", "back"), ("report a bug", "send log"), ("change thread", "switch to NAME"), ("why is it silent", "status"), ("newest", "latest message"), ("找回", "restore"), ("线程", "next agent"), ("为什么没声音", "status")] {
+        let f: Vec<_> = find_commands(q).iter().map(|d| d.en).collect();
+        assert!(f.contains(&en) && f.len() <= FOUND_MAX, "{q}: {f:?}");
+    }
+    assert!(find_commands("banana").is_empty() && find_text("banana", false).contains("help"));
+    let p = |t: &str| parse_commands(&zh_to_en(t), "potato", "tornado");
+    for (t, q) in [("find command undo", "undo"), ("Find commands, for undo.", "undo"), ("potato search command go back", "go back"), ("find command", ""), ("查找命令 撤销", "撤销")] { assert_eq!(p(t), vec![Cmd::Find(q.into())], "{t}"); }
+    for t in ["status", "Status, please.", "What's going on?", "状态"] { assert_eq!(p(t), vec![Cmd::Status], "{t}"); }
+    for t in ["status page", "switch to status page", "undo"] { assert!(!p(t).iter().any(|c| matches!(c, Cmd::Status | Cmd::Find(_))), "{t}"); }
 }

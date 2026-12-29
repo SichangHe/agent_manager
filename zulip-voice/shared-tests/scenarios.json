@@ -90,7 +90,7 @@
 {"name": "switch_by_voice_reads_there", "why": "a voice switch says where it is and reads what is unread there",
  "seed": [{"as": "a", "text": "Apples are red.", "unread": false}, {"as": "b", "topic": "beta", "text": "Figs are sweet."}],
  "steps": [{"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"wait": {"reading": "b"}}],
- "expect": {"heard": ["b: Figs are sweet."], "said": ["Now on beta"], "thread": "beta", "unread": []}},
+ "expect": {"heard": ["b: Figs are sweet."], "said": ["beta"], "thread": "beta", "unread": []}},
 
 {"name": "reply_after_switch_goes_there", "why": "a reply goes to the thread shown",
  "seed": [{"as": "a", "text": "Apples are red.", "unread": false}, {"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
@@ -107,7 +107,7 @@
  "steps": [{"pause": 1500}, {"net": false}, {"pause": 3000}, {"type": "hello from the train"}, {"pause": 2000}, {"net": true}, {"wait": {"posted": 1}}],
  "expect": {"posted": ["alpha: hello from the train"]}},
 
-{"name": "pause_while_the_app_speaks_holds", "why": "the reading starts as voice control comes on (tone, \"Now on ...\"); a pause pressed then holds",
+{"name": "pause_while_the_app_speaks_holds", "why": "the reading starts as voice control comes on (tone, the agent's name); a pause pressed then holds",
  "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green."}}, {"wait": {"started": "one"}}, {"key": "play"}, {"wait": {"paused": true}}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],
  "expect": {"heard": ["one: Apples are red."], "unread": ["one", "two"]}},
 
@@ -160,12 +160,12 @@
 {"name": "a_pause_before_the_agent_name", "why": "a pause after \"switch to\" must leave time for the name before asking which agent",
  "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
  "steps": [{"say": "{command} switch to"}, {"pause": 1200}, {"say": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
- "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
+ "expect": {"thread": "beta", "said": ["beta"], "posted": []}},
 
 {"name": "an_unknown_name_can_be_said_again", "why": "an answer to \"which agent\" must be acted on, without starting over",
  "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
  "steps": [{"say": "{command} switch to banana bread"}, {"pause": 6000}, {"say": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
- "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
+ "expect": {"thread": "beta", "said": ["beta"], "posted": []}},
 
 {"name": "retired_threads_are_not_switched_to_by_default", "why": "open and retired threads are two separate lists",
  "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false}, {"as": "a", "text": "Plums are ripe.", "unread": false}], "retired": ["beta"],
@@ -195,17 +195,17 @@
 {"name": "a_retired_thread_opens_by_name", "why": "the same request: the retired ones stay in the other list",
  "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false}, {"as": "a", "text": "Plums are ripe.", "unread": false}], "retired": ["beta"],
  "steps": [{"pause": 3000}, {"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
- "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
+ "expect": {"thread": "beta", "said": ["beta"], "posted": []}},
 
 {"name": "end_word_runs_the_command", "why": "command mode takes the same end word as input mode",
  "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
  "steps": [{"say": "{command} switch to beta {end}"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
- "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
+ "expect": {"thread": "beta", "said": ["beta"], "posted": []}},
 
 {"name": "switch_by_hand_says_where", "why": "a switch by hand names the agent aloud",
  "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
  "steps": [{"pause": 1500}, {"open": "beta"}, {"pause": 1500}],
- "expect": {"said": ["Now on beta"], "heard": [], "thread": "beta"}},
+ "expect": {"said": ["beta"], "heard": [], "thread": "beta"}},
 
 {"name": "switch_with_autoplay_off_reads_nothing", "why": "a switch must read nothing with autoplay off",
  "autoplay": false,

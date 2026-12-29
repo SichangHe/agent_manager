@@ -277,6 +277,8 @@ fn zh_run(cs: &[char], i: usize) -> (String, usize) {
 pub fn zh_to_en(text: &str) -> String {
     if !has_han(text) { return text.to_string(); }
     let mut t = text.replace(|c: char| ZH_PUNCT.contains(&c), " ");
+    if matches!(t.trim(), "状态" | "查看状态" | "当前状态") { return "status".into(); }   // alone only: the word is also in names and sentences
+    if let Some(q) = ["查找命令", "搜索命令", "找命令"].iter().find_map(|p| t.trim().strip_prefix(p)) { return normalize(&format!("find command {q}")); }
     for (z, e) in ZH_CMD.iter().chain(ZH_CMD2.iter()) { t = t.replace(z, e); }
     let cs: Vec<char> = t.chars().collect();
     let mut out = String::new();
@@ -301,7 +303,11 @@ pub struct Nav { pub dir: i32, pub whole: bool, pub count: u32, pub unread: bool
 pub enum Cmd { SendLog,
     /// The voice command for autoplay: on, off, or the other way (`None`).
     Autoplay(Option<bool>),
-     NextAgent, SwitchBack, SwitchTo(String), Cancel, Restore, Nav(Nav), Pause, Stop, Play, Help(Option<Group>), Unknown(String) }
+     NextAgent, SwitchBack, SwitchTo(String), Cancel, Restore, Nav(Nav), Pause, Stop, Play, Help(Option<Group>),
+    /// What voice control is doing, and why nothing is read.
+    Status,
+    /// Names the commands related to these words; runs none.
+    Find(String), Unknown(String) }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Group { Reading, Agents, Replies }
@@ -311,17 +317,34 @@ impl Group {
     }
     fn name(self, zh: bool) -> &'static str { match (self, zh) { (Group::Reading, false) => "reading", (Group::Agents, false) => "agents", (Group::Replies, false) => "replies", (Group::Reading, true) => "阅读", (Group::Agents, true) => "智能体", (Group::Replies, true) => "回复" } }
 }
-/// One spoken command: the phrase in English and Chinese (`NAME` stands for an agent name) and whether the short help lists it.
-pub struct Doc { pub group: Group, pub en: &'static str, pub zh: &'static str, pub brief: bool }
-const fn doc(group: Group, en: &'static str, zh: &'static str, brief: bool) -> Doc { Doc { group, en, zh, brief } }
-/// Every command the grammar parses, defined once: help is generated from it, "did you mean" matches against it, and a test parses each phrase so it cannot drift from `parse_commands`.
-pub const COMMANDS: [Doc; 20] = [
-    doc(Group::Reading, "play", "继续", true), doc(Group::Reading, "stop", "暂停", true), doc(Group::Reading, "pause", "暂停", false), doc(Group::Reading, "next", "下一个", true), doc(Group::Reading, "back", "上一个", true),
-    doc(Group::Reading, "latest message", "最新消息", true), doc(Group::Reading, "next message", "下一条消息", false), doc(Group::Reading, "previous message", "上一条消息", false),
-    doc(Group::Reading, "first unread", "第一条未读", false), doc(Group::Reading, "restart", "从头开始", false), doc(Group::Reading, "again", "重复", false),
-    doc(Group::Reading, "autoplay", "自动播放", true), doc(Group::Reading, "autoplay on", "打开自动播放", false), doc(Group::Reading, "autoplay off", "关闭自动播放", false),
-    doc(Group::Agents, "next agent", "下一个智能体", true), doc(Group::Agents, "switch to NAME", "切换到NAME", true), doc(Group::Agents, "switch back", "切回去", true), doc(Group::Agents, "send log", "发送日志", false),
-    doc(Group::Replies, "cancel", "取消", false), doc(Group::Replies, "restore", "恢复", false),
+/// One spoken command: the phrase in English and Chinese (`NAME` stands for an agent name), whether the short help lists it, what it does (English, Chinese),
+/// and the related words, in either language, that `find_commands` finds it by.
+pub struct Doc { pub group: Group, pub en: &'static str, pub zh: &'static str, pub brief: bool, pub does: [&'static str; 2], pub related: &'static str }
+const fn doc(group: Group, en: &'static str, zh: &'static str, brief: bool, does: [&'static str; 2], related: &'static str) -> Doc { Doc { group, en, zh, brief, does, related } }
+/// Every command the grammar parses, defined once: help is generated from it, "did you mean" and "find command" match against it, and a test parses each phrase so it cannot drift from `parse_commands`.
+pub const COMMANDS: [Doc; 22] = [
+    doc(Group::Reading, "play", "继续", true, ["starts or resumes reading", "开始或继续朗读"], "resume continue start unpause listen speak 播放 开始 朗读"),
+    doc(Group::Reading, "stop", "暂停", true, ["stops reading", "停止朗读"], "quiet silence halt end shut mute 停止 安静"),
+    doc(Group::Reading, "pause", "暂停", false, ["pauses reading and voice control", "暂停朗读和语音控制"], "wait hold suspend quiet silence break 等 停止"),
+    doc(Group::Reading, "next", "下一个", true, ["skips forward", "向后跳"], "skip forward ahead later jump 跳过 前进"),
+    doc(Group::Reading, "back", "上一个", true, ["goes back", "往回跳"], "rewind backward earlier previous repeat jump 后退 之前"),
+    doc(Group::Reading, "latest message", "最新消息", true, ["goes to the newest message", "跳到最新消息"], "newest last recent bottom end jump 最后 底部"),
+    doc(Group::Reading, "next message", "下一条消息", false, ["skips to the next message", "跳到下一条消息"], "skip forward later jump 跳过"),
+    doc(Group::Reading, "previous message", "上一条消息", false, ["goes back one message", "回到上一条消息"], "back earlier last rewind before 之前 后退"),
+    doc(Group::Reading, "first unread", "第一条未读", false, ["goes to the first unread message", "跳到第一条未读消息"], "new missed unseen oldest 新消息 错过"),
+    doc(Group::Reading, "restart", "从头开始", false, ["reads the message from its start", "从头朗读这条消息"], "beginning start over top replay repeat 开头 重播"),
+    doc(Group::Reading, "again", "重复", false, ["repeats the last sentence", "重复上一句"], "repeat replay say pardon missed 再说 重播"),
+    doc(Group::Reading, "autoplay", "自动播放", true, ["switches automatic reading on or off", "开关自动朗读"], "automatic automatically toggle setting 自动 开关"),
+    doc(Group::Reading, "autoplay on", "打开自动播放", false, ["reads new messages by itself", "自动朗读新消息"], "automatic automatically enable start 自动 打开"),
+    doc(Group::Reading, "autoplay off", "关闭自动播放", false, ["stops reading new messages by itself", "不再自动朗读新消息"], "automatic automatically disable stop quiet 自动 关闭"),
+    doc(Group::Agents, "next agent", "下一个智能体", true, ["switches to the next agent with news", "切换到下一个有新消息的智能体"], "switch thread topic conversation other change unread 线程 对话 切换"),
+    doc(Group::Agents, "switch to NAME", "切换到NAME", true, ["opens that agent", "打开这个智能体"], "open go change thread topic conversation agent choose select 打开 线程 对话"),
+    doc(Group::Agents, "switch back", "切回去", true, ["returns to the agent before", "回到之前的智能体"], "return previous last agent thread 返回 之前"),
+    doc(Group::Agents, "send log", "发送日志", false, ["sends the log and recent voice for debugging", "发送日志和最近的语音"], "report bug problem debug broken error upload recording 报告 问题 故障"),
+    doc(Group::Agents, "status", "状态", true, ["says what voice control is doing", "说明语音控制正在做什么"], "state silent silence nothing why doing happening stuck idle where 为什么 没声音 情况"),
+    doc(Group::Agents, "find command", "查找命令", true, ["finds a command by related words", "按相关的词查找命令"], "search look help list how which 搜索 怎么 哪个"),
+    doc(Group::Replies, "cancel", "取消", false, ["leaves command mode", "退出命令模式"], "exit quit leave close abort nevermind discard 退出 关闭"),
+    doc(Group::Replies, "restore", "恢复", false, ["brings back a cancelled reply", "找回取消的回复"], "undo save recover back lost cancelled deleted draft reply text 找回 丢失 保存"),
 ];
 impl Doc {
     pub fn phrase(&self, zh: bool) -> &'static str { if zh { self.zh } else { self.en } }
@@ -335,6 +358,34 @@ pub fn closest_command(heard: &str) -> Option<&'static Doc> {
         let dist = [d.en, d.zh].iter().map(|p| { let f = p.replace(' ', ""); (edit_distance(&h, &f), f.chars().count()) }).filter(|(e, n)| *e > 0 && e * 3 <= *n).map(|x| x.0).min()?;
         Some((dist, d))
     }).min_by_key(|x| x.0).map(|x| x.1)
+}
+/// The most `find_commands` names at once: more is too long to listen to.
+pub const FOUND_MAX: usize = 3;
+/// The commands related to the words of `query`, best first: words of the phrase count most, then `related` words, then those of the description.
+pub fn find_commands(query: &str) -> Vec<&'static Doc> {
+    const FILLER: [&str; 24] = ["a", "an", "the", "to", "i", "my", "me", "it", "do", "can", "how", "for", "of", "and", "or", "that", "this", "is", "with", "want", "please", "command", "commands", "something"];
+    let asked = normalize(query);
+    let words: Vec<&str> = asked.split(' ').filter(|w| !w.is_empty() && !FILLER.contains(w)).collect();
+    // "canceled" ~ "cancel", "saving" ~ "save": the same beginning; Chinese has no spaces, so there one word contains the other
+    let like = |a: &str, b: &str| {
+        if a == b { return true; }
+        if has_han(a) || has_han(b) { return a.contains(b) || b.contains(a); }
+        let same = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+        let (short, long) = (a.len().min(b.len()), a.len().max(b.len()));
+        same >= 3 && same + 1 >= short && long - same <= 3
+    };
+    let hits = |text: &str| { let t = normalize(text); words.iter().filter(|w| t.split(' ').any(|x| !x.is_empty() && !FILLER.contains(&x) && like(w, x))).count() };
+    let mut found: Vec<(usize, &Doc)> = COMMANDS.iter().map(|d| (4 * hits(d.en).max(hits(d.zh)) + 3 * hits(d.related) + hits(d.does[0]).max(hits(d.does[1])), d)).filter(|x| x.0 > 0).collect();
+    found.sort_by_key(|x| std::cmp::Reverse(x.0));
+    let best = found.first().map_or(0, |x| x.0);
+    found.into_iter().filter(|x| x.0 * 2 >= best).take(FOUND_MAX).map(|x| x.1).collect()
+}
+/// The spoken answer to "find command `query`".
+pub fn find_text(query: &str, zh: bool) -> String {
+    if query.is_empty() { return if zh { "说查找命令，再说你想做什么。".into() } else { "Say find command, and then what you want to do.".into() }; }
+    let found = find_commands(query);
+    if found.is_empty() { return if zh { format!("没有找到和{query}相关的命令。说帮助查看所有命令。") } else { format!("No command found for {query}. Say help for the list.") }; }
+    found.iter().map(|d| if zh { format!("{}：{}。", d.zh.replace("NAME", "某个名字"), d.does[1]) } else { format!("{}: {}.", d.en.replace("NAME", "a name"), d.does[0]) }).collect::<Vec<_>>().join(" ")
 }
 /// The spoken help: the grouped summary, or `group` in full. `words` are the start, end and cancel words as the human says them.
 pub fn help_text(group: Option<Group>, zh: bool, words: [&str; 3]) -> String {
@@ -480,6 +531,13 @@ fn restore(ws: &[&str]) -> usize {
     let n = match ws { ["restore" | "restored" | "restores" | "undo", ..] => 1, ["re", "store", ..] | ["un", "do", ..] => 2, _ => return 0 };
     n + ws[n..].iter().take_while(|w| RESTORE_TAIL.contains(w)).count()
 }
+/// "find command WORDS": how many words the request itself takes; everything after them is what is looked for.
+fn find_command(ws: &[&str]) -> usize {
+    let n = match ws { ["find" | "fine" | "search" | "look", "command" | "commands", ..] => 2, ["find" | "search" | "look", "a" | "the" | "for", "command" | "commands", ..] => 3, _ => return 0 };
+    n + usize::from(matches!(ws.get(n), Some(&"for" | &"to" | &"about")))
+}
+/// The whole of what is said, so that an agent whose name begins with "status" is still found by its name.
+fn status(ws: &[&str]) -> bool { matches!(ws.strip_suffix(&["please"]).unwrap_or(ws), ["status"] | ["voice", "status"] | ["what", "s", "going", "on"] | ["whats", "going", "on"] | ["what", "is", "going", "on"]) }
 /// `t`, transcribed in the utterance that said "restore", without the words of that phrase at its start.
 pub fn after_restore(t: &str) -> String {
     let ws = words(t);
@@ -505,6 +563,9 @@ pub fn parse_commands(text: &str, command: &str, cancel: &str) -> Vec<Cmd> {
     let mut ts = owned.clone();
     let mut out = vec![];
     while !ts.is_empty() {
+        let n = find_command(&ts);
+        if n > 0 { out.push(Cmd::Find(ts[n..].join(" "))); break; }
+        if status(&ts) { out.push(Cmd::Status); break; }
         let n = restore(&ts);
         if n > 0 { ts.drain(..n); out.push(Cmd::Restore); break; }
         let (n, on) = autoplay(&ts);

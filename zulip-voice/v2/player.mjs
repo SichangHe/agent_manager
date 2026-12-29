@@ -58,6 +58,14 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
         + `microphone clock ${ctx ? `${ctx.state} ${mic}s` : 'none'}, other sounds ${others.map((e, i) => `${e === audio.ambient ? 'waiting ' : ''}${rest[i]}s`).join(' ') || 'none'}`);
     }, 500);
   }
+  /** A source of `buf` whose `stop` fades it out: a tone cut at full level is a click in the speaker. */
+  const FADE_OUT_S = 0.02;
+  function fadingSource(ac, buf) {
+    const src = ac.createBufferSource(), gain = ac.createGain();
+    src.buffer = buf; src.connect(gain); gain.connect(ac.destination);
+    let over = false;
+    return {src, stop(t = ac.currentTime) { if (over) return; over = true; try { gain.gain.setValueAtTime(1, t); gain.gain.linearRampToValueAtTime(0, t + FADE_OUT_S); src.stop(t + FADE_OUT_S); } catch { /* ended */ } }};
+  }
   const playingOn = new Map();   // element -> ends the sound now on it
   /** Plays `url` on `el`; resolves when it ends, is paused (cancel), fails, or overruns `ms` by 1.5 s. */
   const playToEnd = (el, url, ms, job) => new Promise(done => {
@@ -78,6 +86,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     el.play().catch(e => fin(`play refused: ${e.name}: ${e.message}`)); job.start(ms);
   });
   const sayEl = audio.say, earEl = audio.ear, ambientEl = Object.assign(audio.ambient, {loop: true, volume: 0});   // the waiting sound (generated locally on first use)
+  const AMBIENT_HZ = 16000; let ambientPcm = null;
   let ambientUrl = '', ambientSpans = [], ambientOn = false, ambientPlaying = false, ambientJob = null;
   // Only this player may start the loading sound: the looping element can be started by something else (the OS, media keys, an audio session change) with nothing logging or
   // stopping it. Only this player's own start counts; any other is logged and paused. A property, not a listener: the element is kept across a swap, the newest player owns it.
@@ -270,12 +279,15 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const known = bundleOf(items[i]);
     const held = known && slots.find(s => s.bundleId === variantId(known.part) && s.ready);
     if (held) { held.used = Date.now(); wait.mark('in-slot'); return {slot: held, seekMs: known.startMs, bundle: known}; }
-    wait.mark('not-loaded-ahead', aheadNote);
     // one budget for the whole load (speech made, URL, element playable), the core's `LOAD_TIMEOUT_MS`; nvim times its load the same. A timed-out request keeps running
     // (its clip stays cached), so the core's retry joins it instead of asking again.
     const deadline = Date.now() + LOAD_TIMEOUT_MS;
+    const early = known && opening?.id === variantId(known.part) ? await Promise.race([opening.done, new Promise(r => setTimeout(r, LOAD_TIMEOUT_MS / 2, null))]) : null;   // its load goes on: a second one would start over
+    if (myGen !== gen()) return {stale: true};
+    if (early?.ready && early.bundleId === variantId(known.part)) { early.used = Date.now(); wait.mark('in-slot', 'loaded since the switch'); return {slot: early, seekMs: known.startMs, bundle: known}; }
+    wait.mark('not-loaded-ahead', aheadNote);
     let timer;
-    const r = await Promise.race([clipFor(i).url, new Promise(res => { timer = setTimeout(() => res({ok: false, timedOut: true, error: `no audio after ${LOAD_TIMEOUT_MS / 1000} s`}), LOAD_TIMEOUT_MS); })]).finally(() => clearTimeout(timer));
+    const r = await Promise.race([clipFor(i).url, new Promise(res => { timer = setTimeout(() => res({ok: false, timedOut: true, error: `no audio after ${LOAD_TIMEOUT_MS / 1000} s`}), deadline - Date.now()); })]).finally(() => clearTimeout(timer));
     if (myGen !== gen()) return {stale: true};
     if (!r.ok) { if (!r.timedOut) clips.delete(i); return {error: r.error}; }
     wait.mark('audio-url', r.bundle.part.id.slice(-18));
@@ -292,6 +304,22 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     if (loaded === 'timeout') { clips.delete(i); return {error: 'audio load timed out'}; }   // the clip itself is fine: the retry loads it again, no new speech
     if (!loaded) { clips.delete(i); for (const [k, p] of localParts) if (p === r.bundle.part) localParts.delete(k); voice.dropPart?.(r.bundle.part); return {error: 'audio failed to load'}; }
     return {slot, seekMs: r.bundle.startMs, bundle: r.bundle};
+  }
+
+  let opening = null;   // `{id, done}`: the bundle loading for the first chunk after a switch, `done` its slot or null
+  /** Loads the speech of `it` into an idle element while the agent's name is said, so that reading begins when the name ends, not after a download. One small file. */
+  async function openAhead(it) {
+    const bundle = bundleOf(it);
+    if (!bundle || opening?.id === variantId(bundle.part) || slots.some(s => s.bundleId === variantId(bundle.part) && s.ready)) return;
+    const mine = opening = {id: variantId(bundle.part), done: (async () => {
+      const link = await voice.clipUrl(bundle.part, URL_FRESH_MS);
+      const slot = link.ok ? slots.filter(s => s !== active && !(s.loadingUrl && !s.ready)).sort((a, b) => (a.ready ? 1 : 0) - (b.ready ? 1 : 0) || a.used - b.used)[0] : null;
+      if (!slot || await load(slot, link.url) !== true || !fill(slot, link.url, bundle)) return null;
+      log('audio', `loaded ${it.msgId}:${it.idx} before its turn`);
+      return slot;
+    })().catch(() => null)};
+    await mine.done;
+    if (opening === mine) opening = null;
   }
 
   /** Once the playing bundle is fully buffered, loads the next bundle into the idle slot so the hand-over is instant and survives a dead network. */
@@ -453,7 +481,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       if (!unlocked) { ambientOn = false; ambientSpans.pop(); return; }
       if (!ambientUrl) {
         // It must sound clearly like loading: the familiar phone ringback (440 + 480 Hz, 2 s on, 4 s off), quiet
-        const hz = 16000, secs = 6, n = hz * secs, pcm = new Int16Array(n), buf = new Float32Array(n);
+        const hz = AMBIENT_HZ, secs = 6, n = hz * secs, pcm = ambientPcm = new Int16Array(n), buf = new Float32Array(n);
         for (let i = 0; i < 2 * hz; i++) { const t = i / hz, env = Math.min(1, t / 0.03, (2 - t) / 0.03); buf[i] = env * 0.5 * (Math.sin(2 * Math.PI * 440 * t) + Math.sin(2 * Math.PI * 480 * t)); }
         for (let i = 0; i < n; i++) pcm[i] = Math.round(Math.max(-1, Math.min(1, buf[i] * 0.12)) * 32767);
         const head = new DataView(new ArrayBuffer(44)), w = (o, t) => [...t].forEach((c, i) => head.setUint8(o + i, c.charCodeAt(0)));
@@ -463,6 +491,13 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       // The loading sound starts at once: a job in the audio actor (never over speech), at full (already quiet) volume from the first sample, no fade-in
       const job = ambientJob = {speech: false, play: () => new Promise(done => {
         if (ambientJob !== job) { job.start(0); return done(); }   // switched off while queued
+        const ac = kept?.mic?.ctx;
+        if (ac?.state === 'running') {   // an element can only be cut, in the middle of the tone; here it fades out
+          const buf = ac.createBuffer(1, ambientPcm.length, AMBIENT_HZ), ch = buf.getChannelData(0); for (let i = 0; i < ambientPcm.length; i++) ch[i] = ambientPcm[i] / 32768;
+          const sound = fadingSource(ac, buf); sound.src.loop = true; sound.src.start();
+          job.stop = () => { sound.stop(); done(); };
+          job.start(0); return;
+        }
         if (!ambientEl.src) ambientEl.src = ambientUrl;
         ambientEl.volume = 1; ambientPlaying = true; ambientEl.currentTime = 0; ambientEl.play().catch(() => {});
         job.stop = () => { ambientPlaying = false; ambientEl.pause(); done(); };
@@ -470,7 +505,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       })};
       enqueue(job);
     },
-    ambientOn: () => ambientOn,
+    ambientOn: () => ambientOn, fadingSource,
     /** The waiting sound was on at some time in [t0, t1] (Date.now() ms): a clip's speech stops it at its onset and it starts again after the clip, so "on now" says nothing about the clip. */
     ambientWithin: (t0, t1) => ambientSpans.some(([a, b]) => a <= t1 && b >= t0),
     /** iOS can pause the pad on its own (audio session change, notification): restart it while it is meant to be on. Returns true if it had to. */
@@ -489,9 +524,9 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       if (ac && ac.state === 'running') {
         const job = {speech: false, play: () => new Promise(done => {
           const buf = ac.createBuffer(1, pcm.length, hz), ch = buf.getChannelData(0); for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
-          const src = ac.createBufferSource(); src.buffer = buf; src.connect(ac.destination);
-          const t = setTimeout(() => { try { src.stop(); } catch { /* ended */ } done(); }, ms + 300); src.onended = () => { clearTimeout(t); done(); };
-          src.start(); job.start(ms); job.stop = () => { try { src.stop(); } catch { /* ended */ } };
+          const sound = fadingSource(ac, buf);
+          const t = setTimeout(() => { sound.stop(); done(); }, ms + 300); sound.src.onended = () => { clearTimeout(t); done(); };
+          sound.src.start(); job.start(ms); job.stop = sound.stop;
         })};
         enqueue(job); return;
       }
@@ -539,7 +574,12 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       pumpWarm();
     },
     /** Asks for the audio of `it`, which will be waited for in a moment; `play` finds it, or joins the request. */
-    prepare(it) { if (it && navigator.onLine !== false && !['service', 'local', 'join'].includes(sourceOf(it).source)) { log('audio', `chunk ${it.msgId}:${it.idx} asked for before its turn`); sendBatch([it]); } },
+    async prepare(it) {
+      if (!it || navigator.onLine === false) return;
+      if (!['service', 'local', 'join'].includes(sourceOf(it).source)) { log('audio', `chunk ${it.msgId}:${it.idx} asked for before its turn`); await sendBatch([it]); }
+      else await batches.find(b => b.msgId === it.msgId && it.idx >= b.from && it.idx <= b.to)?.done;
+      await openAhead(it);
+    },
     /** Replaces the queue and plays `startIndex`. */
     play(newItems, startIndex = 0) { items = newItems; clips.clear(); pausedMs = null; feed(PLAY, items.length, startIndex); },
     /** Adds items; if the queue had drained, plays the first new one. */
@@ -558,7 +598,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     },
     resume() { if (core.pl_paused_done(h)) { pausedMs = null; if (active) active.chunk = null; } feed(RESUME); },
     retry() { feed(RETRY); },
-    stop() { for (const s of slots) { pauseEl(s); s.index = -1; s.ready = false; s.bundleId = null; s.chunk = null; } clips.clear(); items = []; active = null; feed(STOP); index = -1; },
+    stop() { for (const s of slots) { pauseEl(s); s.index = -1; vacate(s); s.chunk = null; } clips.clear(); items = []; active = null; feed(STOP); index = -1; },
     /** Quiets playback while the user may be speaking (no effect where the platform ignores element volume, e.g. iOS). */
     setRate(value) { rate = value; for (const s of slots) { s.el.playbackRate = value; s.el.defaultPlaybackRate = value; } },
     currentTime: () => (status === 'playing' || status === 'paused') && active ? active.el.currentTime : 0,

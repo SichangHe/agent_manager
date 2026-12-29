@@ -16,6 +16,7 @@ import {$, toast} from './chrome.mjs';
 import {normalize, commandPhrases, ZH_COMMAND_PROMPT, LONG_SILENCE_DEFAULT_S} from './grammar.mjs';
 import {createVoiceCore, TAG, KW, CONN, STATE, appPolicy} from './vcore.mjs';
 
+const WARM_NAMES = 12;   // threads whose name is made ahead for a switch
 const EARCON_GAIN = {cancel: 0.85, command: 0.75, empty: 0.7, pulseInput: 0.35, pulseCommand: 0.35, disconnected: 0.7};   // the quiet pulses were the ones the human could not hear
 const MODE_BANNER_MS = 3500;   // The "still listening" indicator shows with its beat: the bar stays this long after a beat
 const LATE_HIT_WAIT_MS = 600;   // the on-device spotter can report a start word up to ~0.5 s after the clip ended; a clip is never judged keyword-less before that
@@ -155,7 +156,9 @@ export function createVoiceControl(ctx) {
       case 'pause': if (['playing', 'loading'].includes(player.position().status)) player.pause(); break;
       case 'sound': playSound(act); break;
       case 'stop_sound': if (currentSound) log('audio', `sound ${currentSound} stopped by the core`); player.stopSay(); if (player.ambientOn()) log('audio', 'waiting sound off'); player.ambient(false); recorder.unmute(); if (currentSound) { const id = currentSound; currentSound = null; setTimeout(() => vs(TAG.soundDone, '', id)); } break;
-      case 'warm': log('vc', `warm ahead: ${act.names.join(', ')}`); player.warmSay(act.names.map(n => tr('say.nowOn', {name: readable(n)}))); player.warmChunks(act.names.map(n => ctx.warmItems?.(n) ?? [])); break;
+      case 'warm': log('vc', `warm ahead: ${act.names.join(', ')}`); player.warmChunks(act.names.map(n => ctx.warmItems?.(n) ?? []));
+        // the name covers the wait of a switch, so the names of the first threads of the list are on the device too, each asked for once
+        player.warmSay([...new Set([...act.names, ...(ctx.listed?.() ?? []).slice(0, WARM_NAMES).map(t => t.name)])].map(n => tr('say.nowOn', {name: readable(n)}))); break;
       case 'flush': recorder.flush(); if (bits() & STATE.command) { log('vc', 'end word in command mode: the clip is cut now'); break; } if (!closing) { closing = true; setDraft(''); showClosing(); } break;
       case 'capture_from': log('vc', `command clip starts where the command word ended (${act.ms}); the clip in progress goes on`); break;
       case 'draft': if (act.text) { lastText = act.text; if (closing) showClosing(); else setDraft([base.trim(), act.text].filter(Boolean).join(' ')); saveOpen(); } else { lastText = ''; restoreBase = true; saveOpen(); } break;
@@ -191,7 +194,6 @@ export function createVoiceControl(ctx) {
     }
   }
 
-  const navWord = nav => `${nav.unread ? tr('nav.unread') : nav.end ? tr('nav.end') : nav.restart ? tr('nav.restart') : nav.dir === 0 ? tr('nav.again') : nav.whole ? (nav.dir > 0 ? tr('nav.nextMsg') : tr('nav.backMsg')) : nav.dir > 0 ? tr('nav.next') : tr('nav.back')}${nav.count > 1 ? ' ' + nav.count : ''}`;
   const readable = n => n.replace(/[_-]/g, ' ');
   /** The words of a core prompt, in the interface language. */
   function promptText({key, args}) {
@@ -209,7 +211,6 @@ export function createVoiceControl(ctx) {
       case 'playing': return tr('say.playing');
       case 'sending_log': return tr('say.sendingLog');
       case 'log_failed': return tr('say.logFailed');
-      case 'nav': return navWord({dir: Number(args[0]), count: Number(args[1]), whole: args[2] === '1', unread: args[3] === '1', restart: args[4] === '1', end: args[5] === '1'});
       case 'many': return args.map(promptText).join(tr('sep'));
       default: return '';
     }
@@ -498,10 +499,11 @@ export function createVoiceControl(ctx) {
     recorder, kws: kwsSpotter, userSpeaking, prebuildCommands, cancelWord, commandWord, zhWords, shownWord,
     /** Where opening `name` goes (urgent-channel threads redirect to the agent's thread): the core's answer, or null. */
     redirect(name) { vs(TAG.threads, threadLines()); return vcore.redirect(name); },
-    /** A switch happened (any way): the core clicks or says "Now on X", then reading follows. */
-    // A switch must be announced ("Now on X"): since 32317e0 the core
+    // A switch says the agent's name and nothing else: every word more delays the reading.
+    /** A switch happened (any way): the core clicks or says the name of X, then reading follows. */
+    // A switch must be announced (the name of X): since 32317e0 the core
     // announces a voice switch itself, and a switch by hand only when the shell tells it (tag 22, as nvim does); the web never did. It tells it for every switch, after the change:
-    // the core says "Now on X" once (a voice switch's own announce is the same one)
+    // the core says the name once (a voice switch's own announce is the same one)
     /** The shown thread is about to change (before the app saves its box): the thread left keeps only the draft it had before the reply; the reply's text is the core's. */
     leavingThread() { if (!closing && sessionOpen() && !(bits() & STATE.command)) setDraft(base); },
     announceSwitch(topic) {

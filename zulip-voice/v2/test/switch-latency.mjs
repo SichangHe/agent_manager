@@ -1,5 +1,5 @@
 /**
- * Switch latency in the built page: from the human's "switch to beta" (the command's final) to "Now on beta" and to the first audio of beta's message.
+ * Switch latency in the built page: from the human's "switch to beta" (the command's final) to the spoken "beta" and to the first audio of beta's message.
  * Usage: node test/switch-latency.mjs [warm|cold ...]   BROWSER=firefox|webkit. `warm`: the core had warmed beta before the command; `cold`: it had not (the thread is far down the list).
  * The fake relay answers a speech request in 10 ms and has no service pre-render, so what is measured is the page's own waiting.
  * Prints the ms from the command to each step and exits 1 when a warmed switch takes 1000 ms or more to its first audio, or nothing was warmed.
@@ -20,7 +20,7 @@ export async function measure(dist, kind, browserName) {
     await r.until(/thread beta/); await sleep(7000);
     const tl = await r.tl(), at = re => { const e = tl.find(x => x.t >= T && re.test(x.what)); return e ? e.t - T : null; };
     const startedBeta = await r.ev(() => window.__voice.log.text().split('\n').filter(l => /audio\s+start/.test(l)).slice(-1)[0]);
-    return {kind, switched: at(/^thread beta/), nowOnStarts: at(/say "Now on/), nowOnEnds: at(/say ended/), firstAudioAfterSwitch: at(/reading: playing/), tl: tl.filter(e => e.t >= T - 700).map(e => `${e.t - T} ${e.what}`), startedBeta, warmedChunks: await r.ev(() => (window.__voice.log.text().match(/warmed \d+ chunk/g) ?? []).length)};
+    return {kind, switched: at(/^thread beta/), nowOnStarts: at(/say "beta"/), nowOnEnds: at(/say ended/), firstAudioAfterSwitch: at(/reading: playing/), tl: tl.filter(e => e.t >= T - 700).map(e => `${e.t - T} ${e.what}`), startedBeta, warmedChunks: await r.ev(() => (window.__voice.log.text().match(/warmed \d+ chunk/g) ?? []).length)};
   } finally { await r.close(); }
 }
 if (import.meta.url === `file://${process.argv[1]}`) {

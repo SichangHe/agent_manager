@@ -2,6 +2,10 @@
  "_note": "The source of truth. Rules: zulip-voice/speech-clean. Run by its cargo tests, speech-clean-test.py and CI.",
  "cases": [
   {
+   "in": "It acts sooner, the soonest it can, on the plugin backend.",
+   "out": "It acts sooner, the soonest it can, on the plug in back end."
+  },
+  {
    "in": "Hello world.",
    "out": "Hello world."
   },

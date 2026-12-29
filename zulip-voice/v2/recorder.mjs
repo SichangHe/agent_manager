@@ -9,7 +9,8 @@ const MAX_CLIP_S = 10;
 const PAUSE_MS = 700;
 const REPLY_PAUSE_MS = 1100, REPLY_MAX_CLIP_S = 30;   // a spoken reply (voice control) is cut into fewer, longer clips: fewer uploads and transcriptions
 // To cut the latency of switching agents: a command clip waits REPLY_PAUSE_MS for more speech; its transcription starts after this much silence already, so the wait and the recognizer overlap
-const COMMAND_EARLY_MS = 450;
+// (a pause inside a command only costs one more request: words said after it are sent again, and the core acts early on a whole command only)
+const COMMAND_EARLY_MS = 250;
 const LISTEN_PAUSE_MS = 250;   // a start-word clip ends sooner: the command is one short word
 // Input mode (a spoken reply) keeps ONE growing piece instead of cutting at every pause: the recognizer does better with long context.
 // The wait after the end word is the time to transcribe the open piece (whole piece, re-sent each time), so the piece length is set by processing time: pieceSchedule(msPerAudioS) gives the longest piece that

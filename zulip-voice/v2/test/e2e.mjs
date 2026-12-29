@@ -2053,7 +2053,7 @@ scenarios.switchNoOverlap = async ({srv}) => {
         const ev = await p.evaluate(() => window.__ev), log = await p.evaluate(() => window.__voice.log.text());
         const tones = ev.filter(e => e[1].startsWith('tone')).map(e => e[1]);
         assert.deepEqual(tones.slice(-2), ['tone 740/0/740', 'tone 740/0/740'], 'command click then the switched click: ' + JSON.stringify(ev));
-        const said = ev.find(e => e[1].startsWith('say Now on'));
+        const said = ev.find(e => e[1].startsWith('say '));
         if (hasUnread) { assert.ok(!said, 'no "Now on" when messages play'); assert.match(log, new RegExp('audio +start \\d+:0'), 'playback started'); }
         else {
           assert.ok(said, '"Now on" spoken: ' + JSON.stringify(ev));
