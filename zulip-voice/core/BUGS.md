@@ -54,6 +54,7 @@ what went wrong before, its cause, fix and what keeps it fixed; read the file of
     - No loading sound after a switch or after voice input
     - Sounds about the connection and a reload though voice control was off
 - [start, end and problem tones](bugs/tones.md)
+    - End tone lost to a cancel word right after the reply
     - Tone of a timed-out session lost when speech begins
     - End tone lost when the spotter confirms the end word after the transcript
     - Indicator sounds sometimes disappear

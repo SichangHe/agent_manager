@@ -3,6 +3,12 @@
 
 above: [all bugs](../BUGS.md)
 
+## End tone lost to a cancel word right after the reply (found by the daily fuzz, seed 19493)
+- symptom: start word, words and end word in one transcript, then the cancel word at once: the reply was sent without its end tone
+- cause: the end tone waited behind the start tone; every control word clears the waiting sounds, also one with nothing to end or cancel, which gives no tone of its own
+- fix: `interrupt_for` keeps the waiting tone then
+- kept fixed by: core `end_tone_survives_a_cancel_word_after_the_reply`
+
 ## Tone of a timed-out session lost when speech begins (found by the daily fuzz, seed 2825)
 - symptom: a session with nothing said closed without its tone
 - cause: the tone waited behind a spoken prompt; speech that began then dropped it, because `is_cue` (tones that speech never drops) did not name `Earcon::Empty`

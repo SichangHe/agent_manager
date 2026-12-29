@@ -600,6 +600,17 @@ fn timed_out_tone_survives_speech() {
     e.utt += 1; let u = e.utt; e.ev(Ev::Onset { utt: u }); e.after(1000);
     assert!(sounds(&e).iter().any(|s| s.contains("Empty")), "{}", e.acts());
 }
+/// The end tone waits behind the start tone; a cancel word that comes then has nothing to cancel and does not take the tone away.
+#[test]
+fn end_tone_survives_a_cancel_word_after_the_reply() {
+    let mut e = env(); e.start();
+    e.utt += 1; let u = e.utt; e.ev(Ev::Onset { utt: u }); e.after(300);
+    e.ev(Ev::Final { utt: u, text: "Attention. blue lamps Tomato".into(), speech_ms: 900, no_speech: 0.0, logprob: -0.1 });
+    let done = |e: &Env| sounds(e).iter().any(|s| s.contains("Done"));
+    assert!(!e.core.session_open() && !done(&e), "the tone does not wait here: the test tests nothing\n{}", e.acts());
+    e.after(15); e.kw(Kw::Tornado); e.after(1000);
+    assert!(done(&e), "{}", e.acts()); assert_eq!(e.sent, ["blue lamps"]);
+}
 /// Speech after the end word waits until the reply has gone. Sent by hand: it is heard then, and the next reply does not wait for it.
 #[test]
 fn speech_after_the_end_word_is_heard_after_a_send_by_hand() {

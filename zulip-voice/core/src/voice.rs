@@ -686,6 +686,14 @@ impl Core {
         if self.cur_sound.is_some() { self.keep_notices(); } self.keep_queued_notices();
         // an urgent notice cut by the human is not lost: it comes again when they are quiet
         if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); if std::mem::take(&mut self.cur_waiting) { self.free_waiting(); } self.cur_announce = None; } }   // a stopped announce is no longer being said (`announcing`)
+    /// A control word cuts the sounds. An end or cancel word with nothing to end or cancel gives no tone of its own, so the tone still waiting to say how the last session ended stays.
+    fn interrupt_for(&mut self, k: Kw) {
+        let nothing = matches!(k, Kw::Tomato | Kw::Tornado) && self.s.is_none() && self.choice.is_none();
+        let answers: Vec<Job> = if nothing { std::mem::take(&mut self.jobs).into_iter().filter(|j| matches!(j, Job::Sound(s) if is_cue(s))).collect() } else { vec![] };
+        self.interrupt();
+        self.jobs.extend(answers);
+        self.pump();
+    }
     fn show(&mut self) {
         let Some(s) = &self.s else { return };
         // a reply bound to its thread (the end word was heard there) is not drafted into another thread shown since: it goes to its own (`Act::Send`)
@@ -729,7 +737,7 @@ impl Core {
         let i = k as usize;
         if !self.on || self.dictating { return; }
         if self.kw_ms[i].is_some_and(|t| self.now - t < SAME_KW_MS) {   // the same word again: a spoken prompt still stops, our own earcon for the first hit does not
-            if self.cur_urgent.is_some() || self.cur_spoken { self.interrupt(); }
+            if self.cur_urgent.is_some() || self.cur_spoken { self.interrupt_for(k); }
             return;
         }
         // only a hit that acts keeps the transcript from acting on the word (`on_missed_word`): "potato pause", "potato resume" within the 1.5 s lost the resume (e2e relay_hung_local_voice)
@@ -740,7 +748,7 @@ impl Core {
         // only the cancel word in a transcript discards it now, not a sound the device took for it
         if k == Kw::Tornado && self.s.as_ref().is_some_and(|s| s.verifying) { self.log("the device heard the cancel word after the end word: only a transcript with it cancels the reply"); return; }
         // 🧑 a control word cuts every sound and prompt at once
-        if self.cur_sound.is_some() || !self.jobs.is_empty() { self.interrupt(); }
+        if self.cur_sound.is_some() || !self.jobs.is_empty() { self.interrupt_for(k); }
         // a start or command word right after the end word: the reply goes now and the word opens its own session, never swallowed
         if matches!(k, Kw::Attention | Kw::Potato) && self.s.as_ref().is_some_and(|s| s.verifying) { self.send(Why::ControlAfterEnd); }
         // a question ("Which agent?") that the start or command word answers by opening its session
