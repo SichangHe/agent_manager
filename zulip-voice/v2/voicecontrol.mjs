@@ -498,10 +498,11 @@ export function createVoiceControl(ctx) {
     recorder, kws: kwsSpotter, userSpeaking, prebuildCommands, cancelWord, commandWord, zhWords, shownWord,
     /** Where opening `name` goes (urgent-channel threads redirect to the agent's thread): the core's answer, or null. */
     redirect(name) { vs(TAG.threads, threadLines()); return vcore.redirect(name); },
-    /** A switch happened (any way): the core clicks or says "Now on X", then reading follows. */
-    // A switch must be announced ("Now on X"): since 32317e0 the core
+    // A switch says the agent's name and nothing else: every word more delays the reading.
+    /** A switch happened (any way): the core clicks or says the name of X, then reading follows. */
+    // A switch must be announced (the name of X): since 32317e0 the core
     // announces a voice switch itself, and a switch by hand only when the shell tells it (tag 22, as nvim does); the web never did. It tells it for every switch, after the change:
-    // the core says "Now on X" once (a voice switch's own announce is the same one)
+    // the core says the name once (a voice switch's own announce is the same one)
     /** The shown thread is about to change (before the app saves its box): the thread left keeps only the draft it had before the reply; the reply's text is the core's. */
     leavingThread() { if (!closing && sessionOpen() && !(bits() & STATE.command)) setDraft(base); },
     announceSwitch(topic) {

@@ -268,7 +268,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   let explicitTts = 0;
   /** Look-ahead TTS requests (`ahead`: chunks a page asks for before it needs them) accepted and not yet finished: they yield to `explicitTts`, proactive renders yield to them. */
   let aheadTts = 0;
-  /** Rendered WAVs of short texts by normalized text ("Now on <topic>" announces, prompts): a repeat needs no worker call. Bounded, oldest dropped first. */
+  /** Rendered WAVs of short texts by normalized text (topic names said at a switch, prompts): a repeat needs no worker call. Bounded, oldest dropped first. */
   const wavCache = new Map();
   const WAV_CACHE_MAX = 300, WAV_CACHE_CHARS = 80;
   const cacheKey = text => text.toLowerCase().replace(/[_-]/g, ' ').replace(/\s+/g, ' ').replace(/[.!?。！？]+$/u, '').trim();
@@ -575,11 +575,11 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     if (n) console.log(`ping: ${n} closed thread(s) left out, the answer was too long`);
     return JSON.stringify(result);
   }
-  /** Pre-renders "Now on <topic>" for every open topic into `wavCache` (background, yielding to humans), so a switch announce needs no worker call.
-   * On with VOICE_PRERENDER_ANNOUNCE=1; repeats every 10 minutes for new topics. The text matches the web client's announce ("Now on {name}", `_`/`-` read as spaces). */
+  /** Pre-renders the spoken name of every open topic into `wavCache` (background, yielding to humans), so a switch announce needs no worker call.
+   * On with VOICE_PRERENDER_ANNOUNCE=1; repeats every 10 minutes for new topics. The text matches the web client's announce (`say.nowOn`: the name, `_`/`-` read as spaces). */
   async function prerenderAnnounces() {
     for (const topic of Object.keys(await priorities().catch(() => ({})))) {
-      const text = 'Now on ' + topic.replace(/[_-]/g, ' ');
+      const text = topic.replace(/[_-]/g, ' ');
       if (wavCache.has(cacheKey(text))) continue;
       await new Promise(done => pools.ttsBg.add(2, async () => { try { await humanIdle(); cachePut(text, await renderOne(text)); } catch { /* next round */ } done(); }));
     }

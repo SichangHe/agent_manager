@@ -397,7 +397,7 @@ scenarios.frozenSoundsStayOffAfterTheUnlock = async ctx => {
   const left = await app.page.evaluate(async () => {
     const real = HTMLMediaElement.prototype.play, frozen = new Set(); let locked = true;
     HTMLMediaElement.prototype.play = function () { if (locked && !this.loop) { frozen.add(this); this.playbackRate = 0; } return real.call(this); };
-    const p = window.__voice.player; p.say('Now on beta'); p.earcon([440, 550], 0.2);
+    const p = window.__voice.player; p.say('beta'); p.earcon([440, 550], 0.2);
     await new Promise(r => setTimeout(r, 6000));
     locked = false; for (const el of frozen) el.playbackRate = 1;   // the unlock
     return {n: frozen.size, sounding: [...frozen].filter(el => !el.paused).length};
@@ -1136,7 +1136,7 @@ for (const end of [false, true]) scenarios['commandIsOneClip' + (end ? 'CutAtThe
   assert.ok(Number(first?.[1] ?? first?.[2]) > 2200, 'the command was cut at its word: ' + first?.[0]);
   await sleep(1500);
   assert.equal(asked, 1, 'the command was sent ' + asked + ' times\n' + log.slice(-3000));
-  assert.ok(t.ms < (end ? 700 : 1000), `the switch came ${t.ms} ms after the last word\n` + log.slice(-3000));
+  assert.ok(t.ms < (end ? 700 : 800), `the switch came ${t.ms} ms after the last word\n` + log.slice(-3000));
 };
 // The web app is a progressive web app: a phone or a desktop browser can install it, and the installed app opens with no connection at all, from the files of its last version;
 // a newer version arrives through the live update, as in any open page
@@ -1185,7 +1185,7 @@ scenarios.switchAsksForTheSpeechAtOnce = async ctx => {
   const {fake, app} = await world(ctx, {fakeMic: 'silent', seed: f => { f.post({topic: 'beta', content: '[beta] Beta\n\nBeta paragraph.'}); for (const n of ['c1', 'c2', 'c3', 'c4']) f.post({topic: n, content: `[${n}] C\n\nOther words.`}); }, prefs: {'voice2-vc': true, 'voice2-kws': true}});
   await app.unlock();
   const asked = [];
-  fake.holdRelay(req => { if (req.op === 'tts') asked.push(req.texts.join(' ')); return req.op === 'tts' && /Now on/.test(req.texts.join(' ')); });   // "Now on beta" is never there
+  fake.holdRelay(req => { if (req.op === 'tts') asked.push(req.texts.join(' ')); return req.op === 'tts' && req.texts.join(' ') === 'beta'; });   // the announcement is never there
   await app.page.evaluate(() => { const c = window.__voice.vctl; c.hear.on(); c.hear.keyword('TORNADO'); c.hear.commands('switch to beta'); });
   await app.waitFor('beta', () => window.__voice.current() === 'beta', undefined, 8000);
   for (let i = 0; i < 20 && !asked.some(t => /Beta paragraph/.test(t)); i++) await sleep(50);
@@ -1735,7 +1735,7 @@ scenarios.loadingSoundAfterVoiceSwitch = async ctx => {
   const {fake, app} = await commandWorld(ctx);
   await app.page.evaluate(() => { window.__micGain.gain.value = 0; });   // the human is silent after the command (the fake microphone's tone is speech without end)
   await sleep(1500);
-  fake.holdRelay(req => req.op === 'tts' && !JSON.stringify(req).includes('Now on'));   // the message's speech is slow; the prompt is not
+  fake.holdRelay(req => req.op === 'tts' && req.texts.join(' ') !== 'gamma');   // the message's speech is slow; the prompt is not
   await inCommand(app, 'Switch to gamma.');
   await app.waitFor('switched to gamma', () => window.__voice.current() === 'gamma');
   await ambientWithin(app, 9000);   // 5.7 s here: the fake microphone's speech never ends, which holds "Now on gamma" for 4 s; a busy machine passed 6 s
@@ -1750,7 +1750,7 @@ scenarios.switchSaysWhereBeforeItLoads = async ctx => {
   await app.page.evaluate(() => { window.__micGain.gain.value = 0; });
   await sleep(1500);
   const loaded = fake.hold((method, path, p) => method === 'GET' && path === 'messages' && JSON.stringify(p.narrow).includes('delta'));
-  fake.holdRelay(req => req.op === 'tts' && JSON.stringify(req).includes('Now on delta'));
+  fake.holdRelay(req => req.op === 'tts' && req.texts.join(' ') === 'delta');
   await app.page.evaluate(() => window.__voice.switchTopic('delta'));
   await app.waitFor('delta is announced at once', () => /sound \d+: announce delta/.test(window.__voice.log.text()), undefined, 1000);
   await ambientWithin(app, 5000);   // the announcement's own speech is slow
@@ -1775,7 +1775,7 @@ scenarios.loadingSoundAfterStraySpeech = async ctx => {
   const {fake, app} = await commandWorld(ctx);
   await app.page.evaluate(() => { window.__micGain.gain.value = 0; });
   await sleep(1500);
-  fake.holdRelay(req => req.op === 'tts' && !JSON.stringify(req).includes('Now on'));
+  fake.holdRelay(req => req.op === 'tts' && req.texts.join(' ') !== 'gamma');
   await inCommand(app, 'Switch to gamma.');
   await app.waitFor('switched to gamma', () => window.__voice.current() === 'gamma');
   await app.page.evaluate(() => window.__voice.vctl.hear.onset(9999));   // speech began; its clip never comes
@@ -1890,7 +1890,7 @@ scenarios.footerOnlyMessageIsReadOnSwitch = async ctx => {
   await sleep(1500);
   await inCommand(app, 'Switch next.');
   await app.waitFor('on beta', () => window.__voice.current() === 'beta', undefined, 10000);
-  await app.waitFor('"Now on beta" said', () => window.__said.some(t => /Now on beta/.test(t)), undefined, 10000);
+  await app.waitFor('beta announced', () => window.__said.some(t => /^beta$/.test(t)), undefined, 10000);
   await app.waitFor('the end beep', () => window.__beeps.includes('587/440'), undefined, 10000);
   for (let i = 0; i < 50 && !fake.isRead(footer); i++) await sleep(100);
   assert.equal(fake.isRead(footer), true, 'the footer-only message stayed unread');
@@ -2028,9 +2028,9 @@ scenarios.voiceSwitchSaysNowOn = async ctx => {
   await sleep(1500);
   await inCommand(app, 'Switch next.');
   await app.waitFor('on beta', () => window.__voice.current() === 'beta', undefined, 10000);
-  await app.waitFor('"Now on beta" said', () => window.__said.some(t => /Now on beta/.test(t)), undefined, 10000);
+  await app.waitFor('beta announced', () => window.__said.some(t => /^beta$/.test(t)), undefined, 10000);
   await sleep(1500);
-  assert.equal(await app.page.evaluate(() => window.__said.filter(t => /Now on beta/.test(t)).length), 1, 'a voice switch says "Now on beta" once');
+  assert.equal(await app.page.evaluate(() => window.__said.filter(t => /^beta$/.test(t)).length), 1, 'a voice switch says the name once');
 };
 
 // A switch by hand (a tap on a thread, the next/previous buttons, a key) says "Now on X" too while voice control is on, as it did before the core (b4f81cd) and as nvim does:
@@ -2049,12 +2049,12 @@ scenarios.handSwitchSaysNowOn = async ctx => {
   await sleep(1500);
   await app.page.evaluate(() => { const s = document.getElementById('search'); s.value = 'beta'; s.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'})); });   // typed in the search, Enter
   await app.waitFor('on beta', () => window.__voice.current() === 'beta', undefined, 10000);
-  await app.waitFor('"Now on beta" said', () => window.__said.some(t => /Now on beta/.test(t)), undefined, 10000);
+  await app.waitFor('beta announced', () => window.__said.some(t => /^beta$/.test(t)), undefined, 10000);
   await sleep(1500);
   await app.page.evaluate(() => document.getElementById('prev-agent').click());   // switch back by hand, to a thread with nothing new
   await app.waitFor('on alpha', () => window.__voice.current() === 'alpha', undefined, 10000);
-  await app.waitFor('"Now on alpha" said', () => window.__said.some(t => /Now on alpha/.test(t)), undefined, 10000);
-  assert.equal(await app.page.evaluate(() => window.__said.filter(t => /Now on beta/.test(t)).length), 1, '"Now on beta" said once');
+  await app.waitFor('alpha announced', () => window.__said.some(t => /^alpha$/.test(t)), undefined, 10000);
+  assert.equal(await app.page.evaluate(() => window.__said.filter(t => /^beta$/.test(t)).length), 1, 'beta announced once');
 };
 
 /**
