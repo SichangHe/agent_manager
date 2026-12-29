@@ -24,6 +24,8 @@ use
 - `sim/run.sh seed N [only=FAULT]` repeats 1 run and keeps its folder with
     `trace`, amhd's output and the state
     - first the trace: `grep` the word of the message, `sim-N` or `wish-N`
+- a release and the way back: `simrun AMH 1 40 only=stop other=OLD_AMH`
+    starts the 2 versions in turn on the same state
 - each push: `.github/workflows/delivery-sim.yml`, 3 minutes, the same seeds
 - at night: a job in `config.toml`, new seeds each time
     ```toml

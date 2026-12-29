@@ -1,6 +1,6 @@
 //! amh's message delivery under simulation: the installed `amh` with its daemon, unchanged, between a simulated Omnigent and clients.
 //!
-//! `simrun AMH FIRST COUNT [seconds=N] [jobs=N] [only=FAULT] [off=FAULT] [trace] [keep] [base=DIR]`: seeds FIRST.., no new one after N seconds;
+//! `simrun AMH FIRST COUNT [seconds=N] [jobs=N] [only=FAULT] [off=FAULT] [other=AMH] [trace] [keep] [base=DIR]`: seeds FIRST.., no new one after N seconds;
 //! prints the wrong ones and a summary; exit 1 when one was wrong. `run.sh` builds and runs it.
 mod zulip;
 use serde_json::{Value, json};
@@ -71,6 +71,8 @@ struct Amh {
     zulip: zulip::Zulip,
     wishes: Vec<Wish>,
     amh: PathBuf,
+    /// Another version of amh, for every second start of the daemon.
+    other: Option<PathBuf>,
     shim: PathBuf,
     env: Vec<(&'static str, String)>,
     events: Vec<Option<Event>>,
@@ -115,7 +117,9 @@ impl Amh {
         let mut env = self.env.clone();
         env.push(("AMH_DAEMON", "1".into()));
         env.push(("AMH_CLIENT", "0".into()));
-        let (amh, shim) = (self.amh.clone(), self.shim.clone());
+        // A release or its way back: each start is of the other one.
+        let amh = self.other.clone().filter(|_| self.daemon_runs % 2 == 1).unwrap_or_else(|| self.amh.clone());
+        let shim = self.shim.clone();
         let proc = sim.start("daemon", &amh, &["daemon"], &env, &shim).expect("the daemon starts");
         self.daemon = Some(proc);
         self.daemon_runs += 1;
@@ -564,7 +568,7 @@ fn write_settings(dir: &Path) {
 
 fn world(amh: &Path, shim: &Path, dir: &Path) -> Amh {
     Amh {
-        zulip: zulip::Zulip::default(), wishes: vec![], amh: amh.to_owned(), shim: shim.to_owned(), env: environment(dir), events: vec![], sessions: BTreeMap::new(), names: vec![], daemon: None, daemon_runs: 0,
+        zulip: zulip::Zulip::default(), wishes: vec![], amh: amh.to_owned(), other: None, shim: shim.to_owned(), env: environment(dir), events: vec![], sessions: BTreeMap::new(), names: vec![], daemon: None, daemon_runs: 0,
         commands: HashMap::new(), tells: vec![], rate: HashMap::new(), calm: true, calm_at: 0, outage: (0, 0), wrong: vec![], counts: BTreeMap::new(), done: false, quiet_checks: 0,
     }
 }
@@ -622,6 +626,7 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool)], dir: &
     write_settings(dir);
     let mut dice = Rng(seed ^ 0x5eed);
     let mut world = world(&options.amh, &options.shim, dir);
+    world.other = options.other.clone();
     for (id, harness, on_harness) in sessions {
         world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new) });
         if id != MANAGER {
@@ -724,6 +729,8 @@ fn copy(from: &Path, to: &Path) {
 
 struct Options {
     amh: PathBuf,
+    /// Another version of amh, for every second start of the daemon.
+    other: Option<PathBuf>,
     shim: PathBuf,
     template: PathBuf,
     only: Option<String>,
@@ -740,6 +747,7 @@ fn main() {
         amh: std::fs::canonicalize(&args[1]).expect("amh"),
         shim: std::env::current_exe().expect("this program").with_file_name("libsimshim.so"),
         template: base.join("template"),
+        other: word("other=").map(|path| std::fs::canonicalize(path).expect("the other amh")),
         only: word("only="), off: word("off="),
         trace: args.iter().any(|a| a == "trace"), keep: args.iter().any(|a| a == "keep"),
     };
