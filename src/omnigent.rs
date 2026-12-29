@@ -1437,10 +1437,10 @@ fn saw_text_since(settings: &Settings, address: &str, text: &str, full: bool, si
         ),
         None,
     )?;
-    Ok(items["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    // `api` gives null for an answer that broke off: that is not "the agent did not get it".
+    let items = items["data"].as_array().ok_or("Omnigent is unreachable: its answer broke off")?;
+    Ok(items
+        .iter()
         .any(|item| (!full || item["role"] == "user") && (since_s == 0 || item["created_at"].as_i64().is_some_and(|at| at >= since_s)) && item.to_string().contains(needle)))
 }
 

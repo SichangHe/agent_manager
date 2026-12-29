@@ -549,7 +549,7 @@ fn a_further_try_neither_loses_nor_repeats_a_message() -> Result {
     let settings = std::collections::BTreeMap::from([("omnigent.url".to_owned(), format!("http://{}", server.local_addr()?))]);
     let history = std::thread::spawn(move || -> std::io::Result<()> {
         let body = r#"{"data": [{"role": "user", "created_at": 4000000000, "content": [{"text": "go on"}]}]}"#;
-        for status in ["200 OK", "503 Unavailable"] {
+        for (status, body) in [("200 OK", body), ("503 Unavailable", body), ("200 OK", &body[..20])] {
             let (mut socket, _) = server.accept()?;
             let mut lines = std::io::BufReader::new(socket.try_clone()?).lines();
             while lines.next().transpose()?.is_some_and(|line| !line.is_empty()) {}
@@ -568,8 +568,10 @@ fn a_further_try_neither_loses_nor_repeats_a_message() -> Result {
     let reached = |(id, at): &(String, String), text: &str| super::outbox::reached(&settings, &store.state_dir, id, to, text, at);
     let first = queue("go on")?;
     assert_eq!(reached(&first, "go on"), Ok(true));
-    let unknown = reached(&first, "go on");
-    assert!(unknown.as_ref().is_err_and(|error| super::outbox::transient(error)), "Omnigent could not say: {unknown:?}");
+    for why in ["refused", "broke off"] {
+        let unknown = reached(&first, "go on");
+        assert!(unknown.as_ref().is_err_and(|error| super::outbox::transient(error)), "Omnigent could not say ({why}): {unknown:?}");
+    }
     let second = queue("go on")?;
     assert_eq!(reached(&second, "go on"), Ok(false), "what the agent has may be the first message");
     history.join().map_err(|_| "server panicked")??;
