@@ -182,14 +182,9 @@ fn switch(name: &str) -> Result<String, String> {
     Ok(format!("live: {}\n", target.display()))
 }
 
-/// Whether HEAD's history holds a rewritten copy of `commit`: other hash, same author, author time and commit time. After a rewrite of the public history, machines may still run builds of the old one.
-fn rewritten(repo: &Path, commit: &str) -> Result<bool, String> {
-    let same = "--format=%at %ct %ae";
-    let Some(old) = run_status(repo, "git", &["log", "-1", same, commit])? else {
-        return Ok(false);
-    };
-    let old = old.trim();
-    Ok(!old.is_empty() && run(repo, "git", &["log", same, "HEAD"])?.lines().any(|line| line == old))
+/// Whether HEAD's history was started anew after `commit`: the two share no commit. An older or parallel build of the same history always shares one.
+fn started_anew(repo: &Path, commit: &str) -> Result<bool, String> {
+    Ok(run_status(repo, "git", &["merge-base", commit, "HEAD"])?.is_none())
 }
 
 /// Build the clean commit checked out in `repo`, test it, install it read-only and switch to it.
@@ -231,7 +226,7 @@ pub fn release(repo: &Path, hotfix: bool) -> Result<String, String> {
             &["merge-base", "--is-ancestor", live_commit, "HEAD"],
         )?
         .is_none()
-            && !rewritten(repo, live_commit)?
+            && !started_anew(repo, live_commit)?
         {
             return Err(format!(
                 "amh: the live build {live_commit} is not part of {commit}; rebase onto it first, never overwrite a newer build"
@@ -458,6 +453,25 @@ pub fn launchd_label(settings: &std::collections::BTreeMap<String, String>) -> S
 mod tests {
     use super::links_to;
     use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn only_an_unrelated_history_counts_as_started_anew() -> Result<(), String> {
+        let repo = std::env::temp_dir().join(format!("amh-started-anew-{}", std::process::id()));
+        std::fs::create_dir_all(&repo).map_err(|e| e.to_string())?;
+        let git = |args: &[&str]| super::run(&repo, "git", &[&["-c", "user.name=a", "-c", "user.email=a@example.org"], args].concat());
+        git(&["init", "--quiet", "-b", "old"])?;
+        git(&["commit", "--quiet", "--allow-empty", "-m", "first"])?;
+        let first = git(&["rev-parse", "HEAD"])?;
+        git(&["commit", "--quiet", "--allow-empty", "-m", "live"])?;
+        let live = git(&["rev-parse", "HEAD"])?;
+        git(&["checkout", "--quiet", "-b", "parallel", &first])?;
+        git(&["commit", "--quiet", "--allow-empty", "-m", "parallel"])?;
+        assert!(!super::started_anew(&repo, &live)?, "a parallel build shares the first commit");
+        git(&["checkout", "--quiet", "--orphan", "new"])?;
+        git(&["commit", "--quiet", "--allow-empty", "-m", "clean start"])?;
+        assert!(super::started_anew(&repo, &live)?);
+        std::fs::remove_dir_all(&repo).map_err(|e| e.to_string())
+    }
 
     #[test]
     fn a_link_through_the_installed_command_is_left_alone() {
