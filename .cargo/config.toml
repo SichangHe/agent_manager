@@ -1,0 +1,4 @@
+# Tests, and every build started through cargo here, never touch the state and settings of the amh that runs on this machine.
+[env]
+AMH_STATE_DIR = { value = "target/own/state", relative = true, force = true }
+AMH_CFG_DIR = { value = "target/own/config", relative = true, force = true }

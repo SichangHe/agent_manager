@@ -60,7 +60,8 @@
     `docs/internals/quota-manager.md`
 - `use-amh`: stub that old command names link to
 - once per clone: `git config core.hooksPath .githooks`, so
-    a commit formats the documents in `docs/` it touches with `fmtm`
+    a commit formats the documents in `docs/` it touches with `fmtm`, and
+    one that deletes over 10 files is refused
 - test: `cargo test`
     - the pure decisions on small made-up inputs: what each action changes in
         a task record or prints, the refusals, the texts, the tree, closing,

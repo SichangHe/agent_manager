@@ -1,3 +1,9 @@
 #!/bin/sh
+# A commit made from a folder that lacks files deletes them for all.
+n_deleted=$(git diff --cached --name-only --no-renames --diff-filter=D | wc -l)
+if [ "$n_deleted" -gt 10 ] && [ "$DELETES_FILES" != "$((n_deleted))" ]; then
+    echo "refused: this commit deletes $((n_deleted)) files (git diff --cached --name-status --diff-filter=D). If each of them must go: DELETES_FILES=$((n_deleted)) git commit ..." >&2
+    exit 1
+fi
 command -v fmtm >/dev/null || { echo "fmtm is missing: documents not formatted (cargo install --git https://github.com/SichangHe/fmtm)" >&2; exit 0; }
 fmtm --staged || echo "fmtm failed: documents not formatted" >&2

@@ -211,6 +211,7 @@ fn api_traced(
     body: Option<&Value>,
     trace: Option<&DeliveryTrace<'_>>,
 ) -> Result<Value, String> {
+    crate::store::outside_lock("an Omnigent call");
     if let Some(answer) = crate::meta_harness::api(settings, method, path, body) {
         return answer;
     }

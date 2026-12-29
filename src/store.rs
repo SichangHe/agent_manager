@@ -127,6 +127,20 @@ thread_local! {
     static PHASES: std::cell::RefCell<Vec<(&'static str, u128)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    /// Store locks this thread holds now.
+    static N_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Called before every network call: every other command would wait for it if this thread held the store lock.
+/// A debug build, so every test, panics then; a release build names the call in `amh-lock-holds.log`.
+pub fn outside_lock(what: &'static str) {
+    if N_HELD.get() > 0 {
+        debug_assert!(false, "{what} under the store lock");
+        phase(what, std::time::Instant::now());
+    }
+}
+
 /// Times its scope as one phase of the current lock hold.
 pub struct Phase(&'static str, std::time::Instant);
 
@@ -186,6 +200,7 @@ fn log_long_hold(state_dir: &std::path::Path, held_us: u64) {
 
 impl Drop for Held {
     fn drop(&mut self) {
+        N_HELD.set(N_HELD.get().saturating_sub(1));
         let _ = self.file.set_len(0);
         let held_us = self.since.elapsed().as_micros() as u64;
         log_long_hold(&self.state_dir, held_us);
@@ -514,6 +529,7 @@ impl Store {
         let import_ms = importing.elapsed().as_secs_f64() * 1000.0;
         let exporting = std::time::Instant::now();
         LOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
+        N_HELD.set(N_HELD.get() + 1);
         Ok((
             Held {
                 file: lock,
@@ -2000,6 +2016,20 @@ impl Store {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn a_network_call_under_the_store_lock_panics() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("amh-outside-lock-{}", std::process::id()));
+        let store = Store { root: root.clone(), state_dir: root.join("state") };
+        let settings = BTreeMap::from([("omnigent.url".to_owned(), "http://127.0.0.1:1".to_owned())]);
+        let call = || std::panic::catch_unwind(|| crate::omnigent::api(&settings, "GET", "/v1/sessions/none", None));
+        let lock = store.lock()?;
+        assert!(call().is_err(), "the call went out under the lock");
+        drop(lock);
+        assert!(matches!(call(), Ok(Err(_))));
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
 
     #[test]
     fn pending_blocks_migrate_once_and_stop_close_follow_the_queue()

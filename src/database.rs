@@ -416,7 +416,7 @@ impl Database {
         // The row and its chunks are read in two statements; a commit that moved a chunk in between shows as a marker that does not match: read both again.
         let marker = body_start(&stored).and_then(|at| older_marker(&stored[..at]));
         if marker.is_some_and(|bytes| bytes != old.len()) {
-            let transaction = self.0.unchecked_transaction().map_err(error)?;
+            let transaction = rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Deferred).map_err(error)?;
             let stored: String = transaction
                 .query_row("SELECT text FROM tasks WHERE name = ?1", [name], |row| {
                     row.get(0)
@@ -2035,6 +2035,25 @@ fn error(error: rusqlite::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A transaction that reads first and writes later fails at once when another writes, whatever `busy_timeout` says: each names its behavior, `Immediate` when it may write.
+    #[test]
+    fn every_transaction_names_its_behavior() -> std::io::Result<()> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let unnamed = [concat!(".transaction", "()"), concat!("unchecked_", "transaction("), concat!("\"BEG", "IN\""), concat!("\"BEG", "IN;")];
+        for dir in ["src", "src/daemon", "base/src"] {
+            for entry in std::fs::read_dir(root.join(dir))? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path)?;
+                    for call in unnamed {
+                        assert!(!text.contains(call), "{} has {call}: name the behavior, Immediate when it may write", path.display());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_long_body_of_wide_characters_and_fences_splits_safely()

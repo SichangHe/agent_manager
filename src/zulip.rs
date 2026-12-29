@@ -199,6 +199,7 @@ pub fn uploads(settings: &Settings, content: &str) -> Vec<(String, Vec<u8>)> {
 /// One HTTP client for every Zulip call, so its TLS connections are reused instead of set up anew for each request.
 // Full idle must cost little CPU and memory.
 fn http() -> &'static ureq::Agent {
+    crate::store::outside_lock("a Zulip call");
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     AGENT.get_or_init(|| {
         crate::http::builder()

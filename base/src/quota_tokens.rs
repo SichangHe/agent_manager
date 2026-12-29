@@ -48,7 +48,7 @@ impl Log {
         let db = Connection::open_with_flags(usage_db, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(error)?;
         // One snapshot for all reads, so no request is missed or taken twice.
-        let db = db.unchecked_transaction().map_err(error)?;
+        let db = rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Deferred).map_err(error)?;
         let last_row: i64 = db.query_row("SELECT coalesce(max(rowid), 0) FROM req", [], |r| r.get(0)).map_err(error)?;
         let mut log = kept
             .filter(|log| (0..REREAD_S).contains(&(now - log.whole_at)) && log.last_row <= last_row)

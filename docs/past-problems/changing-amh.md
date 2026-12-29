@@ -44,17 +44,23 @@ acting on agents
 store
 - `database is locked` at once, in spite of the busy timeout
     - a transaction that read first and writes later cannot wait
-    - begin with `TransactionBehavior::Immediate` when it may write
+    - a test makes each name its behavior; that `Deferred`
+        ones only read is yours to see
 - all commands waited a minute and more; `amh tell human` hung
     - work that grows with history, or a network call, under the store lock
-    - under the lock only what this command changes; no network, no sleep
+    - a network call under the lock panics in tests (`store::outside_lock`;
+        call it before each new kind of call) and is named in
+        `amh-lock-holds.log` live; no check sees a sleep or
+        a loop over all tasks
 - a database made anew was taken for the old one
     - it can get the inode of the deleted file
     - look whether the file exists BEFORE opening it
 - the older build failed after a rollback
     - a new table or column that it did not know, or a state file that moved
-    - only add; the older build must still read all that the newer one wrote
-    - a machine that never ran `amhd` lacks tables that only `amhd` makes
+    - only add; `amh release` lets the live build go on in a store of
+        the new one and refuses if it cannot
+    - that trial covers items of 1 small task, not the tables that
+        only `amhd` makes, which a machine that never ran `amhd` lacks
 - merging the work logs dropped open items or brought closed ones back
     - lists in the front matter were merged by line
     - merge a list by its item IDs (`history::merge_list`)
@@ -67,7 +73,3 @@ cost
     - 1 query per channel and the same `users/me` again and again
     - 1 query for all, keep IDs; amhd logs who makes over 60 calls a minute
 - a full core at idle: see [working on amh](../developing.md)
-
-settings
-- `amh settings check` calls your new setting unknown
-    - add it to `KNOWN` in `src/settings_check.rs`

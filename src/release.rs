@@ -279,6 +279,11 @@ pub fn release(repo: &Path, hotfix: bool) -> Result<String, String> {
             .and_then(|()| fs::set_permissions(&target, fs::Permissions::from_mode(0o555)));
         copied.map_err(|error| format!("amh: cannot install {}: {error}", target.display()))?;
     }
+    let new = target.join("amh");
+    settings_fit(&new)?;
+    if let Some(old) = live().map(|live| releases_dir().join(live).join("amh")).filter(|old| old.is_file() && *old != new) {
+        older_reads_newer(&new, &old)?;
+    }
     let mut names = history();
     names.push(name.clone());
     write_history(&names)?;
@@ -287,6 +292,67 @@ pub fn release(repo: &Path, hotfix: bool) -> Result<String, String> {
 }
 
 /// Switch back to the release before the live one; repeated, it goes further back.
+/// Refuse a build that finds fault with this machine's settings: it might start no agents. This also shows that the build runs here at all.
+fn settings_fit(new: &Path) -> Result<(), String> {
+    let out = Command::new(new)
+        .args(["settings", "check"])
+        .env("AMH_CLIENT", "0")
+        .output()
+        .map_err(|error| format!("amh: nothing was switched; the new build does not run here: {error}"))?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(format!(
+            "amh: nothing was switched; the new build does not accept the settings of this machine:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )),
+    }
+}
+
+/// Refuse a build after which `--rollback` would fail: in a store made by `new`, `old` must read and write, and `new` must read that.
+// Tables that only amhd makes are not in this store.
+fn older_reads_newer(new: &Path, old: &Path) -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("amh-rollback-trial-{}", std::process::id()));
+    let failed = |error: std::io::Error| format!("amh: cannot try the rollback in {}: {error}", root.display());
+    let (state, records) = (root.join("state"), root.join("records"));
+    let tried = (|| {
+        for dir in [&state, &records, &root.join("config")] {
+            fs::create_dir_all(dir).map_err(failed)?;
+        }
+        fs::write(state.join("env.toml"), format!("work_logs = {}\n", serde_json::json!(records))).map_err(failed)?;
+        fs::write(records.join("trial.md"), "---\nstatus: running\nrunat: script:trial\npending_task_items: []\n---\n").map_err(failed)?;
+        let todo = |amh: &Path, args: &[&str]| -> Result<String, String> {
+            let out = Command::new(amh)
+                .arg("todo")
+                .args(args)
+                .args(["--task-file", "trial.md"])
+                .env("HOME", &root)
+                .env("AMH_CLIENT", "0")
+                .env("AMH_STATE_DIR", &state)
+                .env("AMH_CFG_DIR", root.join("config"))
+                .env_remove("OMNIGENT_RUNNER_PRIMARY_SESSION_ID")
+                .env_remove("OMO_AGENT_TASK_FILE")
+                .output()
+                .map_err(failed)?;
+            match out.status.success() {
+                true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+                false => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+            }
+        };
+        todo(new, &["add", "written by the new build"])?;
+        todo(old, &["add", "written by the old build"])?;
+        for amh in [old, new] {
+            let listed = todo(amh, &["list"])?;
+            if !["written by the new build", "written by the old build"].iter().all(|item| listed.contains(item)) {
+                return Err(format!("{} does not list both items: {listed}", amh.display()));
+            }
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&root);
+    tried.map_err(|why: String| format!("amh: nothing was switched; the live build could not go on with what the new one writes, so there would be no way back: {why}"))
+}
+
 pub fn rollback() -> Result<String, String> {
     let _lock = locked()?;
     let mut names = history();
@@ -452,7 +518,7 @@ pub fn launchd_label(settings: &std::collections::BTreeMap<String, String>) -> S
 #[cfg(test)]
 mod tests {
     use super::links_to;
-    use std::{fs, os::unix::fs::symlink};
+    use std::{fs, os::unix::fs::{PermissionsExt, symlink}, path::PathBuf};
 
     #[test]
     fn only_an_unrelated_history_counts_as_started_anew() -> Result<(), String> {
@@ -471,6 +537,28 @@ mod tests {
         git(&["commit", "--quiet", "--allow-empty", "-m", "clean start"])?;
         assert!(super::started_anew(&repo, &live)?);
         std::fs::remove_dir_all(&repo).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_build_without_a_way_back_or_with_wrong_settings_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("amh-release-trial-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let build = |name: &str, script: &str| -> std::io::Result<PathBuf> {
+            let path = dir.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{script}\n"))?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            Ok(path)
+        };
+        // Keeps the items in a file, as the real one does in its store.
+        let good = build("good", r#"f=$AMH_STATE_DIR/items; [ "$1 $2" = "todo add" ] && echo "$3" >> "$f" || cat "$f""#)?;
+        let blind = build("blind", r#"[ "$2" = add ] || echo "no such column" >&2; [ "$2" = add ]"#)?;
+        assert_eq!(super::older_reads_newer(&good, &good), Ok(()));
+        assert!(super::older_reads_newer(&good, &blind).is_err_and(|why| why.contains("no such column")));
+        assert_eq!(super::settings_fit(&build("fits", "exit 0")?), Ok(()));
+        assert!(super::settings_fit(&build("lacks", "echo not set; exit 1")?).is_err_and(|why| why.contains("not set")));
+        assert!(super::settings_fit(&dir.join("absent")).is_err());
+        fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     #[test]

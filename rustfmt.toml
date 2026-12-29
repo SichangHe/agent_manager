@@ -1,0 +1,2 @@
+# The code is not in rustfmt's style: `cargo fmt` would rewrite most files.
+disable_all_formatting = true

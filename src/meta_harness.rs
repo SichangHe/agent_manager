@@ -113,6 +113,7 @@ pub fn history(settings: &Settings, id: &str, limit: u64) -> Option<Result<Value
 pub fn follow(settings: &Settings, id: &str, from: Option<u64>, mut show: impl FnMut(&Value)) -> Result<(), String> {
     let path = dir(settings).join("sock");
     let failed = |error: std::io::Error| format!("Meta Harness does not answer at {} ({:?})", path.display(), error.kind());
+    crate::store::outside_lock("a Meta Harness call");
     let mut stream = UnixStream::connect(&path).map_err(failed)?;
     stream.write_all(format!("{}\n", json!({"op": "watch", "id": id, "from": from})).as_bytes()).map_err(failed)?;
     for line in BufReader::new(stream).lines() {
@@ -177,6 +178,7 @@ fn unreachable(settings: &Settings, error: &std::io::Error) -> String {
 }
 
 fn connect(settings: &Settings) -> Result<UnixStream, String> {
+    crate::store::outside_lock("a Meta Harness call");
     UnixStream::connect(dir(settings).join("sock")).map_err(|error| unreachable(settings, &error))
 }
 

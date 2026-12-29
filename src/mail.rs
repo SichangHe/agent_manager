@@ -601,6 +601,7 @@ pub fn deliver(settings: &BTreeMap<String, String>, to: &str, raw: &[u8]) -> Res
         text.parse::<lettre::Address>()
             .map_err(|error| failed(&error))
     };
+    crate::store::outside_lock("sending mail");
     let envelope = lettre::address::Envelope::new(Some(address(from)?), vec![address(to)?])
         .map_err(|error| failed(&error))?;
     let password = crate::secrets::value(settings, settings::get(settings, "mail.agent_password")).map_err(|error| failed(&error))?;
@@ -718,6 +719,7 @@ impl Mailbox {
     }
 
     fn login_once(host: &str, user: &str, password: &str) -> Result<Self, String> {
+        crate::store::outside_lock("a mail login");
         let failed = |error: &dyn std::fmt::Display| format!("cannot log in to {host}: {error}");
         let mut addresses = (host, 993)
             .to_socket_addrs()

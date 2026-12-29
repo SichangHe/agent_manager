@@ -6,8 +6,9 @@ read before you do one of these; each: what one saw, why, what to do
 testing
 - tests failed at random when run side by side
     - they shared a folder, a process-wide setting, or the real home
-    - own temporary folder per test; set `HOME`, `AMH_STATE_DIR`,
-        `AMH_CFG_DIR`
+    - own temporary folder per test; `.cargo/config.toml`
+        keeps the real state and settings out of all that cargo starts, but
+        not `HOME`
 - a script said "passed" after a failure
     - its output went through a pipe, which hides the exit status
     - `set -o pipefail`, or check the program's own status
@@ -15,8 +16,6 @@ testing
     - `HOME` alone does not shield the user's services
     - also set `XDG_CONFIG_HOME` and `XDG_STATE_HOME`, and put a `systemctl`
         that only fails first on `PATH`
-- `cargo fmt` rewrites most files, as they are not in its style:
-    do not run it
 
 privacy
 - never use real chat, dictation, mail or voice clips as test data:
@@ -26,7 +25,8 @@ privacy
 releasing
 - a release deleted many files of others
     - the commit was made from a folder that lacked them
-    - look at `git show --stat` for deletions before pushing
+    - `.githooks/pre-commit` refuses over 10 deletions, in clones where
+        [the hooks are on](../developing.md)
 - a release from a dirty folder: files missing from
     the commit broke the web app (blank page)
     - build from a clean checkout of what is pushed
@@ -41,7 +41,8 @@ releasing
 updating a machine
 - the new amh started no agents
     - it needs settings the machine did not have yet
-    - bring `config.toml` up to date, run `amh settings check`, then install
+    - `amh release` refuses a build whose `settings check` fails;
+        after another way of installing, run it yourself
 - the old amh kept running
     - another copy on `PATH` of the service, e.g. in `~/.local/bin`
     - compare `amh release`'s last line with what the service runs
