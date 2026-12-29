@@ -2895,8 +2895,23 @@ fn back_and_next_say_nothing() {
 fn no_waiting_sound_is_cut_by_the_name() {
     let mut e = env(); e.start(); e.ev(Ev::Waiting(true)); e.after(1000);
     e.kw(Kw::Potato); let n = e.acts.len(); e.speak("switch to human mgr");
-    e.ev(Ev::Waiting(true)); e.after(8000);
+    e.ev(Ev::Waiting(true)); e.after(voice_core::voice::ANNOUNCE_SLOW_MS + 500);
+    assert!(e.acts.iter().any(|(t, a)| *t > 2000 && matches!(a, Act::Sound { sound: Sound::Waiting, .. })), "silent while the name is made: {}", e.acts());
+    e.after(8000);
     let sounds: Vec<_> = e.acts[n..].iter().filter_map(|(_, a)| if let Act::Sound { sound, .. } = a { Some(sound.clone()) } else { None }).collect();
     let at = sounds.iter().position(|s| matches!(s, Sound::Announce(_))).unwrap_or_else(|| panic!("{}", e.acts()));
     assert!(!sounds[..at].iter().any(|s| matches!(s, Sound::Waiting)), "{}", e.acts());
+}
+/// What is said after a move that ran early still runs, once: "back", then "stop".
+#[test]
+fn commands_after_an_early_move_run() {
+    for (all, want) in [("Back. Stop.", "Paused"), ("Back, switch to human mgr.", "SwitchThread"), ("Back, next.", "Navigate(Nav { dir: 1")] {
+        let mut e = env(); e.start(); e.kw(Kw::Potato); e.after(500); e.utt += 1; let utt = e.utt;
+        e.ev(Ev::Onset { utt }); e.after(300); e.ev(Ev::Partial { utt, text: "Back.".into() }); e.after(400);
+        let n = e.acts.len();
+        assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::Navigate(_))).count(), 1, "{}", e.acts());
+        e.ev(Ev::Partial { utt, text: all.into() }); e.after(200);
+        e.ev(Ev::Final { utt, text: all.into(), speech_ms: 1500, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
+        assert_eq!(e.acts[n..].iter().filter(|(_, a)| format!("{a:?}").contains(want)).count(), 1, "{all}: {}", e.acts());
+    }
 }

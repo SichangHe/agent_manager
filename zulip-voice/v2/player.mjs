@@ -279,15 +279,15 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const known = bundleOf(items[i]);
     const held = known && slots.find(s => s.bundleId === variantId(known.part) && s.ready);
     if (held) { held.used = Date.now(); wait.mark('in-slot'); return {slot: held, seekMs: known.startMs, bundle: known}; }
-    const early = known && opening?.id === variantId(known.part) ? await Promise.race([opening.done, new Promise(r => setTimeout(r, pace.audioLoadMs(LOAD_TIMEOUT_MS), null))]) : null;   // its load goes on: a second one would start over
-    if (myGen !== gen()) return {stale: true};
-    if (early?.ready && early.bundleId === variantId(known.part)) { early.used = Date.now(); wait.mark('in-slot', 'loaded since the switch'); return {slot: early, seekMs: known.startMs, bundle: known}; }
-    wait.mark('not-loaded-ahead', aheadNote);
     // one budget for the whole load (speech made, URL, element playable), the core's `LOAD_TIMEOUT_MS`; nvim times its load the same. A timed-out request keeps running
     // (its clip stays cached), so the core's retry joins it instead of asking again.
     const deadline = Date.now() + LOAD_TIMEOUT_MS;
+    const early = known && opening?.id === variantId(known.part) ? await Promise.race([opening.done, new Promise(r => setTimeout(r, LOAD_TIMEOUT_MS / 2, null))]) : null;   // its load goes on: a second one would start over
+    if (myGen !== gen()) return {stale: true};
+    if (early?.ready && early.bundleId === variantId(known.part)) { early.used = Date.now(); wait.mark('in-slot', 'loaded since the switch'); return {slot: early, seekMs: known.startMs, bundle: known}; }
+    wait.mark('not-loaded-ahead', aheadNote);
     let timer;
-    const r = await Promise.race([clipFor(i).url, new Promise(res => { timer = setTimeout(() => res({ok: false, timedOut: true, error: `no audio after ${LOAD_TIMEOUT_MS / 1000} s`}), LOAD_TIMEOUT_MS); })]).finally(() => clearTimeout(timer));
+    const r = await Promise.race([clipFor(i).url, new Promise(res => { timer = setTimeout(() => res({ok: false, timedOut: true, error: `no audio after ${LOAD_TIMEOUT_MS / 1000} s`}), deadline - Date.now()); })]).finally(() => clearTimeout(timer));
     if (myGen !== gen()) return {stale: true};
     if (!r.ok) { if (!r.timedOut) clips.delete(i); return {error: r.error}; }
     wait.mark('audio-url', r.bundle.part.id.slice(-18));
@@ -598,7 +598,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     },
     resume() { if (core.pl_paused_done(h)) { pausedMs = null; if (active) active.chunk = null; } feed(RESUME); },
     retry() { feed(RETRY); },
-    stop() { for (const s of slots) { pauseEl(s); s.index = -1; s.ready = false; s.bundleId = null; s.chunk = null; } clips.clear(); items = []; active = null; feed(STOP); index = -1; },
+    stop() { for (const s of slots) { pauseEl(s); s.index = -1; vacate(s); s.chunk = null; } clips.clear(); items = []; active = null; feed(STOP); index = -1; },
     /** Quiets playback while the user may be speaking (no effect where the platform ignores element volume, e.g. iOS). */
     setRate(value) { rate = value; for (const s of slots) { s.el.playbackRate = value; s.el.defaultPlaybackRate = value; } },
     currentTime: () => (status === 'playing' || status === 'paused') && active ? active.el.currentTime : 0,

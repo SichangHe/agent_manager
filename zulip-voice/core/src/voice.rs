@@ -24,7 +24,7 @@ pub const INTERRUPT_GAP_MS: u64 = 20_000;
 /// A "Now on X" still holding the line this long while the reading's audio loads gives way to the waiting sound and is said once its speech is made
 /// (`AnnounceReady`; the name should be said as soon as the thread opens), at the latest when loading ends
 /// (a cold "Now on beta" can take several seconds to render, so a switch was silent while the next message loaded).
-pub const ANNOUNCE_SLOW_MS: u64 = 1500;
+pub const ANNOUNCE_SLOW_MS: u64 = 400;   // the waiting sound does not begin before the name (`start_waiting`), so this is how long a switch can be silent
 const URGENT_POLL_MS: u64 = 1000;
 /// So that notices do not ring on and on: at most one urgent notice per this gap; urgents arriving meanwhile collapse into one.
 pub const URGENT_GAP_MS: u64 = 30_000;
@@ -689,6 +689,7 @@ impl Core {
         for j in &self.jobs { if let Job::Sound(Sound::Say(p @ Prompt::Notice(_))) = j { if !self.notices_again.contains(p) && !self.retold.contains(p) { self.notices_again.push(p.clone()); } } }
     }
     fn interrupt(&mut self) {
+        if self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Navigate(_)))) { self.jumped = None; }   // the move is dropped with the queue: nothing to correct
         if self.cur_sound.is_some() { self.keep_notices(); } self.keep_queued_notices();
         // an urgent notice cut by the human is not lost: it comes again when they are quiet
         if self.cur_sound.is_some() { if let Some(t) = self.cur_urgent.take() { if self.urgent.is_empty() { self.urgent.push(t); } } } if self.jobs.iter().any(|j| matches!(j, Job::Chunk)) { self.resume_pending = true; self.user_held = false; } self.jobs.clear(); if self.cur_sound.is_some() { self.out.push(Act::StopSound); if std::mem::take(&mut self.cur_waiting) { self.free_waiting(); } self.cur_announce = None; } }   // a stopped announce is no longer being said (`announcing`)
@@ -1686,19 +1687,22 @@ impl Core {
         let Some((_, done)) = self.jumped else { return };
         if fin { self.jumped = None; }
         let by = |n: i64| Act::Navigate(Nav { dir: n.signum() as i32, whole: false, count: n.unsigned_abs() as u32, unread: false, restart: false, end: false });
-        match self.commands_in(heard).into_iter().next() {
+        let mut cmds = self.commands_in(heard).into_iter();
+        match cmds.next() {
             Some(Cmd::Nav(n)) if by_sentence(&n) => {
                 let all = n.dir as i64 * n.count as i64;
-                if all == done { return; }
                 if !fin { self.jumped = Some((utt, all)); }
-                self.earcon(Earcon::Tick); self.then(by(all - done));
+                if all != done { self.earcon(Earcon::Tick); self.then(by(all - done)); }
             }
-            // "back three", then "messages": back to where it was, then by messages
-            Some(Cmd::Nav(n)) => { self.jumped = None; self.earcon(Earcon::Tick); self.then(by(-done)); self.then(Act::Navigate(n)); }
+            // "back three", then "messages": back to where it was, then by messages (once it is all said)
+            Some(Cmd::Nav(n)) => { if !fin { return; } self.earcon(Earcon::Tick); self.then(by(-done)); self.then(Act::Navigate(n)); }
             // "next", then "agent"
-            Some(Cmd::NextAgent) => { self.jumped = None; self.run_ended("next agent", heard, true); }
-            _ => {}
+            Some(Cmd::NextAgent) => { self.jumped = None; self.run_ended("next agent", heard, true); return; }
+            _ => return,
         }
+        // "back", then "stop": what follows the move runs too, once it is all said
+        let rest: Vec<Cmd> = cmds.filter(|c| !matches!(c, Cmd::Unknown(_))).collect();
+        if fin && !rest.is_empty() { self.run_cmds(rest, heard, true); }
     }
 
     fn command_final(&mut self, utt: u64, heard: &str) {
@@ -1735,7 +1739,10 @@ impl Core {
     fn run(&mut self, text: &str, raw: &str) { self.run_ended(text, raw, false); }
     /// `ended`: the end word followed, so nothing more comes.
     fn run_ended(&mut self, text: &str, raw: &str, ended: bool) {
-        let mut cmds = parse_commands(text, &self.cfg.command, &self.cfg.cancel);
+        let cmds = parse_commands(text, &self.cfg.command, &self.cfg.cancel);
+        self.run_cmds(cmds, raw, ended);
+    }
+    fn run_cmds(&mut self, mut cmds: Vec<Cmd>, raw: &str, ended: bool) {
         if self.suspended {   // only resume counts; everything else is ignored without a sound
             // paused is one answer to "why is nothing read", so the status is said too
             let Some(c) = cmds.into_iter().find(|c| matches!(c, Cmd::Play | Cmd::Status)) else { self.arm(Timer::Command, COMMAND_MS); return };
