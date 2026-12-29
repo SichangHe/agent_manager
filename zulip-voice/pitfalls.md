@@ -34,7 +34,14 @@ before you change a setting or default
     - the silence that ends a reply was 20 s here and 6 s there for 7 weeks
 
 before you write a test or a workflow
-- text and voice of the user are private: test texts, traces and clips are made up, never taken from logs or recordings; quote only what is about the app
+- this repository is public, commit messages too; text and voice of the user are private
+    - test texts, traces and clips are made up from nothing, never a real sentence with words swapped, never taken from logs or recordings; times and measurements are round
+    - comments and docs say what must work, without quotes, dates, devices or names from real use. A quote marked 🧑 stays only if it is a rule for this software
+    - a test that looks for spoken words must look for words of its own made-up text: one still searched for the old ones after the text was replaced, and could never pass
+- many browser scenarios fail at once with "timeout waiting for log line /command spotter/": first compare their times with those of a green run
+    - once all were 1.2-4 times slower, the spotter was ready only after 14-36 s, and the same commit passed when run again (`gh run rerun ID --failed`). Likely a slow runner, not proven: GitHub gives a private repository fewer CPUs
+- after a rerun, `download-artifact` without a `pattern` also brings the logs of the failed attempt: they landed in the release of the core
+- a push trigger with `paths` but no `branches` also runs for tags: each release repeated all tests
 - a workflow step `test | tee log` passes when the test fails: GitHub's default shell has no `pipefail`
     - `defaults: run: shell: bash`, as in `web-tests.yml`; it hid every failure for 19 days
 - `fakeMic: true` plays a tone, which can count as speech that never ends: `fakeMic: 'silent'` unless the test needs sound
