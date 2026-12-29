@@ -8,7 +8,7 @@ import {mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, mkdirSy
 import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
-import {createAPI, createRelay, readGuests, parseRequest} from '../../service/relay.mjs';
+import {createAPI, createRelay, readGuests, parseRequest, trimEnd, wavDurationMs} from '../../service/relay.mjs';
 
 const SITE = 'https://z.test';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -19,6 +19,18 @@ const wav = (() => {   // 0.2 s of 16-bit mono 16 kHz sine
   const h = Buffer.alloc(44); h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(16000, 24); h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([h, pcm]);
 })();
+
+// The engine ends every text with half a second of silence: a prompt keeps only a little of it, all its sound, and a whole number of samples.
+{
+  const tail = Buffer.alloc(16000), h = Buffer.from(wav.subarray(0, 44)), long = Buffer.concat([h, wav.subarray(44), tail]);
+  long.writeUInt32LE(6400 + tail.length, 40); long.writeUInt32LE(36 + 6400 + tail.length, 4);
+  assert.equal(wavDurationMs(long), 700);
+  const cut = trimEnd(long);
+  assert.ok(Math.abs(wavDurationMs(cut) - 320) <= 1, `${wavDurationMs(cut)} ms`);
+  assert.equal(cut.length, 44 + cut.readUInt32LE(40)); assert.equal(cut.length % 2, 0);
+  assert.ok(cut.subarray(44, 44 + 6400).equals(wav.subarray(44)), 'sound was cut');
+  assert.equal(trimEnd(wav), wav, 'nothing to cut');
+}
 
 function fakeZulip() {
   const users = {
@@ -357,9 +369,9 @@ await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, b
 // chunks behind it as two requests; the look-ahead reached the relay first and the relay (one TTS render at a time in production) rendered all of it first.
 // A look-ahead request (`ahead`) yields to every request a human waits for: the waited-for chunk waits for at most the one render in progress.
 {
-  const renders = [];
+  const renders = []; let silentEnd = false;
   const slowTts = async (url, opts) => {
-    if (String(url).startsWith('http://127.0.0.1:8770/tts')) { renders.push(JSON.parse(opts.body).text); await sleep(150); }
+    if (String(url).startsWith('http://127.0.0.1:8770/tts')) { renders.push(JSON.parse(opts.body).text); await sleep(150); if (silentEnd) { const w = Buffer.concat([wav, Buffer.alloc(16000)]); w.writeUInt32LE(w.length - 44, 40); w.writeUInt32LE(w.length - 8, 4); return new Response(w); } }
     return z.fetchImpl(url, opts);
   };
   const before = process.env.VOICE_TTS_CONCURRENCY; process.env.VOICE_TTS_CONCURRENCY = '1';
@@ -400,6 +412,13 @@ await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, b
   await sleep(100); await send('waited-0000006', {texts: ['First one.']});
   for (const start = Date.now(); Date.now() - start < 5000 && renders.length < 4; ) await sleep(10);
   assert.deepEqual(renders, ['First one.', 'Second one.', 'Third one.', 'Fourth one.']);
+  // only a request that says it is a prompt gets its end cut: pieces of a message keep their pauses
+  silentEnd = true;
+  await send('prompt-0000001', {texts: ['Name alone.'], prompt: true}); await send('piece-00000009', {texts: ['Name alone.']});
+  for (const start = Date.now(); Date.now() - start < 5000 && !['prompt-0000001', 'piece-00000009'].every(has); ) await sleep(10);
+  silentEnd = false;
+  const lasts = id => z.results(ID.HR).find(r => r.body.id === id).body.durationMs;
+  assert.ok(Math.abs(lasts('prompt-0000001') - 320) <= 1, `prompt: ${lasts('prompt-0000001')} ms`); assert.equal(lasts('piece-00000009'), 700);
   // look-ahead for other threads came first and is long: the next piece of what plays now waits for the one render in progress at most
   renders.length = 0;
   await send('warm-000000001', {texts: ['Other one.', 'Other two.', 'Other three.', 'Other four.'], ahead: true, warm: true});

@@ -548,7 +548,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
       let r, u;
       try {
         const hit = sayCache.get(spoken);
-        r = hit ? {ok: true, clip: hit} : await voice.ttsBatch([spoken]);
+        r = hit ? {ok: true, clip: hit} : await voice.ttsBatch([spoken], {prompt: true});
         if (!r.ok) return local();
         u = await voice.clipUrl(r.clip, URL_FRESH_MS);
       } finally { making--; }
@@ -564,7 +564,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     async warmSay(texts) {
       for (const t of texts.map(x => x.replace(/[_-]/g, ' '))) {
         if (sayCache.has(t) || navigator.onLine === false) continue;
-        const r = await oneAtATime(() => voice.ttsBatch([t], {warm: true}));
+        const r = await oneAtATime(() => voice.ttsBatch([t], {warm: true, prompt: true}));
         if (r.ok) sayCache.set(t, r.clip);
       }
     },

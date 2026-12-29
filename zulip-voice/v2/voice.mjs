@@ -128,8 +128,8 @@ export function createVoice({zulip, cfg, log, onDelay, onPosted, onPostFailed, o
   /** On-demand speech for several chunks in ONE request: `{ok: true, clip}` with `clip.texts`/`offsetsMs`; used when the service has no bundle.
    * `clip.req` (or `req` of a failure) says where the time went: `sentAt` (page clock), `attempts`, `late`, and the answering request's `roundTripMs`, `postMs` (posting the request),
    * the relay's `lagMs` (Zulip to relay), `queueMs`, `workMs` (rendering + encoding + upload; `synthMs` is the GPU part when the relay says) and `backMs` (the result's way back to this page).
-   * `ahead`: look-ahead of what plays now; `warm`: of what may be played later (other threads, prompts), made after it. */
-  async function ttsBatch(texts, {ahead = false, warm = false} = {}) {
+   * `ahead`: look-ahead of what plays now; `warm`: of what may be played later (other threads, prompts), made after it; `prompt`: a name or short prompt, wanted without the silence at its end. */
+  async function ttsBatch(texts, {ahead = false, warm = false, prompt = false} = {}) {
     const sentAt = performance.now(), TIMEOUT = cfg.ttsTimeoutMs ?? 25000;
     const req = (r, attempts, late) => {
       const tm = r.result?.timings ?? {}, known = [r.postMs, tm.eventLagMs, tm.queueMs, tm.workMs].map(x => Number.isFinite(x) ? x : 0);
@@ -137,7 +137,7 @@ export function createVoice({zulip, cfg, log, onDelay, onPosted, onPostFailed, o
         backMs: Number.isFinite(r.totalMs) ? Math.max(0, r.totalMs - known.reduce((a, b) => a + b, 0)) : undefined};
     };
     const ok = (r, attempts, late) => ({ok: true, clip: {...r.result, arrivedMs: Date.now(), req: req(r, attempts, late)}});
-    const fields = {texts, ...(ahead || warm ? {ahead: true} : {}), ...(warm ? {warm: true} : {})};
+    const fields = {texts, ...(ahead || warm ? {ahead: true} : {}), ...(warm ? {warm: true} : {}), ...(prompt ? {prompt: true} : {})};
     const first = await request('tts', fields, TIMEOUT, undefined, true, cfg.ttsLateMs ?? 90000);   // patient: a rate limit is waited out at the shared gate, never retried clip by clip
     if (first.ok) return ok(first, 1, false);
     const retry = request('tts', fields, TIMEOUT, undefined, true);   // a second request, while the first's late answer is still taken: whichever comes first plays

@@ -107,6 +107,21 @@ function wavParts(bytes) {
   return {header: bytes.subarray(0, dataAt), pcm: bytes.subarray(dataAt + 8, dataAt + 8 + len), byteRate: bytes.readUInt32LE(28)};
 }
 
+/** A 16-bit WAV without the silence after its last sound, but for `keepMs`: the speech engine ends every text with about 0.5 s of it, and what follows a prompt (the message after a name) waits for the end. */
+export function trimEnd(wav, keepMs = 120) {
+  const p = wavParts(wav);
+  if (!p || p.header.readUInt16LE(34) !== 16) return wav;
+  const frame = p.header.readUInt16LE(32);
+  let end = p.pcm.length - p.pcm.length % 2;
+  while (end > 0 && Math.abs(p.pcm.readInt16LE(end - 2)) < 50) end -= 2;   // -56 dBFS: under the quietest end of a word
+  if (!end) return wav;
+  const keep = Math.ceil(end / frame) * frame + Math.round(keepMs / 1000 * p.byteRate / frame) * frame;
+  if (keep >= p.pcm.length) return wav;
+  const head = Buffer.from(p.header), data = Buffer.alloc(8);
+  head.writeUInt32LE(36 + keep, 4); data.write('data', 0, 'latin1'); data.writeUInt32LE(keep, 4);
+  return Buffer.concat([head, data, p.pcm.subarray(0, keep)]);
+}
+
 /** One WAV from several, plus each one's start offset in ms: one fetch gets a whole message and chunks stay seekable. */
 export function bundleWavs(wavs) {
   const parts = wavs.map(wavParts);
@@ -386,7 +401,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
     }
     const gpuMs = now() - t;
     result.synthMs = gpuMs;   // the rendering part of `timings.workMs` (the rest is encoding and upload): a client's slow-playback report tells GPU time from the rest
-    const bundle = bundleWavs(wavs);
+    const bundle = bundleWavs(request.prompt === true ? wavs.map(w => trimEnd(w)) : wavs);
     Object.assign(result, {texts, offsetsMs: bundle.offsetsMs, durationMs: bundle.durationMs});
     const encoded = await encodeNormal(bundle.bytes);
     await upload(encoded, request.id, result, record);
