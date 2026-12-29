@@ -1806,7 +1806,7 @@ scenarios.stoppedToneFadesOut = async ctx => {
     for (let i = 0; i < HZ; i++) ch[i] = 0.45 * Math.cos(2 * Math.PI * 440 * i / HZ);
     const sound = window.__voice.player.fadingSource(ac, buf);
     sound.src.start();
-    ac.suspend(STOP_S).then(() => { sound.stop(); ac.resume(); });
+    sound.stop(STOP_S);   // told ahead: Firefox cannot halt a rendering to stop it there
     const out = (await ac.startRendering()).getChannelData(0), jump = (a, b) => { let m = 0; for (let i = a + 1; i < b; i++) m = Math.max(m, Math.abs(out[i] - out[i - 1])); return m; };
     const at = Math.round(STOP_S * HZ);
     return {tone: jump(1000, at - 1000), stop: jump(at - 500, at + 3000), before: Math.abs(out[at - 200]), after: Math.max(...out.slice(at + HZ * 0.03).map(Math.abs))};

@@ -64,7 +64,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     const src = ac.createBufferSource(), gain = ac.createGain();
     src.buffer = buf; src.connect(gain); gain.connect(ac.destination);
     let over = false;
-    return {src, stop() { if (over) return; over = true; const t = ac.currentTime; try { gain.gain.setValueAtTime(1, t); gain.gain.linearRampToValueAtTime(0, t + FADE_OUT_S); src.stop(t + FADE_OUT_S); } catch { /* ended */ } }};
+    return {src, stop(t = ac.currentTime) { if (over) return; over = true; try { gain.gain.setValueAtTime(1, t); gain.gain.linearRampToValueAtTime(0, t + FADE_OUT_S); src.stop(t + FADE_OUT_S); } catch { /* ended */ } }};
   }
   const playingOn = new Map();   // element -> ends the sound now on it
   /** Plays `url` on `el`; resolves when it ends, is paused (cancel), fails, or overruns `ms` by 1.5 s. */
