@@ -102,7 +102,10 @@
     - a send first sends any queued payloads (`drain_pending`), so
         it never overtakes them
     - a rate limit is waited out in the send: retries after 5, 20 and 40 s
-    - still failing: the payload stays in `amh-zulip-pending`;
+    - the payload is kept in `amh-zulip-pending` before it is posted,
+        locked while its sender works on it, so
+        a kill at any moment loses nothing
+    - still failing: the payload stays there;
         the watcher retries it every pass (~5 s), oldest first,
         stopping at a rate limit
     - verify delivery before retrying because

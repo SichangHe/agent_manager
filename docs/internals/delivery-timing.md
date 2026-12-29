@@ -85,12 +85,24 @@ a message once
     - Meta Harness gives its agent a message with a known ID only once
     - Omnigent drops a repeat only until the agent has read the first copy
         (a repeat sent after that is delivered again)
-- so before every further try to an agent on Omnigent the outbox looks for
-    the text in the agent's history since
-    the message was written (`outbox::reached`, `omnigent::saw_since`)
+- so before every further try, amh counts in
+    the agent's history the messages with
+    exactly these words (`outbox::reached`, `omnigent::times_got`), and
+    takes off the other messages with these words that it sent there
+    - more found than others sent: an earlier try had arrived
     - Omnigent cannot say: the message waits; sending it now may repeat it
-    - another message with the same words went there within a day:
-        it is sent, since the text found may be the other one's;
-        a repeat is better than a loss
+    - `item_id` is `sent?` in the outbox row of a try whose answer was lost;
+        a try that was refused, e.g. for quota, counts as not sent
+    - an agent replaced between 2 tries: the old agent's history is asked
+- the human's own messages are sent by the watcher, not from the outbox, but
+    keep a row there too (`outbox::human_try`, ID `message:ROW:MAIL:AGENT`)
+    - the row is `dead` until the agent has the message, so
+        the outbox worker, also of an older amh, leaves it alone
+    - every try sends the words of the first, else the count misses them
+    - no answer: tried again after 5-60 s;
+        only after 2 min is the human told, and the manager gets it instead,
+        unless the agent may have it already
+    - the reply is owed from when the agent got the message: an answer from
+        before that is to another message
 - text from standard input is read by the caller and queued like any other,
     so it cannot overtake an earlier message

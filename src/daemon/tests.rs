@@ -549,7 +549,7 @@ fn a_further_try_neither_loses_nor_repeats_a_message() -> Result {
     let settings = std::collections::BTreeMap::from([("omnigent.url".to_owned(), format!("http://{}", server.local_addr()?))]);
     let history = std::thread::spawn(move || -> std::io::Result<()> {
         let body = r#"{"data": [{"role": "user", "created_at": 4000000000, "content": [{"text": "go on"}]}]}"#;
-        for (status, body) in [("200 OK", body), ("503 Unavailable", body), ("200 OK", &body[..20])] {
+        for (status, body) in [("200 OK", body), ("503 Unavailable", body), ("200 OK", &body[..20]), ("200 OK", body)] {
             let (mut socket, _) = server.accept()?;
             let mut lines = std::io::BufReader::new(socket.try_clone()?).lines();
             while lines.next().transpose()?.is_some_and(|line| !line.is_empty()) {}
@@ -567,14 +567,58 @@ fn a_further_try_neither_loses_nor_repeats_a_message() -> Result {
     };
     let reached = |(id, at): &(String, String), text: &str| super::outbox::reached(&settings, &store.state_dir, id, to, text, at);
     let first = queue("go on")?;
-    assert_eq!(reached(&first, "go on"), Ok(true));
+    assert_eq!(reached(&first, "go on"), Ok(Some(4_000_000_000)));
     for why in ["refused", "broke off"] {
         let unknown = reached(&first, "go on");
         assert!(unknown.as_ref().is_err_and(|error| super::outbox::transient(error)), "Omnigent could not say ({why}): {unknown:?}");
     }
+    connection.execute("UPDATE outbox SET state = 'delivered' WHERE id = ?1", [&first.0])?;
     let second = queue("go on")?;
-    assert_eq!(reached(&second, "go on"), Ok(false), "what the agent has may be the first message");
+    assert_eq!(reached(&second, "go on"), Ok(None), "what the agent has may be the first message");
     history.join().map_err(|_| "server panicked")??;
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// The human's message after an unclear try: found where it went first, also when the agent was replaced since; a try that Omnigent refused leaves nothing to look for.
+#[test]
+fn an_unclear_try_of_the_humans_message_is_looked_up_where_it_went() -> Result {
+    use super::outbox::{Tried, human_tried, human_try};
+    use std::io::{BufRead, Write};
+    let (store, dir) = store_with_task("human-tried")?;
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let settings = std::collections::BTreeMap::from([("omnigent.url".to_owned(), format!("http://{}", server.local_addr()?))]);
+    let history = std::thread::spawn(move || -> std::io::Result<Vec<String>> {
+        let mut asked = vec![];
+        for body in [r#"{"data": []}"#, r#"{"data": [{"role": "user", "created_at": 4000000000, "content": [{"text": "buy milk"}]}]}"#] {
+            let (mut socket, _) = server.accept()?;
+            let mut lines = std::io::BufReader::new(socket.try_clone()?).lines();
+            asked.add_all(lines.next().transpose()?);
+            while lines.next().transpose()?.is_some_and(|line| !line.is_empty()) {}
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+        }
+        Ok(asked)
+    });
+    let (state, old) = (&store.state_dir, "omnigent://old");
+    let refused = human_try(state, "message:0", old, "buy milk", |_| Err("Omnigent answered 400 for POST /x: no".to_owned()));
+    assert!(matches!(refused, Tried::Not(_)));
+    assert_eq!(human_tried(&settings, state, "message:0")?, None);
+    let unclear = human_try(state, "message:1", old, "buy milk", |_| Err("Omnigent answered 503 for POST /x: busy".to_owned()));
+    assert!(matches!(unclear, Tried::Unknown(_)));
+    assert_eq!(human_tried(&settings, state, "message:1")?, None, "the agent does not have it");
+    // The next try sends the words of the first, else the count would miss them.
+    let mut sent = String::new();
+    let again = human_try(state, "message:1", old, "buy milk (another reminder)", |text| {
+        text.clone_into(&mut sent);
+        Err("Omnigent is unreachable: timeout".to_owned())
+    });
+    assert!(matches!(again, Tried::Unknown(_)) && sent == "buy milk");
+    for _ in 0..2 {
+        let found = human_tried(&settings, state, "message:1")?;
+        assert!(matches!(&found, Some((who, Tried::Got { at_s: 4_000_000_000 })) if who == old), "{found:?}");
+    }
+    let asked = history.join().map_err(|_| "server panicked")??;
+    assert!(asked.iter().all(|line| line.contains("/sessions/old/items")), "{asked:?}");
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }

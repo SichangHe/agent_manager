@@ -774,8 +774,21 @@ pub enum Outcome {
     Delivered,
     /// The target failed with `error`; the fallback manager took it.
     Rerouted { error: String },
+    /// Neither Omnigent nor Meta Harness gave an answer, so nothing is known: tried again soon, before anybody else gets it.
+    NoAnswer { error: String },
     /// The target failed with `error`, and the fallback with `second`.
     Unreachable { error: String, second: String },
+}
+
+/// How long a message waits for Omnigent or Meta Harness to answer before it goes to the manager, or the human is told.
+const PATIENCE_S: u64 = 120;
+
+/// After a delivery got no answer, `since_s` after the first such failure, with a try that took `took_s`: whether to go on without an answer
+/// (`false`: ask the manager or tell the human now), and the seconds until the next try. Pure.
+// Meta Harness restarts within seconds, but a try during that made the human's message wait 10 minutes. A hanging service delays the messages of
+// other tasks for as long as each try takes, so slow tries come less often.
+pub fn no_answer_retry(since_s: u64, took_s: u64) -> (bool, u64) {
+    (since_s < PATIENCE_S, since_s.max(took_s).clamp(5, 60))
 }
 
 /// What follows from a delivery attempt.
@@ -827,6 +840,7 @@ pub fn settle(task: &Task, plan: &Plan, first: &str, outcome: &Outcome) -> Settl
             awaiting: None,
             delivered: true,
         },
+        Outcome::NoAnswer { error } => Settled { logs: vec![format!("{}; tried again soon", failed(error))], ..Settled::default() },
         Outcome::Unreachable { error, second } => Settled {
             logs: vec![
                 failed(error),
@@ -835,7 +849,7 @@ pub fn settle(task: &Task, plan: &Plan, first: &str, outcome: &Outcome) -> Settl
             human: Some((
                 format!("undelivered {first}"),
                 format!(
-                    "Your message for {name} has not been delivered to anyone: its agent could not be reached ({error}), and neither could a manager. The watcher retries every 10 minutes."
+                    "Your message for {name} may not have reached anyone yet: its agent could not be reached ({error}), and no manager has it. The watcher keeps trying."
                 ),
             )),
             awaiting: None,
@@ -2075,6 +2089,14 @@ mod tests {
     }
 
     #[test]
+    fn a_short_silence_costs_seconds_and_a_hanging_service_does_not_take_all_the_time() {
+        assert_eq!(no_answer_retry(0, 0), (true, 5));
+        assert_eq!(no_answer_retry(20, 1), (true, 20));
+        assert_eq!(no_answer_retry(10, 45), (true, 45));
+        assert_eq!(no_answer_retry(PATIENCE_S, 60), (false, 60));
+    }
+
+    #[test]
     fn blocks_go_to_the_agent_and_orphans_to_a_manager() {
         let tasks = tasks();
         let agent_at = agent_addresses(&tasks);
@@ -2143,6 +2165,8 @@ mod tests {
         let sub = by_name(&tasks, "t_sub.md");
         let planned = plan(sub, &agent_at, MAIN);
         let first = "(record and delegate manager_mail/m-11.txt)";
+        let silent = settle(sub, &planned, first, &Outcome::NoAnswer { error: "Omnigent is unreachable".to_owned() });
+        assert!(!silent.delivered && silent.human.is_none(), "the human is not told of a short silence");
         let delivered = settle(sub, &planned, first, &Outcome::Delivered);
         assert_eq!(
             delivered,
@@ -2201,7 +2225,7 @@ mod tests {
         );
         let (key, text) = lost.human.unwrap();
         assert_eq!(told_key(sub, &key), format!("t_sub.md undelivered {first}"));
-        assert!(text.contains("not been delivered to anyone") && !lost.delivered);
+        assert!(text.contains("may not have reached anyone yet") && !lost.delivered);
         assert_eq!(quoted("it's"), "\"it's\"");
         assert_eq!(quoted("a 'b' \"c\"\n"), "'a \\'b\\' \"c\"\\n'");
     }

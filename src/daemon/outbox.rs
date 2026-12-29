@@ -1,7 +1,7 @@
 //! The daemon's outbox: an agent message is a durable row first and is sent by one worker, so `amh tell agent` returns without waiting on Omnigent.
 // Every send is a durable row first, sent with bounded backoff and in order per recipient; one that fails for good becomes a dead letter.
 
-use crate::shared::{GatherExt as _};
+use crate::shared::{AddAll as _, GatherExt as _};
 use std::path::Path;
 use std::time::Duration;
 
@@ -123,7 +123,7 @@ pub fn start(settings: Settings, state_dir: std::path::PathBuf) -> Result<(), St
     let interrupted = write(
         &state_dir,
         one(
-            "UPDATE outbox SET state = 'pending', last_error = 'interrupted by a daemon restart after being marked sending; may be delivered twice' WHERE state = 'sending'",
+            "UPDATE outbox SET state = 'pending', last_error = 'interrupted by a daemon restart after being marked sending; may be delivered twice', item_id = 'sent?' WHERE state = 'sending'",
             vec![],
         ),
     );
@@ -312,8 +312,8 @@ fn dispatch(
                             // The answer to an earlier try may have been lost after the agent got the message. Omnigent drops the repeat only until the agent reads it (`message_event`).
                             if attempts > 0 {
                                 match reached(&settings, &dir, &sent_id, &sent_to, &body, &created_at) {
-                                    Ok(false) => {}
-                                    Ok(true) => {
+                                    Ok(None) => {}
+                                    Ok(Some(_)) => {
                                         eprintln!("amhd: outbox {sent_id} to {sent_to}: an earlier try had reached the agent; not sent again");
                                         return Ok(Ok(()));
                                     }
@@ -439,7 +439,7 @@ pub(super) fn finish(
 ) {
     let update = match &result {
         Ok(()) => one(
-            "UPDATE outbox SET state = 'delivered', last_error = '', first_sent_at = strftime('%Y-%m-%dT%H:%M:%fZ') WHERE id = ?1",
+            "UPDATE outbox SET state = 'delivered', last_error = '', first_sent_at = strftime('%Y-%m-%dT%H:%M:%fZ') WHERE id = ?1 AND state <> 'delivered'",
             vec![id.to_owned().into()],
         ),
         // A message to a replaced agent or an archived session is never sent: dead at once, the reason recorded without the message text.
@@ -448,15 +448,16 @@ pub(super) fn finish(
             vec![id.to_owned().into(), error.clone().into()],
         ),
         Err(error) if attempts >= ATTEMPTS_MAX && !transient(error) => one(
-            "UPDATE outbox SET state = 'dead', last_error = ?2 WHERE id = ?1",
-            vec![id.to_owned().into(), error.clone().into()],
+            "UPDATE outbox SET state = 'dead', last_error = ?2, item_id = COALESCE(item_id, ?3) WHERE id = ?1",
+            vec![id.to_owned().into(), error.clone().into(), maybe(error)],
         ),
         Err(error) => one(
-            "UPDATE outbox SET state = 'pending', last_error = ?2, next_at = ?3 WHERE id = ?1",
+            "UPDATE outbox SET state = 'pending', last_error = ?2, next_at = ?3, item_id = COALESCE(item_id, ?4) WHERE id = ?1",
             vec![
                 id.to_owned().into(),
                 error.clone().into(),
                 (now_s() + (1i64 << attempts.clamp(0, 9)).min(600)).into(),
+                maybe(error),
             ],
         ),
     };
@@ -498,30 +499,138 @@ fn store_result(state_dir: &Path, id: &str, update: Write) {
     }
 }
 
-/// Whether an earlier try of message `id` reached the agent at `recipient`; an error when that cannot be known now, so the message waits.
-pub(super) fn reached(settings: &Settings, state_dir: &Path, id: &str, recipient: &str, body: &str, created_at: &str) -> Result<bool, String> {
-    // Meta Harness drops a repeat by its key. The lookup goes by the text, so it cannot tell this message from another with the same words:
-    // then a repeat is better than a loss.
-    if crate::meta_harness::runs(settings, recipient.trim_start_matches(crate::omnigent::PREFIX)) || has_twin(&open(state_dir)?, id, recipient, body, created_at)? {
-        return Ok(false);
-    }
-    match crate::omnigent::saw_since(settings, recipient, body, created_at) {
-        // Omnigent may have the message and only fail to say so.
-        Err(error) if transient(&error) => Err(error),
-        // Such as an agent that Omnigent does not know: `send_checked` decides.
-        seen => Ok(seen.unwrap_or(false)),
+/// What `item_id` keeps of a try that failed with `error`: `sent?` when the agent may have the message all the same.
+fn maybe(error: &str) -> rusqlite::types::Value {
+    match crate::omnigent::maybe_sent(error) {
+        true => "sent?".to_owned().into(),
+        false => rusqlite::types::Value::Null,
     }
 }
 
-/// Whether another message with the same words went to `recipient` in the day before `created_at` or later, or may have.
-fn has_twin(connection: &Connection, id: &str, recipient: &str, body: &str, created_at: &str) -> Result<bool, String> {
-    connection
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM outbox WHERE recipient = ?2 AND body = ?3 AND id <> ?1 AND attempts > 0 AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?4, '-1 day'))",
-            [id, recipient, body, created_at],
-            |row| row.get(0),
-        )
-        .map_err(|e| format!("amh: SQLite: {e}"))
+/// When an earlier try of message `id` reached the agent at `recipient`, `None` if none did; an error when that cannot be known now, so the message waits.
+///
+/// Counts how often the agent, or the one that took over from it, got these words, and how often other messages with them were sent there.
+pub(super) fn reached(settings: &Settings, state_dir: &Path, id: &str, recipient: &str, body: &str, created_at: &str) -> Result<Option<i64>, String> {
+    const DAY_S: i64 = 86400;
+    let store = crate::store::Store { state_dir: state_dir.to_owned(), ..crate::store::Store::new(settings) };
+    let mut addresses = vec![recipient.to_owned()];
+    addresses.extend(crate::renew::destination(&store, recipient));
+    let created_s = chrono::DateTime::parse_from_rfc3339(created_at).map_err(|e| e.to_string())?.timestamp();
+    let mut got: Vec<i64> = vec![];
+    let mut others = 0;
+    for address in addresses {
+        match crate::omnigent::times_got(settings, &address, body, created_s - DAY_S) {
+            Ok(times) => got.add_all(times),
+            Err(error) if transient(&error) => return Err(error),
+            // Such as an agent that Omnigent does not know: `send_checked` decides.
+            Err(_) => continue,
+        }
+        // From a day earlier than the count above, as a message may have waited: rather a repeat than a loss.
+        others += open(state_dir)?
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE recipient = ?1 AND trim(body, char(9, 10, 13, 32)) = ?2 AND id <> ?3 AND created_at >= ?4 AND (state = 'delivered' OR item_id IS NOT NULL)",
+                rusqlite::params![address, body.trim(), id, stamp(created_s - 2 * DAY_S)],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| format!("amh: SQLite: {e}"))?;
+    }
+    Ok(got.iter().max().copied().filter(|_| i64::try_from(got.len()).is_ok_and(|n| n > others)))
+}
+
+fn stamp(at_s: i64) -> String {
+    chrono::DateTime::from_timestamp(at_s, 0).unwrap_or_default().format("%Y-%m-%dT%H:%M:%S.000Z").to_string()
+}
+
+/// How a try to send a message of the human ended.
+#[derive(Debug, PartialEq)]
+pub enum Tried {
+    /// The agent has it, sent or read at this time, in seconds since the epoch. An answer from before is to another message.
+    Got { at_s: i64 },
+    /// Nobody has it.
+    Not(String),
+    /// The agent may have it. So nobody else must get it, and this must be tried again.
+    Unknown(String),
+}
+
+/// Which agent has the message `key` of the human from an earlier try, or may have it; `None` if none has.
+///
+/// Every agent that it was sent to counts, as the task's agent may have been replaced since.
+pub fn human_tried(settings: &Settings, state_dir: &Path, key: &str) -> Result<Option<(String, Tried)>, String> {
+    type Row = (String, String, String, String, Option<i64>);
+    let failed = |e: rusqlite::Error| format!("amh: SQLite: {e}");
+    let tries: Vec<Row> = {
+        let connection = open(state_dir)?;
+        let mut tries = connection
+            .prepare("SELECT id, recipient, body, created_at, CASE state WHEN 'delivered' THEN CAST(strftime('%s', first_sent_at) AS INTEGER) END FROM outbox WHERE id >= ?1 || ':' AND id < ?1 || ';' AND (state = 'delivered' OR item_id IS NOT NULL) ORDER BY state = 'delivered' DESC")
+            .map_err(failed)?;
+        let rows = tries.query_map([key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))).map_err(failed)?;
+        rows.collect::<Result<_, _>>().map_err(failed)?
+    };
+    let mut unknown = None;
+    for (id, recipient, body, created_at, known_s) in tries {
+        let got_s = match known_s {
+            Some(_) => Ok(known_s),
+            None => reached(settings, state_dir, &id, &recipient, &body, &created_at),
+        };
+        match got_s {
+            Ok(Some(at_s)) => {
+                got(state_dir, &id, at_s);
+                return Ok(Some((recipient, Tried::Got { at_s })));
+            }
+            Ok(None) => {}
+            Err(error) => unknown = Some((recipient, Tried::Unknown(error))),
+        }
+    }
+    Ok(unknown)
+}
+
+fn got(state_dir: &Path, id: &str, at_s: i64) {
+    store_result(state_dir, id, one("UPDATE outbox SET state = 'delivered', last_error = '', first_sent_at = ?2 WHERE id = ?1 AND state <> 'delivered'", vec![id.to_owned().into(), stamp(at_s).into()]));
+}
+
+/// Give the agent at `recipient` the message `key` of the human with `send`, after `human_tried` found that none has it.
+/// `send` gets the words of the first try, so that they can be found again.
+///
+/// Kept in the outbox table as `dead` until the agent has it, as the watcher sends it, not the outbox worker; so an older amh leaves it alone too.
+pub fn human_try(state_dir: &Path, key: &str, recipient: &str, text: &str, send: impl FnOnce(&str) -> Result<(), String>) -> Tried {
+    let id = format!("{key}:{recipient}");
+    let begin = || -> Result<(String, bool), String> {
+        let before: Option<String> = open(state_dir)?.query_row("SELECT item_id FROM outbox WHERE id = ?1", [&id], |row| row.get(0)).optional().map_err(|e| format!("amh: SQLite: {e}"))?.flatten();
+        write(state_dir, Write { preconditions: vec![], statements: vec![
+            super::commit::statement(
+                "INSERT OR IGNORE INTO outbox (id, channel, recipient, body, source, state) VALUES (?1, 'human', ?2, ?3, 'human', 'dead')",
+                vec![id.clone().into(), recipient.to_owned().into(), text.to_owned().into()],
+            ),
+            super::commit::statement("UPDATE outbox SET attempts = attempts + 1, item_id = 'sent?', last_error = 'the watcher sends it' WHERE id = ?1", vec![id.clone().into()]),
+        ] })?;
+        let body = open(state_dir)?.query_row("SELECT body FROM outbox WHERE id = ?1", [&id], |row| row.get(0)).map_err(|e| format!("amh: SQLite: {e}"))?;
+        Ok((body, before.is_some()))
+    };
+    let (body, maybe_before) = match begin() {
+        Ok(begun) => begun,
+        Err(error) => return Tried::Not(error),
+    };
+    let at_s = now_s();
+    match send(&body) {
+        Ok(()) => {
+            super::crash_point("after-human-send");
+            got(state_dir, &id, at_s);
+            Tried::Got { at_s }
+        }
+        Err(error) => {
+            let maybe = crate::omnigent::maybe_sent(&error);
+            let update = match !maybe && !maybe_before {
+                true => "UPDATE outbox SET last_error = ?2, item_id = NULL WHERE id = ?1",
+                false => "UPDATE outbox SET last_error = ?2 WHERE id = ?1",
+            };
+            store_result(state_dir, &id, one(update, vec![id.clone().into(), error.clone().into()]));
+            // Any other refusal, e.g. "no such agent", is an answer: the message was not taken.
+            match maybe {
+                true => Tried::Unknown(error),
+                false => Tried::Not(error),
+            }
+        }
+    }
 }
 
 /// A failure that says nothing about the message: the agent is paused or held for quota, no start slot, its runner is offline, or Omnigent is unreachable. Such rows keep retrying (backoff at most 10 min) and never become dead letters, as in the watcher's queue.
@@ -531,9 +640,7 @@ pub(super) fn transient(error: &str) -> bool {
         || error.contains("runner")
         || error.contains("onnect")
         || error.contains("timed out")
-        || error.contains("Omnigent answered 5")
-        // Its own words for a request without an answer, such as "timeout: global".
-        || error.contains("Omnigent is unreachable")
+        || crate::omnigent::no_answer(error)
 }
 
 /// This daemon run; a request claimed by an earlier run that never stored its outcome is run again.

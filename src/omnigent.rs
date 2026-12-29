@@ -295,7 +295,11 @@ fn api_traced(
             "Omnigent answered {status} for {method} {path}: {shown}"
         ));
     }
-    Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+    match serde_json::from_str(&text) {
+        Ok(answer) => Ok(answer),
+        Err(_) if body_ok && text.trim().is_empty() => Ok(Value::Null),
+        Err(_) => Err(format!("Omnigent is unreachable at {url}: its answer broke off")),
+    }
 }
 
 fn post_event(
@@ -312,12 +316,17 @@ fn post_event(
     )
 }
 
+/// 32 hexadecimal digits that stay the same for the same `key`, in every version of amh.
+pub(crate) fn stable_id(key: &str) -> String {
+    let hash = |basis: u64| key.bytes().fold(basis, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    format!("{:016x}{:016x}", hash(0xcbf2_9ce4_8422_2325), hash(0x9ae1_6a3b_2f90_404f))
+}
+
 /// A message for Omnigent. Its `stable_id`, from `key`, lets Omnigent drop a repeat of a message the agent has not read yet.
 fn message_event(text: &str, key: Option<&str>) -> Value {
     let mut data = json!({"role": "user", "content": [{"type": "input_text", "text": text}]});
     if let Some(key) = key {
-        let hash = |basis: u64| key.bytes().fold(basis, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
-        data["stable_id"] = format!("{:016x}{:016x}", hash(0xcbf2_9ce4_8422_2325), hash(0x9ae1_6a3b_2f90_404f)).into();
+        data["stable_id"] = stable_id(key).into();
     }
     json!({"type": "message", "data": data})
 }
@@ -478,6 +487,16 @@ pub const SUPERSEDED: &str = "superseded:";
 /// The start of the error for a message to a session that was closed for good (`retire`, or archived in Omnigent).
 pub const ARCHIVED: &str = "archived:";
 
+/// Whether the agent may have a message although sending it failed with this error: no answer came back, and not already to the look at the session before it.
+pub fn maybe_sent(error: &str) -> bool {
+    no_answer(error) && !error.contains("?include_items=false")
+}
+
+/// Whether the error says that Omnigent or Meta Harness gave no usable answer: it may be back soon, and nothing is known about the agent or the message.
+pub fn no_answer(error: &str) -> bool {
+    error.contains("Omnigent is unreachable") || error.contains("Omnigent answered 5")
+}
+
 /// Whether sending again can never help, so a queue drops the message.
 pub fn never_deliverable(error: &str) -> bool {
     error.starts_with(SUPERSEDED) || error.starts_with(ARCHIVED)
@@ -510,9 +529,10 @@ pub fn send_now_traced(
     settings: &Settings,
     address: &str,
     text: &str,
+    key: &str,
     trace: Option<&DeliveryTrace<'_>>,
 ) -> Result<(), String> {
-    send_checked(settings, address, text, Delivery::Immediate, None, trace)
+    send_checked(settings, address, text, Delivery::Immediate, Some(key), trace)
 }
 
 fn send_checked(
@@ -1407,17 +1427,26 @@ pub fn saw_prompt(settings: &Settings, address: &str, text: &str) -> Result<bool
     saw_text(settings, address, text, true)
 }
 
-/// Whether the agent got `text` as a message since `created_at` (RFC 3339).
-pub fn saw_since(settings: &Settings, address: &str, text: &str, created_at: &str) -> Result<bool, String> {
-    let since_s = chrono::DateTime::parse_from_rfc3339(created_at).map_err(|e| e.to_string())?.timestamp();
-    saw_text_since(settings, address, text, true, since_s)
+/// When the agent got exactly `text` as a message since `since_s`, newest first.
+// Omnigent keeps a message word for word; to words that merely contain these, e.g. "go on" in "please go on", a message would be lost.
+pub fn times_got(settings: &Settings, address: &str, text: &str, since_s: i64) -> Result<Vec<i64>, String> {
+    let items = api(settings, "GET", &format!("/v1/sessions/{}/items?limit=500&order=desc", session(address)?), None)?;
+    let items = items["data"].as_array().ok_or("Omnigent is unreachable: its answer has no items")?;
+    let got = |item: &Value| {
+        let parts = item["content"].as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).gather::<Vec<_>>();
+        let words = parts.join("\n");
+        let words = words.trim();
+        // `send_checked` puts a note about a moved folder before the message.
+        let words = match words.split_once("\n\n") {
+            Some((note, rest)) if note.starts_with(crate::folders::NOTE) => rest,
+            _ => words,
+        };
+        words.strip_suffix(FOLLOW_UP).unwrap_or(words).trim() == text.trim()
+    };
+    Ok(items.iter().filter(|item| item["role"] == "user" && got(item)).filter_map(|item| item["created_at"].as_i64()).filter(|at| *at >= since_s).gather())
 }
 
 fn saw_text(settings: &Settings, address: &str, text: &str, full: bool) -> Result<bool, String> {
-    saw_text_since(settings, address, text, full, 0)
-}
-
-fn saw_text_since(settings: &Settings, address: &str, text: &str, full: bool, since_s: i64) -> Result<bool, String> {
     let last: Vec<char> = text
         .trim()
         .lines()
@@ -1441,7 +1470,7 @@ fn saw_text_since(settings: &Settings, address: &str, text: &str, full: bool, si
     let items = items["data"].as_array().ok_or("Omnigent is unreachable: its answer broke off")?;
     Ok(items
         .iter()
-        .any(|item| (!full || item["role"] == "user") && (since_s == 0 || item["created_at"].as_i64().is_some_and(|at| at >= since_s)) && item.to_string().contains(needle)))
+        .any(|item| (!full || item["role"] == "user") && item.to_string().contains(needle)))
 }
 
 /// Where the calling agent runs: its Omnigent session.
@@ -1573,8 +1602,13 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0")?;
         let settings = super::Settings::from([("omnigent.url".to_owned(), format!("http://{}", server.local_addr()?))]);
         let history = std::thread::spawn(move || -> std::io::Result<()> {
-            let body = serde_json::json!({"data": [{"role": "user", "created_at": 1_798_377_001, "content": [{"text": "a \"quoted\"\nword"}]}]}).to_string();
-            for _ in 0..3 {
+            let body = serde_json::json!({"data": [
+                {"role": "user", "created_at": 1_798_377_001, "content": [{"text": "a \"quoted\"\nword"}]},
+                {"role": "user", "created_at": 1_798_377_002, "content": [{"text": format!("a \"quoted\"\nword\n\n{}", super::FOLLOW_UP)}]},
+                {"role": "user", "created_at": 1_798_377_003, "content": [{"text": format!("{} /x is away.)\n\nhi", crate::folders::NOTE)}]},
+                {"role": "assistant", "created_at": 1_798_377_004, "content": [{"text": "hi"}]}
+            ]}).to_string();
+            for _ in 0..4 {
                 let (mut socket, _) = server.accept()?;
                 let mut lines = std::io::BufReader::new(socket.try_clone()?).lines();
                 while lines.next().transpose()?.is_some_and(|line| !line.is_empty()) {}
@@ -1582,10 +1616,11 @@ mod tests {
             }
             Ok(())
         });
-        let saw = |text, at| super::saw_since(&settings, "omnigent://a", text, at);
-        assert!(saw("a \"quoted\"\nword", "2026-12-27T13:09:00.123Z")?);
-        assert!(!saw("a \"quoted\"\nword", "2026-12-27T13:10:40.000Z")?, "an older message with the same words is another one");
-        assert!(!saw("other words", "2026-12-27T13:09:00.123Z")?);
+        let got = |text, at| super::times_got(&settings, "omnigent://a", text, at).map(|times| times.len());
+        assert_eq!(got("a \"quoted\"\nword", 1_798_377_000)?, 2);
+        assert_eq!(got("a \"quoted\"\nword", 1_798_377_002)?, 1, "an older message with the same words is another one");
+        assert_eq!(got("word", 0)?, 0, "words in a longer message are not this message");
+        assert_eq!(got("hi", 0)?, 1);
         history.join().map_err(|_| "server panicked")??;
         Ok(())
     }

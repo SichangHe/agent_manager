@@ -137,6 +137,9 @@ pub fn start(state_dir: &Path, name: &str, dir: &str) -> Result<String, String> 
     }
 }
 
+/// How the note about a moved folder begins.
+pub const NOTE: &str = "(amh: your work folder";
+
 /// Before a message goes to the agent `current` (Omnigent's session): when its folder does not answer, give it a local one. The line that tells the agent, if so.
 pub fn fall_back(settings: &Settings, address: &str, current: &Value) -> Result<Option<String>, String> {
     let work = current["workspace"].as_str().unwrap_or_default();
@@ -154,7 +157,7 @@ pub fn fall_back(settings: &Settings, address: &str, current: &Value) -> Result<
     let dir = local(&crate::settings::state_dir(), current["title"].as_str().unwrap_or_default(), work)?;
     change(settings, address, current, &dir)?;
     crate::watch::log_line(&format!("{address}: its folder {work} does not answer; it starts in {dir} from now on"));
-    Ok(Some(format!("(amh: your work folder {work} does not answer, its network share may be down. You now start in {dir}; commands on the share hang, so test it first with `timeout 5 ls`.)")))
+    Ok(Some(format!("{NOTE} {work} does not answer, its network share may be down. You now start in {dir}; commands on the share hang, so test it first with `timeout 5 ls`.)")))
 }
 
 /// Let the agent `current` start in `dir` from now on. Its program is stopped first; the next message starts it there, with its conversation.

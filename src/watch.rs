@@ -2,6 +2,7 @@
 //!
 //! Every decision and text is a pure function of `decide`, `guest`, or `work`; this module does the mail, the agents, the files, and the clock around them.
 
+use crate::daemon::outbox::{self, Tried};
 use crate::shared::{GatherExt as _, AddAll as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -75,8 +76,10 @@ enum IntakeError {
 
 /// What the watcher remembers between polls; a restart forgets it, which only repeats a retry or a reminder early.
 struct Watcher {
-    /// When the delivery of a task's blocks last reached nobody.
-    failed_at: BTreeMap<String, Instant>,
+    /// When to try the messages of a task again, or a message whose text cannot be read, after a delivery that reached nobody.
+    retry_at: BTreeMap<String, Instant>,
+    /// Since when Omnigent or Meta Harness gives no answer about a task's agent.
+    no_answer_since: BTreeMap<String, Instant>,
     pending_events: Option<i64>,
 }
 
@@ -1161,14 +1164,31 @@ fn attempt(
     plan: &Plan,
     text: &str,
     reply: Option<&str>,
+    key: &str,
+    patient: bool,
     trace: Option<&omnigent::DeliveryTrace<'_>>,
-) -> Outcome {
+) -> (Outcome, i64) {
+    let now_s = crate::replies::now_s;
+    // What the agent may have already goes to nobody else until that is known.
+    let unknown = |error: String| match patient {
+        true => (Outcome::NoAnswer { error }, now_s()),
+        false => (Outcome::Unreachable { error, second: "not tried: its agent may have the message".to_owned() }, now_s()),
+    };
+    match outbox::human_tried(settings, &store.state_dir, key) {
+        Ok(None) => {}
+        Ok(Some((who, Tried::Got { at_s }))) if who != plan.target && Some(&who) == plan.fallback.as_ref() => {
+            return (Outcome::Rerouted { error: "it was away at an earlier try".to_owned() }, at_s);
+        }
+        Ok(Some((_, Tried::Got { at_s }))) => return (Outcome::Delivered, at_s),
+        Ok(Some((_, Tried::Unknown(error) | Tried::Not(error)))) | Err(error) => return unknown(error),
+    }
+    let send = |to: &str, text: &str| outbox::human_try(&store.state_dir, key, to, text, |text| omnigent::send_now_traced(settings, to, text, key, trace));
     // A task that runs on another machine gets its messages there, through the agents' channel under its tag: delivery follows the machine the agent is on.
     if crate::remote::task_elsewhere(settings, task) {
         let tag = task.name.trim_end_matches(".md");
         return match crate::remote::post(settings, tag, text) {
-            Ok(_) => Outcome::Delivered,
-            Err(error) => Outcome::Unreachable { error, second: "not tried: the task runs on another machine".to_owned() },
+            Ok(_) => (Outcome::Delivered, now_s()),
+            Err(error) => (Outcome::Unreachable { error, second: "not tried: the task runs on another machine".to_owned() }, now_s()),
         };
     }
     let (mut state, mut evidence) = match crate::remote::task_retired(settings, task) {
@@ -1206,51 +1226,51 @@ fn attempt(
         }
     }
     // A missing or stuck agent reads no messages, so its mail goes to its manager.
-    let sent = match state {
-        "missing" | "stuck" | "error" => Err(format!("the agent is {state}: {evidence}")),
-        _ => omnigent::send_now_traced(settings, &plan.target, text, trace),
+    let error = match state {
+        "missing" | "stuck" | "error" => format!("the agent is {state}: {evidence}"),
+        _ => match send(&plan.target, text) {
+            Tried::Got { at_s } => return (Outcome::Delivered, at_s),
+            Tried::Unknown(error) => return unknown(error),
+            Tried::Not(error) => error,
+        },
     };
-    let Err(error) = sent else {
-        return Outcome::Delivered;
-    };
-    let second = match &plan.fallback {
-        Some(manager) => omnigent::send_now_traced(
-            settings,
-            manager,
-            &decide::rerouted(task, &error, text),
-            trace,
-        ),
-        None => Err("no manager to fall back to".to_owned()),
+    if patient && omnigent::no_answer(&error) {
+        return (Outcome::NoAnswer { error }, now_s());
+    }
+    let rerouted = decide::rerouted(task, &error, text);
+    let mut second = match &plan.fallback {
+        Some(manager) => send(manager, &rerouted),
+        None => Tried::Not("no manager to fall back to".to_owned()),
     };
     // A retired machine's task whose manager was there too: the main manager takes its mail, so it does not stay undeliverable.
-    let second = match second {
-        Err(_) if crate::remote::task_retired(settings, task) => {
-            let main = settings::get(settings, "main_manager");
-            let main = match main.starts_with(omnigent::PREFIX) {
-                true => main.to_owned(),
-                false => store
-                    .load(main)
-                    .map(|manager| manager.address().to_owned())
-                    .unwrap_or_default(),
-            };
-            omnigent::send_now_traced(settings, &main, &decide::rerouted(task, &error, text), trace)
-        }
-        second => second,
-    };
+    if matches!(second, Tried::Not(_)) && crate::remote::task_retired(settings, task) {
+        let main = settings::get(settings, "main_manager");
+        let main = match main.starts_with(omnigent::PREFIX) {
+            true => main.to_owned(),
+            false => store
+                .load(main)
+                .map(|manager| manager.address().to_owned())
+                .unwrap_or_default(),
+        };
+        second = send(&main, &rerouted);
+    }
     match second {
-        Ok(()) => Outcome::Rerouted { error },
-        Err(second) => Outcome::Unreachable { error, second },
+        Tried::Got { at_s } => (Outcome::Rerouted { error }, at_s),
+        Tried::Not(second) | Tried::Unknown(second) => (Outcome::Unreachable { error, second }, now_s()),
     }
 }
 
-/// Try to deliver one pending block of a task and record the outcome; `false` when the task is to be retried later.
+/// Try to deliver one pending block of a task and record the outcome: whether it is settled (else the task is retried later), and whether it is not
+/// because Omnigent or Meta Harness gave no answer. While `patient`, nobody else gets or hears of a message for want of an answer.
 fn deliver_block(
     settings: &Settings,
     store: &Store,
     task: &Task,
     plan: &Plan,
     block: &[String],
-) -> bool {
+    key: &str,
+    patient: bool,
+) -> (bool, bool) {
     let name = &task.name;
     let zulip_id = match decide::source_of(&block[0]) {
         Source::Mail(file) => Path::new(file)
@@ -1307,7 +1327,7 @@ fn deliver_block(
         {
             log(&error);
         }
-        return false;
+        return (false, false);
     }
     let reply = match decide::source_of(&block[0]) {
         Source::Mail(file) => {
@@ -1322,17 +1342,18 @@ fn deliver_block(
             log(&format!(
                 "a block in {name} names a stored email that cannot be read: {error}"
             ));
-            return false;
+            return (false, false);
         }
     };
-    let sent_s = crate::replies::now_s();
-    let outcome = attempt(
+    let (outcome, sent_s) = attempt(
         settings,
         store,
         task,
         plan,
         &text,
         reply.as_deref(),
+        key,
+        patient,
         trace.as_ref(),
     );
     if let (Outcome::Delivered, Source::Mail(_)) = (&outcome, decide::source_of(&block[0]))
@@ -1351,6 +1372,7 @@ fn deliver_block(
             "message rerouted",
             serde_json::json!({"to": plan.fallback, "block": block[0], "error": error}),
         ),
+        Outcome::NoAnswer { error } => ("message failed", serde_json::json!({"to": plan.target, "block": block[0], "error": error})),
         Outcome::Unreachable { error, second } => (
             "message failed",
             serde_json::json!({"to": plan.target, "block": block[0], "error": error, "fallback_error": second}),
@@ -1376,7 +1398,12 @@ fn deliver_block(
             log(&format!("{error}; the answer to {mail} will not be chased"));
         }
     }
-    settled.delivered
+    let no_answer = match &outcome {
+        Outcome::NoAnswer { .. } => true,
+        Outcome::Unreachable { error, .. } => omnigent::no_answer(error),
+        Outcome::Delivered | Outcome::Rerouted { .. } => false,
+    };
+    (settled.delivered, no_answer)
 }
 
 impl MailIntake {
@@ -1499,13 +1526,13 @@ impl Watcher {
     fn deliver_pending(&mut self, settings: &Settings, store: &Store) -> Result<(), String> {
         let database = crate::database::Database::open(&store.state_dir.join("amh.sqlite3"))?;
         let through = database.latest_event_id()?;
-        if self.pending_events == Some(through) && self.failed_at.is_empty() {
+        if self.pending_events == Some(through) && self.retry_at.is_empty() {
             return Ok(());
         }
         let mut queued = database.pending_messages("block")?;
         queued.add_all(database.pending_messages("human")?);
         if queued.is_empty() {
-            self.failed_at.clear();
+            self.retry_at.clear();
             self.pending_events = Some(through);
             return Ok(());
         }
@@ -1526,9 +1553,9 @@ impl Watcher {
                 continue;
             };
             if self
-                .failed_at
+                .retry_at
                 .get(name)
-                .is_some_and(|failed| failed.elapsed() < retry)
+                .is_some_and(|at| *at > Instant::now())
             {
                 continue;
             }
@@ -1554,10 +1581,10 @@ impl Watcher {
             if message["channel"] == "human"
                 && let Err(error) = &read
             {
-                if self.failed_at.get(mail).is_none_or(|failed| failed.elapsed() >= retry) {
+                if self.retry_at.get(mail).is_none_or(|at| *at <= Instant::now()) {
                     log(&format!("{name}: the human's message {mail} cannot be read, so it waits: {error}"));
                     database.finish_message(id, false, "its text cannot be read")?;
-                    self.failed_at.insert(mail.to_owned(), Instant::now());
+                    self.retry_at.insert(mail.to_owned(), Instant::now() + retry);
                     let text = format!("A message of yours to {} was not delivered: its text ({mail}) cannot be read here ({error}). Please send it again.", task.tag());
                     tell_human_once(settings, store, task, &format!("unreadable {mail}"), &text);
                 }
@@ -1635,7 +1662,7 @@ impl Watcher {
                     && error.contains(crate::meant::CHANGED)
                 {
                     log(&format!("{name}: termination ({mail}) tried again soon: {error}"));
-                    self.failed_at.insert(name.to_owned(), Instant::now());
+                    self.retry_at.insert(name.to_owned(), Instant::now() + retry);
                     continue;
                 }
                 let closed = dropped.and_then(|()| crate::agents::close_task(settings, store, &meant, false, false, false));
@@ -1711,7 +1738,7 @@ impl Watcher {
                         // `replace` succeeds whenever its own new agent has the task, so no agent has this order: it must stay.
                         // If somebody else replaced the agent meanwhile, the next pass sees that one.
                         log(&format!("{name}: replacing its agent on {mail} failed, retried later: {error}"));
-                        self.failed_at.insert(name.to_owned(), Instant::now());
+                        self.retry_at.insert(name.to_owned(), Instant::now() + retry);
                         // The human must not be left in silence while this is retried.
                         if !error.contains(omnigent::NO_SLOT) && !error.contains(crate::meant::CHANGED) {
                             let text = decide::replace_failed_text(name, &error, chinese(settings, name, &own));
@@ -1721,8 +1748,17 @@ impl Watcher {
                 }
                 continue;
             }
-            if deliver_block(settings, store, task, &plan, &block) {
-                self.failed_at.remove(name);
+            // The same at each try; the text is in it since a restored database gives numbers out again.
+            let key = format!("message:{id}:{}", omnigent::stable_id(mail));
+            let began = Instant::now();
+            let since = self.no_answer_since.get(name).copied().unwrap_or(began);
+            let (patient, _) = decide::no_answer_retry(since.elapsed().as_secs(), 0);
+            let (settled, no_answer) = deliver_block(settings, store, task, &plan, &block, &key, patient);
+            if !no_answer {
+                self.no_answer_since.remove(name);
+            }
+            if settled {
+                self.retry_at.remove(name);
                 let _lock = store.lock()?;
                 let _site = crate::store::Phase::new("watch.line1232");
                 // `amh stop` may have dropped the message meanwhile; a crash before this line delivers it again.
@@ -1738,10 +1774,18 @@ impl Watcher {
                     false,
                     "delivery did not settle; see delivery events",
                 )?;
-                self.failed_at.insert(name.to_owned(), Instant::now());
+                let wait = match no_answer {
+                    true => {
+                        self.no_answer_since.insert(name.to_owned(), since);
+                        let (_, soon_s) = decide::no_answer_retry(since.elapsed().as_secs(), began.elapsed().as_secs());
+                        Duration::from_secs(soon_s)
+                    }
+                    false => retry,
+                };
+                self.retry_at.insert(name.to_owned(), Instant::now() + wait);
             }
         }
-        self.failed_at
+        self.retry_at
             .retain(|name, _| queued.iter().any(|message| message["target"] == *name || message["text"] == *name));
         self.pending_events = Some(through);
         Ok(())
@@ -2356,6 +2400,11 @@ fn through_pause(waiting: &[(u64, String, String)]) -> BTreeSet<u64> {
     allowed
 }
 
+/// What names a post in the agents' channel at each try to deliver it.
+fn post_key(id: u64) -> String {
+    format!("zulip:{id}")
+}
+
 /// Hand each post in the agents' Zulip channel (`zulip.agent_stream`) to the agent of the open task its topic names, else to the main manager.
 ///
 /// Agents on other machines write there. The cursor (`amh-zulip-agents-cursor.txt`) moves past a post only once its agent took it, so a failed send is tried again: at least once.
@@ -2379,8 +2428,8 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
             return true;
         }
         let sent = match quoted.contains(id) {
-            true => omnigent::send_through_pause(settings, to, text, None),
-            false => omnigent::send(settings, to, text),
+            true => omnigent::send_through_pause(settings, to, text, Some(&post_key(*id))),
+            false => omnigent::send_keyed(settings, to, text, &post_key(*id)),
         };
         match sent {
             Ok(()) => {
@@ -2473,7 +2522,7 @@ fn take_in_agent_posts(settings: &Settings, store: &Store) -> Result<(), String>
                     let text = agent_post_text(settings, stream, &post);
                     let sent = match blocked.contains_key(&to) {
                         true => Err("earlier posts to it are still waiting".to_owned()),
-                        false => omnigent::send(settings, &to, &text),
+                        false => omnigent::send_keyed(settings, &to, &text, &post_key(id)),
                     };
                     match sent {
                         Ok(()) => log(&format!("Zulip agent post {id} -> {to}")),
@@ -2895,7 +2944,8 @@ mod reboot_tests {
 
 pub fn run() -> u8 {
     let mut watcher = Watcher {
-        failed_at: BTreeMap::new(),
+        retry_at: BTreeMap::new(),
+        no_answer_since: BTreeMap::new(),
         pending_events: None,
     };
     let mut jobs = crate::jobs::Jobs::default();
@@ -3255,12 +3305,12 @@ mod tests {
             let body = r#"{"status":"idle","harness":"claude-native","model_override":"m","reasoning_effort":"low","workspace":"/tmp"}"#;
             write!(socket, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len()).map_err(|error| error.to_string())
         });
-        let mut watcher = super::Watcher { failed_at: BTreeMap::new(), pending_events: None };
+        let mut watcher = super::Watcher { retry_at: BTreeMap::new(), no_answer_since: BTreeMap::new(), pending_events: None };
         watcher.deliver_pending(&settings, &store)?;
         swap.join().map_err(|_| "the server panicked")??;
         assert_eq!(store.load("t.md")?.address(), "omnigent://new");
         assert_eq!(crate::database::Database::open(&path)?.pending_messages("human")?.len(), 1, "the order is lost");
-        assert!(watcher.failed_at.contains_key("t.md"), "nothing tries it again");
+        assert!(watcher.retry_at.contains_key("t.md"), "nothing tries it again");
         fs::remove_dir_all(root)?;
         Ok(())
     }

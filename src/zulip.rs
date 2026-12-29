@@ -890,6 +890,7 @@ pub fn send(
     if sender != mail::WATCHER {
         recent_duplicate(state, tag, subject, body)?;
     }
+    let written = body;
     // A `[switch: TASK]` line also works without `.md`: it names the task's topic, which must exist before the client follows it.
     let body = &switch_lines(body);
     if let Some(target) = switch_target(body).filter(|target| target != tag)
@@ -968,6 +969,29 @@ pub fn send(
         .map(|(_, value)| value.clone())
         .unwrap_or_default();
     let narrow = narrow_for(&fields);
+    // Kept before it is posted, so a kill at any moment loses no message; the lock tells `drain_pending` that it is being sent.
+    let (path, _sending) = {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let folder = state.join("amh-zulip-pending");
+        let keep = || {
+            fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
+            let path = folder.join(format!("{}.json", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+            // Under another name until it is whole and locked.
+            let new = path.with_extension("new");
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+            file.lock()?;
+            let pending = json!({"tag":tag,"subject":subject,"body":written,"sender":sender,"fields":fields,"status":"delivery_unknown_or_refused"});
+            file.write_all(pending.to_string().as_bytes())?;
+            fs::rename(&new, &path)?;
+            Ok::<_, std::io::Error>((path, file))
+        };
+        keep().map_err(|error| format!("cannot keep the Zulip message before sending it: {error}"))?
+    };
+    // Only now: a send that ends before this leaves no mark, so it can be repeated.
+    if sender != mail::WATCHER {
+        mark_sent(state, tag, subject, written)?;
+    }
     // Older queued messages go first, so a new one never overtakes them.
     for line in drain_pending(settings, state) {
         eprintln!("amh: {line}");
@@ -995,24 +1019,6 @@ pub fn send(
     let result = match sent {
         Ok(result) => result,
         Err(error) => {
-            use std::io::Write;
-            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-            let folder = state.join("amh-zulip-pending");
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&folder)
-                .map_err(|failure| format!("{error}; cannot preserve Zulip send: {failure}"))?;
-            let stamp = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
-            let path = folder.join(format!("{stamp}.json"));
-            let pending = json!({"tag":tag,"subject":subject,"body":body,"sender":sender,"fields":fields,"error":error,"status":"delivery_unknown_or_refused"});
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .and_then(|mut file| file.write_all(pending.to_string().as_bytes()))
-                .map_err(|failure| format!("{error}; cannot preserve Zulip send: {failure}"))?;
             return Err(format!(
                 "{error}; payload retained at {}. The watcher will retry it automatically (and drop it after 24 h); do not resend it yourself",
                 path.display()
@@ -1022,6 +1028,9 @@ pub fn send(
     let id = result["id"]
         .as_u64()
         .ok_or("Zulip response has no message ID")?;
+    if let Err(error) = forget(&path) {
+        eprintln!("amh: Zulip message {id} sent, but {} could not be removed: {error}", path.display());
+    }
     if sender != mail::WATCHER
         && let Err(error) = mail::record_sent(settings, state, tag)
     {
@@ -1090,6 +1099,11 @@ pub fn drain_pending(settings: &Settings, state: &Path) -> Vec<String> {
     let mut log = Vec::new();
     for path in paths {
         let name = path.display().to_string();
+        // `send` holds the lock while it works on the message.
+        let Ok(file) = fs::File::open(&path) else { continue };
+        if file.try_lock().is_err() {
+            continue;
+        }
         if pending_age_s(&path, now_ns).is_some_and(|age| age > PENDING_MAX_AGE_S) {
             let stale = folder.join("stale");
             let moved = fs::create_dir_all(&stale)
@@ -1129,6 +1143,14 @@ pub fn drain_pending(settings: &Settings, state: &Path) -> Vec<String> {
             log.push(format!("Zulip pending {name}: no content; left in place"));
             continue;
         };
+        let word = |key: &str| pending[key].as_str().unwrap_or_default();
+        // The sender may have been killed before it did this.
+        if word("sender") != mail::WATCHER
+            && recent_duplicate(state, word("tag"), word("subject"), word("body")).is_ok()
+            && let Err(error) = mark_sent(state, word("tag"), word("subject"), word("body"))
+        {
+            log.push(format!("Zulip pending {name}: {error}"));
+        }
         // During an outage a retry can be answered 503 yet saved, so blind retries post copies; post again only when the channel shows the message missing.
         match delivered(settings, &narrow_for(&fields), &content) {
             Ok(Some(_)) => {
@@ -1136,6 +1158,8 @@ pub fn drain_pending(settings: &Settings, state: &Path) -> Vec<String> {
                 log.push(format!("Zulip pending {name}: already delivered; removed"));
                 continue;
             }
+            // Its sender may have been killed just now, with the post still on its way.
+            Ok(None) if pending_age_s(&path, now_ns).is_some_and(|age| age < 10) => continue,
             Ok(None) => {}
             Err(error) => {
                 log.push(format!("Zulip pending {name}: cannot tell whether it arrived ({error}); left for the next pass"));
@@ -1585,37 +1609,49 @@ pub fn own_text(body: &str) -> String {
 
 const DUPLICATE_WINDOW_S: i64 = 30 * 60;
 
-/// Refuse an identical send from the same task within the window, and record this attempt.
-/// Attempts are logged before posting, so the guard holds even when a retained payload is moved away.
-fn recent_duplicate(state: &Path, tag: &str, subject: &str, body: &str) -> Result<(), String> {
+fn recent_sends(state: &Path) -> std::path::PathBuf {
+    state.join("amh-zulip-recent.jsonl")
+}
+
+fn digest(tag: &str, subject: &str, body: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (tag, mail::bare(subject).trim(), body.trim()).hash(&mut hasher);
-    let digest = format!("{:016x}", hasher.finish());
-    let path = state.join("amh-zulip-recent.jsonl");
+    format!("{:016x}", hasher.finish())
+}
+
+/// Refuse an identical send from the same task within the window.
+fn recent_duplicate(state: &Path, tag: &str, subject: &str, body: &str) -> Result<(), String> {
+    let digest = digest(tag, subject, body);
     let now = chrono::Utc::now().timestamp();
-    let old = fs::read_to_string(&path).unwrap_or_default();
-    let mut kept: Vec<String> = Vec::new();
-    for line in old.lines() {
-        let Ok(entry) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let at = entry["at"].as_i64().unwrap_or(0);
-        if now - at >= DUPLICATE_WINDOW_S {
-            continue;
-        }
-        if entry["digest"] == digest.as_str() {
-            return Err(format!(
-                // A failed send is not reported as sent: it is queued and delivered by amh itself, so a resend would only add a copy.
-                "refused: this task already sent this exact message {} min ago, or it failed and amh queued it, delivering it by itself once Zulip is back (`amh mail unread` shows it once arrived); do not resend it",
-                (now - at) / 60
-            ));
-        }
-        kept.push(line.to_owned());
+    let recent = fs::read_to_string(recent_sends(state)).unwrap_or_default();
+    let sent = recent
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry["digest"] == digest.as_str())
+        .map(|entry| now - entry["at"].as_i64().unwrap_or(0))
+        .find(|age_s| *age_s < DUPLICATE_WINDOW_S);
+    match sent {
+        None => Ok(()),
+        Some(age_s) => Err(format!(
+            // A failed send is not reported as sent: it is queued and delivered by amh itself, so a resend would only add a copy.
+            "refused: this task already sent this exact message {} min ago, or it failed and amh queued it, delivering it by itself once Zulip is back (`amh mail unread` shows it once arrived); do not resend it",
+            age_s / 60
+        )),
     }
-    kept.push(json!({"digest": digest, "at": now}).to_string());
-    fs::write(&path, kept.join("\n") + "\n")
-        .map_err(|error| format!("cannot record Zulip send attempt: {error}"))
+}
+
+/// Record a send for `recent_duplicate`, before it is posted, so the guard holds even when a retained payload is moved away.
+fn mark_sent(state: &Path, tag: &str, subject: &str, body: &str) -> Result<(), String> {
+    let now = chrono::Utc::now().timestamp();
+    let recent = fs::read_to_string(recent_sends(state)).unwrap_or_default();
+    let mut kept: Vec<String> = recent
+        .lines()
+        .filter(|line| serde_json::from_str::<Value>(line).is_ok_and(|entry| now - entry["at"].as_i64().unwrap_or(0) < DUPLICATE_WINDOW_S))
+        .map(str::to_owned)
+        .gather();
+    kept.push(json!({"digest": digest(tag, subject, body), "at": now}).to_string());
+    fs::write(recent_sends(state), kept.join("\n") + "\n").map_err(|error| format!("cannot record Zulip send attempt: {error}"))
 }
 
 /// The retained payload of an uncertain send with the same tag, subject and body, if any.
@@ -1718,6 +1754,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("amh-dup-{}", std::process::id()));
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         recent_duplicate(&dir, "a", "s", "body")?;
+        recent_duplicate(&dir, "a", "s", "body")?;
+        super::mark_sent(&dir, "a", "s", "body")?;
         assert!(recent_duplicate(&dir, "a", "s", "body").is_err());
         recent_duplicate(&dir, "b", "s", "body")?;
         recent_duplicate(&dir, "a", "s", "other")?;
@@ -1774,6 +1812,13 @@ mod tests {
         assert!(log[0].contains("moved to stale/"), "{log:?}");
         assert!(folder.join("stale/1000.json").exists());
         assert!(!folder.join("1000.json").exists());
+        // A message that `send` still works on is left alone.
+        fs::write(folder.join("2000.json"), "{}")?;
+        let sending = fs::File::open(folder.join("2000.json"))?;
+        sending.lock()?;
+        assert!(drain_pending(&Settings::new(), &state).is_empty() && folder.join("2000.json").exists());
+        drop(sending);
+        assert_eq!(drain_pending(&Settings::new(), &state).len(), 1);
         fs::remove_dir_all(&state)?;
         Ok(())
     }

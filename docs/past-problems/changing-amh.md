@@ -13,8 +13,8 @@ messages
     - give each message one key, kept over retries; put a hash of the text in
         it, as a restored database hands out row numbers again
 - a message was taken for delivered because an earlier one had the same words
-    - found by a simulation; `outbox::reached` asks the text only when
-        no other message has it
+    - found by a simulation; `outbox::reached` counts them, and
+        takes off what else was sent with these words
 - a message came up to 6 times: the check for an earlier arrival failed, and
     that counted as "not arrived"
     - "cannot tell" is a third answer: wait
@@ -22,6 +22,14 @@ messages
     nobody was told: the list of errors to
     wait out did not have amh's own words "Omnigent is unreachable"
     - test `no_message_dies_of_an_outage`
+- an agent's answer never reached the human: the post was marked as sent,
+    then amh was killed before posting it
+    - write down what you will do, do it, then
+        remove the note (`amh-zulip-pending`); a mark "done"
+        before the deed loses it
+- the human's message came again, up to 7 times, and was answered as often
+    - it went out without a key, and a lost answer or a kill meant "not sent"
+    - `outbox::human_tried` before each try
 - 1 refused or unreadable message stopped all later ones
     - a loop or cursor ended at the first failure
     - set that one aside with a log line, go on with the next
