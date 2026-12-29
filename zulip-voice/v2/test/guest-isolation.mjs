@@ -400,6 +400,15 @@ await assert.rejects(createRelay({api: z.api(ID.RELAY_BOT), humanId: ID.HUMAN, b
   await sleep(100); await send('waited-0000006', {texts: ['First one.']});
   for (const start = Date.now(); Date.now() - start < 5000 && renders.length < 4; ) await sleep(10);
   assert.deepEqual(renders, ['First one.', 'Second one.', 'Third one.', 'Fourth one.']);
+  // look-ahead for other threads came first and is long: the next piece of what plays now waits for the one render in progress at most
+  renders.length = 0;
+  await send('warm-000000001', {texts: ['Other one.', 'Other two.', 'Other three.', 'Other four.'], ahead: true, warm: true});
+  await send('warm-000000002', {texts: ['Another one.'], ahead: true, warm: true});
+  for (const start = Date.now(); Date.now() - start < 5000 && renders.length < 1; ) await sleep(5);
+  await send('ahead-00000006', {texts: ['Playing two.'], ahead: true});
+  for (const start = Date.now(); Date.now() - start < 8000 && !['warm-000000001', 'warm-000000002', 'ahead-00000006'].every(has); ) await sleep(10);
+  assert.ok(renders.indexOf('Playing two.') >= 0 && renders.indexOf('Playing two.') <= 2, 'the next piece waited behind other threads: ' + JSON.stringify(renders));
+  assert.equal(renders.length, 6, JSON.stringify(renders));
   // a page asks for the first chunk of a new message while the relay prepares that chunk by itself: one render answers both
   renders.length = 0;
   const news = 'A chunk that the relay prepares by itself. ' + 'It is long enough to be cut into pieces of whole sentences for the speech engine. '.repeat(4);

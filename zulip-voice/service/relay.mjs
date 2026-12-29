@@ -61,7 +61,7 @@ export function parseRequest(message, humanId, streamId) {
   if (request.op === 'tts' && request.texts !== undefined) {
     if (!Array.isArray(request.texts) || !request.texts.length || request.texts.length > (request.proactive ? MAX_TAIL_BATCH : MAX_BATCH) || request.texts.some(t => typeof t !== 'string' || !t.trim()) || request.texts.join('').length > (request.proactive ? 4 * MAX_TEXT_CHARS : MAX_TEXT_CHARS)) return invalid;
   } else if (request.op === 'tts' && (typeof request.text !== 'string' || !request.text.trim() || request.text.length > MAX_TEXT_CHARS)) return invalid;
-  if (request.op === 'tts' && request.ahead !== undefined && typeof request.ahead !== 'boolean') return invalid;
+  if (request.op === 'tts' && [request.ahead, request.warm].some(x => x !== undefined && typeof x !== 'boolean')) return invalid;
   if (request.op === 'stt' && (typeof request.uri !== 'string' || (request.prompt !== undefined && (typeof request.prompt !== 'string' || request.prompt.length > 200)) || (request.kws !== undefined && typeof request.kws !== 'boolean') || (request.noise !== undefined && typeof request.noise !== 'boolean') || (request.background !== undefined && typeof request.background !== 'boolean') || (request.preview !== undefined && typeof request.preview !== 'boolean') || (request.lang !== undefined && !['en', 'zh'].includes(request.lang)))) return invalid;
   if (request.op === 'send' && (typeof request.topic !== 'string' || !request.topic || request.topic.length > 200 || !Array.isArray(request.items) || !request.items.length || request.items.length > MAX_SEND_ITEMS || request.items.some(i => typeof i?.text !== 'string' && typeof i?.uri !== 'string'))) return invalid;
   if (request.op === 'send' && ['cancelWord', 'commandWord'].some(k => request[k] !== undefined && (typeof request[k] !== 'string' || request[k].length > 40 || !/^[a-z]+$/.test(request[k])))) return invalid;
@@ -260,7 +260,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   const tenantNamed = name => tenants.find(t => t.name === (name ?? '')) ?? human;
   let saving = Promise.resolve();
   const save = () => { saving = saving.catch(() => {}).then(async () => { await writeFile(statePath + '.tmp', JSON.stringify(records), {mode: 0o600}); await rename(statePath + '.tmp', statePath); }); return saving; };
-  const pools = {stt: createPool(2), sttPreview: createPool(1), sttBg: createPool(1), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3)), ttsAhead: createPool(1), ttsBg: createPool(1)};   // TTS a human waits for and proactive renders have separate pools: a long proactive bundle never holds the slot an explicit request needs
+  const pools = {stt: createPool(2), sttPreview: createPool(1), sttBg: createPool(1), tts: createPool(Number(globalThis.process.env.VOICE_TTS_CONCURRENCY || 3)), ttsAhead: createPool(1), ttsWarm: createPool(1), ttsBg: createPool(1)};   // TTS a human waits for and proactive renders have separate pools: a long proactive bundle never holds the slot an explicit request needs
   // `preview`: the growing piece while the human still talks. Its final version used to be transcribed beside or behind it, and a short clip waited seconds for a place:
   // a preview has its own place here, and the worker lets every other clip go first (`X-Background`).
   const sttBusy = () => [pools.stt, pools.sttPreview].some(p => p.stats().running + p.stats().waiting > 0);
@@ -268,6 +268,8 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   let explicitTts = 0;
   /** Look-ahead TTS requests (`ahead`: chunks a page asks for before it needs them) accepted and not yet finished: they yield to `explicitTts`, proactive renders yield to them. */
   let aheadTts = 0;
+  /** Those of them for what may be played later (`warm`: other threads, prompts): they yield to look-ahead of what plays now, else its next piece waits behind them and is missing when its turn comes. */
+  let warmTts = 0;
   /** Rendered WAVs of short texts by normalized text (topic names said at a switch, prompts): a repeat needs no worker call. Bounded, oldest dropped first. */
   const wavCache = new Map();
   const WAV_CACHE_MAX = 300, WAV_CACHE_CHARS = 80;
@@ -275,8 +277,8 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
   const cachePut = (text, wav) => { if (text.length > WAV_CACHE_CHARS) return; wavCache.delete(cacheKey(text)); wavCache.set(cacheKey(text), wav); while (wavCache.size > WAV_CACHE_MAX) wavCache.delete(wavCache.keys().next().value); };
   /** Resolves once no STT job runs or waits: proactive TTS yields to dictation (on a Mac both share the CPU). */
   const sttIdle = async () => { while (sttBusy()) await new Promise(r => setTimeout(r, 50)); };
-  /** Proactive work waits here before each worker call: STT and explicit TTS (what a human waits for) always go first. */
-  const humanIdle = async (ahead = false, key = null) => { while (!wanted.has(key) && (explicitTts > 0 || (!ahead && aheadTts > 0) || sttBusy())) await new Promise(r => setTimeout(r, 25)); };
+  /** Proactive work waits here before each worker call: STT and explicit TTS (what a human waits for) always go first, then look-ahead (`rank` 2), then `warm` (1), then the rest (0). */
+  const humanIdle = async (rank = 0, key = null) => { while (!wanted.has(key) && (explicitTts > 0 || (rank < 2 && aheadTts > 0) || (rank < 1 && warmTts > 0) || sttBusy())) await new Promise(r => setTimeout(r, 25)); };
   /** Texts (cache keys) rendered as proactive work that a page asked for meanwhile: they no longer yield, the page waits for that very render. */
   const wanted = new Set();
   /** A proactive text cut into worker calls of whole sentences, about `max` chars each, so a waiting explicit request starts within one piece's render time (well under 1 s for 200 chars). A trailing U+2029 paragraph mark stays on the last piece. */
@@ -361,7 +363,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
         if (hit) { wavs.push(hit); cached++; continue; }
         // A look-ahead request that reached the relay first must not hold the one render slot for all its chunks while the chunk the human
         // waits for queues behind it (a long loading sound). Look-ahead renders text by text, each after what a human waits for.
-        if (request.ahead) await humanIdle(true);
+        if (request.ahead) await humanIdle(request.warm ? 1 : 2);
         const wav = madeWav(text) ?? await renderShared(text);   // looked up again: the wait above may have been for this very text
         keepMade(cacheKey(text), wav, ASKED_KEEP_MS);
         wavs.push(wav);
@@ -373,7 +375,7 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       if (!job) {
         job = (async () => {
           const parts = [];
-          for (const piece of proactivePieces(text)) { await humanIdle(false, key); parts.push(await renderOne(piece)); }
+          for (const piece of proactivePieces(text)) { await humanIdle(0, key); parts.push(await renderOne(piece)); }
           return parts.length === 1 ? parts[0] : bundleWavs(parts).bytes;
         })().finally(() => { rendering.delete(key); wanted.delete(key); });
         rendering.set(key, job);
@@ -710,13 +712,13 @@ export async function createRelay({api, humanId, botId, agentBotId = botId, stre
       await save();
       const enqueuedMs = now();
       const eventLagMs = message.timestamp ? Math.max(0, now() - message.timestamp * 1000) : null;
-      const ahead = request.op === 'tts' && !request.proactive && request.ahead === true, explicit = request.op === 'tts' && !request.proactive && !ahead;
+      const ahead = request.op === 'tts' && !request.proactive && request.ahead === true, warm = ahead && request.warm === true, explicit = request.op === 'tts' && !request.proactive && !ahead;
       if (explicit) explicitTts++;
-      if (ahead) aheadTts++;
+      if (warm) warmTts++; else if (ahead) aheadTts++;
       // The page sends the chunk it waits for and the look-ahead behind it
       // together, and the look-ahead got here up to 0.1 s earlier, so its first chunk was rendered first. It starts a moment later: what a page waits for is then known.
       // A single chunk is the second of a message, needed about 5 s after the first: longer look-ahead requests wait once more as long, for it.
-      const start = () => (request.op === 'stt' && request.background ? pools.sttBg : request.op === 'stt' && request.preview ? pools.sttPreview : request.op === 'tts' && request.proactive ? pools.ttsBg : ahead ? pools.ttsAhead : pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant).finally(() => { if (explicit) explicitTts--; if (ahead) aheadTts--; }));
+      const start = () => (request.op === 'stt' && request.background ? pools.sttBg : request.op === 'stt' && request.preview ? pools.sttPreview : request.op === 'tts' && request.proactive ? pools.ttsBg : warm ? pools.ttsWarm : ahead ? pools.ttsAhead : pools[request.op] ?? pools.stt).add((request.proactive ? 1 : 0) + (tenant.human ? 0 : GUEST_PRIORITY_PENALTY), () => process(request, record, now() - enqueuedMs, eventLagMs, tenant).finally(() => { if (explicit) explicitTts--; if (warm) warmTts--; else if (ahead) aheadTts--; }));
       if (ahead) setTimeout(start, request.texts?.length > 1 ? 2 * AHEAD_GRACE_MS : AHEAD_GRACE_MS); else start();
     },
     /**

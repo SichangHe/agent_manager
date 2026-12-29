@@ -61,6 +61,7 @@ pre-rendered speech for agent messages
 
 limits and ordering
 - STT: 2 at once; TTS: 3 at once; explicit requests run before proactive ones
+- `"ahead":true` on a `tts` request: look-ahead of what plays now, made after every request that is waited for; with `"warm":true` too: speech that may be played later (other threads, prompts), made after that look-ahead, text by text
 - at most 200 live items; the oldest proactive ones are evicted first
 - Zulip HTTP 429 is waited out, not failed
 - state: `requests.json` in `VOICE_RELAY_STATE` (ids seen, upload and result message ids for cleanup)

@@ -86,12 +86,13 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
     if (ready().length || p.dont_block === true) return ok({events: ready()});
     return new Promise(resolve => {
       const timer = setTimeout(() => { pollers.delete(entry); resolve(ok({events: [{id: p.last_event_id, type: 'heartbeat'}]})); }, 4000);   // real Zulip sends a heartbeat after ~50 s
+      if (stallNext && stallNext(p)) { stallNext = null; clearTimeout(timer); return; }
       const entry = {lastEventId: p.last_event_id, stall: () => clearTimeout(timer), resolve: () => { clearTimeout(timer); resolve(ok({events: ready()})); }, abort: () => { clearTimeout(timer); resolve({abort: true}); }};
       pollers.add(entry);
     });
   }
 
-  let uploadSeq = 0;
+  let uploadSeq = 0, stallNext = null;
   let answerMs = 0;   // every answer takes this long (`setAnswerMs`), as on a phone
   const holds = [];   // {pred, after, gate}: `hold()`
   /** One API call from the page. `p` holds the decoded fields. A held call waits for its release: before it is handled (`after: false`), or handled now and answered on release (`after: true`: a stale answer). */
@@ -174,6 +175,8 @@ export function createFake({ttsMsPerChunk = 1500, maxSendParts = 40, audioUrl, k
     /** The polls open now never answer (the network dropped them without a word); later ones work. */
     /** The open polls never answer any more; returns how many there were. */
     stallPolls: () => { const n = pollers.size; for (const p of pollers) p.stall(); pollers.clear(); return n; },
+    /** The next poll for which `pred` is true, once its events are up to date, never answers. */
+    stallPollWhen: pred => { stallNext = pred; },
     setAnswerMs: ms => { answerMs = ms; },
     /** Closed threads told in further messages: `lists` of names, one message each. */
     setClosedMore: lists => { routing.more = lists.map(names => post({sender: RELAY_BOT, stream: RELAY, topic: 'amh-state', content: JSON.stringify({closed_more: names}), unread: false})); return routing.more; },

@@ -197,7 +197,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
         if (ms) { await new Promise(r => setTimeout(r, ms)); continue; }
         const list = warmQueue.shift(), first = list[0], key = `${first.msgId}:${first.idx}`;
         if (bundleOf(first)) continue;
-        const r = await oneAtATime(() => voice.ttsBatch(list.map(x => x.text), {ahead: true}));
+        const r = await oneAtATime(() => voice.ttsBatch(list.map(x => x.text), {warm: true}));
         if (!r.ok) { warmedKeys.delete(key); continue; }
         localParts.set(key, {...r.clip, messageId: first.msgId, firstIdx: first.idx});
         warmed.push(key);
@@ -564,7 +564,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     async warmSay(texts) {
       for (const t of texts.map(x => x.replace(/[_-]/g, ' '))) {
         if (sayCache.has(t) || navigator.onLine === false) continue;
-        const r = await oneAtATime(() => voice.ttsBatch([t], {ahead: true}));
+        const r = await oneAtATime(() => voice.ttsBatch([t], {warm: true}));
         if (r.ok) sayCache.set(t, r.clip);
       }
     },

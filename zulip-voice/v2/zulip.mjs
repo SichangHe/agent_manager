@@ -93,7 +93,7 @@ export async function loadCore(url = new URL('./voice_core.wasm', import.meta.ur
 export function createEvents({core, zulip, log, eventTypes, onInit, onEvent, onState, onEarly = () => false}) {
   const STATES = ['connecting', 'live', 'retrying', 'offline'];
   const h = core.conn_new();
-  let queueId = null, registered = null, abort = null, timer = null, state = 'connecting', lastOkMs = 0, running = false, pollStartMs = 0;
+  let queueId = null, registered = null, abort = null, timer = null, state = 'connecting', lastOkMs = 0, running = false, pollStartMs = 0, newestMessage = 0;   // `newestMessage`: the highest message id an event brought
   /** `loading`: the state behind the queue is still being loaded (`live` says only that events come). */
   const info = () => ({state, loading: nLoading > 0, failures: core.conn_failures(h), queueId: core.conn_has_queue(h) ? queueId : null, lastOkAgoMs: lastOkMs ? Date.now() - lastOkMs : null, pollAgeMs: pollStartMs ? Date.now() - pollStartMs : null});
   /** Feeds one event to the core and performs the action it returns. */
@@ -143,6 +143,7 @@ export function createEvents({core, zulip, log, eventTypes, onInit, onEvent, onS
       for (const event of r.data.events) {
         if (event.id <= lastEventId) continue;
         maxId = Number.isNaN(maxId) ? event.id : Math.max(maxId, event.id);
+        if (event.type === 'message') newestMessage = Math.max(newestMessage, event.message.id);
         if (event.type === 'heartbeat' || (nLoading && onEarly(event))) continue;
         if (nLoading) waiting.push(event); else onEvent(event);
       }
@@ -154,12 +155,17 @@ export function createEvents({core, zulip, log, eventTypes, onInit, onEvent, onS
     else if (r.status === 429) { await zulip.gateClear(); feed(6, Date.now()); }   // rate limited: wait out the shared gate; not a connection failure
     else feed(7);
   }
-  /** The page just posted a message whose event must come by this connection: a poll open since before the post that has not returned `ECHO_MS` later is dead, and is asked again at once.
+  /** The page just posted message `id`, whose event must come by this connection: when it has not come `ECHO_MS` later, the poll is dead, and is asked again at once.
+   * The event is looked for, not the poll that was open at the post: that one can end with another event, and the one after it die.
    * (the network can drop a poll silently; its timeout comes after about a minute, and until then transcripts are read back late.) */
   const ECHO_MS = 3000;
-  function posted() {
-    const poll = pollStartMs;
-    if (poll) setTimeout(() => { if (running && pollStartMs === poll) kick(`no event for ${ECHO_MS / 1000}s after a post: the poll is dead`); }, ECHO_MS);
+  function posted(id) {
+    const queue = queueId;
+    setTimeout(() => { if (running && queueId === queue && pollStartMs && newestMessage < id) kick(`no event for ${ECHO_MS / 1000}s after a post: the poll is dead`); }, ECHO_MS);
+  }
+  /** An answer the page waits for is late: a poll that has said nothing for `ECHO_MS` may be dead though the post's own event came by the one before. */
+  function overdue(what) {
+    if (running && pollStartMs && Date.now() - pollStartMs >= ECHO_MS) kick(`${what} is late: the poll may be dead`);
   }
   /** A post begun at `atMs` failed on the network: a poll open since before it probably died with it (else ready-made speech stays unseen longer). A living poll loses nothing by asking again. */
   function postFailed(atMs) {
@@ -189,6 +195,7 @@ export function createEvents({core, zulip, log, eventTypes, onInit, onEvent, onS
     stop() { running = false; clearTimeout(timer); abort?.abort(); },
     kick,
     posted,
+    overdue,
     postFailed,
     info,
     queueId: () => core.conn_has_queue(h) ? queueId : null,

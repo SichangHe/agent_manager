@@ -21,7 +21,7 @@ export function packParts(items) {
   return out;
 }
 
-export function createVoice({zulip, cfg, log, onDelay, onPosted, onPostFailed}) {
+export function createVoice({zulip, cfg, log, onDelay, onPosted, onPostFailed, onOverdue}) {
   const pending = new Map();
   const bundles = new Map();
   const preparedWatchers = new Set();   // called after each prepared bundle
@@ -76,6 +76,10 @@ export function createVoice({zulip, cfg, log, onDelay, onPosted, onPostFailed}) 
     }
   }
 
+  /** A result not there this long after its request was posted: the event connection is asked again (cheap: one empty answer when it lives), then the newest messages are read.
+   * Most speech is back before; what waits longer is heard as silence, so a lost event must not add many seconds. */
+  const OVERDUE_MS = 4000, READ_BACK_MS = 6000;
+
   /** Posts a request and waits for its result: `{ok: true, result, totalMs, postMs}` or `{ok: false, error}`. `patient`: wait out a rate limit at the shared gate instead of failing. The timeout counts from the post.
    * `lateMs`: after a timeout the result is still taken for this long; the failure then carries `late`, a promise of the late result (`null` if none came). */
   async function request(op, fields, timeoutMs, id = newId(op), patient = false, lateMs = 0) {
@@ -84,8 +88,9 @@ export function createVoice({zulip, cfg, log, onDelay, onPosted, onPostFailed}) 
     const post = () => zulip.call('POST', 'messages', {type: 'stream', to: cfg.relayStreamId, topic: op, content: JSON.stringify({voice: 1, id, op, ...fields})});
     const posted = await (patient ? patiently(post) : post());
     if (!posted.ok) { pending.delete(id); if (posted.kind === 'network' || posted.kind === 'timeout') onPostFailed?.(sentAtMs); return {ok: false, error: posted.error}; }
-    onPosted?.();
-    for (const at of [8000, timeoutMs - 3000]) if (at > 0 && at < timeoutMs) setTimeout(() => { if (pending.has(id)) catchUp(); }, at);   // a missed result is read back before giving up
+    onPosted?.(posted.data.id);
+    setTimeout(() => { if (pending.has(id)) onOverdue?.(op); }, OVERDUE_MS);
+    for (const at of [READ_BACK_MS, timeoutMs - 3000]) if (at > 0 && at < timeoutMs) setTimeout(() => { if (pending.has(id)) catchUp(); }, at);   // a missed result is read back before giving up
     setTimeout(() => { if (pending.delete(id)) giveUp(null); }, timeoutMs);
     const postedMs = performance.now() - sentMs;
     const done = (result, late) => {
@@ -122,8 +127,9 @@ export function createVoice({zulip, cfg, log, onDelay, onPosted, onPostFailed}) 
 
   /** On-demand speech for several chunks in ONE request: `{ok: true, clip}` with `clip.texts`/`offsetsMs`; used when the service has no bundle.
    * `clip.req` (or `req` of a failure) says where the time went: `sentAt` (page clock), `attempts`, `late`, and the answering request's `roundTripMs`, `postMs` (posting the request),
-   * the relay's `lagMs` (Zulip to relay), `queueMs`, `workMs` (rendering + encoding + upload; `synthMs` is the GPU part when the relay says) and `backMs` (the result's way back to this page). */
-  async function ttsBatch(texts, {ahead = false} = {}) {
+   * the relay's `lagMs` (Zulip to relay), `queueMs`, `workMs` (rendering + encoding + upload; `synthMs` is the GPU part when the relay says) and `backMs` (the result's way back to this page).
+   * `ahead`: look-ahead of what plays now; `warm`: of what may be played later (other threads, prompts), made after it. */
+  async function ttsBatch(texts, {ahead = false, warm = false} = {}) {
     const sentAt = performance.now(), TIMEOUT = cfg.ttsTimeoutMs ?? 25000;
     const req = (r, attempts, late) => {
       const tm = r.result?.timings ?? {}, known = [r.postMs, tm.eventLagMs, tm.queueMs, tm.workMs].map(x => Number.isFinite(x) ? x : 0);
@@ -131,9 +137,10 @@ export function createVoice({zulip, cfg, log, onDelay, onPosted, onPostFailed}) 
         backMs: Number.isFinite(r.totalMs) ? Math.max(0, r.totalMs - known.reduce((a, b) => a + b, 0)) : undefined};
     };
     const ok = (r, attempts, late) => ({ok: true, clip: {...r.result, arrivedMs: Date.now(), req: req(r, attempts, late)}});
-    const first = await request('tts', {texts, ...(ahead ? {ahead: true} : {})}, TIMEOUT, undefined, true, cfg.ttsLateMs ?? 90000);   // patient: a rate limit is waited out at the shared gate, never retried clip by clip
+    const fields = {texts, ...(ahead || warm ? {ahead: true} : {}), ...(warm ? {warm: true} : {})};
+    const first = await request('tts', fields, TIMEOUT, undefined, true, cfg.ttsLateMs ?? 90000);   // patient: a rate limit is waited out at the shared gate, never retried clip by clip
     if (first.ok) return ok(first, 1, false);
-    const retry = request('tts', {texts, ...(ahead ? {ahead: true} : {})}, TIMEOUT, undefined, true);   // a second request, while the first's late answer is still taken: whichever comes first plays
+    const retry = request('tts', fields, TIMEOUT, undefined, true);   // a second request, while the first's late answer is still taken: whichever comes first plays
     const never = new Promise(() => {});
     const lateOk = first.late ? first.late.then(r => r?.ok ? r : never) : never;
     const r = await Promise.race([lateOk.then(x => ({x, late: true})), retry.then(x => ({x, late: false}))]);

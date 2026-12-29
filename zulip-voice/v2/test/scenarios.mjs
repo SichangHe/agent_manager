@@ -346,6 +346,18 @@ scenarios.deadPollIsNoticedByOurOwnPost = async ctx => {
   assert.ok(r.ok && r.ms < 6000, `the answer took ${r.ms} ms`);
   assert.match(await app.page.evaluate(() => window.__voice.log.text()), /the poll is dead/);
 };
+// The event of the page's own post came, and the poll after it died: the answer was ready soon and read back many seconds late, heard as silence inside a message.
+scenarios.pollThatDiesAfterOurPostIsNoticed = async ctx => {
+  const {fake, app} = await world(ctx);
+  await app.waitFor('a poll is open', () => window.__voice.events.info().pollAgeMs > 300, undefined, 15000);
+  await sleep(4000);   // the posts of the start are answered, and their own checks are over
+  fake.holdRelay(req => req.op === 'ping');
+  fake.stallPollWhen(() => true);
+  setTimeout(() => fake.holdRelay(false), 1000);
+  const r = await app.page.evaluate(async () => { const t = performance.now(), r = await window.__voice.voice.ping(); return {ok: !!r.ok, ms: Math.round(performance.now() - t)}; });
+  assert.ok(r.ok && r.ms < 5500, `the answer took ${r.ms} ms`);
+  assert.match(await app.page.evaluate(() => window.__voice.log.text()), /the poll may be dead/);
+};
 // Speech requests that failed on the network took the poll with them, noticed only seconds later. A post that fails on the network asks the poll again at once.
 scenarios.failedPostAsksThePollAgain = async ctx => {
   const {app} = await world(ctx);
