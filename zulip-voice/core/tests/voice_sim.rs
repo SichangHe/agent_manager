@@ -4,7 +4,7 @@
 //! no control word in a sent text, reading never started inside a session, and (once calm) reading not stuck held with no session open.
 //! Also: the Verus-checked reply ledger agrees with the session; every dictated word ends up exactly once (`fuzz_dictated_words_end_up_once`);
 //! the flaky-race class of the e2e runs (a polling shell, a reload mid-utterance, the announce and thread change of a switch in either order) is explored by seed.
-//! `SIM_RUNS=N`, `SIM_SEED=S` as in the other simulations.
+//! `SIM_RUNS=N`, `SIM_SEED=S` as in the other simulations; the fuzz runs here also take `SIM_FROM=S`.
 use voice_core::grammar::{after_start, has_cancel_word, is_command_word, sounds_like, Topic};
 use voice_core::voice::{ConnState, Act, Cfg, Core, Earcon, Ev, Kw, Sound, Tap, Timer};
 
@@ -40,6 +40,8 @@ struct Env {
     gap_since: Option<u64>,
     /// The thread shown when the end word was heard in the open reply, and where each reply went.
     end_thread: Option<String>, sent_to: Vec<String>,
+    /// The threads of the replies that wait for their last words, in the order they were said (`None`: not known); the one of the reply being sent now.
+    late_threads: std::collections::VecDeque<Option<String>>, late_goes: Option<Option<String>>,
     last_urgent_snd: Option<u64>, shown_thread: String, text_thread: Option<String>, switched: bool, dup: bool, sent_hi: u64,
     /// Guarantee: after an end, no new session opens without a start keyword. Whether a start or command word (spotted or in a transcript) came since the last session ended.
     start_seen: bool,
@@ -48,6 +50,8 @@ struct Env {
     kept: Vec<String>, base: String, dict: String,
     /// A shell that learns of its player's state only by polling it (nvim `handsfree.watch`, every `POLL_MS`): Play starts the player and nothing is reported until the poll.
     /// `run`: the reading the player holds (a new one on `ReadFrom`, a jump, or a switch that resumes the thread at once); `was_*`: what the last poll saw.
+    /// When the shell last looked at its player.
+    polled_at: u64,
     poll: Option<Poll>, run: u64, was_playing: bool, was_run: u64, had_content: bool, prng: u64,
     /// Guarantee (nvim_zulip 54390bc): since when a reading plays that the core does not know of (nothing could pause it).
     unknown_since: Option<u64>, overlap_since: Option<u64>,
@@ -71,7 +75,7 @@ const POLL_MS: u64 = 250;
 
 impl Env {
     fn new(cfg: Cfg, topics: &[&str]) -> Env {
-        let mut e = Env { audio: vec![], owed: None, done_told: false, owed_say: false, stop_lag: 0, swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, end_thread: None, sent_to: vec![], last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new(), poll: None, run: 0, was_playing: false, was_run: 0, had_content: false, prng: 0x9E37_79B9_7F4A_7C15, unknown_since: None, overlap_since: None };
+        let mut e = Env { polled_at: 1000, late_threads: Default::default(), late_goes: None, audio: vec![], owed: None, done_told: false, owed_say: false, stop_lag: 0, swap: false, start_seen: true, gap_since: None, beat_since: None, core: Core::new(), now: 1000, timers: [None; 9], sound: None, later: vec![], playing: false, content: false, msg: 0, sent: vec![], acts: vec![], draft: String::new(), opens: 0, ends: 0, was_open: false, utt: 0, redirect: false, errs: vec![], mode: voice_core::mode::Mode::Standby, opened: 0, heard: Default::default(), typing: false, spoke_ms: None, used_utt: 0, texts: Default::default(), used: Default::default(), touched: Default::default(), opened_by: Default::default(), evn: 0, last_sent: None, onset_at: Default::default(), clipped: Default::default(), want_on: false, deaf: 0, stuck_since: None, end_kw: None, end_thread: None, sent_to: vec![], last_urgent_snd: None, switched: false, dup: false, sent_hi: 0, shown_thread: String::new(), text_thread: None, kept: vec![], base: String::new(), dict: String::new(), poll: None, run: 0, was_playing: false, was_run: 0, had_content: false, prng: 0x9E37_79B9_7F4A_7C15, unknown_since: None, overlap_since: None };
         e.ev(Ev::Config(cfg));
         e.ev(Ev::Topics(topics.iter().enumerate().map(|(i, n)| Topic { name: n.to_string(), max_id: i as u64, ..Default::default() }).collect()));
         e.ev(Ev::VoiceOn(true));
@@ -211,6 +215,9 @@ impl Env {
             Act::Log(ref m) if m.starts_with("restore: the cancelled reply is open") => self.start_seen = true,
             // speech that began in a reply sent by hand comes as a new reply (its start word was the one before the send)
             Act::Log(ref m) if m.starts_with("words said before the draft was sent by hand") => self.start_seen = true,
+            Act::Log(ref m) if m.starts_with("its last words are still being transcribed") => { let t = self.end_thread.take().or(self.text_thread.take()); self.late_threads.push_back(t); }
+            Act::Log(ref m) if m.starts_with("the late reply ") => { self.late_threads.pop_front(); }   // not sent
+            Act::Log(ref m) if m.starts_with("the last words are in: sending") => self.late_goes = Some(self.late_threads.pop_front().expect("a late reply nobody waited for")),
             Act::Log(ref m) if m == "empty session timed out" => {
                 if let Some(t) = self.spoke_ms { if self.now.saturating_sub(t) < voice_core::voice::EMPTY_HOLD_MS { self.err(format!("a session timed out as empty {} ms after a partial of plain words", self.now - t)); } }
             }
@@ -227,10 +234,13 @@ impl Env {
                 self.sent_to.push(to);
             }
             Act::Send(t, to) => {
+                // another reply may be open or ended by now: a late one is checked against its own thread only
+                let late = self.late_goes.take();
+                if let Some(Some(k)) = &late { if *k != to { self.err(format!("a late reply said in {k:?} went to {to:?}")); } }
                 // the reply goes to the thread its draft was last put in: the thread shown, or (never a wrong thread) the one shown when the end word was heard
-                let (dt, k) = (self.text_thread.take(), self.end_thread.take());
+                let (dt, k) = if late.is_some() { (None, None) } else { (self.text_thread.take(), self.end_thread.take()) };
                 // (said before the run named any thread: the name is empty there too; a real shell names its thread before anything else, `Here`)
-                let to = if to.is_empty() && dt.as_deref().or(k.as_deref()) != Some("") { self.shown_thread.clone() } else { to };
+                let to = if late.is_none() && to.is_empty() && dt.as_deref().or(k.as_deref()) != Some("") { self.shown_thread.clone() } else { to };
                 if let Some(k) = k { if k != to { self.err(format!("the end word was heard in {k:?} but the reply went to {to:?}")); } }
                 else if let Some(dt) = dt { if dt != to { self.err(format!("reply drafted in {dt:?} but sent to {to:?}")); } }
                 self.sent_to.push(to);
@@ -265,7 +275,7 @@ impl Env {
             for (i, t) in self.timers.iter().enumerate() { if let Some(t) = t { consider(*t, 0, i); } }
             if let Some((_, t)) = self.sound { consider(t, 1, 0); }
             for (i, (t, _)) in self.later.iter().enumerate() { consider(*t, 2, i); }
-            if self.poll.is_some() { consider((self.now / POLL_MS + 1) * POLL_MS, 3, 0); }
+            if self.poll.is_some() { consider((self.polled_at / POLL_MS + 1) * POLL_MS, 3, 0); }   // (from the last look, not from now: one due together with a timer was skipped)
             let Some((t, k, i)) = next else { break };
             // Guarantee (nvim_zulip 54390bc, "nothing is read while paused"): every reading that plays is one the core knows of, so a sound, a session or "pause" can stop it
             if self.poll.is_some() && self.playing && !self.core.playing() {
@@ -300,7 +310,7 @@ impl Env {
                     }
                     self.ev(e);
                 }
-                _ => self.poll_player(),
+                _ => { self.polled_at = self.now; self.poll_player(); }
             }
         }
         self.now = self.now.max(until);
@@ -711,6 +721,27 @@ impl Rng {
 const WORDS: [&str; 31] = ["restore", "hello", "world", "attention", "Attention.", "tomato", "Tomato.", "potato", "Potato,", "tornado", "cancel", "next", "back", "two", "switch", "switchback", "to", "terminal", "viz", "草莓头。", "二天神。", "pause", "resume", "stop", "the", "send", "log", "yes", "number", "one", "this is a sentence"];
 
 fn fuzz(seed: u64) { fuzz_run(seed, false); }
+/// How many failing seeds a run looks for before it stops.
+const FAILED_SEEDS: usize = 8;
+/// `f` for every seed from `SIM_FROM` (1) to `SIM_RUNS` (`runs`), or for `SIM_SEED` alone. Fails with all failing seeds, not only the first: a long run finds rare faults one by one otherwise.
+fn each_seed(runs: u64, f: impl Fn(u64) + Sync) {
+    let num = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
+    if let Some(s) = num("SIM_SEED") { return f(s); }
+    let (next, last) = (std::sync::atomic::AtomicU64::new(num("SIM_FROM").unwrap_or(1)), num("SIM_RUNS").unwrap_or(runs));
+    let failed = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|sc| for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()).min(4) {
+        sc.spawn(|| while failed.lock().unwrap().len() < FAILED_SEEDS {
+            let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if seed > last { break; }
+            if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(seed))) {
+                let m = p.downcast_ref::<String>().cloned().unwrap_or_default();
+                failed.lock().unwrap().push(m.lines().take(3).collect::<Vec<_>>().join(" "));
+            }
+        });
+    });
+    let failed = failed.into_inner().unwrap();
+    assert!(failed.is_empty(), "failing seeds:\n{}", failed.join("\n"));
+}
 /// One fuzz run; its actions as text. With `swap` the core is restored from its own snapshot all the time.
 fn fuzz_run(seed: u64, swap: bool) -> String { let (errs, acts) = fuzz_run_with(seed, swap, None); assert!(errs.is_empty(), "seed {seed}: {:#?}\n{acts}", errs); acts }
 /// One fuzz run with a shell that reports its player as `poll` says (`None`: at once); the errors and the actions as text.
@@ -772,9 +803,7 @@ fn fuzz_run_with(seed: u64, swap: bool, poll: Option<Poll>) -> (Vec<String>, Str
 /// at once, between two polls. Every invariant of `fuzz_invariants` holds, and every reading that plays is one the core knows of.
 #[test]
 fn fuzz_polling_shell() {
-    let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
-    let seeds: Vec<u64> = match std::env::var("SIM_SEED").ok().and_then(|v| v.parse().ok()) { Some(s) => vec![s], None => (1..=runs).collect() };
-    for seed in seeds { let (errs, acts) = fuzz_run_with(seed, seed % 2 == 0, Some(Poll::Run)); assert!(errs.is_empty(), "seed {seed}: {:#?}\n{acts}", errs); }
+    each_seed(300, |seed| { let (errs, acts) = fuzz_run_with(seed, seed % 2 == 0, Some(Poll::Run)); assert!(errs.is_empty(), "seed {seed}: {:#?}\n{acts}", errs); });
 }
 /// The invariant catches the old polls: before 54390bc a reading that replaced the playing one between two polls was never reported; with 54390bc as it was, a chunk
 /// the core paused in its answer to the poll and resumed later was never reported again. Either way it played on unknown to the core.
@@ -787,15 +816,12 @@ fn old_polls_miss_a_reading_and_are_caught() {
 }
 #[test]
 fn fuzz_swap_changes_nothing() {
-    let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
     let quiet = |t: String| t.lines().filter(|l| !l.contains("Log(\"autoplay:")).collect::<Vec<_>>().join("\n");   // the log of why reading waits is told again after a swap (the last reason is not kept)
-    let seeds: Vec<u64> = match std::env::var("SIM_SEED").ok().and_then(|v| v.parse().ok()) { Some(s) => vec![s], None => (1..=runs).collect() };
-    for seed in seeds { let (plain, swapped) = (quiet(fuzz_run(seed, false)), quiet(fuzz_run(seed, true))); assert!(plain == swapped, "seed {seed}: a swap changed what the core did\n{}", plain.lines().zip(swapped.lines()).find(|(a, b)| a != b).map_or("(lengths differ)".to_string(), |(a, b)| format!("{a}\n  vs\n{b}"))); }
+    each_seed(100, |seed| { let (plain, swapped) = (quiet(fuzz_run(seed, false)), quiet(fuzz_run(seed, true))); assert!(plain == swapped, "seed {seed}: a swap changed what the core did\n{}", plain.lines().zip(swapped.lines()).find(|(a, b)| a != b).map_or("(lengths differ)".to_string(), |(a, b)| format!("{a}\n  vs\n{b}"))); });
 }
 #[test]
 fn fuzz_invariants() {
-    let runs: u64 = std::env::var("SIM_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
-    match std::env::var("SIM_SEED").ok().and_then(|v| v.parse::<u64>().ok()) { Some(s) => fuzz(s), None => (1..=runs).for_each(fuzz) }
+    each_seed(300, fuzz);
 }
 
 // ---- lost speech ----
