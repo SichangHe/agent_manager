@@ -619,6 +619,10 @@ fn send_checked(
             crate::renew::Next::Moved(new) => return send_checked(settings, &new, text, delivery, key, trace),
         }
     }
+    // Omnigent's answer may have taken long. The message would start an agent again that was replaced and stopped meanwhile.
+    if superseded(settings, address).is_some() {
+        return send_checked(settings, address, text, delivery, key, trace);
+    }
     let moved = crate::folders::fall_back(settings, address, &current)?;
     let current = match &moved {
         Some(_) => {
