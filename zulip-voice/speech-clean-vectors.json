@@ -1,0 +1,853 @@
+{
+ "_note": "The source of truth. Rules: zulip-voice/speech-clean. Run by its cargo tests, speech-clean-test.py and CI.",
+ "cases": [
+  {
+   "in": "Hello world.",
+   "out": "Hello world."
+  },
+  {
+   "in": "It’s “fine”, don’t panic.",
+   "out": "It's quote fine unquote, don't panic."
+  },
+  {
+   "in": "wait — what? yes – no",
+   "out": "wait, what? yes, no"
+  },
+  {
+   "in": "pages 1–5 and 10‒12",
+   "out": "pages 1 to 5 and 10-12"
+  },
+  {
+   "in": "Well… maybe.",
+   "out": "Well, maybe."
+  },
+  {
+   "in": "等等……好吧",
+   "out": "等等。好吧"
+  },
+  {
+   "in": "你好——世界",
+   "out": "你好，世界"
+  },
+  {
+   "in": "你好 — 世界",
+   "out": "你好，世界"
+  },
+  {
+   "in": "a → b ← c ↔ d",
+   "out": "a to b from c and d"
+  },
+  {
+   "in": "a -> b => c",
+   "out": "a to b to c"
+  },
+  {
+   "in": "• first\n• second",
+   "out": "first second"
+  },
+  {
+   "in": "★ star ✓ done",
+   "out": "star done"
+  },
+  {
+   "in": "Ｒ２Ｄ２ ６．０％",
+   "out": "R 2 D 2 six point zero percent"
+  },
+  {
+   "in": "降到 6.0% 了",
+   "out": "降到 百分之六点零 了"
+  },
+  {
+   "in": "6.0% and 3.14 and 1,234",
+   "out": "six point zero percent and three point one four and 1,234"
+  },
+  {
+   "in": "see src/main.rs.",
+   "out": "see S, R, C slash main dot R S."
+  },
+  {
+   "in": "edit ./a/../b.txt now",
+   "out": "edit dot slash a slash dot dot slash b dot T X T now"
+  },
+  {
+   "in": "/usr/local/bin/tool",
+   "out": "slash U, S, R slash local slash bin slash tool"
+  },
+  {
+   "in": "~/.config/nvim/init.lua",
+   "out": "tilde slash dot config slash nvim slash init dot lua"
+  },
+  {
+   "in": "https://example.com/a/b?x=1",
+   "out": "example dot com slash a slash b?x equals 1"
+  },
+  {
+   "in": "C:\\Users\\me\\file.txt",
+   "out": "C: backslash Users backslash me backslash file dot T X T"
+  },
+  {
+   "in": "and/or read/write",
+   "out": "and slash or read slash write"
+  },
+  {
+   "in": "km/h",
+   "out": "K, M slash h"
+  },
+  {
+   "in": "1/2 and 3/4/2026",
+   "out": "1 slash 2 and 3 slash 4 slash 2026"
+  },
+  {
+   "in": "yes / no",
+   "out": "yes, no"
+  },
+  {
+   "in": "中/英文",
+   "out": "中、英文"
+  },
+  {
+   "in": "1.5/2",
+   "out": "one point five slash 2"
+  },
+  {
+   "in": "《红楼梦》很好",
+   "out": "红楼梦 很好"
+  },
+  {
+   "in": "【注意】内容，测试。",
+   "out": "注意 内容，测试。"
+  },
+  {
+   "in": "a b​c　d",
+   "out": "a B, C d"
+  },
+  {
+   "in": "1,000.5 seconds",
+   "out": "one thousand point five seconds"
+  },
+  {
+   "in": "v1.2.3 at 10:30",
+   "out": "v1.2.3 at 10:30"
+  },
+  {
+   "in": "fine…",
+   "out": "fine."
+  },
+  {
+   "in": "“quoted”",
+   "out": "quote quoted unquote"
+  },
+  {
+   "in": "pause，then、go；done：ok！好？",
+   "out": "pause，then、go；done：ok！好？"
+  },
+  {
+   "in": "2026年3月",
+   "out": "二零二六年三月"
+  },
+  {
+   "in": "价格是 12.5 元",
+   "out": "价格是 十二点五 元"
+  },
+  {
+   "in": "x1.5/y",
+   "out": "x1.5 slash y"
+  },
+  {
+   "in": "Dr. Smith said 50% of 7 items.",
+   "out": "Dr. Smith said fifty percent of 7 items."
+  },
+  {
+   "in": "-3.5 degrees",
+   "out": "minus three point five degrees"
+  },
+  {
+   "in": "−2.5 度",
+   "out": "负二点五 度"
+  },
+  {
+   "in": "数字 12345678901234567890 和 2026年",
+   "out": "数字 一二三四五六七八九零一二三四五六七八九零 和 二零二六年"
+  },
+  {
+   "in": "Wait... what...",
+   "out": "Wait, what."
+  },
+  {
+   "in": "Well... maybe.",
+   "out": "Well, maybe."
+  },
+  {
+   "in": "Hmm…",
+   "out": "Hmm."
+  },
+  {
+   "in": "Hmm... okay",
+   "out": "Hmm, okay"
+  },
+  {
+   "in": "Really…?",
+   "out": "Really?"
+  },
+  {
+   "in": "Wait...!",
+   "out": "Wait!"
+  },
+  {
+   "in": "Well, ... maybe",
+   "out": "Well, maybe"
+  },
+  {
+   "in": "Wait.... what",
+   "out": "Wait, what"
+  },
+  {
+   "in": "wait.. what",
+   "out": "wait, what"
+  },
+  {
+   "in": "wait...what",
+   "out": "wait, what"
+  },
+  {
+   "in": "3... 2... 1...",
+   "out": "3, 2, 1."
+  },
+  {
+   "in": "She said “maybe…”",
+   "out": "She said quote maybe, unquote"
+  },
+  {
+   "in": "Done… (really…)",
+   "out": "Done, (really.)"
+  },
+  {
+   "in": "a ... b",
+   "out": "a, b"
+  },
+  {
+   "in": "等等......好吧",
+   "out": "等等。好吧"
+  },
+  {
+   "in": "你好。。。",
+   "out": "你好。"
+  },
+  {
+   "in": "你好……。",
+   "out": "你好。"
+  },
+  {
+   "in": "你好…… 世界",
+   "out": "你好。 世界"
+  },
+  {
+   "in": "你好…",
+   "out": "你好。"
+  },
+  {
+   "in": "1.5 and v1..2",
+   "out": "one point five and v1..2"
+  },
+  {
+   "in": "Read carrot.md and pepper.md.",
+   "out": "Read carrot dot M D and pepper dot M D."
+  },
+  {
+   "in": "DEVELOPMENT.MD is there.",
+   "out": "development dot M D is there."
+  },
+  {
+   "in": "The README links README.md.",
+   "out": "The read me links read me dot M D."
+  },
+  {
+   "in": "Edit Cargo.toml, src/main.rs, and run.sh; e.g. 1.5 stays.",
+   "out": "Edit Cargo dot toml, S, R, C slash main dot R S, and run dot S H; for example one point five stays."
+  },
+  {
+   "in": "41.2 vs 53.9 FPS",
+   "out": "forty-one point two versus fifty-three point nine frames per second"
+  },
+  {
+   "in": "41.25",
+   "out": "forty-one point two five"
+  },
+  {
+   "in": "Mac vs. Linux, A vs B.",
+   "out": "Mac versus Linux, A versus B."
+  },
+  {
+   "in": "took 12 ms, 1 ms, 0.5s, 5s and 1s",
+   "out": "took twelve milliseconds, one millisecond, zero point five seconds, five seconds and one second"
+  },
+  {
+   "in": "a == b, a === b, a !== b",
+   "out": "a equals b, a equals b, a not equal to b"
+  },
+  {
+   "in": "x += 1",
+   "out": "x plus equals 1"
+  },
+  {
+   "in": "`n - 1` items",
+   "out": "n minus 1 items"
+  },
+  {
+   "in": "arr[n-1] and 2n - 1",
+   "out": "A, R, R n minus 1 and 2 n minus 1"
+  },
+  {
+   "in": "a - b - c, 10 - n, 5 - 3 = 2",
+   "out": "a minus b minus c, 10 minus n, 5 minus 3 equals 2"
+  },
+  {
+   "in": "len(x) - 1",
+   "out": "L, E, N(x) minus 1"
+  },
+  {
+   "in": "return count - 1.",
+   "out": "return count minus 1."
+  },
+  {
+   "in": "a value of -1, or n − 1",
+   "out": "a value of minus 1, or n minus 1"
+  },
+  {
+   "in": "从 n - 1 开始",
+   "out": "从 n 减 一 开始"
+  },
+  {
+   "in": "two are done - 3 agents run (see above) - 3 agents",
+   "out": "two are done - 3 agents run (see above) - 3 agents"
+  },
+  {
+   "in": "option B - a better one, pages 3 - 5, F-16",
+   "out": "option B - a better one, pages 3 - 5, F-16"
+  },
+  {
+   "in": "- 5 agents",
+   "out": "- 5 agents"
+  },
+  {
+   "in": "took 12 µs, 1µs, 0.5 μs and 5us",
+   "out": "took twelve microseconds, one microsecond, zero point five microseconds and five microseconds"
+  },
+  {
+   "in": "mixing should be in µs, μs is fine",
+   "out": "mixing should be in microseconds, microseconds is fine"
+  },
+  {
+   "in": "80 ns, 3 µm, let us go, the µ parameter",
+   "out": "eighty nanoseconds, three micrometers, let us go, the mu parameter"
+  },
+  {
+   "in": "用了 12 µs。",
+   "out": "用了 十二微秒。"
+  },
+  {
+   "in": "16GB RAM, 512 MB, 3KB, 2TB, 1 GB",
+   "out": "sixteen gigabytes RAM, five hundred twelve megabytes, three kilobytes, two terabytes, one gigabyte"
+  },
+  {
+   "in": "2x faster, 60 fps, 99.5%",
+   "out": "two times faster, sixty frames per second, ninety-nine point five percent"
+  },
+  {
+   "in": "v2.0 and 0.12.1 on 192.168.1.1 at 10:30 on 2026-12-01",
+   "out": "v2.0 and 0.12.1 on 192.168.1.1 at 10:30 on 2026-12-01"
+  },
+  {
+   "in": "the 80s and 1990s, 0x1F, 1st, 2026-12-01T10:00",
+   "out": "the 80s and 1990s, 0x1F, 1st, 2026-12-01T10:00"
+  },
+  {
+   "in": "vsync, versus, fps_counter, ms_per_frame, 5 seconds, x3, 7 sixes",
+   "out": "vsync, versus, F, P, S counter, M, S per frame, 5 seconds, x 3, 7 sixes"
+  },
+  {
+   "in": "14x14px",
+   "out": "fourteen by fourteen pixels"
+  },
+  {
+   "in": "14×14 px and 14 X 14",
+   "out": "fourteen by fourteen pixels and fourteen by fourteen"
+  },
+  {
+   "in": "a 16px icon, 1px border, 12pt, 2em, 1.5rem",
+   "out": "a sixteen pixels icon, one pixel border, twelve points, two em, one point five rem"
+  },
+  {
+   "in": "1920x1080",
+   "out": "one thousand nine hundred twenty by one thousand eighty"
+  },
+  {
+   "in": "3×3 grid, 3 x 4",
+   "out": "three by three grid, three by four"
+  },
+  {
+   "in": "2x faster, 10x, 0x10",
+   "out": "two times faster, ten times, 0x10"
+  },
+  {
+   "in": "16abc, 3.5mm, 3D, 4K",
+   "out": "16 abc, three point five mm, 3 D, 4 K"
+  },
+  {
+   "in": "He said \"go now\" and left.",
+   "out": "He said quote go now unquote and left."
+  },
+  {
+   "in": "She wrote ‘stay here’, it’s fine.",
+   "out": "She wrote quote stay here unquote, it's fine."
+  },
+  {
+   "in": "don't, it's, rock 'n' roll, the dogs’ bone, ‘tis",
+   "out": "don't, it's, rock n roll, the dogs bone, tis"
+  },
+  {
+   "in": "a 12\" screen and a 3\" gap, 5'10\"",
+   "out": "a 12 screen and a 3 gap, 510"
+  },
+  {
+   "in": "> Be careful here.",
+   "out": "quote: Be careful here. unquote"
+  },
+  {
+   "in": "Use `code` and \"a `b` c\"",
+   "out": "Use code and quote a b c unquote"
+  },
+  {
+   "in": "a tolerance of 1×10^-5",
+   "out": "a tolerance of 1 times 10 to the minus 5"
+  },
+  {
+   "in": "lr 1x10^-5 or 1e-5",
+   "out": "L, R 1 times 10 to the minus 5 or 1 times ten to the minus 5"
+  },
+  {
+   "in": "2^10 = 1024",
+   "out": "2 to the 10 equals 1024"
+  },
+  {
+   "in": "10^-5",
+   "out": "10 to the minus 5"
+  },
+  {
+   "in": "ΔE00 is 2.3",
+   "out": "delta E 2000 is two point three"
+  },
+  {
+   "in": "α and Δt",
+   "out": "alpha and delta t"
+  },
+  {
+   "in": "He has a Ph.D. in math.",
+   "out": "He has a P H D in math."
+  },
+  {
+   "in": "She got her Ph.D. Then left.",
+   "out": "She got her P H D. Then left."
+  },
+  {
+   "in": "my PhD thesis",
+   "out": "my P H D thesis"
+  },
+  {
+   "in": "two PhDs",
+   "out": "two P H D's"
+  },
+  {
+   "in": "a Ph.D student",
+   "out": "a P H D student"
+  },
+  {
+   "in": "Dr. Lee, Ph.D.",
+   "out": "Dr. Lee, P H D."
+  },
+  {
+   "in": "Use tools, e.g. grep, or i.e. rg.",
+   "out": "Use tools, for example grep, or that is R, G."
+  },
+  {
+   "in": "(e.g., this)",
+   "out": "(for example, this)"
+  },
+  {
+   "in": "Cats, dogs, etc. Then birds.",
+   "out": "Cats, dogs, et cetera. Then birds."
+  },
+  {
+   "in": "cats, dogs, etc. and more",
+   "out": "cats, dogs, et cetera and more"
+  },
+  {
+   "in": "at 5 p.m. today",
+   "out": "at 5 P M today"
+  },
+  {
+   "in": "from 9 a.m. to 5 p.m.",
+   "out": "from 9 A M to 5 P M."
+  },
+  {
+   "in": "the U.S. army",
+   "out": "the U S army"
+  },
+  {
+   "in": "made in the U.S.",
+   "out": "made in the U S."
+  },
+  {
+   "in": "the U.S.A. is big",
+   "out": "the U S A is big"
+  },
+  {
+   "in": "M.D. Smith",
+   "out": "M D Smith"
+  },
+  {
+   "in": "ok a.b.c done",
+   "out": "ok a.b.c done"
+  },
+  {
+   "in": "due Dec 10 and Sept. 3",
+   "out": "due December 10 and September 3"
+  },
+  {
+   "in": "mail me@gmail.com",
+   "out": "mail me at gmail dot com"
+  },
+  {
+   "in": "4 GiB of RAM",
+   "out": "four gibibytes of RAM"
+  },
+  {
+   "in": "Dec is a word",
+   "out": "Dec is a word"
+  },
+  {
+   "in": "Ask AMH and STT.",
+   "out": "Ask A, M, H and S, T, T."
+  },
+  {
+   "in": "the plug-in and e-mail, 2-3",
+   "out": "the plug in and e mail, 2-3"
+  },
+  {
+   "in": "OK, 16GB RAM",
+   "out": "OK, sixteen gigabytes RAM"
+  },
+  {
+   "in": "the Neovim plugin and plugins",
+   "out": "the Neovim plug in and plug ins"
+  },
+  {
+   "in": "the neovimplugin for nvim_zulip",
+   "out": "the neovim plug in for nvim zulip"
+  },
+  {
+   "in": "parseJSONResponse and getUserName",
+   "out": "parse json Response and get User Name"
+  },
+  {
+   "in": "the localhost readme on GitHub",
+   "out": "the local host read me on Git Hub"
+  },
+  {
+   "in": "built abi3 wheels for v2, mp3 and utf8; py3.12 stays",
+   "out": "built A, B, I 3 wheels for v 2, M, P 3 and U, T, F 8; py3.12 stays"
+  },
+  {
+   "in": "check the API with curl via ssh",
+   "out": "check the A, P, I with curl via S, S, H"
+  },
+  {
+   "in": "the JSON and YAML config",
+   "out": "the json and yaml config"
+  },
+  {
+   "in": "THIS IS IMPORTANT, NASA",
+   "out": "this IS important, NASA"
+  },
+  {
+   "in": "Zulip, Kokoro, init and nvim stay",
+   "out": "Zulip, Kokoro, init and nvim stay"
+  },
+  {
+   "in": "re-run the well-known pre-commit hook",
+   "out": "re run the well known pre commit hook"
+  },
+  {
+   "in": "MAX_RETRIES = 1_000_000",
+   "out": "max retries equals 1000000"
+  },
+  {
+   "in": "XKQZ 7 jars @ $12.05 each (was $14.35)",
+   "out": "X, K, Q, Z 7 jars @ twelve point zero five dollars each (was fourteen point three five dollars)"
+  },
+  {
+   "in": "$4,380 total",
+   "out": "four thousand three hundred eighty dollars total"
+  },
+  {
+   "in": "costs $1 each",
+   "out": "costs one dollar each"
+  },
+  {
+   "in": "价格是$5.5。",
+   "out": "价格是五点五美元。"
+  },
+  {
+   "in": "这个要 $5.5",
+   "out": "这个要 五点五美元"
+  },
+  {
+   "in": "$5.5 够了吗？",
+   "out": "五点五美元 够了吗？"
+  },
+  {
+   "in": "Box 11 also stands in row 3, because 11 = 8 + 3.",
+   "out": "Box 11 also stands in row 3, because 11 equals 8 + 3."
+  },
+  {
+   "in": "x == y != z",
+   "out": "x equals y not equal to z"
+  },
+  {
+   "in": "needs >= 3, m ≤ 4, takes ≈ 3.5 ms",
+   "out": "needs at least 3, m at most 4, takes about three point five milliseconds"
+  },
+  {
+   "in": "总数 = 12，a = 数",
+   "out": "总数等于十二，a等于数"
+  },
+  {
+   "in": "done\n=====\nnext",
+   "out": "done next"
+  },
+  {
+   "in": "他说“你好”，然后走了。",
+   "out": "他说你好，然后走了。"
+  },
+  {
+   "in": "他说\"你好\"，然后走了。",
+   "out": "他说你好，然后走了。"
+  },
+  {
+   "in": "打开‘设置’页面。",
+   "out": "打开设置页面。"
+  },
+  {
+   "in": "他说“hello world”，然后走了。",
+   "out": "他说hello world，然后走了。"
+  },
+  {
+   "in": "点 \"Save as new file\" 按钮",
+   "out": "点 Save as new file 按钮"
+  },
+  {
+   "in": "“你好。”",
+   "out": "你好。"
+  },
+  {
+   "in": "The word \"你好\" means hello.",
+   "out": "The word quote 你好 unquote means hello."
+  },
+  {
+   "in": "She said “the word 你好 is nice” to me.",
+   "out": "She said quote the word 你好 is nice unquote to me."
+  },
+  {
+   "in": "> 你好，世界",
+   "out": "引用：你好，世界，引用完"
+  },
+  {
+   "in": "点 “Save as new file” 和 \"好\"",
+   "out": "点 Save as new file 和 好"
+  },
+  {
+   "in": "请用 git rebase -i HEAD 改“历史”",
+   "out": "请用 git rebase -i head 改历史"
+  },
+  {
+   "in": "然后我们重新运行了测试。So n - 1 agents are left.",
+   "out": "然后我们重新运行了测试。So n minus 1 agents are left."
+  },
+  {
+   "in": "他说：\"the build failed\",然后我们重新运行了测试。The status == \"done\", so n - 1 agents are left, and it cost $12.50.",
+   "out": "他说：the build failed,然后我们重新运行了测试。The status equals quote done unquote, so n minus 1 agents are left, and it cost twelve point five zero dollars."
+  },
+  {
+   "in": "重启了。n - 1 agents are left. 从 n - 1 开始。",
+   "out": "重启了。n minus 1 agents are left. 从 n 减 一 开始。"
+  },
+  {
+   "in": "测试好了。3 agents are left. 还有 3 个。3 个",
+   "out": "测试好了。3 agents are left. 还有 三 个。三 个"
+  },
+  {
+   "in": "重启好了。$5 each",
+   "out": "重启好了。five dollars each"
+  },
+  {
+   "in": "他走了。“Hello there.”",
+   "out": "他走了。Hello there."
+  },
+  {
+   "in": "It took 12 µs. 然后停了。",
+   "out": "It took twelve microseconds. 然后停了。"
+  },
+  {
+   "in": "It took 12 µs。然后停了。",
+   "out": "It took twelve microseconds。然后停了。"
+  },
+  {
+   "in": "took 5 ms\n测试通过了",
+   "out": "took five milliseconds 测试通过了"
+  },
+  {
+   "in": "降到 5。",
+   "out": "降到 五。"
+  },
+  {
+   "in": "5 ± 3 left",
+   "out": "5 plus or minus 3 left"
+  },
+  {
+   "in": "about ~5 left, ~$3",
+   "out": "about 5 left, about three dollars"
+  },
+  {
+   "in": "5 < 3 is false, a<5 or b>3",
+   "out": "5 less than 3 is false, a less than 5 or b more than 3"
+  },
+  {
+   "in": "x <- y, a -> b => c <= d >= e",
+   "out": "x from y, a to b to c at most d at least e"
+  },
+  {
+   "in": "Vec<T> here",
+   "out": "Vec T here"
+  },
+  {
+   "in": "6 ÷ 3 is two, 5 * 3, 5*3",
+   "out": "6 divided by 3 is two, 5 times 3, 5 times 3"
+  },
+  {
+   "in": "*args is a list",
+   "out": "args is a list"
+  },
+  {
+   "in": "2× faster, 3 × 3 grid",
+   "out": "2 times faster, three by three grid"
+  },
+  {
+   "in": "20° now, 20 °C or -5°F",
+   "out": "20 degrees now, 20 degrees Celsius or minus 5 degrees Fahrenheit"
+  },
+  {
+   "in": "√9, ∞, x ∈ S, ∀ x, a ∧ b",
+   "out": "square root of 9, infinity, x in S, for all x, a and b"
+  },
+  {
+   "in": "go ↑ now",
+   "out": "go up now"
+  },
+  {
+   "in": "5² is 25",
+   "out": "5 squared is 25"
+  },
+  {
+   "in": "½ of it, 2½ cups",
+   "out": "one half of it, 2 and a half cups"
+  },
+  {
+   "in": "it costs €5.50, £1 or ¥20",
+   "out": "it costs five point five zero euros, one pound or twenty yuan"
+  },
+  {
+   "in": "see § 3",
+   "out": "see section 3"
+  },
+  {
+   "in": "a || b && c",
+   "out": "a or b and c"
+  },
+  {
+   "in": "issue #5, C# code",
+   "out": "issue number 5, C sharp code"
+  },
+  {
+   "in": "the η value",
+   "out": "the eta value"
+  },
+  {
+   "in": "气温 20°C，误差 ±3",
+   "out": "气温 二十 摄氏度，误差 正负 三"
+  },
+  {
+   "in": "价格 €5",
+   "out": "价格 五欧元"
+  },
+  {
+   "in": "当 a < b 时，约 ~5 个",
+   "out": "当 a 小于 b 时，约五 个"
+  },
+  {
+   "in": "用了 2× 时间",
+   "out": "用了 二倍 时间"
+  },
+  {
+   "in": "Settings > Sound > AirPods, AMH > beta",
+   "out": "Settings, Sound, Air Pods, A, M, H, beta"
+  },
+  {
+   "in": "count > 3, x > y",
+   "out": "count more than 3, x more than y"
+  },
+  {
+   "in": "| a | b |",
+   "out": "a, b"
+  },
+  {
+   "in": "done ✅",
+   "out": "done check mark"
+  },
+  {
+   "in": "He said\n> hello",
+   "out": "He said hello"
+  },
+  {
+   "in": "the ∑ of all, ∑ x",
+   "out": "the sum of all, sum of x"
+  },
+  {
+   "in": "🎉 It works! 🧑 said so.",
+   "out": "It works! said so."
+  },
+  {
+   "in": "🔴 first, 👍🏽 second 👨‍👩‍👧.",
+   "out": "first, second."
+  },
+  {
+   "in": "5️⃣ five ▶ play",
+   "out": "5 five play"
+  },
+  {
+   "in": "│ ├── tree ⌘ key",
+   "out": "tree key"
+  },
+  {
+   "in": "a [b] {c} ^d",
+   "out": "a b c d"
+  },
+  {
+   "in": "完成了 🎉，很好",
+   "out": "完成了，很好"
+  },
+  {
+   "in": "don't 🚀 café naïve",
+   "out": "don't café naïve"
+  }
+ ]
+}

@@ -1,0 +1,11 @@
+# the server refused it (a 4xx other than rate limit): failed at once; only the human's retry moves it, and that checks first
+submit 0 m1 a/t 0 1 bad
+> post m1
+> state m1 sending
+posted 30 m1 refused
+> state m1 failed
+> persist 0
+tick 60000 1
+retry 10 m1
+> check m1
+> state m1 sending

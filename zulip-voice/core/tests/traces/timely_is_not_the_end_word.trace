@@ -1,0 +1,14 @@
+# a partial that ends with "timely" ended the reply as if "timely" were
+# the end word (sound keys tamala / tamata, one edit apart); the message went out without it. No end word was said or spotted.
+topics human_mgr|weather_viz
+0 kw ATTENTION
+200 onset 34
+3000 final 34 Magnet wicker barley basket cobalt island damson fennel gutter umbrella hedge indigo.
+3500 onset 35
+5000 partial 35 Lantern apron jacket.
+7000 partial 35 Lantern apron jacket umbrella honey cherry ledger timely.
+9000 final 35 Lantern apron jacket umbrella honey cherry ledger timely.
+12000 onset 36
+14000 final 36 Tomato.
+expect noactbefore 12000 Send(
+expect send Magnet wicker barley basket cobalt island damson fennel gutter umbrella hedge indigo. Lantern apron jacket umbrella honey cherry ledger timely.

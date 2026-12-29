@@ -1,0 +1,9 @@
+# the human dictates real Chinese: a reply entirely in Han is sent whole even when the spotter heard the end word
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 kw TOMATO
+2700 final 1 Attention. 请把构建日志发给我谢谢
+expect send 请把构建日志发给我谢谢

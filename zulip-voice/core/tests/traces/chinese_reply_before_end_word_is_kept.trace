@@ -1,0 +1,9 @@
+# a genuinely Chinese reply, said before the end word the spotter heard, is kept whole
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 kw TOMATO
+2700 final 1 Attention. 请检查构建日志
+expect send 请检查构建日志

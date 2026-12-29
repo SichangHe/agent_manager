@@ -1,0 +1,23 @@
+# The shared text cleanup before speech (zulip-voice/speech-clean): the shared vectors on the systems it runs on, and through speech_clean.py, as the speech server calls it.
+name: speech-clean
+on:
+  push:
+    paths: [zulip-voice/speech-clean/**, zulip-voice/*.json, zulip-voice/*.toml, zulip-voice/*.py, zulip-voice/speech-clean-words.txt, .github/workflows/speech-clean.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: cargo test --release --locked
+        working-directory: zulip-voice/speech-clean
+      - run: python3 speech-clean-test.py
+        working-directory: zulip-voice

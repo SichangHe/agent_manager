@@ -1,0 +1,8 @@
+# nvim: one transcript with "send log to server" twice must not upload the log twice. A command runs at most once per session.
+cfg autoplay=1
+topics a|b
+0 thread a
+1000 kw POTATO
+1100 onset 1
+2000 final 1 Send log to server. 天上有云 Send log to server.
+expectcount UploadLog 1

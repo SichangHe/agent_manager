@@ -1,0 +1,11 @@
+# Nothing close: an earcon, and "Say help for commands" only the first time.
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+900 final 1 banana smoothie
+9000 kw POTATO
+9100 onset 2
+9900 final 2 purple monkey
+expect act TryHelp
+expect noact DidYouMean
+expect sends 0

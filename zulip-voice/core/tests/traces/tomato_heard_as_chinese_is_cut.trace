@@ -1,0 +1,10 @@
+# nvim: the spoken end word may come out as Chinese words and must not be sent in the message.
+# The spotter heard TOMATO, so the words that sound as something else in another script at the tail are not the reply.
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 kw TOMATO
+2700 final 1 Attention. plaster hamlet basket inkwell log 大白鹅
+expect send plaster hamlet basket inkwell log

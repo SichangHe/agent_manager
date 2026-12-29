@@ -1,0 +1,15 @@
+[package]
+name = "amh-base"
+version = "0.1.0"
+edition = "2024"
+description = "The modules of amh that need no other part of it"
+
+[dependencies]
+serde_json = "1"
+libc = "0.2"
+rusqlite = "0.38"
+toml = "0.9"
+# One TLS library in all: that of the mail crates. Build agents with `http::builder`, which selects it.
+ureq = { version = "3", default-features = false, features = ["json", "native-tls", "gzip"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"

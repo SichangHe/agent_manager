@@ -1,0 +1,13 @@
+# nvim: a reply was sent; the stream's next utterance text began with the tail of that reply ("... Attention. new words") because the stream keeps a window of earlier speech. A reply holds only words spoken after the start word that opened its session.
+topics human_mgr|weather_viz
+0 kw ATTENTION
+0 onset 1
+500 partial 1 Attention. Plaster hamlet basket inkwell lantern basket vulture.
+900 final 1 Attention. Plaster hamlet basket inkwell lantern basket vulture. Tomato.
+3000 kw ATTENTION
+3000 onset 2
+3500 partial 2 Plaster hamlet basket inkwell lantern basket vulture. Attention. Vanilla basket walrus turtle.
+4000 final 2 Plaster hamlet basket inkwell lantern basket vulture. Attention. Vanilla basket walrus turtle. Tomato.
+expect sends 2
+expect send Plaster hamlet basket inkwell lantern basket vulture.
+expect send Vanilla basket walrus turtle.

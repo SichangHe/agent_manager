@@ -1,0 +1,7 @@
+# the event queue shows our message (matched by local id) while the post's answer is lost: delivered, nothing else is sent
+submit 0 m1 a/t 0 1 hey
+> post m1
+> state m1 sending
+echo 50 m1 99
+> state m1 sent
+posted 5000 m1 unknown

@@ -1,0 +1,6 @@
+# #579: a shell cue (here "updated") plays in the one queue and the session's keep-alive beat goes on: no silent session
+topics human_mgr|weather_viz
+1000 kw ATTENTION
+3000 cue updated
+expect noact Say(Notice("The message was updated."))
+expect actafter 6000 Earcon(PulseInput)

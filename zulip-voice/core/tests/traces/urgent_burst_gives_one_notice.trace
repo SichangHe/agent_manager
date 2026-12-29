@@ -1,0 +1,12 @@
+# the notice must not ring like a phone: five urgent messages within seconds give one notice now and one collapsed notice only after the 30 s gap
+cfg autoplay=0
+topics human_mgr|weather_viz|paper
+50 chunk-end
+100 urgent weather_viz
+900 urgent paper
+2500 urgent weather_viz
+4000 urgent paper
+6000 urgent weather_viz
+# one now; the rest of the burst collapses into a single later notice, never sooner than the 30 s gap
+expectcount Urgent( 2
+expect actafter 30100 Urgent(

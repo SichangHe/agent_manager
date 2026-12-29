@@ -1,0 +1,23 @@
+[package]
+name = "voice-core"
+version = "0.1.0"
+edition = "2021"
+description = "Logic shared by the amh web app (WASM) and nvim_zulip (native): pure state machines, Verus-checked"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+vstd = "=0.0.0-2026-11-22-0344"
+
+[workspace]
+
+[profile.release]
+codegen-units = 1   # with the default 16, an unrelated change of 30 lines made the plugin's `tests/render_speed.lua` 30 % slower (780 -> 1030 ms)
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
+
+[[example]]
+name = "playtest"
+path = "playtest/main.rs"

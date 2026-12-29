@@ -1,0 +1,9 @@
+# As guarantee_unrecognized_command_never_opens_input, with autoplay off.
+cfg autoplay=0
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+900 final 1 Marble lantern.
+expect noact Earcon(Ready)
+expect noact Draft("Marble
+expect nosend

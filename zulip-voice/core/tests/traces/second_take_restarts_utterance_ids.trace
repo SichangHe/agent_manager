@@ -1,0 +1,19 @@
+# nvim: the first voice-control run numbered utterances up to 6, then voice control went off and on again; the stream's utterance ids restart at 1, and the core still ignored them as already handled (floor 6): "empty session timed out", the dictation lost, twice.
+topics human_mgr|weather_viz
+0 kw ATTENTION
+0 onset 5
+500 partial 5 Attention. Jackal kipper.
+900 final 5 Attention. Jackal kipper. Tomato.
+5000 kw TOMATO
+20000 voice 0
+20100 voice 1
+30000 kw ATTENTION
+30000 onset 1
+30000 partial 1 Attention.
+32000 partial 1 Attention! Yellow lobster vessel.
+37000 partial 1 Attention. Yellow lobster vessel magpie willow lizard nugget oatmeal pelican. Quarry rhubarb magnet gravel saffron lizard.
+40000 partial 1 Attention. Yellow lobster vessel magpie willow lizard nugget oatmeal pelican. Quarry rhubarb magnet gravel saffron lizard basket tadpole vulture.
+42000 final 1 Attention. Yellow lobster vessel magpie willow lizard nugget oatmeal pelican. Quarry rhubarb magnet gravel saffron lizard basket tadpole vulture.
+44000 kw TOMATO
+expect noact empty session
+expect send Yellow lobster vessel magpie willow lizard nugget oatmeal pelican. Quarry rhubarb magnet gravel saffron lizard basket tadpole vulture.

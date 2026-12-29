@@ -1,0 +1,21 @@
+# A user config.toml overlaid on config.default.toml; tests/clean-user-vectors.json holds the expected output.
+[clean]
+ellipsis = " (pause) "
+ellipsis_end = "!"
+dash = " - "
+
+[clean.symbols]
+"->" = " arrow "
+"~>" = " squiggle "
+
+[[clean.replace]]
+literal = "AMH"
+with = "A M H"
+
+[[clean.replace]]
+regex = "v(\\d+)\\.x"
+with = "version $1 dot x, costs $$5"
+
+[pauses]
+question_ms = 700
+paragraph_ms = 0

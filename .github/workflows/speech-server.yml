@@ -1,0 +1,29 @@
+# The speech server on Linux without a GPU, screen or microphone: real models speak lines and transcribe them again (zulip-voice/speech-server-test.py).
+name: speech-server
+on:
+  push:
+    paths: [zulip-voice/audio-service.py, zulip-voice/speech_clean.py, zulip-voice/zh_g2p.py, zulip-voice/speech-clean/**, zulip-voice/speech-clean-words.txt, zulip-voice/wtts-config.default.toml, zulip-voice/speech-server-test.py, .github/workflows/speech-server.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: speech-server-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: zulip-voice
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: speech-server-models-1
+      - run: sudo apt-get update -q && sudo apt-get install -yq ffmpeg espeak-ng
+      - name: use PyTorch's CPU build (the runner has no GPU; the CUDA build is 3 GB larger)
+        run: sed -i '1,/^# \/\/\/$/ s/cu128/cpu/g' audio-service.py && sed -n 1,11p audio-service.py
+      - run: python3 speech-server-test.py uv run audio-service.py

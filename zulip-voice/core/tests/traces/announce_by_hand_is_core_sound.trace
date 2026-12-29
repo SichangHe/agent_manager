@@ -1,0 +1,4 @@
+# a thread switched by hand is announced through the core's queue ("Now on X"), once
+topics human_mgr|weather_viz
+1000 announce weather_viz
+expectcount sound: Announce 1

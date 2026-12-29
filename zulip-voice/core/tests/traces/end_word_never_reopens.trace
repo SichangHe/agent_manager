@@ -1,0 +1,14 @@
+# nvim: the on-device TOMATO plays the end sound; the final of utterance 31 arrives WITHOUT the end word, and utterance 32, 1 word and the end word, follows 2 s later. The end sound means the session is over: it must not reopen input ("end word not confirmed"), and the words of utterance 32 join the reply that is still pending.
+topics human_mgr|weather_viz
+0 kw ATTENTION
+0 onset 31
+0 partial 31 Attention. Yonder zenith ferry almanac biscuit.
+8000 partial 31 Attention. Yonder zenith ferry almanac biscuit. Lantern cherry cobbler ferry dandelion, stone magnet gravel espresso.
+12000 kw TOMATO
+12100 final 31 Attention. Yonder zenith ferry almanac biscuit. Lantern cherry cobbler ferry dandelion, stone magnet gravel espresso.
+12900 onset 32
+13200 final 32 firefly, tomato.
+expect noact end word not confirmed
+expect noactafter 12000 Earcon(Ready)
+expect sends 1
+expect send Yonder zenith ferry almanac biscuit. Lantern cherry cobbler ferry dandelion, stone magnet gravel espresso. firefly,

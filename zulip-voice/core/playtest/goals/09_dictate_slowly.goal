@@ -1,0 +1,6 @@
+persona: a slow, hesitant speaker who stops mid-sentence for several seconds while thinking
+goal: dictate a long reply with long thinking pauses (3-6 s of silence inside it); nothing of it may be lost or cut; then end it with the end word.
+header:
+topics alpha|beta
+unread alpha=0 beta=0
+current alpha

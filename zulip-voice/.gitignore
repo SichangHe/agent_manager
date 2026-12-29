@@ -1,0 +1,7 @@
+node_modules
+__pycache__/
+*.pyc
+.venv/
+# models are downloaded; everything else there (studies, clips, private texts) stays out of the repository
+research-kws/*
+!research-kws/fetch-models.sh

@@ -1,0 +1,10 @@
+# "latest message" jumps to the newest message (end), then "previous message" goes up one from there (not "last" = back)
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+900 final 1 latest message
+5000 kw POTATO
+5100 onset 2
+5900 final 2 previous message
+expect act Navigate(Nav { dir: 1, whole: true, count: 1, unread: false, restart: false, end: true })
+expect act Navigate(Nav { dir: -1, whole: true, count: 1, unread: false, restart: false, end: false })

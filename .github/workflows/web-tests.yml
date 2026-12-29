@@ -1,0 +1,87 @@
+# Regression gate for the web app (zulip-voice/v2): unit tests and the browser scenarios in Chromium, WebKit and Firefox.
+# Everything runs against a fake Zulip, fake STT/TTS and fake mics: no secrets, no real accounts. Logs here are public.
+# deploy.sh (v2) refuses to publish a commit whose run of this workflow has not passed in all three browsers.
+name: web-tests
+on:
+  push:
+    paths: [zulip-voice/**, .github/workflows/web-tests.yml]
+  pull_request:
+    paths: [zulip-voice/**, .github/workflows/web-tests.yml]
+  workflow_dispatch:
+  workflow_call:   # voice-core.yml runs it against the core it is about to publish, before it publishes
+    inputs:
+      suffix: {type: string, default: ''}   # keeps the caller's run apart from the push run of the same commit
+permissions:
+  contents: read
+concurrency:
+  group: web-tests-${{ github.sha }}${{ inputs.suffix }}   # per commit: a newer push must not cancel the run deploy.sh waits for
+  cancel-in-progress: false
+env:
+  PLAYWRIGHT_VERSION: 1.57.0
+defaults:
+  run:
+    shell: bash   # with pipefail: GitHub's default shell has none, so `node test | tee log` would hide every failure
+jobs:
+  unit:
+    name: unit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/web-setup
+      - run: node build.mjs "$RUNNER_TEMP/build" >/dev/null   # builds the Rust core (wasm) that the unit tests load
+        working-directory: zulip-voice/v2
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null   # the relay's speech clips (guest-isolation.mjs)
+      - run: node test/unit.mjs 2>&1 | tee "$RUNNER_TEMP/unit.log"
+        working-directory: zulip-voice/v2
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: unit-log, path: "${{ runner.temp }}/unit.log", retention-days: 7}
+  scenarios:
+    name: scenarios (${{ matrix.browser }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/web-setup
+      - uses: actions/cache@v4
+        id: pwcache
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ env.PLAYWRIGHT_VERSION }}-${{ matrix.browser }}-ubuntu-24.04
+      - run: node "$RUNNER_TEMP/pw/node_modules/playwright/cli.js" install ${{ matrix.browser }}
+      - run: sudo "$(command -v node)" "$RUNNER_TEMP/pw/node_modules/playwright/cli.js" install-deps ${{ matrix.browser }}
+      - if: matrix.browser == 'firefox'   # the runner has no sound device, and Firefox then fails every clip as it starts: a speaker that leads nowhere
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq pulseaudio pulseaudio-utils >/dev/null
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=nowhere
+          pactl set-default-sink nowhere
+          pactl info | grep 'Default Sink: nowhere'
+      - run: node build.mjs "$RUNNER_TEMP/build" >/dev/null
+        working-directory: zulip-voice/v2
+      - run: node test/scenarios.mjs 2>&1 | tee "$RUNNER_TEMP/scenarios-${{ matrix.browser }}.log"
+        working-directory: zulip-voice/v2
+        env:
+          BROWSER: ${{ matrix.browser }}
+          DIST: ${{ runner.temp }}/build
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright/index.js
+          SCENARIO_TIMES: "1"
+      - if: matrix.browser == 'chromium'   # Firefox/WebKit's fake audio makes its timeline unstable; the scenario switchReadsWithoutWaitingForPrerender covers all three
+        run: node test/switch-latency.mjs warm   # a warmed switch reads within 1 s of the command (no wait for a service pre-render)
+        working-directory: zulip-voice/v2
+        env:
+          BROWSER: ${{ matrix.browser }}
+          DIST: ${{ runner.temp }}/build
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright/index.js
+      - if: matrix.browser == 'chromium'   # the scenarios shared with amh.nvim (zulip-voice/shared-tests); not tried in the other two
+        run: node "$PWD/test/shared.mjs"
+        working-directory: zulip-voice/v2
+        env:
+          DIST: ${{ runner.temp }}/build
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright/index.js
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: "scenarios-${{ matrix.browser }}-log", path: "${{ runner.temp }}/scenarios-${{ matrix.browser }}.log", retention-days: 7}

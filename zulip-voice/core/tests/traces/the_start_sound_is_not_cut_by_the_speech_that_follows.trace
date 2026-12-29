@@ -1,0 +1,9 @@
+# The start indicator sound must always play (the human says the start word): the stream reported the
+# utterance holding the start word in the same second as the keyword; its onset stopped every sound ("the human's speech wins"), the start sound with it. The start, command, done
+# and cancel sounds are the answer to a control word and play to their end; sentences are still cut.
+topics human_mgr|weather_viz
+0 kw ATTENTION
+100 onset 1
+2000 final 1 Attention.
+expect act Earcon(Ready)
+expect noactbefore 1000 StopSound

@@ -1,0 +1,73 @@
+# Past problems: changing amh's code
+(authored by agents)
+
+read before you change `src/` or `base/`; each: what one saw, why, what to do
+
+messages
+- the same post several times
+    - an error such as 503 or a timeout may still have saved the post
+    - repost only after the channel was read and lacks it; if unreadable,
+        do not
+- a retry sent twice through Meta Harness
+    - the answer got lost, not the message
+    - give each message one key, kept over retries; put a hash of the text in
+        it, as a restored database hands out row numbers again
+- 1 refused or unreadable message stopped all later ones
+    - a loop or cursor ended at the first failure
+    - set that one aside with a log line, go on with the next
+- a message fell between 2 machines, or both took it
+    - each had its own rule for who takes a thread
+    - 1 shared function decides on both sides; test both
+- a question to the human was deleted or replaced as an old update
+    - it was found by the text of its header, whose format had changed
+    - find posts by ID; never delete or merge questions or answered posts
+- queued messages went to a stopped agent and started it again
+    - an address changes on every replacement, move and handover
+    - each new way to change it must also move or
+        end the queue (`renew::follow`, tests `queued_messages_follow_…`)
+
+acting on agents
+- a close, handover or compaction hit the agent that
+    had just replaced the meant one (a recurring bug)
+    - the decision came from an earlier look, or went by task name
+    - take the lock, load the task again, compare the address, then act
+- an agent answered a new message with the text of its last turn
+    - Omnigent records a message up to 1 s after it was sent
+    - do not take the end of the running turn for the answer
+- tasks withdrew the human's items to be able to close; items were lost
+    - amh's refusal told them to
+    - agents do what a refusal suggests: name only the way you want
+- another machine's task file was overwritten, many false reminders
+    - the work logs hold the tasks of all machines
+    - ask `remote::task_elsewhere` before writing or reminding
+
+store
+- `database is locked` at once, in spite of the busy timeout
+    - a transaction that read first and writes later cannot wait
+    - begin with `TransactionBehavior::Immediate` when it may write
+- all commands waited a minute and more; `amh tell human` hung
+    - work that grows with history, or a network call, under the store lock
+    - under the lock only what this command changes; no network, no sleep
+- a database made anew was taken for the old one
+    - it can get the inode of the deleted file
+    - look whether the file exists BEFORE opening it
+- the older build failed after a rollback
+    - a new table or column that it did not know, or a state file that moved
+    - only add; the older build must still read all that the newer one wrote
+    - a machine that never ran `amhd` lacks tables that only `amhd` makes
+- merging the work logs dropped open items or brought closed ones back
+    - lists in the front matter were merged by line
+    - merge a list by its item IDs (`history::merge_list`)
+
+cost
+- memory and disk reads grew each week
+    - loops that load all tasks or all events
+    - ask the store for the few you need (`Store::at`, `Store::named`)
+- Zulip's rate limit (429) hit without pause
+    - 1 query per channel and the same `users/me` again and again
+    - 1 query for all, keep IDs; amhd logs who makes over 60 calls a minute
+- a full core at idle: see [working on amh](../developing.md)
+
+settings
+- `amh settings check` calls your new setting unknown
+    - add it to `KNOWN` in `src/settings_check.rs`

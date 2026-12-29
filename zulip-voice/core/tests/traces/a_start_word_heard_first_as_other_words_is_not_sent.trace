@@ -1,0 +1,13 @@
+# after the on-device ATTENTION the stream first heard the start word as "小青蛙。", then revised the
+# same utterance to "Attention. Blue window?"; the earlier wording was kept as unsure text ("when unsure, keep the text") and sent with the reply. A revision that now starts
+# with the start word shows the earlier wording was that start word: it is not kept.
+topics human_mgr|weather_viz
+0 kw ATTENTION
+100 onset 28
+1000 partial 28 小青蛙。
+3000 partial 28 Attention. Blue window?
+3100 kw TOMATO
+4000 partial 28 Attention! Blue window? Tomato.
+6000 final 28 Attention! Blue window? Tomato.
+expect sends 1
+expect send Blue window?

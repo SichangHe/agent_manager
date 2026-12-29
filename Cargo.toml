@@ -1,0 +1,42 @@
+[package]
+name = "amh"
+version = "0.1.0"
+edition = "2024"
+description = "Agent manager helper: one command for agents and managers"
+license = "UPL-1.0"
+
+# Markdown formatter, run by `.githooks/pre-commit` (once per clone: `git config core.hooksPath .githooks`).
+[package.metadata.fmtm]
+include = ["docs"]
+
+[workspace]
+members = ["base"]
+# `cargo build` and `cargo test` take both crates.
+default-members = [".", "base"]
+
+[dependencies]
+amh-base = { path = "base" }
+clap = "4"
+serde_json = "1"
+base64 = "0.22"
+libc = "0.2"
+rusqlite = "0.38"
+# One TLS library in all: that of the mail crates. Build agents with `http::builder`, which selects it.
+ureq = { version = "3", default-features = false, features = ["json", "native-tls", "gzip"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
+imap = "2.4"
+native-tls = "0.2"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls"] }
+mail-parser = "0.11"
+mime_guess = "2"
+
+[patch.crates-io]
+imap = { path = "vendor/imap" }
+
+# Faster builds, smaller `target/`: backtraces keep file and line, only debuggers lose information.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

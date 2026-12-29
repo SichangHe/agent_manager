@@ -1,0 +1,9 @@
+# "Nest" is not a command; the closest is "next". Asked "Did you mean next?", a yes runs it.
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+900 final 1 nest
+5000 onset 2
+5600 final 2 yeah
+expect act DidYouMean("next")
+expect act Navigate(Nav { dir: 1, whole: false, count: 1, unread: false, restart: false, end: false })

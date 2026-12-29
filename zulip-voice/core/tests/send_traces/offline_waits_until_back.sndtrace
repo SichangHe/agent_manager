@@ -1,0 +1,11 @@
+# no connection: nothing goes out, the message waits and is kept (persisted); when the connection is back it goes at once
+submit 0 m1 a/t 0 0 later
+> state m1 queued
+> persist 1
+tick 15000 0
+online 100
+> post m1
+> state m1 sending
+posted 50 m1 delivered 3
+> state m1 sent
+> persist 0

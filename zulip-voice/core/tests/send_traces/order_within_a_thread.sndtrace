@@ -1,0 +1,16 @@
+# a later message never passes an earlier one of its thread; other threads do not wait
+submit 0 m1 a/t 0 0 first
+> state m1 queued
+submit 1 m2 a/t 0 0 second
+> state m2 queued
+submit 1 m3 b/t 0 0 other thread
+> state m3 queued
+online 1
+> post m1
+> post m3
+> state m1 sending
+> state m3 sending
+posted 10 m1 delivered 1
+> post m2
+> state m1 sent
+> state m2 sending

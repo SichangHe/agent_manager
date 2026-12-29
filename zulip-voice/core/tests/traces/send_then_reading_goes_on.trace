@@ -1,0 +1,17 @@
+# reported: after sending a reply, reading skipped forward and switched threads. Guarantee: sending a reply (and its own message arriving) never navigates, never switches thread, and reading goes on.
+cfg autoplay=1
+threads a,5,2,,0,0|b,6,1,,0,0
+0 thread a
+500 chunk-start
+1000 kw ATTENTION
+1200 onset 1
+2000 final 1 thanks for that
+2500 kw TOMATO
+4000 message
+4500 chunk-end
+5000 chunk-start
+expect sends 1
+expect noact SwitchNext
+expect noact SwitchThread
+expect noact Navigate
+expect actafter 2500 Play

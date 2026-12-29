@@ -1,0 +1,7 @@
+# a restart must not break the current session: a tracker handed over holding a take with an old tornado delivers only new words
+s 206 5000 Plaster honey ferry. Tornado. Lantern radish basket sailor teapot basket velvet. Tomato.
+p 1000 Plaster honey ferry. Tornado. Lantern radish basket sailor teapot basket velvet. Tomato.
+p 1500 Plaster honey ferry. Tornado. Lantern radish basket sailor teapot basket velvet. Tomato. Attention. Gravel almond vinegar.
+> 206 0 Attention. Gravel almond vinegar.
+p 1500 Plaster honey ferry. Tornado. Lantern radish basket sailor teapot basket velvet. Tomato. Attention. Gravel almond vinegar.
+> 206 1 Attention. Gravel almond vinegar.

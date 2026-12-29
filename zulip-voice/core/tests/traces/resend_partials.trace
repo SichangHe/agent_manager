@@ -1,0 +1,14 @@
+# nvim_zulip stream partials: the growing partial of one utterance keeps containing the end word; the reply is sent once.
+topics human_mgr|weather_viz
+0 kw ATTENTION
+500 onset 26
+1500 partial 26 Plaster hamlet basket inkwell
+2500 partial 26 Plaster hamlet basket inkwell. Tomato.
+3000 partial 26 Plaster hamlet basket inkwell. Tomato.
+3500 partial 26 Plaster hamlet basket inkwell. Tomato.
+4000 final 26 Plaster hamlet basket inkwell. Tomato.
+4200 onset 27
+4800 partial 27 Plaster hamlet basket inkwell. Tomato. Attention.
+5200 final 27 Plaster hamlet basket inkwell. Tomato. Attention.
+expect send Plaster hamlet basket inkwell.
+expect sends 1

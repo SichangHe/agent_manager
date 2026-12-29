@@ -1,0 +1,296 @@
+[
+{"name": "reads_unread_in_order", "why": "opening a thread reads what is unread, oldest first, once",
+ "seed": [{"as": "old", "text": "An old line.", "unread": false}, {"as": "one", "text": "Apples are red.\n\nPears are green."}, {"as": "two", "text": "Plums are blue."}],
+ "steps": [{"wait": {"reading": "one"}}],
+ "expect": {"heard": ["one: Apples are red. Pears are green.", "two: Plums are blue."], "unread": [], "posted": []}},
+
+{"name": "arrival_during_reading", "why": "a message that arrives while another is read is read after it, once",
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green."}}, {"wait": {"reading": "one"}}, {"post": {"as": "two", "text": "Plums are blue."}}],
+ "expect": {"heard": ["one: Apples are red. Pears are green.", "two: Plums are blue."], "unread": []}},
+
+{"name": "numbers_money_equals", "why": "equals signs were read aloud as a letter; the text asked for must be the same in both apps",
+ "steps": [{"post": {"as": "one", "text": "It costs $5.50 now.\n\nSet x = 3 and y == 4.\n\nWe saw 1,234 rows, 41.2% done, 10-20 left."}}],
+ "expect": {"heard": ["one: It costs $5.50 now. Set x = 3 and y == 4. We saw 1,234 rows, 41.2% done, 10-20 left."]}},
+
+{"name": "code_links_table", "why": "Markdown that is not prose is read the same way",
+ "steps": [{"post": {"as": "one", "text": "Run `make all` in [the docs](https://example.com/a/b).\n\n```sh\nmake clean\nmake all\n```\n\nSee https://example.com/x?y=1 for more.\n\n| Fruit | Count |\n|---|---|\n| Fig | 3 |\n\n- **First** point\n- *Second* point"}}],
+ "expect": {"heard": ["one: Run make all in the docs. See link for more. Table start. Fruit. Count. Row 1. Fig. 3. First point Second point"]}},
+
+{"name": "long_message_all_heard", "why": "every part of a long message is heard once and in order",
+ "steps": [{"post": {"as": "one", "text": "Line one is here.\n\nLine two is here.\n\nLine three is here.\n\nLine four is here.\n\nLine five is here.\n\nLine six is here.\n\nLine seven is here.\n\nLine eight is here.\n\nLine nine is here.\n\nLine ten is here.\n\nLine eleven is here.\n\nLine twelve is here."}}],
+ "expect": {"heard": ["one: Line one is here. Line two is here. Line three is here. Line four is here. Line five is here. Line six is here. Line seven is here. Line eight is here. Line nine is here. Line ten is here. Line eleven is here. Line twelve is here."], "unread": []}},
+
+{"name": "reply_during_reading", "why": "a spoken reply interrupts the reading, is posted once without the control words, and the reading goes on",
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green.\n\nPlums are blue."}}, {"wait": {"reading": "one"}}, {"say": "{start} please fix the build {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: please fix the build"], "unread": [], "mode": "none"}},
+
+{"name": "input_starts_no_reading_autoplay_off", "why": "with autoplay off and voice control on, leaving input mode must not start reading", "autoplay": false,
+ "seed": [{"as": "one", "text": "Apples are red."}],
+ "steps": [{"say": "{start} please fix the build {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"heard": [], "posted": ["alpha: please fix the build"], "unread": ["one"]}},
+
+{"name": "cancel_then_restore", "why": "a reply cancelled by mistake can be restored by a command",
+ "steps": [{"say": "{start} fix the build first {cancel}"}, {"wait": {"mode": "none"}}, {"pause": 1500}, {"say": "{command} restore"}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "and tell me {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: fix the build first and tell me"], "mode": "none"}},
+
+{"name": "cancelled_reply_is_not_posted", "why": "the cancel word discards the reply",
+ "steps": [{"say": "{start} never send this {cancel}"}, {"wait": {"mode": "none"}}],
+ "expect": {"posted": [], "mode": "none"}},
+
+{"name": "sentence_in_command_mode_is_posted", "why": "words in command mode that are no command must be kept, not thrown away; Neovim dropped them",
+ "steps": [{"say": "{command} please tell me how the long build is going today"}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "{end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"}},
+
+{"name": "no_full_stop_where_a_pause_cut_a_sentence", "why": "no full stops in the middle of dictated sentences; the recognizer ends every part with one",
+ "steps": [{"say": "{start} the gardener may water our tulips soon, and."}, {"wait": {"mode": "input"}}, {"pause": 1500}, {"say": "A bucket brings all the rain we need to."}, {"pause": 1500}, {"say": "Fill it twice. {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: the gardener may water our tulips soon, and a bucket brings all the rain we need to Fill it twice."], "mode": "none"}},
+
+{"name": "sentence_with_end_word_in_command_mode", "why": "the same sentence with the end word in the same breath",
+ "steps": [{"say": "{command} please tell me how the long build is going today {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: please tell me how the long build is going today"], "mode": "none"}},
+
+{"name": "short_reply_heard_whole", "why": "one step opens and ends a reply: the spotter misses every word and the recognizer first prints the whole utterance", "spotter_misses": true, "one_partial": true,
+ "steps": [{"say": "{start} yes please {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: yes please"], "mode": "none"}},
+
+{"name": "short_reply_from_command_mode_heard_whole", "why": "one step ends command mode, opens a reply and ends it", "spotter_misses": true, "one_partial": true,
+ "steps": [{"say": "{command}"}, {"wait": {"mode": "command"}}, {"say": "{start} yes please {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: yes please"], "mode": "none"}},
+
+{"name": "command_during_reply", "why": "one step ends a mode and another opens: the command word inside a reply",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"say": "{command} switch to beta"}, {"pause": 1500}],
+ "expect": {"thread": "alpha", "posted": []}},
+
+{"name": "start_after_command", "why": "one step ends a mode and another opens: the start word inside command mode",
+ "steps": [{"say": "{command}"}, {"wait": {"mode": "command"}}, {"say": "{start} fix the build {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: fix the build"], "mode": "none"}},
+
+{"name": "two_replies_in_a_row", "why": "a second reply right after the first is its own message",
+ "steps": [{"say": "{start} first answer {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"say": "{start} second answer {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["alpha: first answer", "alpha: second answer"], "mode": "none"}},
+
+{"name": "first_segment_during_second_reply", "why": "the words of a sent reply do not come back in the next one when the recognizer commits its first segment",
+ "steps": [{"say": "{start} first answer {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"say": "{start} second"}, {"wait": {"mode": "input"}}, {"segment": true}, {"say": "answer {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["alpha: first answer", "alpha: second answer"], "mode": "none"}},
+
+{"name": "replies_around_segments", "why": "the same with a segment before the first reply and between the two",
+ "steps": [{"segment": true}, {"say": "{start} first answer {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"segment": true}, {"say": "{start} second answer {end}"}, {"wait": {"posted": 2}}, {"segment": true}],
+ "expect": {"posted": ["alpha: first answer", "alpha: second answer"], "mode": "none"}},
+
+{"name": "tap_during_input", "why": "a tap on a message during an input starts no reading, also not after it", "autoplay": false,
+ "seed": [{"as": "one", "text": "Apples are red."}],
+ "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"tap": "one"}, {"pause": 1000}, {"say": "now {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"heard": [], "posted": ["alpha: fix the build now"], "unread": ["one"]}},
+
+{"name": "update_during_input", "why": "a live update in the middle of a reply loses none of its words",
+ "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"update": true}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "and tell me {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: fix the build and tell me"], "mode": "none"}},
+
+{"name": "switch_by_voice_reads_there", "why": "a voice switch says where it is and reads what is unread there",
+ "seed": [{"as": "a", "text": "Apples are red.", "unread": false}, {"as": "b", "topic": "beta", "text": "Figs are sweet."}],
+ "steps": [{"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"wait": {"reading": "b"}}],
+ "expect": {"heard": ["b: Figs are sweet."], "said": ["Now on beta"], "thread": "beta", "unread": []}},
+
+{"name": "reply_after_switch_goes_there", "why": "a reply goes to the thread shown",
+ "seed": [{"as": "a", "text": "Apples are red.", "unread": false}, {"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"open": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}, {"say": "{start} hello there {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["beta: hello there"], "heard": []}},
+
+{"name": "drop_and_reconnect_reads_once", "why": "a message that came during a lost connection is read once after it",
+ "seed": [{"as": "one", "text": "Apples are red.", "unread": false}],
+ "steps": [{"pause": 1500}, {"net": false}, {"pause": 3000}, {"post": {"as": "two", "text": "Plums are blue."}}, {"net": true}, {"wait": {"reading": "two"}}],
+ "expect": {"heard": ["two: Plums are blue."], "unread": []}},
+
+{"name": "reply_while_offline_is_sent_once", "why": "a reply typed without a connection is posted once when it is back", "autoplay": false,
+ "seed": [{"as": "one", "text": "Apples are red.", "unread": false}],
+ "steps": [{"pause": 1500}, {"net": false}, {"pause": 3000}, {"type": "hello from the train"}, {"pause": 2000}, {"net": true}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: hello from the train"]}},
+
+{"name": "pause_while_the_app_speaks_holds", "why": "the reading starts as voice control comes on (tone, \"Now on ...\"); a pause pressed then holds",
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green."}}, {"wait": {"started": "one"}}, {"key": "play"}, {"wait": {"paused": true}}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],
+ "expect": {"heard": ["one: Apples are red."], "unread": ["one", "two"]}},
+
+{"name": "page_reload_during_reading", "only": "web", "why": "a reload in the middle of a message goes on with it and loses nothing",
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\nPears are green.\n\nPlums are blue."}}, {"wait": {"started": "one"}}, {"pause": 1200}, {"reload": true}],
+ "expect": {"heard": ["one: Apples are red. Pears are green.", "one: Pears are green. Plums are blue."], "unread": []}},
+
+{"name": "page_reload_during_input", "only": "web", "why": "a reload in the middle of a spoken reply keeps its words in the box", "autoplay": false,
+ "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"reload": true}, {"pause": 1500}],
+ "expect": {"draft": "fix the build", "posted": []}},
+
+{"name": "two_tabs_read_once", "only": "web", "why": "with the app open in two tabs a message is heard once, not twice at the same time",
+ "steps": [{"second_tab": true}, {"post": {"as": "one", "text": "Apples are red."}}, {"pause": 2000}],
+ "expect": {"heard": ["one: Apples are red."], "heard_in_second_tab": []}},
+
+{"name": "pause_in_the_middle_of_a_part_holds", "why": "after a pause nothing is read, also not what arrives, until play",
+ "steps": [{"post": {"as": "one", "text": "The first paragraph is long enough that a pause half a second after its start falls well inside it.\n\nThe second paragraph is just as long, so that there is something left to read after the pause was pressed."}}, {"wait": {"reading": "one"}}, {"pause": 500}, {"key": "play"}, {"wait": {"paused": true}}, {"pause": 500}, {"post": {"as": "two", "text": "Plums are blue."}}, {"pause": 3000}],
+ "expect": {"unread": ["one", "two"]}},
+
+{"name": "edited_before_reading", "why": "a message changed before it is read is read as it is now", "autoplay": false,
+ "steps": [{"post": {"as": "one", "text": "Apples are red."}}, {"pause": 800}, {"edit": {"as": "one", "text": "Apples are yellow."}}, {"pause": 800}, {"tap": "one"}],
+ "expect": {"heard": ["one: Apples are yellow."], "unread": []}},
+
+{"name": "previous_and_next_message", "why": "the same commands move to the same message",
+ "seed": [{"as": "one", "text": "Apples are red."}, {"as": "two", "text": "Pears are green."}, {"as": "three", "text": "Plums are blue."}],
+ "steps": [{"wait": {"quiet": true}}, {"say": "{command} previous message"}, {"pause": 500}, {"wait": {"quiet": true}}, {"say": "{command} skip backward two"}, {"wait": {"quiet": true}}],
+ "expect": {"heard": ["one: Apples are red.", "two: Pears are green.", "three: Plums are blue.", "three: Plums are blue.", "two: Pears are green.", "three: Plums are blue."]}},
+
+{"name": "previous_message_from_the_first_chunk", "why": "a skip back from the first chunk reaches the message before, not the start of the current one", "slow": true,
+ "seed": [{"as": "one", "text": "Apples are red."}, {"as": "two", "text": "Pears are green.\n\nPlums are blue."}],
+ "steps": [{"wait": {"started": "two"}}, {"pause": 2300}, {"say": "{command} previous message"}, {"wait": {"quiet": true}}],
+ "expect": {"heard": ["one: Apples are red.", "two: Pears are green.", "one: Apples are red.", "two: Pears are green. Plums are blue."]}},
+
+{"name": "footer_only_message_is_done_on_switch", "why": "a thread whose last message is only a footer was never read, so \"switch next\" always came back to it",
+ "seed": [{"as": "b", "topic": "beta", "text": "open items:\n- check the build"}],
+ "steps": [{"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 3000}],
+ "expect": {"heard": [], "thread": "beta", "unread": []}},
+
+{"name": "directive_switches_after_reading", "why": "a `[switch: ...]` line opens that thread once the message was heard, and is not read aloud",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"post": {"as": "one", "text": "Apples are red.\n\n[switch: beta]"}}, {"wait": {"thread": "beta"}}],
+ "expect": {"heard": ["one: Apples are red."], "thread": "beta", "unread": []}},
+
+{"name": "new_chat_opens_its_thread_with_autoplay_off", "why": "a new chat must open its thread in the web app as it does in the Neovim plugin",
+ "autoplay": false,
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"pause": 1000}, {"post": {"as": "one", "text": "Chat opened.\n\n[switch: beta]"}}, {"wait": {"thread": "beta"}}],
+ "expect": {"thread": "beta"}},
+
+{"name": "a_pause_before_the_agent_name", "why": "a pause after \"switch to\" must leave time for the name before asking which agent",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"say": "{command} switch to"}, {"pause": 1200}, {"say": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
+ "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
+
+{"name": "an_unknown_name_can_be_said_again", "why": "an answer to \"which agent\" must be acted on, without starting over",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"say": "{command} switch to banana bread"}, {"pause": 6000}, {"say": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
+ "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
+
+{"name": "retired_threads_are_not_switched_to_by_default", "why": "open and retired threads are two separate lists",
+ "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false}, {"as": "a", "text": "Plums are ripe.", "unread": false}], "retired": ["beta"],
+ "steps": [{"pause": 3000}, {"say": "{command} switch next"}, {"pause": 2500}],
+ "expect": {"thread": "alpha", "posted": []}},
+
+{"name": "only_the_cancel_word_cancels", "why": "only the one cancel word cancels, so it does not happen by chance; a reply with 'pollute' in it was thrown away",
+ "steps": [{"say": "{start} these notes don't quite pollute the garden. Never mind {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}],
+ "expect": {"thread": "alpha", "posted": ["alpha: these notes don't quite pollute the garden. Never mind"], "mode": "none"}},
+
+{"name": "switch_next_goes_to_the_top_priority", "why": "\"switch next\" must go to the highest on the list. The priorities had become negative, and the core took a negative one as none",
+ "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false}, {"as": "g", "topic": "gamma", "text": "Pears are green.", "unread": false}, {"as": "a", "text": "Plums are ripe.", "unread": false}],
+ "priorities": {"beta": -5000, "gamma": -12, "alpha": -4999},
+ "steps": [{"pause": 5000}, {"say": "{command} switch next"}, {"pause": 2500}],
+ "expect": {"thread": "beta", "posted": []}},
+
+{"name": "a_pause_ends_with_the_switch", "why": "a pause in one thread kept every thread after it silent",
+ "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet."}],
+ "steps": [{"post": {"as": "a", "text": "The first paragraph is long enough that a pause half a second after its start falls well inside it, and there is more to read after that."}}, {"wait": {"reading": "a"}}, {"pause": 500}, {"key": "play"}, {"wait": {"paused": true}}, {"pause": 1500}, {"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"wait": {"quiet": true}}],
+ "expect": {"heard": ["a: The first paragraph is long enough that a pause half a second after its start falls well inside it, and there is more to read after that.", "o: Figs are sweet."], "thread": "beta", "unread": ["a"], "posted": []}},
+
+{"name": "a_quiet_thread_is_not_retired", "why": "a thread is retired only when explicitly retired or its agent closed",
+ "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false, "days_ago": 30}, {"as": "a", "text": "Plums are ripe.", "unread": false}],
+ "steps": [{"pause": 3000}, {"say": "{command} switch next"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
+ "expect": {"thread": "beta", "posted": []}},
+
+{"name": "a_retired_thread_opens_by_name", "why": "the same request: the retired ones stay in the other list",
+ "seed": [{"as": "o", "topic": "beta", "text": "Figs are sweet.", "unread": false}, {"as": "a", "text": "Plums are ripe.", "unread": false}], "retired": ["beta"],
+ "steps": [{"pause": 3000}, {"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
+ "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
+
+{"name": "end_word_runs_the_command", "why": "command mode takes the same end word as input mode",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"say": "{command} switch to beta {end}"}, {"wait": {"thread": "beta"}}, {"pause": 1500}],
+ "expect": {"thread": "beta", "said": ["Now on beta"], "posted": []}},
+
+{"name": "switch_by_hand_says_where", "why": "a switch by hand names the agent aloud",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"pause": 1500}, {"open": "beta"}, {"pause": 1500}],
+ "expect": {"said": ["Now on beta"], "heard": [], "thread": "beta"}},
+
+{"name": "switch_with_autoplay_off_reads_nothing", "why": "a switch must read nothing with autoplay off",
+ "autoplay": false,
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet."}],
+ "steps": [{"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 2000}],
+ "expect": {"heard": [], "unread": ["b"], "thread": "beta", "said": ["There are new messages, but autoplay is off."]}},
+
+{"name": "switch_with_autoplay_off_and_nothing_new", "why": "a switch must not be silent",
+ "autoplay": false,
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet."}],
+ "steps": [{"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 5000}, {"say": "{command} switch to alpha"}, {"wait": {"thread": "alpha"}}, {"pause": 2000}],
+ "expect": {"thread": "alpha", "heard": [], "unread": ["b"], "said": ["There is nothing new to play here."]}},
+
+{"name": "same_words_in_two_replies", "why": "the same short answer to two questions is posted twice",
+ "steps": [{"say": "{start} yes please {end}"}, {"wait": {"posted": 1}}, {"post": {"as": "one", "text": "Shall I delete it?"}}, {"wait": {"quiet": true}}, {"say": "{start} yes please {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["alpha: yes please", "alpha: yes please"]}},
+
+{"name": "lost_connection_is_said", "why": "a lost connection sounded like loading",
+ "autoplay": false,
+ "steps": [{"pause": 1500}, {"net": false}, {"pause": 5000}, {"net": true}, {"pause": 6000}],
+ "expect": {"said": ["Connection lost", "Reconnected"], "heard": []}},
+
+{"name": "words_near_a_control_word", "why": "replies cut at \"timely\" and discarded at \"turned\"",
+ "steps": [{"say": "{start} it turned out somewhat timely after all {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: it turned out somewhat timely after all"]}},
+
+{"name": "words_of_the_last_reply_said_again_are_kept", "why": "a part that repeats the end of the last reply was missing from the next one",
+ "steps": [{"say": "{start} measure it twice {end}"}, {"wait": {"posted": 1}}, {"pause": 1000}, {"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"pause": 1500}, {"say": "measure it twice {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["alpha: measure it twice", "alpha: fix the build measure it twice"]}},
+
+{"name": "the_same_reply_to_two_threads_is_sent_twice", "why": "the second one was never sent, without a word",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"say": "{start} try it again {end}"}, {"wait": {"posted": 1}}, {"pause": 1000}, {"open": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 3000}, {"say": "{start} try it again {end}"}, {"pause": 3000}],
+ "expect": {"posted": ["alpha: try it again", "beta: try it again"], "mode": "none"}},
+
+{"name": "the_thread_opened_during_a_reply_stays", "why": "after the reply the old thread was back, and every later reply went there",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"open": "beta"}, {"wait": {"thread": "beta"}}, {"pause": 1000}, {"say": "right now {end}"}, {"wait": {"posted": 1}}, {"pause": 1500}, {"say": "{start} thank you {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["beta: fix the build right now", "beta: thank you"], "thread": "beta"}},
+
+{"name": "switch_back_goes_on_with_the_cut_reading", "why": "nothing was read after \"switch back\"",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"post": {"as": "one", "text": "Line one is here.\n\nLine two is here.\n\nLine three is here.\n\nLine four is here.\n\nLine five is here.\n\nLine six is here."}}, {"wait": {"reading": "one"}}, {"pause": 1000}, {"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 2000}, {"say": "{command} switch back"}, {"wait": {"thread": "alpha"}}, {"pause": 2500}, {"wait": {"quiet": true}}],
+ "expect": {"unread": []}},
+
+{"name": "a_message_made_shorter_while_it_is_read", "why": "the reading goes on with the new text",
+ "steps": [{"post": {"as": "one", "text": "Line one is here.\n\nLine two is here.\n\nLine three is here.\n\nLine four is here.\n\nLine five is here."}}, {"wait": {"reading": "one"}}, {"pause": 600}, {"edit": {"as": "one", "text": "Apples are yellow."}}, {"pause": 2000}, {"wait": {"quiet": true}}],
+ "expect": {"unread": []}},
+
+{"name": "autoplay_on_by_voice", "why": "autoplay can be toggled by a spoken command",
+ "seed": [{"as": "one", "text": "Apples are red."}],
+ "autoplay": false,
+ "steps": [{"pause": 1000}, {"say": "{command} autoplay on"}, {"pause": 3000}, {"wait": {"quiet": true}}, {"post": {"as": "two", "text": "Pears are green."}}, {"pause": 2000}, {"wait": {"quiet": true}}],
+ "expect": {"heard": ["one: Apples are red.", "two: Pears are green."], "unread": [], "said": ["Autoplay is on."], "mode": "none"}},
+
+{"name": "autoplay_off_by_voice", "why": "the same, the other way: what arrives later stays unread",
+ "steps": [{"pause": 1000}, {"say": "{command} autoplay"}, {"pause": 3000}, {"post": {"as": "one", "text": "Apples are red."}}, {"pause": 2000}],
+ "expect": {"heard": [], "unread": ["one"], "said": ["Autoplay is off."]}},
+
+{"name": "play_by_voice_with_autoplay_off", "why": "\"playing\" was said and nothing was read",
+ "seed": [{"as": "one", "text": "Apples are red."}],
+ "autoplay": false,
+ "steps": [{"pause": 1000}, {"say": "{command} play"}, {"pause": 1500}, {"wait": {"quiet": true}}],
+ "expect": {"unread": []}},
+
+{"name": "a_thread_opened_in_a_busy_minute_is_read", "why": "with about 20 events in a minute a thread opened stayed empty and nothing was marked read, for up to a minute",
+ "seed": [{"as": "c", "topic": "gamma", "text": "Hello gamma.", "unread": false}],
+ "steps": [{"post": {"as": "m0", "topic": "beta", "text": "Note 0."}}, {"pause": 250}, {"post": {"as": "m1", "topic": "beta", "text": "Note 1."}}, {"pause": 250}, {"post": {"as": "m2", "topic": "beta", "text": "Note 2."}}, {"pause": 250}, {"post": {"as": "m3", "topic": "beta", "text": "Note 3."}}, {"pause": 250}, {"post": {"as": "m4", "topic": "beta", "text": "Note 4."}}, {"pause": 250}, {"post": {"as": "m5", "topic": "beta", "text": "Note 5."}}, {"pause": 250}, {"post": {"as": "m6", "topic": "beta", "text": "Note 6."}}, {"pause": 250}, {"post": {"as": "m7", "topic": "beta", "text": "Note 7."}}, {"pause": 250}, {"post": {"as": "m8", "topic": "beta", "text": "Note 8."}}, {"pause": 250}, {"post": {"as": "m9", "topic": "beta", "text": "Note 9."}}, {"pause": 250}, {"post": {"as": "m10", "topic": "beta", "text": "Note 10."}}, {"pause": 250}, {"post": {"as": "m11", "topic": "beta", "text": "Note 11."}}, {"pause": 250}, {"post": {"as": "m12", "topic": "beta", "text": "Note 12."}}, {"pause": 250}, {"post": {"as": "m13", "topic": "beta", "text": "Note 13."}}, {"pause": 250}, {"post": {"as": "m14", "topic": "beta", "text": "Note 14."}}, {"pause": 250}, {"post": {"as": "m15", "topic": "beta", "text": "Note 15."}}, {"pause": 250}, {"post": {"as": "m16", "topic": "beta", "text": "Note 16."}}, {"pause": 250}, {"post": {"as": "m17", "topic": "beta", "text": "Note 17."}}, {"pause": 250}, {"post": {"as": "m18", "topic": "beta", "text": "Note 18."}}, {"pause": 250}, {"post": {"as": "m19", "topic": "beta", "text": "Note 19."}}, {"pause": 250}, {"post": {"as": "m20", "topic": "beta", "text": "Note 20."}}, {"pause": 250}, {"post": {"as": "m21", "topic": "beta", "text": "Note 21."}}, {"pause": 250}, {"post": {"as": "m22", "topic": "beta", "text": "Note 22."}}, {"pause": 250}, {"post": {"as": "m23", "topic": "beta", "text": "Note 23."}}, {"pause": 250}, {"post": {"as": "last", "topic": "gamma", "text": "Plums are blue."}}, {"pause": 500}, {"open": "gamma"}, {"wait": {"thread": "gamma"}}, {"pause": 4000}, {"wait": {"quiet": true}}],
+ "expect": {"heard": ["last: Plums are blue."]}},
+
+{"name": "reply_parts_stay_in_order_over_an_update", "why": "\"right now fix the build\" was posted",
+ "steps": [{"say": "{start} no {end}"}, {"wait": {"posted": 1}}, {"pause": 900}, {"say": "{start} fix the build"}, {"wait": {"mode": "input"}}, {"update": true}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "right now {end}"}, {"wait": {"posted": 2}}],
+ "expect": {"posted": ["alpha: no", "alpha: fix the build right now"]}},
+
+{"name": "a_similar_part_after_an_update_replaces_nothing", "why": "only the second part was posted",
+ "steps": [{"say": "{start} check the old door"}, {"wait": {"mode": "input"}}, {"update": true}, {"wait": {"mode": "input"}}, {"pause": 700}, {"say": "check the new door {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: check the old door check the new door"]}},
+
+{"name": "a_command_after_switch_to_is_not_part_of_the_name", "why": "\"No agent called beta back one message\"",
+ "seed": [{"as": "b0", "topic": "beta", "text": "Figs are sweet.", "unread": false}],
+ "steps": [{"pause": 800}, {"say": "{command} switch to beta {command} back one message"}, {"pause": 3000}, {"wait": {"quiet": true}}],
+ "expect": {"thread": "beta"}},
+
+{"name": "a_reply_in_a_busy_minute_is_sent_at_once", "why": "with 40 messages in other threads in 20 s a spoken reply waited 40 s",
+ "autoplay": false,
+ "steps": [{"post": {"as": "m0", "topic": "beta", "text": "Note 0."}}, {"pause": 450}, {"post": {"as": "m1", "topic": "beta", "text": "Note 1."}}, {"pause": 450}, {"post": {"as": "m2", "topic": "beta", "text": "Note 2."}}, {"pause": 450}, {"post": {"as": "m3", "topic": "beta", "text": "Note 3."}}, {"pause": 450}, {"post": {"as": "m4", "topic": "beta", "text": "Note 4."}}, {"pause": 450}, {"post": {"as": "m5", "topic": "beta", "text": "Note 5."}}, {"pause": 450}, {"post": {"as": "m6", "topic": "beta", "text": "Note 6."}}, {"pause": 450}, {"post": {"as": "m7", "topic": "beta", "text": "Note 7."}}, {"pause": 450}, {"post": {"as": "m8", "topic": "beta", "text": "Note 8."}}, {"pause": 450}, {"post": {"as": "m9", "topic": "beta", "text": "Note 9."}}, {"pause": 450}, {"post": {"as": "m10", "topic": "beta", "text": "Note 10."}}, {"pause": 450}, {"post": {"as": "m11", "topic": "beta", "text": "Note 11."}}, {"pause": 450}, {"post": {"as": "m12", "topic": "beta", "text": "Note 12."}}, {"pause": 450}, {"post": {"as": "m13", "topic": "beta", "text": "Note 13."}}, {"pause": 450}, {"post": {"as": "m14", "topic": "beta", "text": "Note 14."}}, {"pause": 450}, {"post": {"as": "m15", "topic": "beta", "text": "Note 15."}}, {"pause": 450}, {"post": {"as": "m16", "topic": "beta", "text": "Note 16."}}, {"pause": 450}, {"post": {"as": "m17", "topic": "beta", "text": "Note 17."}}, {"pause": 450}, {"post": {"as": "m18", "topic": "beta", "text": "Note 18."}}, {"pause": 450}, {"post": {"as": "m19", "topic": "beta", "text": "Note 19."}}, {"pause": 450}, {"post": {"as": "m20", "topic": "beta", "text": "Note 20."}}, {"pause": 450}, {"post": {"as": "m21", "topic": "beta", "text": "Note 21."}}, {"pause": 450}, {"post": {"as": "m22", "topic": "beta", "text": "Note 22."}}, {"pause": 450}, {"post": {"as": "m23", "topic": "beta", "text": "Note 23."}}, {"pause": 450}, {"post": {"as": "m24", "topic": "beta", "text": "Note 24."}}, {"pause": 450}, {"post": {"as": "m25", "topic": "beta", "text": "Note 25."}}, {"pause": 450}, {"post": {"as": "m26", "topic": "beta", "text": "Note 26."}}, {"pause": 450}, {"post": {"as": "m27", "topic": "beta", "text": "Note 27."}}, {"pause": 450}, {"post": {"as": "m28", "topic": "beta", "text": "Note 28."}}, {"pause": 450}, {"post": {"as": "m29", "topic": "beta", "text": "Note 29."}}, {"pause": 450}, {"post": {"as": "m30", "topic": "beta", "text": "Note 30."}}, {"pause": 450}, {"post": {"as": "m31", "topic": "beta", "text": "Note 31."}}, {"pause": 450}, {"post": {"as": "m32", "topic": "beta", "text": "Note 32."}}, {"pause": 450}, {"post": {"as": "m33", "topic": "beta", "text": "Note 33."}}, {"pause": 450}, {"post": {"as": "m34", "topic": "beta", "text": "Note 34."}}, {"pause": 450}, {"post": {"as": "m35", "topic": "beta", "text": "Note 35."}}, {"pause": 450}, {"post": {"as": "m36", "topic": "beta", "text": "Note 36."}}, {"pause": 450}, {"post": {"as": "m37", "topic": "beta", "text": "Note 37."}}, {"pause": 450}, {"post": {"as": "m38", "topic": "beta", "text": "Note 38."}}, {"pause": 450}, {"post": {"as": "m39", "topic": "beta", "text": "Note 39."}}, {"pause": 450}, {"say": "{start} fix the build {end}"}, {"wait": {"posted": 1}}],
+ "expect": {"posted": ["alpha: fix the build"]}}
+]

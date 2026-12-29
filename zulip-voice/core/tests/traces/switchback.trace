@@ -1,0 +1,10 @@
+# web: "switch back" must switch back in command mode, not be taken as only "back"
+topics human_mgr|weather_viz
+0 kw POTATO
+300 onset 1
+1100 final 1 Switch back.
+6000 kw POTATO
+6300 onset 2
+7600 final 2 Potato, switchback, tomato.
+expect act SwitchBack
+expect nosend

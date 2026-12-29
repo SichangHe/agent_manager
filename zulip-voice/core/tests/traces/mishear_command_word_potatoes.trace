@@ -1,0 +1,7 @@
+# Mishearing "potatoes" opens command mode and runs the command that follows.
+cfg autoplay=1
+topics a|b
+0 thread a
+1000 onset 1
+1800 final 1 Potatoes. help
+expect act Command

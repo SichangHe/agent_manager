@@ -1,0 +1,561 @@
+# wtts text cleanup defaults: the built-in rules, also used when ~/.config/wtts/config.toml is missing.
+# Your ~/.config/wtts/config.toml is read on top of this file: a key you set replaces the default,
+# [clean.symbols] entries add to or replace the default ones, [[clean.replace]] rules are added.
+# Built into the shared cleanup (zulip-voice/speech-clean), which the web's speech server and wtts use.
+# Format reference: README.md, "Text cleanup config".
+
+[clean]
+# Characters removed (zero-width characters, soft hyphen).
+drop = "​‌‍⁠﻿­"
+# Characters turned into a space (Unicode spaces, bullets, dingbats, CJK brackets).
+space = "              　•‣◦▪▫●○■□★☆✓✔✗✘·《》〈〉【】〔〕"
+# Quotation marks removed (they make Kokoro click or pause); apostrophes inside words such as don't stay.
+quotes = "\"“”„‟‘’‚‛'`´«»‹›「」『』﹁﹂＂＇〝〞〟"
+
+# Dashes (em dash, en dash, horizontal bar) and what they become.
+dash = ", "
+dash_han = "，"          # beside Chinese characters
+range = " to "          # en dash between digits: 1–5
+# Ellipses (…, ⋯, or 2+ dots that are not part of a word, number, or path): always a pause, never read as dots.
+ellipsis = ", "         # in the middle of a sentence
+ellipsis_end = "."      # at the end of the text (closing quotes and brackets may follow)
+ellipsis_han = "。"      # after Chinese characters (……, ......, 。。。)
+
+# Symbols read as words: each becomes the word, spaces around it dropped.
+[clean.symbols]
+"Δ" = " delta "
+"δ" = " delta "
+"α" = " alpha "
+"β" = " beta "
+"γ" = " gamma "
+"Γ" = " gamma "
+"ε" = " epsilon "
+"θ" = " theta "
+"λ" = " lambda "
+"μ" = " mu "      # the Greek letter, U+03BC
+"µ" = " mu "      # the micro sign, U+00B5
+"π" = " pi "
+"σ" = " sigma "
+"Σ" = " sigma "
+"τ" = " tau "
+"φ" = " phi "
+"ω" = " omega "
+"Ω" = " omega "
+"→" = " to "
+"⇒" = " to "
+"➜" = " to "
+"➔" = " to "
+"➡" = " to "
+"⟶" = " to "
+"⟹" = " to "
+"->" = " to "
+"=>" = " to "
+"←" = " from "
+"⇐" = " from "
+"⟵" = " from "
+"↔" = " and "
+"⇔" = " and "
+# Equal signs were read as "X": the engine has no word for these.
+"=" = " equals "
+"==" = " equals "
+"===" = " equals "
+"!==" = " not equal to "
+"+=" = " plus equals "
+"-=" = " minus equals "
+"*=" = " times equals "
+"!=" = " not equal to "
+"≠" = " not equal to "
+"<=" = " at most "
+"≤" = " at most "
+">=" = " at least "
+"≥" = " at least "
+"≈" = " about "
+# Symbols with one meaning everywhere; the engine has no word for them either.
+"√" = " square root of "
+"∞" = " infinity "
+"∈" = " in "
+"∉" = " not in "
+"∑" = " sum of "
+"∏" = " product of "
+"∫" = " integral of "
+"∂" = " partial "
+"∀" = " for all "
+"∃" = " there exists "
+"∅" = " empty set "
+"∧" = " and "
+"∨" = " or "
+"¬" = " not "
+"∪" = " union "
+"∩" = " intersection "
+"⊂" = " subset of "
+"⊆" = " subset of "
+"≡" = " identical to "
+"≪" = " much less than "
+"≫" = " much more than "
+"∝" = " proportional to "
+"≅" = " about "
+"↑" = " up "
+"↓" = " down "
+"§" = " section "
+"¶" = " paragraph "
+"‰" = " per thousand "
+"ζ" = " zeta "
+"η" = " eta "
+"ι" = " iota "
+"κ" = " kappa "
+"ν" = " nu "
+"ξ" = " xi "
+"ρ" = " rho "
+"υ" = " upsilon "
+"χ" = " chi "
+"ψ" = " psi "
+"Θ" = " theta "
+"Λ" = " lambda "
+"Ξ" = " xi "
+"Π" = " pi "
+"Φ" = " phi "
+"Ψ" = " psi "
+"©" = " "
+"✅" = " check mark "
+"❌" = " cross mark "
+"⚠" = " warning "
+"️" = " "
+"®" = " "
+"™" = " "
+"↳" = " "
+
+# Units written right after a number (a space may separate them, except the one-letter units): "53.9 FPS" is read
+# "sixty-eight point four frames per second". Words after "|" are the plural; the singular is used for exactly 1.
+# Only a number followed by the unit counts, so ordinary words stay. A dimension "14x14px", "14×14 px", "3 X 3" is read "fourteen by fourteen pixels";
+# a number glued to other letters ("16abc") gets a space; ordinals (1st) and hex (0x1F) stay. 1990s and "the 80s" are decades, not seconds.
+[clean.units]
+FPS = "frames per second"
+fps = "frames per second"
+ms = "millisecond|milliseconds"
+us = "microsecond|microseconds"    # also µs, see the replace rules below
+ns = "nanosecond|nanoseconds"
+um = "micrometer|micrometers"
+s = "second|seconds"
+KB = "kilobyte|kilobytes"
+kB = "kilobyte|kilobytes"
+MB = "megabyte|megabytes"
+GB = "gigabyte|gigabytes"
+TB = "terabyte|terabytes"
+KiB = "kibibyte|kibibytes"
+MiB = "mebibyte|mebibytes"
+GiB = "gibibyte|gibibytes"
+TiB = "tebibyte|tebibytes"
+x = "times"
+px = "pixel|pixels"
+pt = "point|points"
+em = "em"
+rem = "rem"
+
+# Quoted text is read "quote ... unquote", a Markdown block quote line "quote: ... unquote", so the listener knows what is quoted.
+# Quotes are only pairs of "...", “...” or ‘...’ that open after a non-letter and close before a non-letter: apostrophes (don't, it’s) and inch marks (12" wide) are not quotes.
+# `with_han` is used instead beside Chinese, or when the rest of its sentence is Chinese (the rest of the text, when the sentence has no other word): "quote" there is an English word in another voice, with a pause on each side.
+[[clean.replace]]
+regex = '^>\s?(.*)$'
+with = "quote: $1 unquote"
+with_han = "引用：$1，引用完"
+[[clean.replace]]
+regex = '(?<![A-Za-z0-9])"([^"\n]+)"(?![A-Za-z0-9])'
+with = "quote $1 unquote"
+with_han = "$1"
+[[clean.replace]]
+regex = '“([^”\n]+)”'
+with = "quote $1 unquote"
+with_han = "$1"
+[[clean.replace]]
+regex = '(?<![A-Za-z0-9])‘(.+?)’(?![A-Za-z])'
+with = "quote $1 unquote"
+with_han = "$1"
+
+# "µs" was read as "X"; this covers "µs" with either letter (micro sign, Greek mu).
+# After a number it becomes the unit `us` above; alone ("in µs") it is the plural word. Beside Chinese it is the Chinese word.
+[[clean.replace]]
+regex = '(\d[\d.,]*)\s*[\x{00B5}\x{03BC}]s(?![A-Za-z0-9])'
+with = "$1 us"
+with_han = "$1微秒"
+[[clean.replace]]
+regex = '(\d[\d.,]*)\s*[\x{00B5}\x{03BC}]m(?![A-Za-z0-9])'
+with = "$1 um"
+with_han = "$1微米"
+[[clean.replace]]
+regex = '(?<![A-Za-z0-9])[\x{00B5}\x{03BC}]s(?![A-Za-z0-9])'
+with = "microseconds"
+with_han = "微秒"
+[[clean.replace]]
+regex = '(?<![A-Za-z0-9])[\x{00B5}\x{03BC}]m(?![A-Za-z0-9])'
+with = "micrometers"
+with_han = "微米"
+
+# Powers and scientific notation: "1×10^-5", "1x10^-5", "1e-5" are read "1 times ten to the minus 5"; "2^10" is "2 to the 10".
+[[clean.replace]]
+regex = '(?<=\d)\s*[x×*]\s*(?=10\s*\^)'
+with = " times "
+
+[[clean.replace]]
+regex = '\^\s*[-−](?=\d)'
+with = " to the minus "
+
+[[clean.replace]]
+regex = '\^\s*\+?(?=\d)'
+with = " to the "
+
+[[clean.replace]]
+regex = '(?<=\d)[eE][-−](?=\d+\b)'
+with = " times ten to the minus "
+
+# The minus in "n - 1" must be pronounced. " - " is also a dash between words and "3 - 5" a range,
+# so a hyphen is a minus only next to a single letter (also "2n") or in the cases named below; the sign "−" between two things always is.
+[[clean.replace]]
+regex = '''(?<=[\w)\]])\s*−\s*(?=[\w(])'''
+with = " minus "
+with_han = " 减 "
+[[clean.replace]]
+regex = '''(?<![\w.'’-])(\d*[A-Za-z])\s+-\s+(?=\d|[b-zB-HJ-Z](?![\w'’-])|[aI]\s*(?:$|[)\],;:=<>+*/`]|\.(?!\d)))'''
+with = "$1 minus "
+with_han = "$1 减 "
+[[clean.replace]]
+regex = '''(?<![\w.'’-])(\d+(?:\.\d+)?)\s+-\s+(?=[b-zB-HJ-Z](?![\w'’-])|[\d.]+\s*=)'''
+with = "$1 minus "
+with_han = "$1 减 "
+# After a call or an index: "len(x) - 1", "a[i]-1"; not "(see above) - 3 agents".
+[[clean.replace]]
+regex = '''(\w[(\[][^()\[\]\n]*[)\]])\s*-\s*(?=\d|[b-zB-HJ-Z](?![\w'’-]))'''
+with = "$1 minus "
+with_han = "$1 减 "
+# After a longer small word only when the number ends the expression: "count - 1)", not "two are done - 3 agents run".
+[[clean.replace]]
+regex = '''(?<![\w.'’-])([a-z][a-z_]+)\s+-\s+(?=\d+\s*(?:$|[)\],;:=<>+*/`]|\.(?!\d)))'''
+with = "$1 minus "
+with_han = "$1 减 "
+# Written without spaces: "n-1". Other capitals are names (F-16, B-2), v is a version.
+[[clean.replace]]
+regex = '''(?<![\w.'’/-])([a-uw-zN])-(?=\d+(?![\w-]))'''
+with = "$1 minus "
+with_han = "$1 减 "
+# A negative number: "-5", "(-1)".
+[[clean.replace]]
+regex = '''(?<![^\s(\[=<>,`])[-−](?=\d+(?:\.\d+)?(?![\w-]))'''
+with = "minus "
+with_han = "负"
+
+# "=" beside Chinese is "等于"; a ruler line of equal signs ("=====") is silent. Elsewhere "=" is " equals " ([clean.symbols]).
+[[clean.replace]]
+regex = '={4,}'
+with = " "
+[[clean.replace]]
+regex = '(?<=[一-鿿])\s*={1,2}(?![=>])\s*'
+with = "等于"
+[[clean.replace]]
+regex = '\s*(?<![=<>!])={1,2}\s*(?=[一-鿿])'
+with = "等于"
+
+# Symbols the engine has no word for. Its lexicon knows only % & + @ (and $ £ before a number); every other symbol goes to a fallback, which differs between the web (espeak) and Neovim and guesses:
+# "=" became "X"; on the web "5²" was "fifty-two", and < > ∈ ∀ ∧ | # were silent
+# (symbols must not be read as "X"). Those with one meaning everywhere are in [clean.symbols]; here are those that depend on what is beside them.
+# "about 5" for "~5"; "~/src" is "tilde slash src"; any other tilde is silent.
+[[clean.replace]]
+regex = '''(?:\b[Aa]bout\s+|约\s*)?[~∼～]\s?(?=[$€£¥+−-]?\d)'''
+with = "about "
+with_han = "约"
+[[clean.replace]]
+regex = '''~(?=/)'''
+with = "tilde"
+[[clean.replace]]
+regex = '''[~∼～](?![=>-])'''
+with = " "
+# "a && b", "a || b"; a lone bar is a pause.
+[[clean.replace]]
+regex = '''\s*&&\s*'''
+with = " and "
+[[clean.replace]]
+regex = '''\s*\|\|\s*'''
+with = " or "
+[[clean.replace]]
+regex = '''^\s*\|\s*|\s*\|\s*$'''
+with = ""
+[[clean.replace]]
+regex = '''\s*\|\s*'''
+with = ", "
+# "issue #5", "C#"; any other "#" is silent.
+[[clean.replace]]
+regex = '''#(?=\d)'''
+with = "number "
+with_han = "编号"
+[[clean.replace]]
+regex = '''\b([CF])#(?!\w)'''
+with = "$1 sharp"
+[[clean.replace]]
+regex = '''#'''
+with = " "
+# "x <- y" is an assignment, "x<-5" is not.
+[[clean.replace]]
+regex = '''\s<-\s'''
+with = " from "
+# A menu path or "channel > topic" ("Settings > Sound"): a capitalized word on either side.
+[[clean.replace]]
+regex = '''\b([A-Z]\w+|[a-z]+[A-Z]\w*|[a-z]\w+(?=[ \t]+>[ \t]+[A-Z]\w))[ \t]+>[ \t]+(?=[A-Za-z])'''
+with = "$1, "
+# Comparisons have spaces around them or a number after them; the brackets of "Vec<T>" or "<br>" are silent. Arrows, "<=" and ">=" are not touched.
+[[clean.replace]]
+regex = '''(?<=[\w)\]%])[ \t]+<[ \t]+(?=[\w($€£¥+−-])|(?<![\w<-])<\s?(?=[$€£¥+−-]?\d)|(?<=\w)<(?=\d)'''
+with = " less than "
+with_han = " 小于 "
+[[clean.replace]]
+regex = '''(?<=[\w)\]%])[ \t]+>[ \t]+(?=[\w($€£¥+−-])|(?<![\w>=~-])>\s?(?=[$€£¥+−-]?\d)|(?<=\w)>(?=\d)'''
+with = " more than "
+with_han = " 大于 "
+[[clean.replace]]
+regex = '''<(?![=~-])|(?<![=~-])>(?!=)'''
+with = " "
+# Times: "a * b", "5*3", "2× faster"; "3 × 3" is a dimension (above). Any other star is silent ("*args").
+[[clean.replace]]
+regex = '''(?<=[\w)\]])\s+\*\s+(?=[\w(])|(?<=\d)\*(?=\d)'''
+with = " times "
+with_han = " 乘 "
+[[clean.replace]]
+regex = '''\*(?!=)'''
+with = " "
+[[clean.replace]]
+regex = '''(?<=\d)\s?×(?!\s*\d)'''
+with = " times"
+with_han = "倍"
+[[clean.replace]]
+regex = '''\s*×\s*(?!\s*\d)|(?<!\d)(?<!\d\s)\s*×\s*'''
+with = " times "
+with_han = " 乘 "
+# "the ∑ of all": their words end in "of".
+[[clean.replace]]
+regex = '''(?<=[√∑∏∫])\s*of\b'''
+with = ""
+# Degrees, powers and fractions.
+[[clean.replace]]
+regex = '''\s?°\s?C\b|\s?℃'''
+with = " degrees Celsius"
+with_han = " 摄氏度"
+[[clean.replace]]
+regex = '''\s?°\s?F\b|\s?℉'''
+with = " degrees Fahrenheit"
+with_han = " 华氏度"
+[[clean.replace]]
+regex = '''\s?°'''
+with = " degrees"
+with_han = " 度"
+[[clean.replace]]
+regex = '''²(?![⁰¹²³⁴-⁹])'''
+with = " squared"
+with_han = "平方"
+[[clean.replace]]
+regex = '''³(?![⁰¹²³⁴-⁹])'''
+with = " cubed"
+with_han = "立方"
+[[clean.replace]]
+regex = '''(?<=\d)\s?½'''
+with = " and a half"
+[[clean.replace]]
+regex = '''½'''
+with = "one half"
+[[clean.replace]]
+regex = '''(?<=\d)\s?¼'''
+with = " and a quarter"
+[[clean.replace]]
+regex = '''¼'''
+with = "one quarter"
+[[clean.replace]]
+regex = '''(?<=\d)\s?¾'''
+with = " and three quarters"
+[[clean.replace]]
+regex = '''¾'''
+with = "three quarters"
+[[clean.replace]]
+regex = '''\s*±\s*'''
+with = " plus or minus "
+with_han = " 正负 "
+[[clean.replace]]
+regex = '''\s*÷\s*'''
+with = " divided by "
+with_han = " 除以 "
+
+# The color difference ΔE00 (CIEDE2000) is "delta E 2000"; other Greek letters are read by name ([clean.symbols]).
+[[clean.replace]]
+regex = 'ΔE00\b'
+with = "delta E 2000"
+
+# "A vs. B" is "A versus B" (the abbreviation's period is not a sentence end).
+[[clean.replace]]
+regex = '\bvs\b\.?'
+with = "versus"
+
+# Dotted abbreviations: the G2P reads "PhD" as "fat"-like nonsense and splits "Ph.D" at its dot. A period that may end the sentence stays when a capital or the end follows.
+# "Ph.D." / "PhD" are read "P H D".
+[[clean.replace]]
+regex = '\bPh\.?D\.(?=\s*$|\s+[A-Z])'
+with = "P H D."
+[[clean.replace]]
+regex = '\bPh\.?Ds\b'
+with = "P H D's"
+[[clean.replace]]
+regex = '\bPh\.?D\b\.?'
+with = "P H D"
+
+# "e.g." is "for example", "i.e." is "that is", "etc." is "et cetera", "a.m." and "p.m." are "A M" and "P M".
+[[clean.replace]]
+regex = '\b[Ee]\.\s?g\.?(?=\W|$)'
+with = "for example"
+[[clean.replace]]
+regex = '\b[Ii]\.\s?e\.?(?=\W|$)'
+with = "that is"
+[[clean.replace]]
+regex = '\betc\.(?=\s*$|\s+[A-Z])'
+with = "et cetera."
+[[clean.replace]]
+regex = '\betc\b\.?'
+with = "et cetera"
+[[clean.replace]]
+regex = '(?<=\d|\s)a\.m\.(?=\s*$|\s+[A-Z])'
+with = "A M."
+[[clean.replace]]
+regex = '(?<=\d|\s)p\.m\.(?=\s*$|\s+[A-Z])'
+with = "P M."
+[[clean.replace]]
+regex = '(?<=\d|\s)a\.m\b\.?'
+with = "A M"
+[[clean.replace]]
+regex = '(?<=\d|\s)p\.m\b\.?'
+with = "P M"
+
+# Other dotted capitals ("U.S.", "U.S.A.", "M.D."): letters read one by one; the last period stays only at the end of the text.
+[[clean.replace]]
+regex = '(?<![\w.])([A-Z])\.([A-Z])\.([A-Z])\.([A-Z])\.(?=\s*$)'
+with = "$1 $2 $3 $4."
+[[clean.replace]]
+regex = '(?<![\w.])([A-Z])\.([A-Z])\.([A-Z])\.?(?![\w.])'
+with = "$1 $2 $3"
+[[clean.replace]]
+regex = '(?<![\w.])([A-Z])\.([A-Z])\.(?=\s*$)'
+with = "$1 $2."
+[[clean.replace]]
+regex = '(?<![\w.])([A-Z])\.([A-Z])\.?(?![\w.])'
+with = "$1 $2"
+
+# Month abbreviations before a day: "Dec 10" is "December 10" (the engine read "Dec" as a word).
+[[clean.replace]]
+regex = '\bJan\.?(?=\s\d)'
+with = "January"
+[[clean.replace]]
+regex = '\bFeb\.?(?=\s\d)'
+with = "February"
+[[clean.replace]]
+regex = '\bMar\.?(?=\s\d)'
+with = "March"
+[[clean.replace]]
+regex = '\bApr\.?(?=\s\d)'
+with = "April"
+[[clean.replace]]
+regex = '\bJun\.?(?=\s\d)'
+with = "June"
+[[clean.replace]]
+regex = '\bJul\.?(?=\s\d)'
+with = "July"
+[[clean.replace]]
+regex = '\bAug\.?(?=\s\d)'
+with = "August"
+[[clean.replace]]
+regex = '\bSep\.?(?=\s\d)'
+with = "September"
+[[clean.replace]]
+regex = '\bSept\.?(?=\s\d)'
+with = "September"
+[[clean.replace]]
+regex = '\bOct\.?(?=\s\d)'
+with = "October"
+[[clean.replace]]
+regex = '\bNov\.?(?=\s\d)'
+with = "November"
+[[clean.replace]]
+regex = '\bDec\.?(?=\s\d)'
+with = "December"
+
+# Email addresses: "a@b.com" is "a at b dot com".
+[[clean.replace]]
+regex = '\b([\w.+-]+)@([\w-]+)\.(com|org|net|io|edu|dev|ai)\b'
+with = "$1 at $2 dot $3"
+
+# "README" is a word, not six letters.
+[[clean.replace]]
+regex = '\bREADME\b'
+with = "readme"
+
+# File names: "development.md" is read "development dot M D", not "M'd". The ending is small or all capitals; "done.Swift" may be a sentence without its space.
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:md|MD)\b'
+with = " dot M D"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:rs|RS)\b'
+with = " dot R S"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:py|PY)\b'
+with = " dot P Y"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:js|JS)\b'
+with = " dot J S"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:ts|TS)\b'
+with = " dot T S"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:sh|SH)\b'
+with = " dot S H"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:txt|TXT)\b'
+with = " dot T X T"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:pdf|PDF)\b'
+with = " dot P D F"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:csv|CSV)\b'
+with = " dot C S V"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:cpp|CPP)\b'
+with = " dot C P P"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:tex|TEX)\b'
+with = " dot tech"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:html|HTML)\b'
+with = " dot H T M L"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:json|JSON)\b'
+with = " dot JSON"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:toml|TOML)\b'
+with = " dot toml"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:yaml|YAML)\b'
+with = " dot yaml"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:yml|YML)\b'
+with = " dot yaml"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:lua|LUA)\b'
+with = " dot lua"
+[[clean.replace]]
+regex = '(?<=[A-Za-z0-9_])\.(?:swift|SWIFT)\b'
+with = " dot swift"
+
+# Your own replacements go in config.toml as [[clean.replace]] tables, run first, in order, on the raw text:
+#   [[clean.replace]]
+#   literal = "AMH"        # or: regex = "..."
+#   with = "A M H"         # in a regex replacement, $1 is group 1 and $$ is a dollar sign
+
+[pauses]
+# Silence in milliseconds added to the speech so the listener has room to think. Whole numbers.
+question_ms = 1500   # after each sentence ending in a question mark (? or ？)
+paragraph_ms = 800   # after each paragraph or bullet: callers mark its end with U+2029 at the end of the text; with a question at its end the longer of the two applies
+
+# "Plugin" was pronounced oddly: read it as two words.
+[[clean.replace]]
+regex = '\b([Pp])lug-?in(s?)\b'
+with = "$1lug in$2"

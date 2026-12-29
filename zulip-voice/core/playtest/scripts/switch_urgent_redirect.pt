@@ -1,0 +1,6 @@
+topics alpha|beta|urgent · beta
+unread alpha=3 beta=2 urgent~·~beta=1
+cfg redirect=1
+current alpha
+1000 kw POTATO
+1300 say 1500 switch to urgent beta

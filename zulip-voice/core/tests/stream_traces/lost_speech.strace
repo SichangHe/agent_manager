@@ -1,0 +1,27 @@
+# tests/lost_speech.lua: a command after the end word in the same utterance; a stuck process, then one partial carries a minute of speech 80 words past the base
+p 0 Attention. Glacier Yellow olive puzzle. Rocket quiver spider island basket Trumpet uncle. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen,
+> 1 0 Attention. Glacier Yellow olive puzzle. Rocket quiver spider island basket Trumpet uncle. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen,
+p 500 muffin nutmeg Onion Pigeon Pigeon. Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato.
+> 1 0 muffin nutmeg Onion Pigeon Pigeon. Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato.
+p 1500 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. 是。
+> 1 0 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. 是。
+p 2000 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next.
+> 1 0 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next.
+p 1000 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next.
+> 1 1 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next.
+p 2000 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next. 
+p 2000 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next. 
+p 2000 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next. 
+p 2000 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next. 
+p 2000 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next. 
+t 60000
+p 1000 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next. Attention.
+> 2 0 Attention.
+p 1000 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next. Attention! Quilt honey raisin.
+> 2 0 Attention! Quilt honey raisin.
+p 2000 Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next. Attention! Quilt honey raisin sponge. Apron thimble jacket raisin urchin. Jungle vanilla, river.
+> 2 0 Attention! Quilt honey raisin sponge. Apron thimble jacket raisin urchin. Jungle vanilla, river.
+t 57000
+> 2 1 Attention! Quilt honey raisin sponge. Apron thimble jacket raisin urchin. Jungle vanilla, river.
+p 0 . Apron candle willow koala, apron badger cherry stone basket cellar drawer, ember dolphin fossil cherry umbrella basket gravel uncle hazel cherry pillow ivory. Juniper ferry kernel ledger magnet mango, nectar umbrella honey cherry orchid. Tomato. Potato. Switch next. Switch next. 
+> 3 0 Apron candle willow koala, apron badger cherry stone basket cellar drawer, ember dolphin fossil cherry umbrella basket gravel uncle hazel cherry pillow ivory. Juniper ferry kernel ledger magnet mango, nectar umbrella honey cherry orchid. Tomato. Potato. Switch next. Switch next.

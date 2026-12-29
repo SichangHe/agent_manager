@@ -1,0 +1,72 @@
+# Bugs of the voice apps
+(authored by agents unless marked 🧑)
+
+what went wrong before, its cause, fix and what keeps it fixed; read the file of the part you change BEFORE you change it
+- traps that no test catches: [web app, relay, core](../pitfalls.md), [amh.nvim](https://github.com/SichangHe/amh.nvim/blob/main/docs/pitfalls.md)
+- new entry: newest first in its file (symptom in plain words, cause, fix, "kept fixed by"), and its title here; split a file before it reaches 8 KB
+
+- [start, command and end words; clips dropped or misread](bugs/start_end_words.md)
+    - Start and command words not instant
+    - Start-word clips dropped after the echo of the waiting sound
+    - Reply cut at "timely"
+    - Replies discarded by "turned"
+    - Start word's first hearing sent with the reply
+    - A lag after leaving input or command mode; words said just before the next command lost
+- [spoken replies: cut, dropped, sent again](bugs/replies.md)
+    - Neovim sent a reply after 6 s of silence, the web app after 20 s
+    - A cancelled reply could not come back
+    - The same words said again in a new reply were dropped
+    - A send nobody answered never showed as failed
+    - Words before the end word dropped when the stream numbers the utterance late
+    - Neovim sent an old spoken reply 6 more times after a live update, and ran an old command again
+- [switching threads, "switch next"](bugs/switching.md)
+    - Neovim: a switch waited for the disk before its first sound
+    - Silence after a switch with autoplay off
+    - A footer-only message keeps its thread first for "switch next"
+    - Web switching plays a reading with autoplay off
+    - "Switch next" went to the newest thread instead of the top of the list
+    - Silence after a switch, then every sound at once at the unlock
+- ["Now on X" and other announcements of a switch](bugs/now_on.md)
+    - "Now on X" came only after the thread had loaded
+    - web: a switch by hand said no "Now on X"
+    - "Now on X" lost when the change to X reached the core after it
+    - nvim: opening a thread while a sound played could lose "Now on X"
+    - Urgent thread announced twice in nvim
+- [what is read aloud, twice, or cut off](bugs/reading.md)
+    - "Previous message" went only to the beginning of the current one
+    - Reading starts when an input ends, although autoplay is off
+    - web: a message is read twice
+    - nvim: a chunk the core paused and resumed between two polls played on unknown to the core
+    - Reading past an unread message threw
+    - Cut off randomly
+    - Heard message played again after a send
+- [silence before or between pieces of speech; what the engine is given](bugs/speech_waits.md)
+    - About 1 s of silence between the pieces of a message
+    - The first sound of a message took about 5 s
+    - The next part of a message came 15 s late
+    - Playback waited 24 s though its speech was ready after 4 s
+    - Neovim read emoji and other symbols as "X", the web app did not
+- [loading and connection sounds](bugs/loading_sound.md)
+    - Lost connection sounds like loading
+    - No loading sound after a switch or voice input
+    - Neovim loading sound on a switch with voice control off
+    - No loading sound after a switch or after voice input
+    - Sounds about the connection and a reload though voice control was off
+- [start, end and problem tones](bugs/tones.md)
+    - End tone lost when the spotter confirms the end word after the transcript
+    - Indicator sounds sometimes disappear
+    - Useless "something went wrong" tone
+    - End of messages spoken instead of a beep
+    - Problem tones are quiet and ambiguous
+    - Start sound not played
+- [web page swaps and stale messages; amh](bugs/page_and_core.md)
+    - Agent answer shown at the human's sent message
+    - Web: an edit made while the page was not running never shown
+    - amh: a question to the human silently not delivered; full stops inside dictated sentences
+    - The recording display was lost when the page swapped while the microphone was starting
+    - Speech and keywords read up to 11 s late just after opening
+- [tests that failed though the code was right](bugs/tests.md)
+    - Web scenarios never started reading in Chromium on macOS
+    - nvim tests/pause_after_start.lua died of SIGPIPE at exit
+    - nvim e2e urgent scenarios depended on the host's laptop lid
+    - nvim e2e relay_*_local_voice read the timeline before the prompt played

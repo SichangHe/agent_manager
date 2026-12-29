@@ -1,0 +1,9 @@
+# the urgent-message voice notice must not play over the human's speech: the notice arrives while the human speaks in standby (onset, no transcript yet); it is held until the transcript is in and the reading is between chunks.
+topics human_mgr|weather_viz
+100 onset 1
+200 chunk-end
+300 urgent weather_viz
+900 partial 1 locker mirror
+1500 final 1 locker mirror
+expect noactbefore 1500 Urgent
+expect actafter 1500 Urgent

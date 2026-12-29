@@ -1,0 +1,6 @@
+# nvim_zulip: "urgent thread urgent > garden_plan redirected to AMH > garden_plan": the switch lands on the urgent thread, which redirects back. Reading goes on, "resume" works.
+topics urgent · garden_plan|garden_plan|human_mgr
+0 kw POTATO
+300 onset 1
+1500 final 1 switch to urgent garden plan
+expect act SwitchThread("urgent · garden_plan")

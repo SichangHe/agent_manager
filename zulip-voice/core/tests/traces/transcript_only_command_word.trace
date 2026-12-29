@@ -1,0 +1,7 @@
+# web: no on-device hit; the server heard "Potato." (command mode must open on the transcript alone), then 7 s of speech whose clip arrives after the 8 s window.
+topics paper_boat_club|garden_plan
+0 onset 1
+500 final 1 Potato.
+1400 onset 2
+9100 final 2 Switch to paper boat.
+expect act SwitchThread("paper_boat_club")

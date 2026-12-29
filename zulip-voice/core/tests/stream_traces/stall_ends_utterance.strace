@@ -1,0 +1,20 @@
+# no change for 4 s ends the utterance even without another partial; quiet_ms
+p 0 Attention. one two three
+> 1 0 Attention. one two three
+q 1000
+= 0
+t 2000
+q 1000
+= 0
+t 2500
+> 1 1 Attention. one two three
+q 100
+= 100
+p 500 Attention. one two three four
+> 2 0 four
+q 0
+= 0
+t 4100
+> 2 1 four
+q 500
+= 500

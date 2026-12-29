@@ -1,0 +1,10 @@
+# After "Did you mean next?", anything else is a normal command: "back" runs back, not next.
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+900 final 1 nest
+5000 onset 2
+5600 final 2 back
+expect act DidYouMean("next")
+expect act Navigate(Nav { dir: -1, whole: false, count: 1, unread: false, restart: false, end: false })
+expect noact Navigate(Nav { dir: 1

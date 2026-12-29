@@ -1,0 +1,17 @@
+# tests/lost_speech.lua: a repeated command phrase at the end of the base is not an anchor; a real continuation still anchors
+p 0 muffin nutmeg Onion Pigeon Pigeon. Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next.
+> 1 0 muffin nutmeg Onion Pigeon Pigeon. Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next.
+t 5000
+> 1 1 muffin nutmeg Onion Pigeon Pigeon. Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next.
+p 100 . Apron candle willow koala, apron badger cherry stone basket cellar drawer, ember dolphin fossil cherry umbrella basket gravel uncle hazel cherry pillow ivory. Juniper ferry kernel ledger magnet mango, nectar umbrella honey cherry orchid. Tomato. Potato. Switch next. Switch next. 
+> 2 0 Apron candle willow koala, apron badger cherry stone basket cellar drawer, ember dolphin fossil cherry umbrella basket gravel uncle hazel cherry pillow ivory. Juniper ferry kernel ledger magnet mango, nectar umbrella honey cherry orchid. Tomato. Potato. Switch next. Switch next.
+t 5000
+> 2 1 Apron candle willow koala, apron badger cherry stone basket cellar drawer, ember dolphin fossil cherry umbrella basket gravel uncle hazel cherry pillow ivory. Juniper ferry kernel ledger magnet mango, nectar umbrella honey cherry orchid. Tomato. Potato. Switch next. Switch next.
+p 100 muffin nutmeg Onion Pigeon Pigeon. Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next.
+> 3 0 muffin nutmeg Onion Pigeon Pigeon. Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next.
+t 5000
+> 3 1 muffin nutmeg Onion Pigeon Pigeon. Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next.
+p 100 muffin nutmeg Onion Pigeon Pigeon. Basket Trumpet uncle quiver dolphin spider. Valley whistle, river yarn apron quartz blanket cherry diamond eagle magnet flute grape umbrella honey flute iron. Lantern apron quartz jewel koala yarn linen, tomato, potato. Switch next. lantern kingdom almond
+> 4 0 lantern kingdom almond
+t 5000
+> 4 1 lantern kingdom almond

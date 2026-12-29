@@ -1,0 +1,3 @@
+topics human_mgr|weather_viz
+1000 kw POTATO
+expect act Earcon(PulseCommand)

@@ -1,0 +1,10 @@
+# reading that an ATTENTION session interrupts goes on when the session ends (autoplay=0 once meant "the shell does autoplay"; now it is the human's setting, and nothing starts with it off)
+cfg autoplay=1
+topics human_mgr|weather_viz
+0 thread weather_viz
+1000 kw ATTENTION
+1100 onset 1
+1500 final 1 Attention. hello there
+2500 kw TOMATO
+expect send hello there
+expect actexact 2500 Play

@@ -1,0 +1,10 @@
+{
+  "id": "/", "name": "Voice", "short_name": "Voice", "description": "Talk with your agents over Zulip",
+  "start_url": "./", "scope": "./", "display": "standalone",
+  "background_color": "#000000", "theme_color": "#000000", "categories": ["productivity"],
+  "icons": [
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}

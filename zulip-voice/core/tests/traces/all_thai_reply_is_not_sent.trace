@@ -1,0 +1,9 @@
+# a reply entirely in Thai is not an English reply with a foreign tail: nothing in it is a word the core knows (it never sends Thai), so nothing goes out
+cfg autoplay=0
+topics a|b
+0 thread a
+1000 kw ATTENTION
+1100 onset 1
+2500 kw TOMATO
+2700 final 1 Attention. ช่วยส่งบันทึกให้หน่อย
+expect nosend

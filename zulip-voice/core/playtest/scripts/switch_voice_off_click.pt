@@ -1,0 +1,5 @@
+topics alpha|beta|gamma
+unread alpha=3 beta=2 gamma=0
+cfg voice=0
+current alpha
+3000 click beta

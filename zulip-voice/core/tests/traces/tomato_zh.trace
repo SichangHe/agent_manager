@@ -1,0 +1,10 @@
+# web (times in ms from the start of the excerpt). A long dictation, then "草莓头。" alone (the server's hearing of "tomato"),
+# then "Potato, switch back." / "Potato, switchback, tomato." as dictation. The reply is sent once; the control words never reach the text.
+topics human_mgr|weather_viz|garden_plan
+0 kw ATTENTION
+1000 onset 1
+6900 final 1 Kernel, gondola hyacinth iguana basket jackdaw, kestrel. Yellow lavender yarn mahogany umbrella spider nightingale obelisk.
+7100 onset 2
+7300 final 2 草莓头。
+expect send Kernel, gondola hyacinth iguana basket jackdaw, kestrel. Yellow lavender yarn mahogany umbrella spider nightingale obelisk.
+expect sends 1

@@ -1,0 +1,6 @@
+persona: a developer who answers agents the moment they finish talking
+goal: while alpha is being read, start a reply by voice (start word), dictate two sentences, end it, and expect the reading to continue where it was.
+header:
+topics alpha|beta
+unread alpha=4 beta=1
+current alpha

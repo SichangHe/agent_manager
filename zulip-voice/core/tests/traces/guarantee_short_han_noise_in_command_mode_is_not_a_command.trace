@@ -1,0 +1,13 @@
+# English interface: short Han fillers heard in command mode are noise, neither a command nor text, and get no "not a command"; the real command after them runs.
+topics alpha|beta
+0 kw POTATO
+100 onset 1
+700 final 1 哦。
+800 onset 2
+1500 final 2 那个。
+2000 onset 3
+2900 final 3 Switch next.
+expect noact NotCommand
+expect noact Unrecognized
+expect noact Draft
+expect act SwitchNext

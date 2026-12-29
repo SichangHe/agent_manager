@@ -1,0 +1,10 @@
+# The count said after "skip backward" moves once by that count, never one step first.
+topics alpha|beta
+0 thread alpha
+50 chunk-start
+1000 kw POTATO
+1100 onset 1
+1600 partial 1 Skip backward
+2400 final 1 Skip backward five.
+expect act Navigate(Nav { dir: -1, whole: false, count: 5
+expectcount Navigate 1

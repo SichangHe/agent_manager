@@ -1,0 +1,15 @@
+# nvim: the wstt stream is one continuous utterance: the on-device ATTENTION fires, then the stream's utterance 1 starts with the partial "Attention." and grows for 12 s. The session must take that speech as its own (the empty timer at 8 s must not close it) and send it at the end word.
+topics human_mgr|weather_viz
+0 kw ATTENTION
+0 onset 1
+0 partial 1 Attention.
+2000 partial 1 Attention! Yellow lobster vessel.
+3000 partial 1 Attention! Yellow lobster vessel magpie willow lizard nugget oatmeal.
+5000 partial 1 Attention. Yellow lobster vessel magpie willow lizard nugget oatmeal pelican. Quarry rhubarb.
+7000 partial 1 Attention. Yellow lobster vessel magpie willow lizard nugget oatmeal pelican. Quarry rhubarb magnet gravel saffron lizard.
+9000 partial 1 Attention. Yellow lobster vessel magpie willow lizard nugget oatmeal pelican. Quarry rhubarb magnet gravel saffron lizard basket tadpole vulture.
+10000 partial 1 Attention. Yellow lobster vessel magpie willow lizard nugget oatmeal pelican. Quarry rhubarb magnet gravel saffron lizard basket tadpole vulture, lizard fabric apron honey.
+12000 final 1 Attention. Yellow lobster vessel magpie willow lizard nugget oatmeal pelican. Quarry rhubarb magnet gravel saffron lizard basket tadpole vulture, lizard fabric apron honey.
+14000 kw TOMATO
+expect noact empty session
+expect send Yellow lobster vessel magpie willow lizard nugget oatmeal pelican. Quarry rhubarb magnet gravel saffron lizard basket tadpole vulture, lizard fabric apron honey.

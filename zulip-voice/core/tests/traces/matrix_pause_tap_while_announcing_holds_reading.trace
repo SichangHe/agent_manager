@@ -1,0 +1,12 @@
+# matrix announce/tap: a pause tap during 'Now on X' did not stop reading from starting after it
+cfg autoplay=1
+topics a|b
+0 thread a
+500 chunk-start
+1000 kw POTATO
+1100 onset 1
+2000 final 1 Switch back.
+2100 thread b
+2500 tap pause
+expect act Announce
+expect noactafter 2500 Play

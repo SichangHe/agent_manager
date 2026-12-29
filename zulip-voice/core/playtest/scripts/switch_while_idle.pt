@@ -1,0 +1,6 @@
+# idle (all read), switch by voice to a thread with unread
+topics alpha|beta|gamma
+unread alpha=0 beta=2 gamma=0
+current alpha
+1000 kw POTATO
+1300 say 1500 switch to beta

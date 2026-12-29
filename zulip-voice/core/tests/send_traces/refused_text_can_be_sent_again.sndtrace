@@ -1,0 +1,9 @@
+# a refused message is forgotten by the guard: sending the same text again is allowed
+submit 0 m1 a/t 2 1 oops
+> post m1
+> state m1 sending
+posted 10 m1 refused
+> state m1 failed
+submit 10 m2 a/t 2 1 oops
+> post m2
+> state m2 sending

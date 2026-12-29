@@ -1,0 +1,8 @@
+# web: the on-device POTATO hit, the word's own clip "Potato." transcribed 2 s later (which re-armed the 8 s command window), then the human speaks a long command whose clip (7 s of speech) arrives after the window ran out ("Send log to server." heard at +11.9 s). The window must stay open while speech is pending.
+topics paper_boat_club|garden_plan
+0 kw POTATO
+0 onset 1
+1400 onset 2
+2050 final 1 Potato.
+11900 final 2 Send log to server.
+expect act UploadLog
