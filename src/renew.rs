@@ -348,7 +348,7 @@ fn on_message_in(settings: &Settings, store: &Store, handover: Handover<'_>, cur
                     return Ok(Next::Same);
                 }
                 let handover = Handover { wrote, ..handover };
-                start(settings, store, handover, &task.name, text, human)
+                start(settings, store, handover, &crate::meant::Meant::of(&task), text, human)
             }
             // Not a handover it was asked to prepare: the agent may serve nobody's task, and gets its message as ever.
             (State::Starting(_), None) if !wrote => {
@@ -396,10 +396,10 @@ fn follow_inner(store: &Store, address: &str, wait: bool) -> Option<String> {
     (at != address).then_some(at)
 }
 
-fn start(settings: &Settings, store: &Store, handover: Handover<'_>, name: &str, text: &str, human: bool) -> Result<Next, String> {
-    let address = handover.old;
+fn start(settings: &Settings, store: &Store, handover: Handover<'_>, meant: &crate::meant::Meant, text: &str, human: bool) -> Result<Next, String> {
+    let (name, address) = (meant.task(), handover.old);
     let order = omnigent::HUMAN_ORDER.with(|order| order.replace(human || order.get()));
-    let new = crate::agents::renew(settings, store, name, text, handover);
+    let new = crate::agents::renew(settings, store, meant, text, handover);
     omnigent::HUMAN_ORDER.with(|set| set.set(order));
     match new {
         Ok(new) => {

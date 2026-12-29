@@ -349,21 +349,22 @@ pub fn pass(
                 replaced = true;
                 // Re-check just before: still the same agent, still down, still not held.
                 let fresh = store.load(name).ok();
-                let still = fresh.as_ref().is_some_and(|t| t.address() == seen.at)
+                let same = fresh.as_ref().filter(|t| t.address() == seen.at);
+                let still = same.is_some()
                     && omnigent::held(&seen.at).is_none()
                     && matches!(
                         omnigent::fetched_status(settings, &seen.at).0,
                         "missing" | "error"
                     );
-                if !still {
+                let Some(same) = same.filter(|_| still) else {
                     logs.push(format!(
                         "{name}: changed or recovered before replacement; skipped"
                     ));
                     continue;
-                }
+                };
                 let reason = format!("because its agent stayed down after a resume ({evidence})");
                 let message = "Your previous agent failed or went away and did not come back after a resume. Continue the task.";
-                match agents::replace(settings, store, name, message, None, &reason) {
+                match agents::replace(settings, store, &crate::meant::Meant::of(same), message, None, &reason) {
                     Ok(new) => {
                         state.replaces_s.push(now_s);
                         logs.push(format!("{name}: replaced by {new} {reason}"));

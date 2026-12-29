@@ -488,6 +488,7 @@ fn run(settings: &Settings, store: &Store, id: u64, job: &Value) -> Result<(), S
         let (model, effort) = omnigent::launch_default(settings, tool, false)?;
         let start = agents::Start {
             name: &name,
+            over: None,
             workdir: &home,
             fields: &work::start_fields(manager, false),
             tool,

@@ -1040,12 +1040,16 @@ fn guest_replace(settings: &Settings, store: &Store, post: &crate::guest_replace
     };
     let checked = store.all().and_then(|tasks| {
         let task = tasks.iter().find(|task| task.name == name).cloned().ok_or_else(|| format!("{name} does not exist"))?;
-        crate::guest_replace::still_target(settings, post, &task, &tasks).map_err(str::to_owned)
+        crate::guest_replace::still_target(settings, post, &task, &tasks).map_err(str::to_owned)?;
+        Ok(crate::meant::Meant::of(&task))
     });
-    if let Err(why) = checked {
-        log(&format!("guest post {}: {name} not replaced: {why}", post.id));
-        return;
-    }
+    let meant = match checked {
+        Ok(meant) => meant,
+        Err(why) => {
+            log(&format!("guest post {}: {name} not replaced: {why}", post.id));
+            return;
+        }
+    };
     let ledger = store.state_dir.join("amh-guest-replace.json");
     if let Err(why) = crate::guest_replace::admit_in_file(&ledger, &guest, &name, post.id, chrono::Utc::now().timestamp()) {
         log(&format!("guest post {}: {name} not replaced: {why}", post.id));
@@ -1057,7 +1061,7 @@ fn guest_replace(settings: &Settings, store: &Store, post: &crate::guest_replace
     }
     // The agent keeps its tool, model and effort (`None`): a guest never chooses them.
     let message = "The guest asked for a fresh agent for this topic. Read the topic's CONTEXT.md, then answer the guest's post that follows.";
-    let said = match crate::agents::replace(settings, store, &name, message, None, "on the guest's request") {
+    let said = match crate::agents::replace(settings, store, &meant, message, None, "on the guest's request") {
         Ok(new) => format!("{name}'s agent was replaced with {new} at the guest's request (post {})", post.id),
         Err(error) => format!("{name}: the guest's replace request (post {}) failed: {error}", post.id),
     };
@@ -1624,8 +1628,8 @@ impl Watcher {
             {
                 // Dropping the open work also marks this message sent, so a failed close is reported, never retried.
                 let why = format!("the human ordered it terminated ({mail})");
-                let closed = crate::actions::drop_open_work(store, name, &why).and_then(|()| {
-                    crate::agents::close_task(settings, store, &task, false, false, false)
+                let closed = crate::actions::drop_open_work(store, &crate::meant::Meant::of(task), &why).and_then(|()| {
+                    crate::agents::close_task(settings, store, &crate::meant::Meant::of(task), false, false, false)
                 });
                 let said = match &closed {
                     Ok(at) => format!(
@@ -1661,7 +1665,7 @@ impl Watcher {
                 let replaced = crate::agents::replace(
                     settings,
                     store,
-                    name,
+                    &crate::meant::Meant::of(task),
                     &decide::mail_text(mail, &stored, task.tag(), false),
                     to,
                     "on the human's order",

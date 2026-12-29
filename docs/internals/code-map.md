@@ -51,6 +51,8 @@ modules
         `docs/internals/request-lifecycle.md`
     - entries without task files: `docs/internals/task-list-entries.md`
     - scheduled commands and standing agents: `docs/using/scheduled-jobs.md`
+    - `src/meant.rs`: which agent a close, replacement, rotation or
+        move means
     - `src/tasks.rs`: the `Task` record and every change to it as
         pure functions: add, remove, reword, move an item; note; status;
         `show`; `check` of task files against the task list;

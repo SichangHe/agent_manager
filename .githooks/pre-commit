@@ -1,6 +1,6 @@
 #!/bin/sh
 # A commit made from a folder that lacks files deletes them for all.
-n_deleted=$(git diff --cached --name-only --no-renames --diff-filter=D | wc -l)
+n_deleted=$(git diff --cached --name-only -M --diff-filter=D | wc -l)
 if [ "$n_deleted" -gt 10 ] && [ "$DELETES_FILES" != "$((n_deleted))" ]; then
     echo "refused: this commit deletes $((n_deleted)) files (git diff --cached --name-status --diff-filter=D). If each of them must go: DELETES_FILES=$((n_deleted)) git commit ..." >&2
     exit 1

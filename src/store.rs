@@ -2062,7 +2062,7 @@ mod tests {
         store.sync_files()?;
         assert_eq!(db.pending_messages("block")?, initial);
         let failure =
-            crate::agents::close_task(&BTreeMap::new(), &store, &store.load("t.md")?, false, false, false);
+            crate::agents::close_task(&BTreeMap::new(), &store, &crate::meant::Meant::of(&store.load("t.md")?), false, false, false);
         assert!(
             failure
                 .err()

@@ -30,7 +30,11 @@ acting on agents
 - a close, handover or compaction hit the agent that
     had just replaced the meant one (a recurring bug)
     - the decision came from an earlier look, or went by task name
-    - take the lock, load the task again, compare the address, then act
+    - closing, replacing, rotating and moving take a `Meant`
+        (`src/meant.rs`), and refuse once the task has another agent
+    - make the `Meant` from the task that was judged: made from
+        one loaded later, it means the wrong agent; `stop`, `interrupt` and
+        `send` take an address, for which the same holds
 - an agent answered a new message with the text of its last turn
     - Omnigent records a message up to 1 s after it was sent
     - do not take the end of the running turn for the answer
@@ -58,7 +62,7 @@ store
 - the older build failed after a rollback
     - a new table or column that it did not know, or a state file that moved
     - only add; `amh release` lets the live build go on in a store of
-        the new one and refuses if it cannot
+        the new one and refuses if it cannot, except with `--hotfix`
     - that trial covers items of 1 small task, not the tables that
         only `amhd` makes, which a machine that never ran `amhd` lacks
 - merging the work logs dropped open items or brought closed ones back

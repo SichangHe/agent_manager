@@ -638,7 +638,7 @@ pub fn watch(
                     let to = Some(("claude", claude_model.as_str(), claude_effort.as_str()));
                     // An attempt counts against the cap even when it fails.
                     health.swaps_s.push(now_s);
-                    match agents::replace(settings, store, &task.name, &message, to, &reason) {
+                    match agents::replace(settings, store, &crate::meant::Meant::of(task), &message, to, &reason) {
                         Ok(new) => {
                             swapped = true;
                             logs.push(format!(
@@ -724,7 +724,7 @@ pub fn watch(
             Restart::Go => {
                 let reason = format!("because its Codex session failed ({counts})");
                 let message = "Your previous session failed on a provider error (429 or dropped stream). Continue the task.";
-                let done = agents::replace(settings, store, &task.name, message, None, &reason);
+                let done = agents::replace(settings, store, &crate::meant::Meant::of(task), message, None, &reason);
                 let attempt = attempt_of(&done);
                 health.restarted(&task.name, at_s, attempt, now_s);
                 logs.push(match done {

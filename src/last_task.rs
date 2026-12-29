@@ -110,8 +110,8 @@ pub fn pass(settings: &Settings, store: &Store, now_s: i64) -> Result<Vec<String
 
 fn give(settings: &Settings, store: &Store, task: &Task, acted_s: i64) -> Result<(), String> {
     let id = {
-        let _lock = store.lock()?;
-        let mut task = recheck(settings, store, task)?;
+        let lock = store.lock()?;
+        let mut task = recheck(settings, store, task, &lock)?.into_task();
         let Some(item) = crate::tasks::add_item(&mut task, ITEM, false)? else {
             return Ok(());
         };
@@ -127,11 +127,11 @@ fn give(settings: &Settings, store: &Store, task: &Task, acted_s: i64) -> Result
 }
 
 /// Recheck the scan under the writer lock, before giving or closing.
-fn recheck(settings: &Settings, store: &Store, scanned: &Task) -> Result<Task, String> {
-    let task = store.load(&scanned.name)?;
+fn recheck<'lock>(settings: &Settings, store: &Store, scanned: &Task, lock: &'lock crate::store::Held) -> Result<crate::meant::Confirmed<'lock>, String> {
+    let task = crate::meant::Meant::of(scanned).confirm(store, lock)?;
     let active = store.active()?;
     let awaited = store.awaited()?;
-    if task.address() != scanned.address() || !task.is_active() || !task.items.is_empty()
+    if !task.is_active() || !task.items.is_empty()
         || crate::remote::task_elsewhere(settings, &task)
         || !may_end(settings, &task, &active, &crate::guest::guest_tasks(settings, &active))
         || awaited.contains(task.address()) || awaited.contains(&task.name)
@@ -147,8 +147,8 @@ fn close(settings: &Settings, store: &Store, task: &Task, acted_s: i64) -> Resul
         return Err(format!("{} changed since the idle scan", task.name));
     }
     let done = {
-        let _lock = store.lock()?;
-        let current = recheck(settings, store, task)?;
+        let lock = store.lock()?;
+        let current = recheck(settings, store, task, &lock)?;
         if store.record(&key(&task.name))?.is_empty() {
             return Err(format!("{} no longer has a last task", task.name));
         }
@@ -189,7 +189,7 @@ mod tests {
         let new = Task::parse("job.md", "---\nstatus: running\nrunat: script:new\npending_task_items: []\n---\n")?;
         store.save(&new)?;
         store.set_record(&key(&old.name), "job.md#1")?;
-        assert!(recheck(&Settings::new(), &store, &old).is_err());
+        assert!(recheck(&Settings::new(), &store, &old, &store.lock()?).is_err());
         assert!(store.load("job.md")?.is_active());
         std::fs::remove_dir_all(root)?;
         Ok(())

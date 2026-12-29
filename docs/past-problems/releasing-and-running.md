@@ -41,8 +41,8 @@ releasing
 updating a machine
 - the new amh started no agents
     - it needs settings the machine did not have yet
-    - `amh release` refuses a build whose `settings check` fails;
-        after another way of installing, run it yourself
+    - `amh release` refuses a build whose `settings check` fails, except with
+        `--hotfix`; after another way of installing, run it yourself
 - the old amh kept running
     - another copy on `PATH` of the service, e.g. in `~/.local/bin`
     - compare `amh release`'s last line with what the service runs

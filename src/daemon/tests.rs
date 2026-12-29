@@ -328,7 +328,7 @@ fn close_refuses_a_task_on_another_machine() -> Result {
     store.save(&task)?;
     let (closed, refused) = crate::agents::close_tasks(&settings, &store, &["far.md", "t.md"], None, None)?;
     assert!(closed.is_empty() && refused.iter().any(|why| why.contains("machine far")), "{closed:?} {refused:?}");
-    let alone = crate::agents::close_task(&settings, &store, &task, true, false, false);
+    let alone = crate::agents::close_task(&settings, &store, &crate::meant::Meant::of(&task), true, false, false);
     assert!(alone.is_err_and(|why| why.contains("machine far")));
     assert!(store.load("far.md")?.is_active());
     std::fs::remove_dir_all(dir)?;

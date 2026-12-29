@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::meant::{Confirmed, Meant};
 use crate::store::Store;
 use crate::tasks::Task;
 use crate::work::{self, Problem};
@@ -27,6 +28,8 @@ pub const CODEX_ASKED: &str = "codex_asked";
 
 pub struct Start<'a> {
     pub name: &'a str,
+    /// The agent it takes the task over from; `None`: the task is new, and an existing one refuses the start.
+    pub over: Option<&'a Meant>,
     pub fields: &'a [(String, String)],
     pub tool: &'a str,
     pub model: &'a str,
@@ -85,18 +88,20 @@ fn queued_messages_follow_the_same_conversation_after_a_move() -> Result<(), Box
     let (store, _) = moving_task("follow")?;
     let old = "omnigent://old";
     let new = "omnigent://new";
-    assert!(repoint(&store, "a.md", old, new)?);
+    assert!(repoint(&store, &Meant::of(&store.load("a.md")?), new)?);
     assert_eq!(crate::renew::follow(&store, old).as_deref(), Some(new));
     std::fs::remove_dir_all(store.root)?;
     Ok(())
 }
 
 /// Record that the agent of task `name` moved from `old` to `new`, for the task and its workers; false when its agent changed meanwhile.
-fn repoint(store: &Store, name: &str, old: &str, new: &str) -> Result<bool, String> {
-    let _lock = store.lock()?;
+fn repoint(store: &Store, meant: &Meant, new: &str) -> Result<bool, String> {
+    let lock = store.lock()?;
     let _site = crate::store::Phase::new("agents.line94");
-    let mut fresh = store.load(name)?;
-    if fresh.address() != old || crate::renew::pending(store, old)? || crate::renew::starting(store, old)? {
+    let old = meant.address();
+    let Ok(fresh) = meant.confirm(store, &lock) else { return Ok(false) };
+    let mut fresh = fresh.into_task();
+    if crate::renew::pending(store, old)? || crate::renew::starting(store, old)? {
         return Ok(false);
     }
     let session = new.strip_prefix(omnigent::PREFIX).unwrap_or(new);
@@ -139,7 +144,7 @@ fn only_the_owning_machine_may_move_an_agent() -> Result<(), Box<dyn std::error:
     std::fs::write(&bot, "ZULIP_BOT_EMAIL=here-bot@test.invalid\nZULIP_BOT_API_KEY=fake\nZULIP_SITE=https://test.invalid\n")?;
     settings.insert("zulip.env_file".into(), bot.display().to_string());
     settings.insert("zulip.agent_stream".into(), "agents".into());
-    let error = move_to_meta_harness(&settings, &store, "a.md").unwrap_err();
+    let error = move_to_meta_harness(&settings, &store, &Meant::of(&store.load("a.md")?)).unwrap_err();
     assert!(error.contains("machine away"), "{error}");
     std::fs::remove_dir_all(store.root)?;
     Ok(())
@@ -149,9 +154,9 @@ fn only_the_owning_machine_may_move_an_agent() -> Result<(), Box<dyn std::error:
 fn a_move_cannot_strand_a_first_prompt() -> Result<(), Box<dyn std::error::Error>> {
     let (store, settings) = moving_task("first")?;
     store.set_record("first:omnigent://old", r#"["prompt","message"]"#)?;
-    let error = move_to_meta_harness(&settings, &store, "a.md").unwrap_err();
+    let error = move_to_meta_harness(&settings, &store, &Meant::of(&store.load("a.md")?)).unwrap_err();
     assert!(error.contains("handover"), "{error}");
-    assert!(!repoint(&store, "a.md", "omnigent://old", "omnigent://new")?);
+    assert!(!repoint(&store, &Meant::of(&store.load("a.md")?), "omnigent://new")?);
     assert!(crate::renew::pending(&store, "omnigent://old")?);
     std::fs::remove_dir_all(store.root)?;
     Ok(())
@@ -161,9 +166,10 @@ fn a_move_cannot_strand_a_first_prompt() -> Result<(), Box<dyn std::error::Error
 ///
 /// There is no way back with the conversation: when Omnigent wakes a session, it writes the conversation's file anew from its own
 /// records, without what was said meanwhile. So the old session is archived, for nobody to wake it.
-pub fn move_to_meta_harness(settings: &Settings, store: &Store, name: &str) -> Result<String, String> {
+pub fn move_to_meta_harness(settings: &Settings, store: &Store, meant: &Meant) -> Result<String, String> {
     let failed = |error: String| format!("amh: {error}");
-    let task = store.load(name)?;
+    let name = meant.task();
+    let task = meant.load(store)?;
     if crate::remote::task_elsewhere(settings, &task) || crate::remote::task_retired(settings, &task) {
         return Err(format!("amh: {name} belongs to machine {}; cannot move it here", task.field("machine").unwrap_or_default()));
     }
@@ -194,7 +200,7 @@ pub fn move_to_meta_harness(settings: &Settings, store: &Store, name: &str) -> R
     omnigent::stop(settings, &old).map_err(failed)?;
     let new = crate::meta_harness::start(settings, &tool, &model, &effort, &workdir, task.tag(), native).map_err(failed)?;
     let new = format!("{}{new}", omnigent::PREFIX);
-    if !repoint(store, name, &old, &new)? {
+    if !repoint(store, meant, &new)? {
         let _ = omnigent::retire(settings, &new);
         return Err(format!("amh: {name} changed agents or started a handover meanwhile; it was not moved"));
     }
@@ -313,14 +319,11 @@ fn on_meta_harness(settings: &Settings, store: &Store, start: &Start, previous: 
 
 /// Launch an agent for a task, record where it runs in the task file, give it its first prompt, and return its address.
 pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<String, String> {
-    launch_agent(settings, store, start, None, "", &mut None, None)
+    launch_agent(settings, store, start, None, "", &mut None)
 }
 
-fn launch_agent(settings: &Settings, store: &Store, start: &Start, renewing: Option<crate::renew::Handover<'_>>, message: &str, launched: &mut Option<String>, replacing: Option<&str>) -> Result<String, String> {
-    let previous = store.contains(start.name)?.then(|| store.load(start.name)).transpose()?;
-    if replacing.is_some_and(|old| previous.as_ref().map(Task::address) != Some(old)) {
-        return Err(format!("{} changed agents during replacement; retry later", start.name));
-    }
+fn launch_agent(settings: &Settings, store: &Store, start: &Start, renewing: Option<crate::renew::Handover<'_>>, message: &str, launched: &mut Option<String>) -> Result<String, String> {
+    let previous = start.over.map(|meant| meant.load(store)).transpose()?;
     if let Some(existing) = &previous
         && omnigent::status(settings, existing.address()).0 == "paused"
         && existing.field("tool") == Some(start.tool)
@@ -390,19 +393,29 @@ fn launch_agent(settings: &Settings, store: &Store, start: &Start, renewing: Opt
         }
     };
     {
-        let _lock = store.lock()?;
+        let lock = store.lock()?;
         let _site = crate::store::Phase::new("agents.line223");
-        let mut task = if store.contains(start.name)? {
-            store.load(start.name)?
-        } else {
-            work::new_task(start.name)
+        let found = match start.over {
+            Some(meant) => meant.confirm(store, &lock).map(Confirmed::into_task),
+            None => match store.contains(start.name)? {
+                true => Err(format!("amh: {} was started by somebody else meanwhile", start.name)),
+                false => Ok(work::new_task(start.name)),
+            },
+        };
+        let mut task = match found {
+            Ok(task) => task,
+            Err(why) => {
+                drop(lock);
+                let _ = omnigent::stop(settings, &address);
+                return Err(why);
+            }
         };
         let old = task.address().to_owned();
         let starting = crate::renew::starting(store, &old)?;
-        if old != expected || starting != renewing.is_some()
+        if starting != renewing.is_some()
             || renewing.is_some_and(|handover| handover.old != old || !task.is_active())
         {
-            drop(_lock);
+            drop(lock);
             let _ = omnigent::stop(settings, &address);
             return Err(format!("{} changed or is handing over; retry later", start.name));
         }
@@ -499,8 +512,9 @@ pub fn report(
     Ok(Some(sink.to_owned()))
 }
 
-/// Mark a task done and move it to `previous`, if none of the unresolved requests `open` keeps it. The caller holds the lock.
-pub(crate) fn mark_done(store: &Store, mut task: Task, open: &[(String, crate::requests::Request)]) -> Result<Task, String> {
+/// Mark a task done and move it to `previous`, if none of the unresolved requests `open` keeps it.
+pub(crate) fn mark_done(store: &Store, task: Confirmed<'_>, open: &[(String, crate::requests::Request)]) -> Result<Task, String> {
+    let mut task = task.into_task();
     let name = &task.name;
     crate::requests::can_close_among(&task, open)?;
     if !store.queued_mail(name)?.is_empty() || crate::renew::pending(store, task.address())? || crate::renew::starting(store, task.address())? {
@@ -564,29 +578,27 @@ pub fn close_tasks(settings: &Settings, store: &Store, names: &[&str], caller: O
     for name in names {
         let checked = store.load(name).and_then(|task| match only_alone(settings, &guests, &task, caller) {
             Some(why) => Err(why),
-            None => in_turn(settings, &task).map(|()| (task.name.clone(), task.address().to_owned())),
+            None => in_turn(settings, &task).map(|()| Meant::of(&task)),
         });
         match checked {
-            Ok(name) => able.push(name),
+            Ok(meant) => able.push(meant),
             Err(why) => refused.push(why),
         }
     }
     let mut closed = Vec::new();
     {
-        let _lock = store.lock()?;
+        let lock = store.lock()?;
         let all = store.all()?;
         let guests = crate::guest::guest_tasks(settings, &all);
         let open = crate::requests::unresolved(&all)?;
         let awaited = store.awaited()?;
-        for (name, address) in able {
-            let result = store.load(&name).and_then(|task| {
-                if task.address() != address {
-                    return Err(format!("amh: {name} changed agents during the check; check it again before closing"));
-                }
+        for meant in able {
+            let result = meant.confirm(store, &lock).and_then(|task| {
+                let (name, address) = (meant.task(), meant.address());
                 if let Some(why) = only_alone(settings, &guests, &task, caller) {
                     return Err(why);
                 }
-                if awaited.contains(&address) {
+                if awaited.contains(address) {
                     return Err(format!("amh: {name} still has an undelivered message for {address}"));
                 }
                 mark_done(store, task, &open)
@@ -623,18 +635,15 @@ pub fn close_tasks(settings: &Settings, store: &Store, names: &[&str], caller: O
 pub fn close_task(
     settings: &Settings,
     store: &Store,
-    checked: &Task,
+    checked: &Meant,
     agent_gone: bool,
     email: bool,
     own: bool,
 ) -> Result<String, String> {
     let task = {
-        let _lock = store.lock()?;
+        let lock = store.lock()?;
         let _site = crate::store::Phase::new("agents.line314");
-        let task = store.load(&checked.name)?;
-        if task.address() != checked.address() {
-            return Err(format!("{} changed agents during the check; check it again before closing", task.name));
-        }
+        let task = checked.confirm(store, &lock)?;
         if let Some(why) = only_there(settings, &task) {
             return Err(why);
         }
@@ -674,13 +683,14 @@ pub(crate) fn finish_close(settings: &Settings, store: &Store, task: Task, agent
 pub fn rotate(
     settings: &Settings,
     store: &Store,
-    name: &str,
+    meant: &Meant,
     tool: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<String, String> {
     let agent = |error: String| format!("amh: {error}");
-    let old = store.load(name)?.address().to_owned();
+    let (name, old) = (meant.task(), meant.address().to_owned());
+    meant.load(store)?;
     let Some(id) = old.strip_prefix(omnigent::PREFIX) else {
         return Err("amh: only Omnigent managers can be rotated".to_owned());
     };
@@ -695,6 +705,7 @@ pub fn rotate(
     let (request, record) = work::handover(name, &old, &root, &human_files(store, name));
     let start = Start {
         name,
+        over: Some(meant),
         fields: &[],
         tool: &tool,
         model: &model,
@@ -713,17 +724,17 @@ pub fn rotate(
 pub fn replace(
     settings: &Settings,
     store: &Store,
-    name: &str,
+    meant: &Meant,
     message: &str,
     to: Option<(&str, &str, &str)>,
     why: &str,
 ) -> Result<String, String> {
-    replace_with(settings, store, name, message, to, why, false, None)
+    replace_with(settings, store, meant, message, to, why, false, None)
 }
 
 /// Replace the agent of a task that has written its records: a fresh one takes over with them and `message`. Nobody is told, as nothing is to be done.
-pub fn renew(settings: &Settings, store: &Store, name: &str, message: &str, handover: crate::renew::Handover<'_>) -> Result<String, String> {
-    replace_with(settings, store, name, message, None, "after a long silence", true, Some(handover))
+pub fn renew(settings: &Settings, store: &Store, meant: &Meant, message: &str, handover: crate::renew::Handover<'_>) -> Result<String, String> {
+    replace_with(settings, store, meant, message, None, "after a long silence", true, Some(handover))
 }
 
 /// `replace`; `trust`: the old agent did well and its notes hold. Only automatic handovers skip the manager notice.
@@ -731,7 +742,7 @@ pub fn renew(settings: &Settings, store: &Store, name: &str, message: &str, hand
 pub fn replace_with(
     settings: &Settings,
     store: &Store,
-    name: &str,
+    meant: &Meant,
     message: &str,
     to: Option<(&str, &str, &str)>,
     why: &str,
@@ -739,7 +750,8 @@ pub fn replace_with(
     renewing: Option<crate::renew::Handover<'_>>,
 ) -> Result<String, String> {
     let agent = |error: String| format!("amh: {error}");
-    let mut task = store.load(name)?;
+    let name = meant.task();
+    let mut task = meant.load(store)?;
     let old = task.address().to_owned();
     if renewing.is_none() && crate::renew::starting(store, &old)? {
         return Err(format!("{name} is handing over; retry replacement later"));
@@ -795,6 +807,7 @@ pub fn replace_with(
         store,
         &Start {
             name,
+            over: Some(meant),
             fields: &asked,
             tool: &tool,
             model: &model,
@@ -807,7 +820,6 @@ pub fn replace_with(
         renewing,
         message,
         &mut launched,
-        Some(&old),
     );
     // An agent that launched but did not show its first prompt in time is still the replacement: stop the old one regardless.
     let new = match started {
@@ -882,11 +894,11 @@ pub fn start_task(settings: &Settings, store: &Store, new: &NewTask) -> Result<S
         check_name(new.name)?;
         store.adopt(settings, new.name)?;
     }
-    if store.contains(new.name)? {
-        let old = store.load(new.name)?;
+    let old = store.contains(new.name)?.then(|| store.load(new.name)).transpose()?;
+    if let Some(old) = &old {
         let migrating = given(new.tool).is_some_and(|tool| old.field("tool") != Some(tool))
             && omnigent::status(settings, old.address()).0 == "paused";
-        if !migrating && has_live_agent(settings, &old) {
+        if !migrating && has_live_agent(settings, old) {
             return Err(format!(
                 "amh: {} already has a live agent at {}; message it, or stop it first",
                 new.name,
@@ -948,6 +960,7 @@ pub fn start_task(settings: &Settings, store: &Store, new: &NewTask) -> Result<S
         store,
         &Start {
             name: new.name,
+            over: old.as_ref().map(Meant::of).as_ref(),
             fields: &fields,
             tool,
             model: given(new.model).unwrap_or(&model),

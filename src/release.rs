@@ -190,7 +190,16 @@ fn started_anew(repo: &Path, commit: &str) -> Result<bool, String> {
 /// Build the clean commit checked out in `repo`, test it, install it read-only and switch to it.
 ///
 /// Refused when the tree has changes, when the commit is not on `origin/main` (unless `hotfix`), or when the live release is not an ancestor of it.
+/// `cargo run` gives amh another state folder (`.cargo/config.toml`), where a release or rollback would take this machine's daemon for absent.
+fn installed_only() -> Result<(), String> {
+    match std::env::var_os("CARGO_MANIFEST_DIR") {
+        Some(_) => Err("amh: run the program itself, not `cargo run`: target/release/amh release, or the installed amh".to_owned()),
+        None => Ok(()),
+    }
+}
+
 pub fn release(repo: &Path, hotfix: bool) -> Result<String, String> {
+    installed_only()?;
     let _lock = locked()?;
     let mut said = String::new();
     if installed().exists() && live().is_none() {
@@ -280,9 +289,18 @@ pub fn release(repo: &Path, hotfix: bool) -> Result<String, String> {
         copied.map_err(|error| format!("amh: cannot install {}: {error}", target.display()))?;
     }
     let new = target.join("amh");
-    settings_fit(&new)?;
+    // An urgent fix goes out in spite of these two: the live build may itself be broken, or the settings faulty already.
+    let mut check = |found: Result<(), String>| match found {
+        Err(why) if hotfix => {
+            said += &format!("amh: warning, switched all the same (--hotfix): {why}\n");
+            Ok(())
+        }
+        Err(why) => Err(format!("amh: nothing was switched: {why}\nFor an urgent fix, --hotfix switches in spite of this")),
+        Ok(()) => Ok(()),
+    };
+    check(settings_fit(&new))?;
     if let Some(old) = live().map(|live| releases_dir().join(live).join("amh")).filter(|old| old.is_file() && *old != new) {
-        older_reads_newer(&new, &old)?;
+        check(older_reads_newer(&new, &old))?;
     }
     let mut names = history();
     names.push(name.clone());
@@ -298,18 +316,18 @@ fn settings_fit(new: &Path) -> Result<(), String> {
         .args(["settings", "check"])
         .env("AMH_CLIENT", "0")
         .output()
-        .map_err(|error| format!("amh: nothing was switched; the new build does not run here: {error}"))?;
+        .map_err(|error| format!("the new build does not run here: {error}"))?;
     match out.status.success() {
         true => Ok(()),
         false => Err(format!(
-            "amh: nothing was switched; the new build does not accept the settings of this machine:\n{}{}",
+            "the new build does not accept the settings of this machine:\n{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         )),
     }
 }
 
-/// Refuse a build after which `--rollback` would fail: in a store made by `new`, `old` must read and write, and `new` must read that.
+/// Refuse a build after which `--rollback` would fail: `new` takes over a store made by `old`, then `old` must read and write there again, and `new` must read that.
 // Tables that only amhd makes are not in this store.
 fn older_reads_newer(new: &Path, old: &Path) -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("amh-rollback-trial-{}", std::process::id()));
@@ -339,21 +357,24 @@ fn older_reads_newer(new: &Path, old: &Path) -> Result<(), String> {
                 false => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
             }
         };
-        todo(new, &["add", "written by the new build"])?;
-        todo(old, &["add", "written by the old build"])?;
+        let items = ["made by the old build", "added by the new build", "added after going back"];
+        for (amh, item) in [old, new, old].into_iter().zip(items) {
+            todo(amh, &["add", item])?;
+        }
         for amh in [old, new] {
             let listed = todo(amh, &["list"])?;
-            if !["written by the new build", "written by the old build"].iter().all(|item| listed.contains(item)) {
-                return Err(format!("{} does not list both items: {listed}", amh.display()));
+            if !items.iter().all(|item| listed.contains(item)) {
+                return Err(format!("{} does not list all items: {listed}", amh.display()));
             }
         }
         Ok(())
     })();
     let _ = fs::remove_dir_all(&root);
-    tried.map_err(|why: String| format!("amh: nothing was switched; the live build could not go on with what the new one writes, so there would be no way back: {why}"))
+    tried.map_err(|why: String| format!("the live build could not go on with what the new one writes, so there would be no way back: {why}"))
 }
 
 pub fn rollback() -> Result<String, String> {
+    installed_only()?;
     let _lock = locked()?;
     let mut names = history();
     let live = live().ok_or("amh: the installed command is no release; nothing to roll back to")?;

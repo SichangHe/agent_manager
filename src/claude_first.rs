@@ -266,7 +266,7 @@ pub fn pass(settings: &Settings, store: &Store, now_s: i64) -> Vec<String> {
             match crate::agents::replace(
                 settings,
                 store,
-                &task.name,
+                &crate::meant::Meant::of(&task),
                 why,
                 Some((tool, "", "")),
                 why,

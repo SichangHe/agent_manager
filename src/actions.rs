@@ -653,9 +653,10 @@ fn report_items(
 }
 
 /// Resolve every open item and drop every undelivered message of `name`, so it can be closed; `why` is recorded as the evidence.
-pub fn drop_open_work(store: &Store, name: &str, why: &str) -> Result<(), String> {
-    let _lock = store.lock()?;
-    let mut task = store.load(name)?;
+pub fn drop_open_work(store: &Store, meant: &crate::meant::Meant, why: &str) -> Result<(), String> {
+    let name = meant.task();
+    let lock = store.lock()?;
+    let mut task = meant.confirm(store, &lock)?.into_task();
     let mut records = requests::sync(&mut task)?;
     for request in &mut records {
         request.stage = requests::Stage::Resolved;
@@ -1179,9 +1180,9 @@ fn short(values: &Value) -> Result<u8, String> {
                 if !answer.trim().to_lowercase().starts_with('y') {
                     return Err("amh: nothing was closed".to_owned());
                 }
-                drop_open_work(&store, name, "the human closed the task with amh stop")?;
+                drop_open_work(&store, &crate::meant::Meant::of(&found), "the human closed the task with amh stop")?;
             }
-            let at = agents::close_task(&settings, &store, &found, !found.address().starts_with(omnigent::PREFIX), false, false)?;
+            let at = agents::close_task(&settings, &store, &crate::meant::Meant::of(&found), !found.address().starts_with(omnigent::PREFIX), false, false)?;
             say(&format!("closed {name} at {at}\n"));
             Ok(0)
         }
@@ -2121,7 +2122,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             let at = agents::close_task(
                 &settings,
                 &store,
-                &task,
+                &crate::meant::Meant::of(&task),
                 flag("agent_gone"),
                 !flag("no_email"),
                 // An agent may also name its own task.
@@ -2502,6 +2503,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
         }
         ("agent", "replace") => {
             let name = work::task_name(need("who"));
+            let meant = crate::meant::Meant::of(&store.load(&name)?);
             let message = text("message").unwrap_or_default();
             if let Some(account) = text("account") {
                 let _lock = store.lock()?;
@@ -2522,7 +2524,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             let new = agents::replace_with(
                 &settings,
                 &store,
-                &name,
+                &meant,
                 message,
                 text("tool").map(|tool| (tool, text("model").unwrap_or_default(), "")),
                 &ordered,
@@ -2538,7 +2540,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
         }
         ("agent", "move") => {
             let name = work::task_name(need("who"));
-            let new = agents::move_to_meta_harness(&settings, &store, &name)?;
+            let new = agents::move_to_meta_harness(&settings, &store, &crate::meant::Meant::of(&store.load(&name)?))?;
             format!("{name} now runs at {new}\n")
         }
         ("agent", "folder") => {
@@ -3045,6 +3047,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
             )
         }
         ("manager", "rotate") => {
+            let meant = crate::meant::Meant::of(&store.load(need("who"))?);
             let (tool, model, effort) = (text("tool"), text("model"), text("effort"));
             let started_s = crate::replies::now_s();
             let dir = match text("dir") {
@@ -3054,7 +3057,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 dir => dir.map(str::to_owned),
             };
             work::NEW_DIR.with_borrow_mut(|new| *new = dir);
-            let new = agents::rotate(&settings, &store, need("who"), tool, model, effort);
+            let new = agents::rotate(&settings, &store, &meant, tool, model, effort);
             work::NEW_DIR.with_borrow_mut(|new| *new = None);
             let new = new?;
             if human_started(false) {
@@ -3212,10 +3215,10 @@ mod maintain_tests {
         store.save(&human)?;
         let job = Task::parse("ended.md", "---\nstatus: running\nrunat: script:job\npending_task_items: []\n---\n")?;
         store.save(&job)?;
-        let refused = crate::agents::close_task(&settings, &store, &job, true, false, false);
+        let refused = crate::agents::close_task(&settings, &store, &crate::meant::Meant::of(&job), true, false, false);
         assert!(refused.is_err_and(|why| why.contains("still waits on the human")), "nobody else closes it");
-        super::drop_open_work(&store, "ended.md", "the human ordered it terminated")?;
-        let _ = crate::agents::close_task(&settings, &store, &store.load("ended.md")?, true, false, false);
+        super::drop_open_work(&store, &crate::meant::Meant::of(&store.load("ended.md")?), "the human ordered it terminated")?;
+        let _ = crate::agents::close_task(&settings, &store, &crate::meant::Meant::of(&store.load("ended.md")?), true, false, false);
         assert!(!store.load("ended.md")?.is_active());
         let left = store.load(tasks::HUMAN_TASK)?.items;
         assert!(left.len() == 1 && left[0].contains("Tea"), "{left:?}");
