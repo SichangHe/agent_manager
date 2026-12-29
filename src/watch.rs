@@ -1628,9 +1628,17 @@ impl Watcher {
             {
                 // Dropping the open work also marks this message sent, so a failed close is reported, never retried.
                 let why = format!("the human ordered it terminated ({mail})");
-                let closed = crate::actions::drop_open_work(store, &crate::meant::Meant::of(task), &why).and_then(|()| {
-                    crate::agents::close_task(settings, store, &crate::meant::Meant::of(task), false, false, false)
-                });
+                let meant = crate::meant::Meant::of(task);
+                let dropped = crate::actions::drop_open_work(store, &meant, &why);
+                // The order is about the task, and still waits: a later pass sees the agent that the task has now.
+                if let Err(error) = &dropped
+                    && error.contains(crate::meant::CHANGED)
+                {
+                    log(&format!("{name}: termination ({mail}) tried again soon: {error}"));
+                    self.failed_at.insert(name.to_owned(), Instant::now());
+                    continue;
+                }
+                let closed = dropped.and_then(|()| crate::agents::close_task(settings, store, &meant, false, false, false));
                 let said = match &closed {
                     Ok(at) => format!(
                         "{name} was closed and its agent {at} stopped on the human's order in its thread"
@@ -1700,31 +1708,14 @@ impl Watcher {
                         }
                     }
                     Err(error) => {
-                        // A fresh agent that started but did not show its prompt is the replacement; never start a second one.
-                        let started = store
-                            .load(name)
-                            .is_ok_and(|fresh| fresh.address() != task.address());
-                        log(&format!(
-                            "{name}: replacing its agent on {mail} failed{}: {error}",
-                            if started {
-                                " after the new agent started; not retried"
-                            } else {
-                                ", retried later"
-                            }
-                        ));
-                        if started {
-                            let _lock = store.lock()?;
-                            let _site = crate::store::Phase::new("watch.line1219");
-                            if let Err(error) = database.finish_message(id, true, "") {
-                                log(&error);
-                            }
-                        } else {
-                            self.failed_at.insert(name.to_owned(), Instant::now());
-                            // The human must not be left in silence while this is retried.
-                            if !error.contains(omnigent::NO_SLOT) {
-                                let text = decide::replace_failed_text(name, &error, chinese(settings, name, &own));
-                                tell_human_once(settings, store, task, &format!("replace-failed {mail}"), &text);
-                            }
+                        // `replace` succeeds whenever its own new agent has the task, so no agent has this order: it must stay.
+                        // If somebody else replaced the agent meanwhile, the next pass sees that one.
+                        log(&format!("{name}: replacing its agent on {mail} failed, retried later: {error}"));
+                        self.failed_at.insert(name.to_owned(), Instant::now());
+                        // The human must not be left in silence while this is retried.
+                        if !error.contains(omnigent::NO_SLOT) && !error.contains(crate::meant::CHANGED) {
+                            let text = decide::replace_failed_text(name, &error, chinese(settings, name, &own));
+                            tell_human_once(settings, store, task, &format!("replace-failed {mail}"), &text);
                         }
                     }
                 }
@@ -3239,6 +3230,39 @@ mod tests {
         super::write_private(&dir.join("manager_mail/zulip-1.txt"), "hello")?;
         assert_eq!(std::fs::metadata(dir.join("manager_mail"))?.permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn a_replace_order_stays_when_the_agent_changes_under_it() -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let root = std::env::temp_dir().join(format!("amh-order-{}", std::process::id()));
+        let store = Store { root: root.clone(), state_dir: root.join("state") };
+        fs::create_dir_all(root.join("manager_mail"))?;
+        let task = |at: &str| Task::parse("t.md", &format!("---\nstatus: running\nrunat: omnigent://{at}\npending_task_items: []\n---\n"));
+        drop(store.lock()?);
+        store.save(&task("old")?)?;
+        fs::write(root.join("manager_mail/order.txt"), "Subject: x\n\nReplace this agent and go on with the second part")?;
+        let path = store.state_dir.join("amh.sqlite3");
+        rusqlite::Connection::open(&path)?.execute("INSERT INTO messages (channel, target, text, source) VALUES ('human', 't.md', 'order.txt', '')", [])?;
+        // While amh asks for the old agent's session, somebody else replaces that agent.
+        let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let settings = Settings::from([("omnigent.url".to_owned(), format!("http://{}", server.local_addr()?))]);
+        let (new, other) = (task("new")?, Store { root: root.clone(), state_dir: store.state_dir.clone() });
+        let swap = std::thread::spawn(move || -> Result<(), String> {
+            let (mut socket, _) = server.accept().map_err(|error| error.to_string())?;
+            let _ = socket.read(&mut [0; 4096]);
+            other.save(&new)?;
+            let body = r#"{"status":"idle","harness":"claude-native","model_override":"m","reasoning_effort":"low","workspace":"/tmp"}"#;
+            write!(socket, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len()).map_err(|error| error.to_string())
+        });
+        let mut watcher = super::Watcher { failed_at: BTreeMap::new(), pending_events: None };
+        watcher.deliver_pending(&settings, &store)?;
+        swap.join().map_err(|_| "the server panicked")??;
+        assert_eq!(store.load("t.md")?.address(), "omnigent://new");
+        assert_eq!(crate::database::Database::open(&path)?.pending_messages("human")?.len(), 1, "the order is lost");
+        assert!(watcher.failed_at.contains_key("t.md"), "nothing tries it again");
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

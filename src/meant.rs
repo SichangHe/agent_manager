@@ -8,6 +8,9 @@
 use crate::store::{Held, Store};
 use crate::tasks::Task;
 
+/// In every refusal because the task has another agent now: whoever judged may look again.
+pub const CHANGED: &str = "changed agents meanwhile";
+
 /// The agent that a task had when somebody looked at it.
 #[derive(Clone)]
 pub struct Meant {
@@ -33,7 +36,7 @@ impl Meant {
         let task = store.load(&self.task)?;
         match task.address() == self.address {
             true => Ok(task),
-            false => Err(format!("amh: {} changed agents meanwhile, from {} to {}; nothing was done to the new one; check again", self.task, self.address, task.address())),
+            false => Err(format!("amh: {} {CHANGED}, from {} to {}; nothing was done to the new one; check again", self.task, self.address, task.address())),
         }
     }
 
@@ -88,7 +91,7 @@ mod tests {
             agents::move_to_meta_harness(&settings, &store, &judged),
             crate::actions::drop_open_work(&store, &judged, "in a test").map(|()| String::new()),
         ] {
-            assert!(refused.as_ref().is_err_and(|why| why.contains("changed agents meanwhile")), "{refused:?}");
+            assert!(refused.as_ref().is_err_and(|why| why.contains(super::CHANGED)), "{refused:?}");
         }
         let now = store.load("t.md")?;
         assert_eq!((now.address(), now.status(), &now.items), ("omnigent://new", "running", &before));

@@ -198,11 +198,12 @@ pub fn move_to_meta_harness(settings: &Settings, store: &Store, meant: &Meant) -
     }
     // Never two programs on one conversation.
     omnigent::stop(settings, &old).map_err(failed)?;
-    let new = crate::meta_harness::start(settings, &tool, &model, &effort, &workdir, task.tag(), native).map_err(failed)?;
+    let new = crate::meta_harness::start(settings, &tool, &model, &effort, &workdir, task.tag(), native)
+        .map_err(|error| format!("amh: {name} was not moved; its agent {old} is stopped but keeps its conversation, and the next message wakes it there: {error}"))?;
     let new = format!("{}{new}", omnigent::PREFIX);
     if !repoint(store, meant, &new)? {
         let _ = omnigent::retire(settings, &new);
-        return Err(format!("amh: {name} changed agents or started a handover meanwhile; it was not moved"));
+        return Err(format!("amh: {name} changed agents or started a handover meanwhile; it was not moved. If {old} is still its agent, that one is stopped, and the next message wakes it"));
     }
     if let Err(error) = omnigent::retire(settings, &old) {
         eprintln!("amh: {name} moved, but its old session was not archived; never send it a message: {error}");

@@ -187,9 +187,6 @@ fn started_anew(repo: &Path, commit: &str) -> Result<bool, String> {
     Ok(run_status(repo, "git", &["merge-base", commit, "HEAD"])?.is_none())
 }
 
-/// Build the clean commit checked out in `repo`, test it, install it read-only and switch to it.
-///
-/// Refused when the tree has changes, when the commit is not on `origin/main` (unless `hotfix`), or when the live release is not an ancestor of it.
 /// `cargo run` gives amh another state folder (`.cargo/config.toml`), where a release or rollback would take this machine's daemon for absent.
 fn installed_only() -> Result<(), String> {
     match std::env::var_os("CARGO_MANIFEST_DIR") {
@@ -198,6 +195,9 @@ fn installed_only() -> Result<(), String> {
     }
 }
 
+/// Build the clean commit checked out in `repo`, test it, install it read-only and switch to it.
+///
+/// Refused when the tree has changes, when the commit is not on `origin/main` (unless `hotfix`), or when the live release is not an ancestor of it.
 pub fn release(repo: &Path, hotfix: bool) -> Result<String, String> {
     installed_only()?;
     let _lock = locked()?;
@@ -298,7 +298,7 @@ pub fn release(repo: &Path, hotfix: bool) -> Result<String, String> {
         Err(why) => Err(format!("amh: nothing was switched: {why}\nFor an urgent fix, --hotfix switches in spite of this")),
         Ok(()) => Ok(()),
     };
-    check(settings_fit(&new))?;
+    check(settings_fit(&new).map_err(|why| format!("amh: nothing was switched: {why}"))?)?;
     if let Some(old) = live().map(|live| releases_dir().join(live).join("amh")).filter(|old| old.is_file() && *old != new) {
         check(older_reads_newer(&new, &old))?;
     }
@@ -311,19 +311,18 @@ pub fn release(repo: &Path, hotfix: bool) -> Result<String, String> {
 
 /// Switch back to the release before the live one; repeated, it goes further back.
 /// Refuse a build that finds fault with this machine's settings: it might start no agents. This also shows that the build runs here at all.
-fn settings_fit(new: &Path) -> Result<(), String> {
+/// The outer error: it does not run, which no `--hotfix` may pass, as `--rollback` would need it.
+fn settings_fit(new: &Path) -> Result<Result<(), String>, String> {
     let out = Command::new(new)
         .args(["settings", "check"])
         .env("AMH_CLIENT", "0")
         .output()
         .map_err(|error| format!("the new build does not run here: {error}"))?;
-    match out.status.success() {
-        true => Ok(()),
-        false => Err(format!(
-            "the new build does not accept the settings of this machine:\n{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )),
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    match out.status.code() {
+        Some(0) => Ok(Ok(())),
+        Some(1) => Ok(Err(format!("the new build does not accept the settings of this machine:\n{said}"))),
+        _ => Err(format!("the new build breaks off here ({}): {said}", out.status)),
     }
 }
 
@@ -575,8 +574,9 @@ mod tests {
         let blind = build("blind", r#"[ "$2" = add ] || echo "no such column" >&2; [ "$2" = add ]"#)?;
         assert_eq!(super::older_reads_newer(&good, &good), Ok(()));
         assert!(super::older_reads_newer(&good, &blind).is_err_and(|why| why.contains("no such column")));
-        assert_eq!(super::settings_fit(&build("fits", "exit 0")?), Ok(()));
-        assert!(super::settings_fit(&build("lacks", "echo not set; exit 1")?).is_err_and(|why| why.contains("not set")));
+        assert_eq!(super::settings_fit(&build("fits", "exit 0")?), Ok(Ok(())));
+        assert!(super::settings_fit(&build("lacks", "echo not set; exit 1")?)?.is_err_and(|why| why.contains("not set")));
+        assert!(super::settings_fit(&build("crashes", "kill -SEGV $$")?).is_err());
         assert!(super::settings_fit(&dir.join("absent")).is_err());
         fs::remove_dir_all(&dir)?;
         Ok(())

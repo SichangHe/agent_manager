@@ -2506,8 +2506,8 @@ pub fn run(values: &Value) -> Result<u8, String> {
             let meant = crate::meant::Meant::of(&store.load(&name)?);
             let message = text("message").unwrap_or_default();
             if let Some(account) = text("account") {
-                let _lock = store.lock()?;
-                let mut task = store.load(&name)?;
+                let lock = store.lock()?;
+                let mut task = meant.confirm(&store, &lock)?.into_task();
                 task.fields.retain(|(key, _)| key != "account");
                 task.fields.push(("account".to_owned(), account.to_owned()));
                 store.save(&task)?;
