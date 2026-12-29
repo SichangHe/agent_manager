@@ -1533,6 +1533,7 @@ impl Watcher {
         queued.add_all(database.pending_messages("human")?);
         if queued.is_empty() {
             self.retry_at.clear();
+            self.no_answer_since.clear();
             self.pending_events = Some(through);
             return Ok(());
         }
@@ -1785,6 +1786,8 @@ impl Watcher {
                 self.retry_at.insert(name.to_owned(), Instant::now() + wait);
             }
         }
+        // A message dropped meanwhile must not cost the next one its patience.
+        self.no_answer_since.retain(|name, _| queued.iter().any(|message| message["target"] == *name));
         self.retry_at
             .retain(|name, _| queued.iter().any(|message| message["target"] == *name || message["text"] == *name));
         self.pending_events = Some(through);
