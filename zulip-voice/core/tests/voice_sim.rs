@@ -106,6 +106,8 @@ impl Env {
             if ev_start { self.start_seen = true; }
             let by_timeout = matches!(ev, Ev::TimerFired(voice_core::voice::Timer::Empty));   // designed: speech within GRACE_MS of an empty session's timeout is the reply (`standby_final`)
             if !self.core.session_open() { self.base = self.compose_box(); self.dict.clear(); }
+            // the draft of a reply that is over (sent by hand, cancelled) says nothing about the next one, which may be audio only and never have a draft
+            if !self.core.session_open() && !self.core.reply_unfinished() { self.text_thread = None; }
             let (from, n0, by_hand) = (self.acts.len(), self.core.sessions_opened(), matches!(ev, Ev::Tap(_)));
             let was_cmd = self.core.in_command();
             if matches!(ev, Ev::Onset { .. }) && self.owed_say { self.owed = None; }   // a spoken answer to a command gives way to the human's speech; tones do not
