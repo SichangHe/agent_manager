@@ -2065,6 +2065,10 @@ scenarios.handSwitchSaysNowOn = async ctx => {
 const browserHung = async ctx => process.env.BROWSER === 'webkit' && process.platform === 'linux' && !!ctx.page
   && !await Promise.race([ctx.page.evaluate(() => true).catch(() => false), sleep(5000).then(() => false)]);
 const HUNG_REPEATS = 2;
+/** Where a scenario that timed out stood: a page that does not answer is blocked, one that answers shows its last log lines. */
+const lastSeen = async ctx => !ctx.page ? 'no page was open yet'
+  : Promise.race([ctx.page.evaluate(() => window.__voice?.log.text().split('\n').slice(-15).join('\n') ?? 'the app had not started').then(t => `the page answers; its log ends:\n${t}`, e => `the page is gone: ${e.message}`),
+    sleep(5000).then(() => 'the page does not answer: it is blocked')]);
 /** Scenarios that measure how long the page is blocked: they run after the others, one at a time, else they measure the load of three other browsers (223 and 333 ms). */
 const ALONE = new Set(['spotterRebuildNeverBlocksThePage']);
 
@@ -2080,7 +2084,7 @@ export async function runAll(dist, names, {parallel = 4} = {}) {
         try { await Promise.race([scenarios[name](ctx), sleep(90000).then(() => { throw Error('scenario timed out after 90 s'); })]); }
         catch (error) {
           if (again < HUNG_REPEATS && await browserHung(ctx)) { hung = true; console.log(`BROWSER HUNG in ${name} (${String(error.message).split('\n')[0]}): repeated`); }
-          else { failures.push({name, error}); console.error(`FAIL ${name}: ${error.message ?? error}`); }   // at once: a later crash must not hide it
+          else { failures.push({name, error}); console.error(`FAIL ${name}: ${error.message ?? error}`); if (/scenario timed out/.test(error.message)) console.error(await lastSeen(ctx)); }   // at once: a later crash must not hide it
         }
         finally { await Promise.all(ctx.closers.map(c => c().catch(() => {}))); if (process.env.SCENARIO_TIMES) console.log(`${name}: ${Date.now() - start} ms`); }
       }
