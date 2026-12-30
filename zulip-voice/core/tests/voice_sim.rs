@@ -1432,12 +1432,19 @@ fn complete_command_runs_from_its_partial() {
         e.utt += 1; let utt = e.utt;
         e.ev(Ev::Onset { utt }); e.after(300); e.ev(Ev::Partial { utt, text: "Next".into() }); e.after(300);
         assert_eq!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_) | Act::SwitchNext(_))), !stream, "{}", e.acts());
+        assert!(e.core.wants_text(e.now), "the rest of that speech still counts, also when command mode is over: {}", e.acts());
         e.ev(Ev::Final { utt, text: format!("Next {rest}."), speech_ms: 900, no_speech: 0.0, logprob: -0.1 }); e.after(3000);
         let by = |w: bool| e.acts.iter().filter_map(|(_, a)| if let Act::Navigate(n) = a { (n.whole == w).then_some(n.dir * n.count as i32) } else { None }).sum::<i32>();
         let switches = e.acts.iter().filter(|(_, a)| matches!(a, Act::SwitchNext(_))).count();
         if rest == "message" { assert_eq!((by(false), by(true), switches), (0, 1, 0), "{stream} {}", e.acts()); } else { assert_eq!((by(true), switches), (0, 1), "{stream} {}", e.acts()); }
         assert!(!e.acts.iter().any(|(_, a)| matches!(a, Act::Notify(_))), "{}", e.acts());
+        e.after(10_000); assert!(!e.core.wants_text(e.now), "all is said: {}", e.acts());
     }
+    // its transcript never comes: the large model does not run on for it
+    let mut e = env(); e.start();
+    e.kw(Kw::Potato); e.after(500); e.utt += 1; let utt = e.utt;
+    e.ev(Ev::Onset { utt }); e.after(300); e.ev(Ev::Partial { utt, text: "Next".into() }); e.after(60_000);
+    assert!(!e.core.wants_text(e.now), "{}", e.acts());
 }
 
 /// A switch to a thread whose final message is only a pending-item footer still asks to play, so the end sounds: the web told the core such a thread had nothing to read

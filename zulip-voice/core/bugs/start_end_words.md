@@ -3,6 +3,11 @@
 
 above: [all bugs](../BUGS.md)
 
+## The rest of a command after an early "next" could be missed in standby (found by the nightly fuzz run, seeds 2980, 3925, 20152, 22973, 27575)
+- cause: "next" or "back" runs from a partial transcript and closes command mode; what follows in the same speech ("next, restore") still counts, but `wants_text` in `src/voice.rs` already said that no words are needed, so a shell could stop the large model before it heard them
+- fix: words are wanted until that speech has its final transcript, or is given up
+- kept fixed by: `complete_command_runs_from_its_partial`
+
 ## Start and command words not instant
 - symptom: the start and command words stopped feeling instant; Neovim entered command mode a second after recognizing the word
 - cause: the on-device spotter misses some words (nvim logs: a third to more than half of the command words); standby then acted on the utterance's final only, seconds later. No code change was found that made it worse

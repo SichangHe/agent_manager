@@ -404,7 +404,8 @@ impl Core {
     /// a cancel word not confirmed yet, and speech soon after an empty session closed (it is the reply, `standby_final`).
     pub fn wants_text(&self, now: u64) -> bool {
         let grace = self.empty_closed_at.is_some_and(|t| now < t + GRACE_MS || self.pending.values().any(|o| (t..t + GRACE_MS).contains(o)));
-        self.on && (self.s.is_some() || self.choice.is_some() || self.cmd_end.is_some() || self.reply_unfinished() || grace)
+        let move_grows = self.jumped.is_some_and(|j| self.pending.contains_key(&j.0));   // "next" ran early and closed command mode; the rest of that speech still counts
+        self.on && (self.s.is_some() || self.choice.is_some() || self.cmd_end.is_some() || self.reply_unfinished() || move_grows || grace)
     }
     /// How many sessions were opened so far (a send needs one each).
     pub fn sessions_opened(&self) -> u64 { self.n_opened }
