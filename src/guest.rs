@@ -415,11 +415,30 @@ pub fn goal(settings: &Settings, address: &str) -> String {
 
 /// Whether an email is from the guest: the sender must be exactly the guest and the receiving server must have verified the sending domain, so nobody else can pose as the guest.
 pub fn verified(mail: &Parsed, address: &str) -> bool {
-    mail.sender.to_lowercase() == address.to_lowercase()
-        && mail
-            .authentication
-            .contains(&format!("smtp.mailfrom={address}"))
-        && mail.authentication.contains("spf=pass")
+    let results = without_quotes_and_comments(&mail.authentication).to_lowercase();
+    let address = address.to_lowercase();
+    // Whole words: `guest@example.org.evil.net` begins with the guest's address.
+    let spf: Vec<Vec<&str>> = results.split(';').map(|part| part.split_whitespace().gather::<Vec<_>>()).filter(|words| words.iter().any(|word| word.starts_with("spf="))).gather();
+    let from = format!("smtp.mailfrom={address}");
+    mail.sender.to_lowercase() == address && matches!(&spf[..], [words] if words.contains(&"spf=pass") && words.contains(&from.as_str()))
+}
+
+/// `header` without its quoted strings and comments: a sender chooses the words in them.
+fn without_quotes_and_comments(header: &str) -> String {
+    let (mut kept, mut quoted, mut depth) = (String::new(), false, 0usize);
+    let mut chars = header.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted || depth > 0 => drop(chars.next()),
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            c => kept.push(c),
+        }
+    }
+    kept
 }
 
 /// The images of a guest email that are kept, each with the file name it is stored under beside the email `stored`.
@@ -690,6 +709,12 @@ mod tests {
             mail("evil@example.com", &pass),
             mail(&format!("x{GUEST}"), &pass),
             mail(GUEST, ""),
+            // The envelope sender is the attacker's own, so its SPF passes.
+            mail(GUEST, &format!("mx; spf=pass (mx: domain of {GUEST}.evil.net designates 1.2.3.4) smtp.mailfrom={GUEST}.evil.net")),
+            mail(GUEST, &format!("mx; spf=pass smtp.mailfrom=x{GUEST}")),
+            mail(GUEST, &format!("mx; spf=pass smtp.mailfrom=\"; spf=pass smtp.mailfrom={GUEST} ;\"@evil.net")),
+            mail(GUEST, &format!("mx; spf=pass (domain of a smtp.mailfrom={GUEST} b) smtp.mailfrom=a@evil.net")),
+            mail(GUEST, &format!("mx; spf=fail smtp.mailfrom=a@evil.net; dkim=pass spf=pass smtp.mailfrom={GUEST}")),
         ];
         for mail in &forged {
             assert!(!verified(mail, GUEST), "{}", mail.authentication);
