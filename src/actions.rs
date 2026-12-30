@@ -488,17 +488,23 @@ pub fn deliver_requests(settings: &Settings, store: &Store) -> Result<(), String
             .ok_or("amh: notification lacks owner")?;
         let id = message["id"].as_i64().ok_or("amh: notification lacks ID")?;
         let now_s = chrono::Utc::now().timestamp();
-        if message["retry_at"].as_i64().unwrap_or_default() > now_s {
+        let early = message["retry_at"].as_i64().unwrap_or_default() > now_s;
+        let waited_for_quota = message["last_error"].as_str().is_some_and(|error| error.contains(omnigent::QUOTA_WAIT));
+        if early && !waited_for_quota {
             continue;
         }
-        // A notice for a task with no live Omnigent agent (retired, elsewhere, closed) can never arrive: it is dropped once, with one event.
+        // A notice for a task with no live Omnigent agent (retired, elsewhere, closed) can never arrive, and an outdated one misleads: it is dropped once, with one event.
         let target = match to.ends_with(".md") {
             true => store.load(to).ok(),
             false => None,
         };
         let address = agents::address_of(store, to).unwrap_or_default();
         let dead = !address.starts_with(omnigent::PREFIX)
-            || target.as_ref().is_some_and(|task| task.status() == "done");
+            || target.as_ref().is_some_and(|task| task.status() == "done" || requests::outdated(task, text));
+        // Its agent may be let back long before the next try, and a newer reminder must not overtake it.
+        if early && !dead && crate::quota_pause::waiting(&address).is_some() {
+            continue;
+        }
         let kind = if dead {
             "message dropped"
         } else {
@@ -3149,6 +3155,12 @@ mod maintain_tests {
             .filter(|kind| kind.starts_with("message ") && kind != "message queued")
             .gather();
         assert_eq!(kinds, ["message dropped", "message failed"]);
+        // It failed for quota and nobody waits for quota now, so it is tried at once; for any other reason it waits its time.
+        database.defer_message(pending[0]["id"].as_i64().unwrap_or_default(), super::omnigent::QUOTA_WAIT, chrono::Utc::now().timestamp())?;
+        for _ in 0..2 {
+            let _ = super::deliver_requests(&settings, &store);
+        }
+        assert_eq!(database.pending_messages("agent")?[0]["attempts"].as_i64(), Some(3));
         assert!(
             !crate::requests::notifications(&store.load("src.md")?)?
                 .iter()

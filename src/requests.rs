@@ -483,6 +483,18 @@ pub fn queue(task: &mut Task, to: &str, message: &str) -> Result<(), String> {
     Ok(())
 }
 
+const DATE_CAME: &str = "The date these items waited for has come:\n- ";
+
+/// Whether `text` tells `task` that the date of items came, and none of them is still open, ready and worded so:
+/// such a notice may have waited hours, e.g. for quota.
+pub fn outdated(task: &Task, text: &str) -> bool {
+    let ready = ready_items(task);
+    text.starts_with(DATE_CAME)
+        && read(task).is_ok_and(|records| {
+            !records.iter().any(|r| ready.contains(&r.text.as_str()) && text.contains(&format!("- {}: {}", r.id, r.text)))
+        })
+}
+
 pub fn notifications(task: &Task) -> Result<Vec<Value>, String> {
     match task.field("request_notifications") {
         None => Ok(Vec::new()),
@@ -734,7 +746,7 @@ pub fn remind_waits(
     write(task, &records);
     if !ended.is_empty() {
         let text = format!(
-            "The date these items waited for has come:\n- {}",
+            "{DATE_CAME}{}",
             ended.join("\n- ")
         );
         queue(task, &task.name.clone(), &text)?;
@@ -850,6 +862,24 @@ mod tests {
             assert_eq!(notes.len(), told);
             assert!(notes.iter().all(|note| note.to_string().contains("closed by its creator: outdated") && note.to_string().contains("Closed is not approved")));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_notice_that_a_date_came_is_outdated_once_none_of_its_items_is_ready_as_worded() -> Result<(), String> {
+        let mut owner = task("owner.md", false);
+        let first = sync(&mut owner)?.remove(0);
+        crate::tasks::add_item(&mut owner, "second", false)?;
+        let second = sync(&mut owner)?.remove(1);
+        let notice = format!("{DATE_CAME}{}: {}\n- {}: {}", first.id, first.text, second.id, second.text);
+        assert!(!outdated(&owner, &notice));
+        finish(&mut owner, "second", "done")?;
+        assert!(!outdated(&owner, &notice), "the first is still to do");
+        let mut records = read(&owner)?;
+        records[0].blockers.push(format!("{DATE}2099-01-01T00:00:00Z"));
+        write(&mut owner, &records);
+        assert!(outdated(&owner, &notice), "it waits again");
+        assert!(!outdated(&owner, "Resolution requested for x"));
         Ok(())
     }
 
