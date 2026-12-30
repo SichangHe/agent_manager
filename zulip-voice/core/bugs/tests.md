@@ -3,6 +3,11 @@
 
 above: [all bugs](../BUGS.md)
 
+## `loadingSoundAfterStraySpeech` heard speech after the test had silenced the microphone (WebKit, once)
+- the page's log showed loud speech without end, so the core rightly held the reading
+- probable cause, read in the code, not seen: the stand-in microphone came back at full volume whenever the page opened it again
+- fix: in `v2/test/harness.mjs` a microphone opened again keeps the volume the test last set
+
 ## Web scenarios never started reading in Chromium on macOS (found by an agent)
 - symptom: web scenarios `pauseSuspendsEverythingUntilCommandResume`, `dailyUrgentWhileReading` timed out waiting for playing on a Mac, every run (Linux CI green)
 - cause: headless Chromium on macOS has no microphone permission, so `getUserMedia` never settles (on Linux it rejects at once). With the recorder's AudioContext open while it is pending, Chromium keeps every `<audio>` at HAVE_METADATA (no `canplay`); a bare page with an AudioContext and a pending getUserMedia does the same. Test environment, not app logic

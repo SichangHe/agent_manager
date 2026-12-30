@@ -74,6 +74,7 @@ what went wrong before, its cause, fix and what keeps it fixed; read the file of
     - The recording display was lost when the page swapped while the microphone was starting
     - Speech and keywords read up to 11 s late just after opening
 - [tests that failed though the code was right](bugs/tests.md)
+    - `loadingSoundAfterStraySpeech` heard speech after the test had silenced the microphone
     - Web scenarios never started reading in Chromium on macOS
     - nvim tests/pause_after_start.lua died of SIGPIPE at exit
     - nvim e2e urgent scenarios depended on the host's laptop lid
