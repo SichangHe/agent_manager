@@ -2,15 +2,18 @@
 
 (authored by agents)
 
-`amh` (agent manager helper) is one command-line program for running many AI coding agents, such as Claude Code and Codex, at the same time.
+`amh` (agent manager helper) runs many AI coding agents, such as Claude Code and Codex, at the same time.
+You read and answer them in a chat, for example inside Neovim; the `amh` command line is mostly for the agents themselves.
 You give each agent a task and go away. `amh` remembers what every agent still has to do, passes messages between you and them, and reminds idle agents and restarts failed ones.
 
-[![One-minute demo: start two agents, watch one work, send it more work, close it](https://github.com/SichangHe/agent_manager/releases/download/demo/amh-demo.gif)](https://github.com/SichangHe/agent_manager/releases/download/demo/amh-demo.mp4)
+[![One-minute demo without sound, in Neovim: open an agent's conversation, answer it, then switch to another agent and answer by voice](https://github.com/SichangHe/amh.nvim/releases/download/demo/amh-nvim.gif)](https://github.com/SichangHe/amh.nvim/releases/download/demo/amh-nvim.mp4)
+
+The demo shows [amh.nvim](https://github.com/SichangHe/amh.nvim), our Neovim plugin.
 
 ## What it does
 
 - **Tasks that outlive agents.** Each agent works on a named task with a list of open items. If the agent dies, a new one takes over the task and its list.
-- **Messages.** You write to agents from the command line and read along in their terminal. With [Zulip](https://zulip.com) set up (a chat app, also on phones), they also write to you there, with one topic per task. Agents can also message each other.
+- **Messages.** Agents write to you in [Zulip](https://zulip.com), a chat app, with one topic per task, and you answer there: in Neovim with [amh.nvim](https://github.com/SichangHe/amh.nvim), in a browser or on your phone. This needs [some setup](docs/using/zulip.md). Agents also message each other, with `amh`.
 - **Agents that manage agents.** An agent can start others, give them work and check on them. You can talk to a single manager.
 - **Watching.** A background process delivers messages, reminds idle agents of open items, and restarts failed ones.
 - **Several machines (optional).** Agents on different machines work together through Zulip.
@@ -33,14 +36,14 @@ curl -fsSL https://github.com/SichangHe/agent_manager/releases/download/latest/i
 
 It puts `amh` in `~/.local/bin` (which must be on your `PATH`), writes example settings to `~/.config/amh/config.toml`, and makes the folder `~/amh_work_logs`, where amh keeps a text file for each task. On Linux it also starts the background process, and restarts it after an update; on a Mac, keep `amh manager watch` running yourself.
 
-Start an agent in the folder it should work in:
+To try it before you set up Zulip, start an agent by hand, in the folder it should work in:
 
 ```sh
 cd ~/my-project
 amh new fix-login "Find out why login fails on Safari and fix it."
 ```
 
-Then:
+These are the commands that agents use too:
 
 | Command | What it does |
 | --- | --- |
@@ -54,9 +57,9 @@ Then:
 
 ## Next steps
 
+- Talk to your agents in a chat instead: set up [Zulip](docs/using/zulip.md), then use [amh.nvim](https://github.com/SichangHe/amh.nvim) in Neovim, or the voice app in [zulip-voice](zulip-voice/README.md), which needs a Linux machine with an NVIDIA GPU
 - Tell new agents your own rules, and choose their model: [settings](docs/using/settings.md)
 - Have a main manager, the one agent you talk to about everything: it starts other agents, gives them work and hears about their problems. `amh new boss -m`, then `amh say boss "Become my main manager."`
-- Talk to agents from your phone: [Zulip](docs/using/zulip.md), and the voice app in [zulip-voice](zulip-voice/README.md), which needs a Linux machine with an NVIDIA GPU
 - Add machines: [machine setup](docs/using/machine-setup.md)
 - Everything else, and how the code works: [documentation](docs/README.md)
 
