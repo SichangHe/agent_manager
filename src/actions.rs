@@ -1298,7 +1298,7 @@ fn tell_guest(
         let id = guest::reply_with_files(
             &body,
             &files,
-            &mut |path| crate::zulip::upload(settings, path),
+            &mut |file| crate::zulip::upload_bytes(settings, &file.name, &file.data),
             &mut |content| crate::zulip::post_in(settings, &stream, &topic, content),
         )
         .map_err(|error| format!("amh: {error}"))?;

@@ -6,13 +6,19 @@
     topic agents and work directory, overriding `[guest]`; only that
     guest's agents answer that guest.
     Without them, `[guest]` is the one guest profile
-- `amh tell guest --mail STORED --file ANSWER --attach FILE.docx`:
-    uploads each .docx and posts its link under the answer in
+- `amh tell guest --mail STORED --file ANSWER --attach FILE`:
+    uploads each .docx or .pdf and posts its link under the answer in
     the guest's Zulip topic.
     Checked before any upload: Zulip origin (not email), guest not paused,
     caller is the guest agent or that topic's own agent with a live agent, and
-    each file is a regular .docx (no symlink) inside that guest's workdir,
-    20 MB in all
+    each file is a regular .docx or .pdf (no symlink) inside that
+    guest's workdir, 10 MiB per file (Zulip's limit), 20 MB in all.
+    A PDF is uploaded without its metadata (author, software, dates, XMP) and
+    leftovers of earlier versions; the file on disk stays as it is.
+    It is refused when encrypted, when it embeds a file, or when
+    a home directory, the login name or the full host name still stands in
+    it (`base/src/pdf.rs`).
+    Not checked: what the pages show, and the metadata of a .docx
 - `amh mail guest-files --mail STORED --dir DIR [--from N] [--count N]
     [--verify]`: fails closed unless the post's sender is in
     `guest.KEY.zulip_senders` and every link is listed by `GET /attachments` of

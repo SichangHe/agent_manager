@@ -15,6 +15,7 @@ pub mod guest_files;
 pub mod guest_history;
 pub mod history;
 pub mod http;
+pub mod pdf;
 pub mod quota;
 pub mod quota_apikey;
 pub mod quota_core;

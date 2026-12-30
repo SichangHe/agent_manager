@@ -71,16 +71,26 @@ pub fn paused_tasks(settings: &Settings, store: &crate::store::Store) -> Result<
     Ok(subtree(&roots, &store.all()?))
 }
 
+/// A file as it goes to a guest.
+#[derive(Debug)]
+pub struct Upload {
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
+const UPLOAD_BYTES_MAX: usize = 10 << 20;
+
 // Attachments are checked for guest, topic, active agent, pause state and file ownership before any upload.
 /// The files a guest reply may attach, checked before anything is uploaded: the reply goes to a Zulip topic, the guest is not paused,
-/// the caller is that guest's agent (the guest agent, or the topic's own agent for its topic), and each file is a regular `.docx`
-/// (no symlink) inside that guest's work directory, at most 20 MB in all. Returns the canonical paths.
+/// the caller is that guest's agent (the guest agent, or the topic's own agent for its topic), and each file is a regular `.docx` or `.pdf`
+/// (no symlink) inside that guest's work directory, at most 10 MiB (Zulip takes no more) and 20 MB in all.
+/// Returns what to upload: a PDF without its metadata, refused when it still names this machine or its account (`pdf::cleaned`).
 pub fn attachments(
     view: &Settings,
     caller: &crate::tasks::Task,
     origin: Option<(&str, &str)>,
     files: &[&str],
-) -> Result<Vec<std::path::PathBuf>, String> {
+) -> Result<Vec<Upload>, String> {
     let Some((stream, topic)) = origin else {
         return Err("amh: --attach works only for replies to a guest's Zulip post, not email".to_owned());
     };
@@ -95,8 +105,9 @@ pub fn attachments(
         if !meta.file_type().is_file() {
             return Err(format!("amh: {file} is not a regular file (symlinks are refused)"));
         }
-        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("docx")) {
-            return Err(format!("amh: {file} is not a .docx"));
+        let is = |kind: &str| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(kind));
+        if !is("docx") && !is("pdf") {
+            return Err(format!("amh: {file} is not a .docx or .pdf"));
         }
         let real = std::fs::canonicalize(path).map_err(|e| format!("amh: cannot resolve {file}: {e}"))?;
         if !real.starts_with(&home) {
@@ -106,9 +117,35 @@ pub fn attachments(
         if total > 20 << 20 {
             return Err("amh: attachments exceed 20 MB".to_owned());
         }
-        kept.push(real);
+        let within_limit = |n_bytes: usize, which: &str| match n_bytes > UPLOAD_BYTES_MAX {
+            true => Err(format!("amh: nothing sent: {file} has {:.1} MiB{which}, and Zulip takes at most 10 MiB per file; split it or make it smaller", n_bytes as f64 / f64::from(1 << 20))),
+            false => Ok(()),
+        };
+        within_limit(meta.len() as usize, "")?;
+        let mut data = std::fs::read(&real).map_err(|e| format!("amh: cannot read {file}: {e}"))?;
+        if is("pdf") {
+            data = amh_base::pdf::cleaned(&data, &our_words()).map_err(|e| format!("amh: nothing sent: {file} {e}"))?;
+            within_limit(data.len(), " once written without its metadata")?;
+        }
+        let name = real.file_name().and_then(|name| name.to_str()).ok_or_else(|| format!("amh: the name of {file} is not UTF-8"))?;
+        kept.push(Upload { name: name.to_owned(), data });
     }
     Ok(kept)
+}
+
+/// Words that name this machine or its account: home directories, the login name, the full host name.
+fn our_words() -> Vec<String> {
+    let mut words = vec!["/home/".to_owned(), "/Users/".to_owned()];
+    if let Some(login) = std::env::home_dir().and_then(|home| Some(home.file_name()?.to_str()?.to_owned())) {
+        words.push(login);
+    }
+    // A short host name can be an everyday word.
+    if let Ok(host) = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        && host.contains('.')
+    {
+        words.push(host.trim().to_owned());
+    }
+    words
 }
 
 /// Whether `caller` may act for this guest in `topic` of `stream`: the guest is not paused, the caller has a live agent,
@@ -133,8 +170,8 @@ pub fn may_act(view: &Settings, caller: &crate::tasks::Task, stream: &str, topic
 /// The Zulip reply with each file uploaded and linked under the text; `upload` and `post` do the sending, so tests can mock them.
 pub fn reply_with_files(
     body: &str,
-    files: &[std::path::PathBuf],
-    upload: &mut dyn FnMut(&Path) -> Result<(String, String), String>,
+    files: &[Upload],
+    upload: &mut dyn FnMut(&Upload) -> Result<(String, String), String>,
     post: &mut dyn FnMut(&str) -> Result<String, String>,
 ) -> Result<String, String> {
     let mut content = body.to_owned();
@@ -526,14 +563,21 @@ mod tests {
         assert!(refused(&agent, origin, &mine.join("link.docx").display().to_string(), view));
         assert!(refused(&agent, origin, &mine.join("c.txt").display().to_string(), view));
         assert!(refused(&agent, origin, &mine.join("../g2/b.docx").display().to_string(), view));
+        // a PDF goes through the metadata check, and the size limit is named
+        let pdf = mine.join("p.pdf");
+        let why = |file: &Path| attachments(view, &agent, origin, &[&file.display().to_string()]).map(|kept| kept.len()).unwrap_err();
+        std::fs::write(&pdf, b"PK").map_err(|e| e.to_string())?;
+        assert!(why(&pdf).contains("not a readable PDF"));
+        std::fs::write(&pdf, vec![0; UPLOAD_BYTES_MAX + 1]).map_err(|e| e.to_string())?;
+        assert!(why(&pdf).contains("at most 10 MiB"));
         // mocked upload and post: the link goes under the text, in one post
         let files = attachments(view, &agent, origin, &[&doc_s])?;
         let (mut uploaded, mut posted) = (Vec::new(), Vec::new());
         let id = reply_with_files(
             "text",
             &files,
-            &mut |path| {
-                uploaded.push(path.to_path_buf());
+            &mut |file| {
+                uploaded.push(file.name.clone());
                 Ok(("a.docx".into(), "/user_uploads/1/x/a.docx".into()))
             },
             &mut |content| {

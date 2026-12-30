@@ -81,20 +81,24 @@ pub fn guest_posts(settings: &Settings, stream: &str, cursor: u64) -> Result<Vec
         .gather())
 }
 
-/// Post `content` in `stream` under `topic`; returns `zulip:ID`.
 /// Upload one file as this machine's bot; returns (file name, `/user_uploads/...` link).
 pub fn upload(settings: &Settings, path: &Path) -> Result<(String, String), String> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("attachment filename is not UTF-8")?;
+    upload_bytes(settings, name, &fs::read(path).map_err(|error| format!("cannot read attachment: {error}"))?)
+}
+
+/// As `upload`, for a file named `name` that holds `data`.
+pub fn upload_bytes(settings: &Settings, name: &str, data: &[u8]) -> Result<(String, String), String> {
     let filename = name.replace(['"', '\r', '\n', '\\'], "_");
     let boundary = format!(
         "amh-upload-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     );
     let mut bytes = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
-    bytes.add_all(fs::read(path).map_err(|error| format!("cannot read attachment: {error}"))?);
+    bytes.add_all(data);
     bytes.add_all(format!("\r\n--{boundary}--\r\n").as_bytes());
     let uploaded = request(settings, "UPLOAD", "user_uploads", &[], Some((&boundary, bytes)))?;
     let url = uploaded["uri"].as_str().ok_or("Zulip upload has no URI")?;
