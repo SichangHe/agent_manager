@@ -13,9 +13,9 @@ above: [all bugs](../BUGS.md)
 
 ## Half a second of silence after every spoken name (measured on the engine's files)
 - the speech engine ends every text with about 0.5 s of silence, and the message after a name waits for the end of the file
-- fix, web only: requests for names and prompts say `prompt`; the relay's `trimEnd` leaves 0.12 s (0.35 to 0.38 s less on 7 real clips, all still understood by speech-to-text). Pieces of a message keep their pauses
-- not fixed: Neovim, which makes its own speech
-- kept fixed by: `v2/test/guest-isolation.mjs`
+- fix, web: requests for names and prompts say `prompt`; the relay's `trimEnd` leaves 0.12 s (0.35 to 0.38 s less on 7 real clips, all still understood by speech-to-text). Pieces of a message keep their pauses
+- Neovim makes its own speech and cuts it itself (`trim_end` in its `local_tts.lua`), to the same 0.12 s
+- kept fixed by: `v2/test/guest-isolation.mjs`; Neovim `tests/speech_guard.lua`
 
 ## About 1 s of silence between the pieces of a message (phone log, found by an agent)
 - web only; made more frequent by the short first chunk of the entry on the first sound below (more bundles per message)
