@@ -74,7 +74,7 @@ fn search_dict(dict: &Dictionary, ours: &[Vec<u8>]) -> Result<(), String> {
     dict.iter().try_for_each(|(key, value)| search_bytes(key, ours).and_then(|()| search(value, ours)))
 }
 
-fn search_bytes(bytes: &[u8], ours: &[Vec<u8>]) -> Result<(), String> {
+pub(crate) fn search_bytes(bytes: &[u8], ours: &[Vec<u8>]) -> Result<(), String> {
     let lower = bytes.to_ascii_lowercase();
     // PDF texts are 1 byte a letter or UTF-16, where our words have a zero byte between their letters.
     let wide = |word: &[u8]| word.iter().flat_map(|&byte| [0, byte]).skip(1).gather::<Vec<u8>>();

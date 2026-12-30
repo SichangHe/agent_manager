@@ -18,7 +18,16 @@
     It is refused when encrypted, when it embeds a file, or when
     a home directory, the login name or the full host name still stands in
     it (`base/src/pdf.rs`).
-    Not checked: what the pages show, and the metadata of a .docx
+    A .docx loses author, last editor, software, description, keywords,
+    company and custom properties, unless the same stands in a .docx that
+    this guest uploaded (`amh mail guest-files` keeps the records); title and
+    subject stay.
+    It is refused when somebody who is in no file from
+    the guest wrote a comment or tracked change, when it embeds a file not from
+    the guest, or when a folder of ours or
+    the full host name stands anywhere but in
+    the visible text (`base/src/docx.rs`).
+    Not checked: what the pages show; the agent reviews that
 - `amh mail guest-files --mail STORED --dir DIR [--from N] [--count N]
     [--verify]`: fails closed unless the post's sender is in
     `guest.KEY.zulip_senders` and every link is listed by `GET /attachments` of

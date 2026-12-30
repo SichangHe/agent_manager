@@ -10,6 +10,7 @@ macro_rules! eprintln {
 
 pub mod agent_files;
 pub mod agent_history;
+pub mod docx;
 pub mod flagged;
 pub mod guest_files;
 pub mod guest_history;

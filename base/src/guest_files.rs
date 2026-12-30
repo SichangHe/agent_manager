@@ -3,7 +3,7 @@
 // follows a redirect. Downloads are bounded, with no path traversal, symlinks or overwrites, and keys stay inside amh.
 // A post may link any number of files: they are taken in ordered batches, and files with the same name do not overwrite each other.
 
-use crate::shared::{GatherExt as _};
+use crate::shared::{AddAll as _, GatherExt as _};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -216,6 +216,23 @@ fn read_manifest(dir: &Path, message: &str) -> Manifest {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+/// The files that guests uploaded and `save_batch` saved anywhere below `root`, from the manifests beside them. Lists every folder below `root` once.
+pub fn saved_below(root: &Path) -> Vec<PathBuf> {
+    let (mut folders, mut saved) = (vec![root.to_path_buf()], Vec::new());
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(entry.path());
+            } else if let Some(message) = entry.file_name().to_str().and_then(|name| name.strip_prefix(".amh-guest-files-")?.strip_suffix(".json")) {
+                let manifest = read_manifest(&folder, message);
+                let names = manifest.values().filter_map(|entry| entry["name"].as_str().or(entry.as_str()));
+                saved.add_all(names.filter(|name| !name.contains('/')).map(|name| folder.join(name)));
+            }
+        }
+    }
+    saved
 }
 
 /// Whether `name` is what `free_name` could have made of `local`: `local` itself or `stem (N).ext` with N >= 2.
@@ -598,6 +615,7 @@ mod tests {
         // order: indexes ascend across both runs
         let order: Vec<usize> = first.saved.iter().chain(&second.saved).map(|(i, _)| *i).gather();
         assert_eq!(order, (0..112).gather::<Vec<_>>());
+        assert_eq!(saved_below(&dir).iter().filter(|path| path.is_file()).count(), 112);
         // same names: the second gets " (2)"; the pre-existing f7.docx is untouched
         assert_eq!(second.saved.iter().find(|(i, _)| *i == 105).map(|(_, n)| n.as_str()), Some("same (2).docx"));
         assert_eq!(fs::read(dir.join("f7.docx")).map_err(|e| e.to_string())?, b"theirs");

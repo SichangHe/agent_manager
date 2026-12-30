@@ -84,7 +84,8 @@ const UPLOAD_BYTES_MAX: usize = 10 << 20;
 /// The files a guest reply may attach, checked before anything is uploaded: the reply goes to a Zulip topic, the guest is not paused,
 /// the caller is that guest's agent (the guest agent, or the topic's own agent for its topic), and each file is a regular `.docx` or `.pdf`
 /// (no symlink) inside that guest's work directory, at most 10 MiB (Zulip takes no more) and 20 MB in all.
-/// Returns what to upload: a PDF without its metadata, refused when it still names this machine or its account (`pdf::cleaned`).
+/// Returns what to upload: each without its metadata, except in a .docx what the guest put into their own files;
+/// refused when it still names this machine or its account (`pdf::cleaned`, `docx::cleaned`).
 pub fn attachments(
     view: &Settings,
     caller: &crate::tasks::Task,
@@ -99,6 +100,7 @@ pub fn attachments(
         .map_err(|e| format!("amh: the guest's work directory is unusable: {e}"))?;
     let mut total = 0u64;
     let mut kept = Vec::new();
+    let mut theirs = None;
     for file in files {
         let path = Path::new(file);
         let meta = std::fs::symlink_metadata(path).map_err(|e| format!("amh: cannot read {file}: {e}"))?;
@@ -125,27 +127,47 @@ pub fn attachments(
         let mut data = std::fs::read(&real).map_err(|e| format!("amh: cannot read {file}: {e}"))?;
         if is("pdf") {
             data = amh_base::pdf::cleaned(&data, &our_words()).map_err(|e| format!("amh: nothing sent: {file} {e}"))?;
-            within_limit(data.len(), " once written without its metadata")?;
+        } else {
+            let theirs = theirs.get_or_insert_with(|| docx_from_guest(view, &home));
+            data = amh_base::docx::cleaned(&data, &our_paths(), theirs).map_err(|e| format!("amh: nothing sent: {file} {e}"))?;
         }
+        within_limit(data.len(), " once written without its metadata")?;
         let name = real.file_name().and_then(|name| name.to_str()).ok_or_else(|| format!("amh: the name of {file} is not UTF-8"))?;
         kept.push(Upload { name: name.to_owned(), data });
     }
     Ok(kept)
 }
 
-/// Words that name this machine or its account: home directories, the login name, the full host name.
+/// What stands in the .docx files that this guest uploaded, as far as `amh mail guest-files` saved them below `home`. Unpacks them all.
+fn docx_from_guest(view: &Settings, home: &Path) -> amh_base::docx::Theirs {
+    let mut theirs = amh_base::docx::Theirs::new(agent_name(view));
+    for path in crate::guest_files::saved_below(home) {
+        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("docx")) && let Ok(data) = std::fs::read(&path) {
+            theirs.learn(&data);
+        }
+    }
+    theirs
+}
+
+/// The full host name of this machine, if it has one: a short one can be an everyday word.
+fn host() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|host| host.trim().to_owned()).filter(|host| host.contains('.'))
+}
+
+/// The login name of this account.
+fn login() -> Option<String> {
+    std::env::home_dir().and_then(|home| Some(home.file_name()?.to_str()?.to_owned()))
+}
+
+/// What a PDF for a guest must not hold.
 fn our_words() -> Vec<String> {
-    let mut words = vec!["/home/".to_owned(), "/Users/".to_owned()];
-    if let Some(login) = std::env::home_dir().and_then(|home| Some(home.file_name()?.to_str()?.to_owned())) {
-        words.push(login);
-    }
-    // A short host name can be an everyday word.
-    if let Ok(host) = std::fs::read_to_string("/proc/sys/kernel/hostname")
-        && host.contains('.')
-    {
-        words.push(host.trim().to_owned());
-    }
-    words
+    ["/home/".to_owned(), "/Users/".to_owned()].into_iter().chain(login()).chain(host()).gather()
+}
+
+/// What a .docx for a guest must not hold out of sight: a guest's own file may hold paths of their computer, and links may hold our login name.
+fn our_paths() -> Vec<String> {
+    let homes = login().into_iter().flat_map(|login| [format!("/home/{login}"), format!("/Users/{login}")]);
+    ["/mnt/home/".to_owned()].into_iter().chain(homes).chain(host()).gather()
 }
 
 /// Whether `caller` may act for this guest in `topic` of `stream`: the guest is not paused, the caller has a live agent,
@@ -354,14 +376,18 @@ pub fn zulip_origin(stored: &str) -> Option<(String, String)> {
     Some((stream, field("Subject: ").unwrap_or_default()))
 }
 
+/// What the guest agents call themselves to the guest; may be empty.
+fn agent_name(settings: &Settings) -> &str {
+    match (settings::get(settings, "guest.agent_name").trim(), settings::get(settings, "guest.language").trim()) {
+        ("", "zh") => "小助手",
+        (name, _) => name,
+    }
+}
+
 /// How the guest agents present themselves: `guest.agent_name` (default 小助手 when `guest.language` is zh) and `guest.language`.
 // Guest agents can have a Chinese name, without underscores, set by the guest's language.
 pub fn persona(settings: &Settings) -> String {
-    let language = settings::get(settings, "guest.language").trim();
-    let name = match (settings::get(settings, "guest.agent_name").trim(), language) {
-        ("", "zh") => "小助手",
-        (name, _) => name,
-    };
+    let (name, language) = (agent_name(settings), settings::get(settings, "guest.language").trim());
     let mut text = String::new();
     if !name.is_empty() {
         text += &format!("- To the guest your name is {name}: sign and introduce yourself only as {name}, never by a task file, topic, or any name with underscores\n");
@@ -528,7 +554,7 @@ mod tests {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let doc = mine.join("a.docx");
-        std::fs::write(&doc, b"PK").map_err(|e| e.to_string())?;
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plain.docx"), &doc).map_err(|e| e.to_string())?;
         std::fs::write(other.join("b.docx"), b"PK").map_err(|e| e.to_string())?;
         std::fs::write(mine.join("c.txt"), b"x").map_err(|e| e.to_string())?;
         let _ = symlink(other.join("b.docx"), mine.join("link.docx"));
