@@ -380,11 +380,12 @@ pub fn send(settings: &Settings, address: &str, text: &str) -> Result<(), String
     send_checked(settings, address, text, Delivery::Normal, None, None)
 }
 
-enum Delivery {
+enum Delivery<'a> {
     First,
     Normal,
     ThroughPause,
-    Immediate,
+    /// Keeps when the message was posted, after all checks: they can take minutes, and other messages reach the agent meanwhile.
+    Immediate(&'a std::cell::Cell<i64>),
     IfIdle(i64),
 }
 
@@ -531,20 +532,21 @@ pub fn send_now_traced(
     text: &str,
     key: &str,
     trace: Option<&DeliveryTrace<'_>>,
+    posted_s: &std::cell::Cell<i64>,
 ) -> Result<(), String> {
-    send_checked(settings, address, text, Delivery::Immediate, Some(key), trace)
+    send_checked(settings, address, text, Delivery::Immediate(posted_s), Some(key), trace)
 }
 
 fn send_checked(
     settings: &Settings,
     address: &str,
     text: &str,
-    delivery: Delivery,
+    delivery: Delivery<'_>,
     key: Option<&str>,
     trace: Option<&DeliveryTrace<'_>>,
 ) -> Result<(), String> {
-    let slot_checked = !matches!(delivery, Delivery::Immediate);
-    let through_pause = matches!(delivery, Delivery::ThroughPause | Delivery::Immediate);
+    let slot_checked = !matches!(delivery, Delivery::Immediate(_));
+    let through_pause = matches!(delivery, Delivery::ThroughPause | Delivery::Immediate(_));
     if let Some(id) = key
         && let Some(db) = crate::store::Store::new(settings).database()?
         && db.record(&format!("handed:{id}"))?.is_some()
@@ -613,7 +615,7 @@ fn send_checked(
     }
     if !matches!(delivery, Delivery::IfIdle(_) | Delivery::First) && text.trim() != COMPACT {
         let handover = crate::renew::Handover { old: address, message_key: key, wrote: false };
-        match crate::renew::on_message(settings, handover, &current, text, matches!(delivery, Delivery::Immediate))? {
+        match crate::renew::on_message(settings, handover, &current, text, matches!(delivery, Delivery::Immediate(_)))? {
             crate::renew::Next::Same => {}
             crate::renew::Next::Started => return Ok(()),
             crate::renew::Next::Moved(new) => return send_checked(settings, &new, text, delivery, key, trace),
@@ -669,6 +671,9 @@ fn send_checked(
     } else {
         text.to_owned()
     };
+    if let Delivery::Immediate(posted_s) = delivery {
+        posted_s.set(crate::replies::now_s());
+    }
     let answer = match post_message(settings, address, text, key, trace) {
         Ok(answer) => answer,
         Err(error) => {

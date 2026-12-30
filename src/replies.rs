@@ -173,13 +173,13 @@ fn left(items: &[Value], owed: &[i64], answered: &[i64]) -> Vec<i64> {
     rest.iter().map(|at| last_taken.map_or(*at, |last| (last + 1).max(*at))).gather()
 }
 
-/// The reply owed for human messages at `asked_s` from session items, newest first, and the times it answers; `None` while none has a natural end of turn yet. Pure.
+/// The reply owed for human messages at `asked_s` from session items, newest first, the times it answers, and when the first turn in it ended; `None` while none has a natural end of turn yet. Pure.
 ///
 /// A natural end of turn is an assistant text the agent stopped on by itself: the next item is a user message (the agent was idle when it came), or it is the newest item and `newest_ended`.
 /// A message that interrupts a turn comes after a tool result, so the text before it is no natural end.
 /// Each human message is answered by the first natural end after it; the distinct answers go out oldest first.
 /// The second of several needs a second user message before that end, and so on: until then it waits for a later turn.
-pub fn reply(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Option<(String, Vec<i64>)> {
+pub fn reply_said(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Option<(String, Vec<i64>, i64)> {
     // Older messages may be missing from a full page, so they are not counted then.
     let whole = items.len() < ITEMS_MAX || items.last().and_then(|item| item["created_at"].as_i64()) < asked_s.first().copied();
     // Other kinds, e.g. `resource_event`, say nothing about turns.
@@ -227,7 +227,14 @@ pub fn reply(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Option<(St
     }
     answers.shared_sort_by_key(|answer| std::cmp::Reverse(answer.0));
     let texts: Vec<&str> = answers.iter().map(|answer| answer.2.as_str()).gather();
-    (!answered.is_empty()).then(|| (texts.join("\n\n"), answered))
+    let said_s = answers.first().map_or(0, |answer| answer.1);
+    (!answered.is_empty()).then(|| (texts.join("\n\n"), answered, said_s))
+}
+
+/// `reply_said` without the time.
+#[cfg(test)]
+pub fn reply(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Option<(String, Vec<i64>)> {
+    reply_said(items, asked_s, newest_ended).map(|(text, answered, _)| (text, answered))
 }
 
 /// Send each owed reply whose turn ended naturally; called by the watcher every poll.
@@ -286,7 +293,7 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
         let (state, evidence) = omnigent::status(settings, &address);
         // A turn that fails has no end text; say so instead of nothing.
         if state == "error" {
-            let line = match failed_notice(settings, store, &address, &evidence) {
+            let line = match failed_notice(settings, store, &address, &evidence, latest_s) {
                 Ok(to) => format!("turn reply of {address}: the turn failed; told {to}"),
                 Err(error) => format!("turn reply of {address}: the turn failed; telling the human failed: {error}"),
             };
@@ -325,7 +332,7 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
                 let age = now_s() - at;
                 age >= QUIET_S || (age >= ENDED_S && state == "running" && !responding())
             });
-        let Some((text, answered)) = reply(&items, &asked_s, state == "ready" || quiet) else {
+        let Some((text, answered, said_s)) = reply_said(&items, &asked_s, state == "ready" || quiet) else {
             continue;
         };
         // Times recorded meanwhile stay owed.
@@ -356,7 +363,7 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
             }
             continue;
         }
-        match send(settings, store, &address, &text, answered.len() > 1) {
+        match send(settings, store, &address, &text, answered.len() > 1, said_s) {
             Ok(to) => settle(&mut log, format!("turn reply of {address} sent to {to}")),
             Err(error) if error.contains("already sent this exact message") => settle(
                 &mut log,
@@ -387,8 +394,8 @@ fn merge_nudge(settings: &Settings, store: &Store, address: &str) -> Result<(), 
     omnigent::send(settings, address, &reminder)
 }
 
-/// Tell the human that the turn of the agent at `address` they started failed (`evidence`, from Omnigent); returns who was told.
-fn failed_notice(settings: &Settings, store: &Store, address: &str, evidence: &str) -> Result<String, String> {
+/// Tell the human that the turn of the agent at `address` they started failed (`evidence`, from Omnigent), not before `failed_s`; returns who was told.
+fn failed_notice(settings: &Settings, store: &Store, address: &str, evidence: &str, failed_s: i64) -> Result<String, String> {
     let why: String = evidence
         .split_once("last_task_error=")
         .map_or(evidence, |(_, error)| error)
@@ -401,12 +408,14 @@ fn failed_notice(settings: &Settings, store: &Store, address: &str, evidence: &s
         address,
         &format!("(amh) The agent's turn on your message failed, so it has no reply: {why}"),
         false,
+        failed_s,
     )
 }
 
 /// Send `text`, the end-of-turn reply of the agent at `address`, to the human, or to its manager when it may not write to the human or its task is closed; returns who got it.
-/// `several`: the text joins the ends of several turns; amh may have been killed right after it sent the first ones.
-fn send(settings: &Settings, store: &Store, address: &str, text: &str, several: bool) -> Result<String, String> {
+/// `several`: the text joins the ends of several turns, the first at `said_s`. amh may have been killed right after it sent it or the first ones,
+/// and an outage may have kept it from trying again for hours.
+fn send(settings: &Settings, store: &Store, address: &str, text: &str, several: bool, said_s: i64) -> Result<String, String> {
     // A replaced agent's notice goes out under its task, now run by the new agent.
     let current = omnigent::superseded_in(store, address).unwrap_or_else(|| address.to_owned());
     // A closed task must not make its agent's reply fail over and over and be dropped.
@@ -415,7 +424,11 @@ fn send(settings: &Settings, store: &Store, address: &str, text: &str, several: 
         return Ok("nobody: no task has this agent".to_owned());
     };
     if task.is_active() && actions::writes_to_human(settings, &task)? {
-        let sent = text.rmatch_indices("\n\n").find(|(at, _)| several && crate::zulip::already_sent(&store.state_dir, task.tag(), "", &text[..*at]));
+        let sent = |text: &str| crate::zulip::already_sent(&store.state_dir, task.tag(), "", text, said_s);
+        if sent(text) {
+            return Ok("human at an earlier try".to_owned());
+        }
+        let sent = text.rmatch_indices("\n\n").find(|(at, _)| several && sent(&text[..*at]));
         let text = sent.map_or(text, |(at, gap)| &text[at + gap.len()..]);
         let (receipt, reminder) = actions::tell_human(settings, &task, "", text, &[], &[], false)?;
         if !reminder.is_empty() {
@@ -501,6 +514,14 @@ mod tests {
     }
     fn output(at: i64) -> Value {
         json!({"type":"function_call_output","created_at":at})
+    }
+
+    #[test]
+    fn the_same_words_as_the_answer_before_are_an_answer_of_their_own() {
+        // The second message came during the turn on the first, so it is owed from just after the first was taken.
+        let items = [said(4000, "Yes."), user(41), said(40, "Yes."), user(10)];
+        let rest = super::left(&items[2..], &[10, 20], &[10]);
+        assert_eq!(super::reply_said(&items, &rest, true), Some(("Yes.".to_owned(), rest, 4000)));
     }
 
     #[test]

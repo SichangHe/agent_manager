@@ -1612,6 +1612,8 @@ pub fn own_text(body: &str) -> String {
 }
 
 const DUPLICATE_WINDOW_S: i64 = 30 * 60;
+/// How long a send stays recorded: longer than an owed reply is retried (`replies`).
+const SENDS_KEPT_S: i64 = 24 * 3600;
 
 fn recent_sends(state: &Path) -> std::path::PathBuf {
     state.join("amh-zulip-recent.jsonl")
@@ -1624,22 +1626,25 @@ fn digest(tag: &str, subject: &str, body: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// Whether the task sent exactly this within the window, or amh is still sending it.
-pub fn already_sent(state: &Path, tag: &str, subject: &str, body: &str) -> bool {
-    recent_duplicate(state, tag, subject, body).is_err()
+/// Whether the task sent exactly this at `since_s` or later, or amh is still sending it.
+pub fn already_sent(state: &Path, tag: &str, subject: &str, body: &str, since_s: i64) -> bool {
+    sent_at_s(state, &digest(tag, subject, body)).into_iter().any(|at_s| at_s >= since_s)
+}
+
+fn sent_at_s(state: &Path, digest: &str) -> Vec<i64> {
+    let recent = fs::read_to_string(recent_sends(state)).unwrap_or_default();
+    recent
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry["digest"] == digest)
+        .map(|entry| entry["at"].as_i64().unwrap_or(0))
+        .gather()
 }
 
 /// Refuse an identical send from the same task within the window.
 fn recent_duplicate(state: &Path, tag: &str, subject: &str, body: &str) -> Result<(), String> {
-    let digest = digest(tag, subject, body);
     let now = chrono::Utc::now().timestamp();
-    let recent = fs::read_to_string(recent_sends(state)).unwrap_or_default();
-    let sent = recent
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|entry| entry["digest"] == digest.as_str())
-        .map(|entry| now - entry["at"].as_i64().unwrap_or(0))
-        .find(|age_s| *age_s < DUPLICATE_WINDOW_S);
+    let sent = sent_at_s(state, &digest(tag, subject, body)).into_iter().map(|at_s| now - at_s).find(|age_s| *age_s < DUPLICATE_WINDOW_S);
     match sent {
         None => Ok(()),
         Some(age_s) => Err(format!(
@@ -1656,7 +1661,7 @@ fn mark_sent(state: &Path, tag: &str, subject: &str, body: &str) -> Result<(), S
     let recent = fs::read_to_string(recent_sends(state)).unwrap_or_default();
     let mut kept: Vec<String> = recent
         .lines()
-        .filter(|line| serde_json::from_str::<Value>(line).is_ok_and(|entry| now - entry["at"].as_i64().unwrap_or(0) < DUPLICATE_WINDOW_S))
+        .filter(|line| serde_json::from_str::<Value>(line).is_ok_and(|entry| now - entry["at"].as_i64().unwrap_or(0) < SENDS_KEPT_S))
         .map(str::to_owned)
         .gather();
     kept.push(json!({"digest": digest(tag, subject, body), "at": now}).to_string());
@@ -1717,6 +1722,18 @@ fn delivered(settings: &Settings, narrow: &Value, content: &str) -> Result<Optio
 
 #[cfg(test)]
 mod uncertain_tests {
+    #[test]
+    fn a_reply_sent_an_hour_ago_is_known_but_the_same_words_said_later_are_new() {
+        let dir = std::env::temp_dir().join(format!("amh-sent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sent_s = chrono::Utc::now().timestamp() - 3600;
+        std::fs::write(super::recent_sends(&dir), format!("{}\n", serde_json::json!({"digest": super::digest("a", "", "Yes."), "at": sent_s}))).unwrap();
+        super::mark_sent(&dir, "a", "", "other").unwrap();
+        assert!(super::already_sent(&dir, "a", "", "Yes.", sent_s - 5));
+        assert!(!super::already_sent(&dir, "a", "", "Yes.", sent_s + 5));
+        assert!(super::recent_duplicate(&dir, "a", "", "Yes.").is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     #[test]
     fn a_report_is_kept_only_when_the_human_replied_right_after_it() {
         let mut settings = std::collections::BTreeMap::<String, String>::new();

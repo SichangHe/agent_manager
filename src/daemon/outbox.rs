@@ -683,10 +683,10 @@ fn got(state_dir: &Path, id: &str, at_s: i64) {
 }
 
 /// Give the agent at `recipient` the message `key` of the human with `send`, after `human_tried` found that none has it.
-/// `send` gets the words of the first try, so that they can be found again.
+/// `send` gets the words of the first try, so that they can be found again, and sets when it posted them.
 ///
 /// Kept in the outbox table as `dead` until the agent has it, as the watcher sends it, not the outbox worker; so an older amh leaves it alone too.
-pub fn human_try(state_dir: &Path, key: &str, recipient: &str, text: &str, send: impl FnOnce(&str) -> Result<(), String>) -> Tried {
+pub fn human_try(state_dir: &Path, key: &str, recipient: &str, text: &str, send: impl FnOnce(&str, &std::cell::Cell<i64>) -> Result<(), String>) -> Tried {
     let id = format!("{key}:{recipient}");
     let begin = || -> Result<(String, bool), String> {
         let before: Option<String> = open(state_dir)?.query_row("SELECT item_id FROM outbox WHERE id = ?1", [&id], |row| row.get(0)).optional().map_err(|e| format!("amh: SQLite: {e}"))?.flatten();
@@ -704,9 +704,10 @@ pub fn human_try(state_dir: &Path, key: &str, recipient: &str, text: &str, send:
         Ok(begun) => begun,
         Err(error) => return Tried::Not(error),
     };
-    let at_s = now_s();
-    match send(&body) {
+    let posted_s = std::cell::Cell::new(now_s());
+    match send(&body, &posted_s) {
         Ok(()) => {
+            let at_s = posted_s.get();
             super::crash_point("after-human-send");
             got(state_dir, &id, at_s);
             Tried::Got { at_s }

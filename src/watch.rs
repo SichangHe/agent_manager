@@ -1186,7 +1186,7 @@ fn attempt(
         Ok(Some((_, Tried::Got { at_s }))) => return (Outcome::Delivered, at_s),
         Ok(Some((_, Tried::Unknown(error) | Tried::Not(error)))) | Err(error) => return unknown(error),
     }
-    let send = |to: &str, text: &str| outbox::human_try(&store.state_dir, key, to, text, |text| omnigent::send_now_traced(settings, to, text, key, trace));
+    let send = |to: &str, text: &str| outbox::human_try(&store.state_dir, key, to, text, |text, posted_s| omnigent::send_now_traced(settings, to, text, key, trace, posted_s));
     // A task that runs on another machine gets its messages there, through the agents' channel under its tag: delivery follows the machine the agent is on.
     if crate::remote::task_elsewhere(settings, task) {
         let tag = task.name.trim_end_matches(".md");

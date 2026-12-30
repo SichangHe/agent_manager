@@ -600,15 +600,15 @@ fn an_unclear_try_of_the_humans_message_is_looked_up_where_it_went() -> Result {
         Ok(asked)
     });
     let (state, old) = (&store.state_dir, "omnigent://old");
-    let refused = human_try(state, "message:0", old, "buy milk", |_| Err("Omnigent answered 400 for POST /x: no".to_owned()));
+    let refused = human_try(state, "message:0", old, "buy milk", |_, _| Err("Omnigent answered 400 for POST /x: no".to_owned()));
     assert!(matches!(refused, Tried::Not(_)));
     assert_eq!(human_tried(&settings, state, "message:0")?, None);
-    let unclear = human_try(state, "message:1", old, "buy milk", |_| Err("Omnigent answered 503 for POST /x: busy".to_owned()));
+    let unclear = human_try(state, "message:1", old, "buy milk", |_, _| Err("Omnigent answered 503 for POST /x: busy".to_owned()));
     assert!(matches!(unclear, Tried::Unknown(_)));
     assert_eq!(human_tried(&settings, state, "message:1")?, None, "the agent does not have it");
     // The next try sends the words of the first, else the count would miss them.
     let mut sent = String::new();
-    let again = human_try(state, "message:1", old, "buy milk (another reminder)", |text| {
+    let again = human_try(state, "message:1", old, "buy milk (another reminder)", |text, _| {
         text.clone_into(&mut sent);
         Err("Omnigent is unreachable: timeout".to_owned())
     });
@@ -617,6 +617,12 @@ fn an_unclear_try_of_the_humans_message_is_looked_up_where_it_went() -> Result {
         let found = human_tried(&settings, state, "message:1")?;
         assert!(matches!(&found, Some((who, Tried::Got { at_s: 4_000_000_000 })) if who == old), "{found:?}");
     }
+    // The checks before the post can take minutes; the turn of another message that ends meanwhile is no answer to this one.
+    let posted = human_try(state, "message:2", old, "buy bread", |_, posted_s| {
+        posted_s.set(5_000_000_000);
+        Ok(())
+    });
+    assert_eq!(posted, Tried::Got { at_s: 5_000_000_000 });
     let asked = history.join().map_err(|_| "server panicked")??;
     assert!(asked.iter().all(|line| line.contains("/sessions/old/items")), "{asked:?}");
     std::fs::remove_dir_all(dir)?;
