@@ -1538,7 +1538,6 @@ impl Core {
         let t = clean(&said, &self.cfg);
         let Some(s) = self.s.as_mut().filter(|_| self.mode == Mode::Input) else { return };
         let whole = normalize(&t) == normalize(&said) && first < last && (first..=last).all(|u| s.pieces.get(&u).is_some_and(|p| p.1)) && !s.stash.iter().any(|x| (first..=last).contains(&x.0));
-        let words = |t: &str| normalize(t).split(' ').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
         let (o, n) = (words(&join("", s.pieces.range(first..=last).map(|p| p.1.0.as_str()))), words(&t));
         if !whole || !agree(&o, &n) { self.log(&format!("parts {first}-{last} heard again as one: not taken ({} words, {} new)", o.len(), n.len())); return; }
         for u in first..=last { s.pieces.insert(u, (if u == first { t.clone() } else { String::new() }, true)); }
@@ -1551,13 +1550,12 @@ impl Core {
         let strip = |t: &str| after_start(t, &self.cfg.start).unwrap_or_else(|| t.to_string());   // the first segment holds the start word
         let (old, said) = (strip(old), strip(new));
         let t = clean(&said, &self.cfg);
-        let words = |t: &str| normalize(t).split(' ').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
         let (o, n) = (words(&old), words(&t));
         let refused = |why: &str| format!("{} words heard again as one: not taken: {why}", o.len());
         let Some(s) = self.s.as_mut().filter(|_| self.mode == Mode::Input) else { self.log(&refused("no reply is open")); return };
         let whole = normalize(&t) == normalize(&said) && normalize(&clean(&old, &self.cfg)) == normalize(&old);
         // each written word with its piece; a piece still open is a word that is never found
-        let written: Vec<(u64, String)> = s.pieces.iter().flat_map(|(u, p)| if p.1 { p.0.split_whitespace().map(|w| (*u, w.to_string())).collect() } else { vec![(*u, String::new())] }).collect();
+        let written: Vec<(u64, String, bool)> = s.pieces.iter().flat_map(|(u, p)| if p.1 { written_words(&p.0).into_iter().map(|(w, space)| (*u, w, space)).collect() } else { vec![(*u, String::new(), true)] }).collect();
         let spoken: Vec<String> = written.iter().map(|w| normalize(&w.1)).collect();
         // as the recognizer said them; else with what an earlier join made of them, the last join first
         let find = || find_said(&spoken, &o).or_else(|| self.rejoined.iter().rev().find_map(|(was, is)| {
@@ -1569,9 +1567,10 @@ impl Core {
         let (from, to) = match found { Ok(at) => at, Err(why) => { self.log(&refused(why)); return } };
         let (first, last) = (written[from].0, written[to - 1].0);
         for u in s.pieces.range(first..=last).map(|p| *p.0).collect::<Vec<_>>() {
-            let part = |keep: &dyn Fn(usize) -> bool| written.iter().enumerate().filter(|(i, w)| w.0 == u && keep(*i)).map(|(_, w)| w.1.as_str()).collect::<Vec<_>>().join(" ");
+            let part = |keep: &dyn Fn(usize) -> bool| written.iter().enumerate().filter(|(i, w)| w.0 == u && keep(*i)).map(|(_, w)| if w.2 { format!(" {}", w.1) } else { w.1.clone() }).collect::<String>();
             let (before, after) = (part(&|i| i < from), part(&|i| i >= to));
-            let text = [before.as_str(), if u == first { &t } else { "" }, after.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+            let gap = |i: usize| if written.get(i).is_some_and(|w| w.0 == u && !w.2) { "" } else { " " };
+            let text = if u == first { format!("{before}{}{t}{}{}", gap(from), gap(to), after.trim_start()) } else { after }.trim().to_string();
             s.pieces.insert(u, (text, true));
         }
         self.log(&format!("{} words heard again as one: taken", o.len()));
@@ -2073,6 +2072,24 @@ mod join_tests {
 }
 /// Reply text without control words: no start word anywhere (the human's invariant: the start word never reaches a sent text), no end word anywhere ("Tomato." mid-reply is a command, never text), and the text from a command word on is dropped.
 /// 🧑 the start word (also as 二天神) must never be sent
+/// The words of `t` as they are compared: Chinese has no spaces, so each of its characters is a word (else one full stop less makes other words of a whole sentence).
+fn words(t: &str) -> Vec<String> { written_words(&normalize(t)).into_iter().map(|w| w.0).collect() }
+/// `t` in the same words as written, each with the signs behind it, and whether a space stands before it.
+fn written_words(t: &str) -> Vec<(String, bool)> {
+    let mut all = vec![];
+    for token in t.split_whitespace() {
+        let (mut w, mut space, mut last) = (String::new(), true, None);   // `last`: whether the last letter was Chinese
+        for c in token.chars() {
+            if c.is_alphanumeric() {
+                if last.is_some_and(|han| han || is_han(c)) { all.push((std::mem::take(&mut w), space)); space = false; }
+                last = Some(is_han(c));
+            }
+            w.push(c);
+        }
+        all.push((w, space));
+    }
+    all
+}
 /// Three quarters of the words agree, counted both ways.
 fn agree(a: &[String], b: &[String]) -> bool {
     let mut left = b.to_vec();

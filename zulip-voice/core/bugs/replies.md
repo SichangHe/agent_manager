@@ -3,6 +3,11 @@
 
 above: [all bugs](../BUGS.md)
 
+## Chinese parts heard again as one were refused (found by a reviewer reading the code)
+- cause: `rejoin_text` compared words split at spaces; Chinese has none, so one full stop less made other words of a whole sentence
+- fix: `words` in `src/voice.rs` counts each Chinese character as a word; `written_words` keeps what stood around them without adding spaces
+- kept fixed by: `chinese_words_heard_again_as_one`
+
 ## A longer join would not replace a shorter one whose first word had changed (found by a test, before any recognizer did it)
 - `wstt record --join` names the joined segments by their first hearing. After a join that worded the first or last word differently, that hearing stands nowhere in the reply, so every later, longer join from the same segment would be refused; the reply stayed whole, with full stops at the later pauses
 - fix: `rejoin_text` in `src/voice.rs` remembers what it replaced in this reply (`rejoined`; not kept over a live update) and looks for the joined words too. A join not taken now says why in the log: no reply is open, a control word, too many other words, a single word, not in the reply (or in several places; or a part is not final)

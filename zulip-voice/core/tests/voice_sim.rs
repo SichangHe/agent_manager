@@ -2444,6 +2444,27 @@ fn words_heard_again_as_one() {
     let mut e = env(); e.start(); e.kw(Kw::Attention); e.speak("Fix the build please."); e.speak("It is red. Tomato."); e.after(6000);
     let n = e.sent.len(); e.ev(Ev::JoinedText { old: "Fix the build please. It is red.".into(), new: "Fix the build please, it is red.".into() }); e.after(6000); assert_eq!(e.sent.len(), n); assert!(!e.core.session_open());
 }
+/// Chinese has no spaces between words: a full stop that goes is no other word, and what stands around the joined words keeps its place without a space.
+#[test]
+fn chinese_words_heard_again_as_one() {
+    let go = |parts: &[&str], joins: &[(&str, &str)]| {
+        let mut e = env(); e.start(); e.kw(Kw::Attention);
+        for p in parts { e.speak(p); }
+        for (old, new) in joins { e.ev(Ev::JoinedText { old: (*old).into(), new: (*new).into() }); e.after(300); }
+        e.kw(Kw::Tomato); e.speak("好了。 Tomato."); e.after(6000); e.ok(); assert_eq!(e.sent.len(), 1, "{}", e.acts()); e.sent[0].clone()
+    };
+    let (old, new) = ("我们把木箱放在。红色谷仓后面。", "我们把木箱放在红色谷仓后面。");
+    assert_eq!(go(&["我们把木箱放在。", "红色谷仓后面。"], &[(old, new)]), "我们把木箱放在红色谷仓后面。 好了。");
+    // the core cut elsewhere: the words before and after stay where they are
+    assert_eq!(go(&["先看一下。我们把木箱放在。红色", "谷仓后面。然后扫地。"], &[(old, new)]), "先看一下。我们把木箱放在红色谷仓后面。 然后扫地。 好了。");
+    assert_eq!(go(&["先看一下。我们把木箱放在。红色谷仓后面。然后扫地。"], &[(old, new)]), "先看一下。我们把木箱放在红色谷仓后面。然后扫地。 好了。");
+    // English words among them
+    assert_eq!(go(&["然后重启server。", "再看 the barn door。"], &[("然后重启server。 再看 the barn door。", "然后重启server，再看 the barn door。")]), "然后重启server，再看 the barn door。 好了。");
+    // a longer one after a shorter one that heard its first character differently
+    assert_eq!(go(&["我们把木箱放在。", "红色谷仓后面。", "然后扫地。"], &[(old, "他们把木箱放在红色谷仓后面。"), ("我们把木箱放在。红色谷仓后面。然后扫地。", "我们把木箱放在红色谷仓后面，然后扫地。")]), "我们把木箱放在红色谷仓后面，然后扫地。 好了。");
+    // other words are still refused
+    assert_eq!(go(&["我们把木箱放在。", "红色谷仓后面。"], &[(old, "谢谢大家观看。")]), "我们把木箱放在。 红色谷仓后面。 好了。");
+}
 /// The recognizer hears an ever longer stretch again, always from the same first segment, and names it by its first hearing: a word that an earlier join changed does not stop the later ones.
 /// What is not taken says why.
 #[test]
