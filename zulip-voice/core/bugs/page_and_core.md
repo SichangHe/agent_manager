@@ -3,6 +3,12 @@
 
 above: [all bugs](../BUGS.md)
 
+## A tap on a thread in the sidebar did nothing (seen in the tests, then reproduced)
+- cause: every change of the list replaced all its rows; a row replaced between press and release gets no click
+- it probably is why WebKit lost a click on a thread now and then in `switchReadsWithoutWaitingForPrerender`; not proven. A lost click on the sidebar's "close" is not explained by it
+- fix: `refreshSidebar` in `v2/app.mjs` waits for the end of the tap (3 s at most)
+- kept fixed by: web scenario `tapOnAThreadSurvivesANewMessage`
+
 ## Agent answer shown at the human's sent message
 - symptom: the human's sent message is gone from the web feed and the agent's answer sits in its place
 - cause: web `appendMessage` put the server copy of a sent message in place of its local bubble with `local.node.replaceWith(node)`. When the feed was redrawn while the bubble waited (a switch away and back, a resync after a reconnect or a thread fetch, i.e. `renderFeed`), the redraw placed messages before locals, so `local.node` was still the detached bubble of the old feed: `replaceWith` did nothing, the local was dropped, and the human's message was never on screen. Also, a post whose answer was lost and then found by the check (`l.found`) appended the thread's raw messages without the channel key and bypassed the arrival path

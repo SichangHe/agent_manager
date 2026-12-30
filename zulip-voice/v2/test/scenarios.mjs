@@ -1705,6 +1705,28 @@ scenarios.switchReadsWithoutWaitingForPrerender = async ctx => {
   assert.ok(ms < 1000, `beta's speech asked for ${ms} ms after the switch (no service pre-render exists)`);
   if (process.env.SWITCH_REPORT) console.log(`switch -> speech request ${ms} ms`);
 };
+// A message that comes in between press and release of a thread's row redrew the list: the pressed row was gone, and the tap did nothing.
+scenarios.tapOnAThreadSurvivesANewMessage = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: fake => {
+    fake.post({topic: 'alpha', content: report('Here'), unread: false});
+    fake.post({topic: 'beta', content: report('There'), unread: false});
+  }});
+  await app.page.setViewportSize({width: 1200, height: 800});
+  await app.waitFor('sidebar listed', () => document.querySelectorAll('#picker #topics li').length >= 2);
+  const row = await app.page.locator('#picker #topics li:not([aria-current])').boundingBox();
+  await app.page.mouse.move(row.x + row.width / 2, row.y + row.height / 2);
+  await app.page.mouse.down();
+  fake.post({topic: 'alpha', content: report('Meanwhile'), unread: false});   // (alpha stays first: the rows keep their places)
+  await app.waitFor('the message is there', () => document.getElementById('feed').textContent.includes('Meanwhile'));
+  await sleep(300);
+  await app.page.mouse.up();
+  await app.waitFor('beta is open', () => document.getElementById('agent-name').textContent === 'beta', undefined, 3000);
+  // the list is redrawn once the finger is up
+  await app.waitFor('the list is current', () => document.querySelector('#picker #topics li[aria-current]')?.textContent.includes('beta'), undefined, 3000);
+  fake.post({topic: 'gamma', content: report('New')});
+  await app.waitFor('a new thread is listed', () => [...document.querySelectorAll('#picker #topics li')].some(l => l.textContent.includes('gamma')), undefined, 5000);
+  assert.deepEqual(app.errors, []);
+};
 // A send must not stay pending: a long dictation made over 50 parts; the relay (cap 40 parts) ignored the request, and the send stayed "Sending..." for ever, blocking every later send.
 // The parts are packed (finished transcripts join), so a long reply is one request the relay accepts.
 scenarios.longDictationIsPackedAndSent = async ctx => {

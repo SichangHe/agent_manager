@@ -67,6 +67,7 @@ what went wrong before, its cause, fix and what keeps it fixed; read the file of
     - Problem tones are quiet and ambiguous
     - Start sound not played
 - [web page swaps and stale messages; amh](bugs/page_and_core.md)
+    - A tap on a thread in the sidebar did nothing
     - Agent answer shown at the human's sent message
     - Web: an edit made while the page was not running never shown
     - amh: a question to the human silently not delivered; full stops inside dictated sentences

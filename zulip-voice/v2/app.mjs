@@ -250,7 +250,7 @@ function renderUnread() {
   const other = model.topics().filter(t => t.name !== current).reduce((n, t) => n + t.unread, 0);
   $('agent-unread').hidden = !other;
   $('agent-unread').textContent = other;
-  if (docked() && wasDocked) openPicker();   // the sidebar is always showing: keep its rows, highlight and unread badges current
+  if (docked() && wasDocked) refreshSidebar();   // the sidebar is always showing: keep its rows, highlight and unread badges current
   renderNextButton();
 }
 
@@ -830,8 +830,15 @@ function openPicker() {
   if (old.length && !query.trim()) list.append(oldRow(old.length, showOld, () => { showOld = !showOld; openPicker(); }));
   if (!$('picker').open) { if (docked()) $('picker').show(); else { $('picker').showModal(); fitPicker(); $('search').focus(); } }
 }
+/** Redraws the docked rows, but never under a finger: a row replaced between press and release gets no click, and the tap is lost. The redraw then comes right after the tap. */
+let rowPressed = 0, rowsStale = false;
+function refreshSidebar() { if (rowPressed) rowsStale = true; else openPicker(); }
+function rowReleased() { clearTimeout(rowPressed); rowPressed = 0; if (rowsStale) setTimeout(() => { if (!rowsStale || rowPressed) return; rowsStale = false; if (docked() && wasDocked) openPicker(); }, 0); }
+$('topics').addEventListener('pointerdown', () => { clearTimeout(rowPressed); rowPressed = setTimeout(rowReleased, 3000); });   // a release that never comes (the window lost it) holds the list 3 s at most
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => { if (rowPressed) { clearTimeout(rowPressed); rowPressed = setTimeout(rowReleased, 100); } }, true);   // the click follows the release
+document.addEventListener('click', () => { if (rowPressed) rowReleased(); }, true);
 /** Picks close the modal picker; the docked sidebar stays (its rows refresh). */
-function closePicker() { if (docked()) { if (wasDocked) openPicker(); } else $('picker').close(); }
+function closePicker() { if (docked()) { if (wasDocked) refreshSidebar(); } else $('picker').close(); }
 /** Docks or undocks the picker to match the width and the user's choice. */
 function applyDock() {
   const d = docked();
