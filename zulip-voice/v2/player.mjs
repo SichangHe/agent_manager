@@ -123,7 +123,7 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
   // the chunk is asked for at once, and the next batch right behind it; a chunk the core warmed ahead (`warmChunks`) or the service rendered is found by `bundleOf` and needs no request.
   // A new message replaced `items` during the awaits below, so items[i] was gone. The item is held from the start.
   async function ensureBundle(i) {
-    const first = items[i], list = items;
+    const first = items[i], list = items, waited = i === index && status !== 'playing';   // the human waits for this item; every other one is look-ahead
     if (!first) return null;
     const {source} = sourceOf(first);
     if (source === 'service' || source === 'local' || list !== items) return null;
@@ -139,10 +139,10 @@ export function createPlayer({core, kept, log, voice, onItemStart, onItemEnd, on
     // request's chunks one after another and answers once, so the first sound waited for the whole batch. The chunk the human waits for now goes alone, the rest right behind it in a
     // second request (posted after it, so the relay starts on it first): first audio after one chunk's rendering, one extra request per cold start, nothing rendered twice.
     const parts = [];   // the core's split (`pace::first_request`)
-    for (let at = 0; at < group.length; at += parts.at(-1).length) parts.push(group.slice(at, at + pace.first(group.length - at, at === 0 && status !== 'playing', group[at].idx === 1)));
+    for (let at = 0; at < group.length; at += parts.at(-1).length) parts.push(group.slice(at, at + pace.first(group.length - at, at === 0 && waited, group[at].idx === 1)));
     // Two POSTs can race: the look-ahead reaches the relay first and is rendered whole before the chunk waited for, a long loading sound.
-    // Look-ahead (the second part, or anything asked for while the reading plays) is marked so: the relay renders it after.
-    const sent = parts.map((g, i) => sendBatch(g, i > 0 || status === 'playing'));
+    // Look-ahead (the second part, anything asked for while the reading plays, and the items behind the one waited for) is marked so: the relay renders it after.
+    const sent = parts.map((g, k) => sendBatch(g, k > 0 || !waited));
     return orPrepared(first, sent[0]);
   }
   /** `made` (a request's outcome), or null as soon as the service's own prepared audio for `it` arrives.

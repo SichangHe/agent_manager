@@ -3,13 +3,18 @@
 
 above: [all bugs](../BUGS.md)
 
+## 11 s to the first sound when several short messages are read at once (phone log, found by an agent)
+- web only. At a cold start the page asks for the first piece and, at the same moment, for those behind it. Only pieces of the same message were marked as look-ahead (`ahead`); the first piece of each later message went out as if the human waited for it, too. The relay took a later one first: 6 s of queue before 3.4 s of work
+- fix: `ensureBundle` in `v2/player.mjs`: only the item being loaded is waited for, all others are look-ahead. Neovim looks ahead only while it plays
+- kept fixed by: web scenario `onlyTheFirstMessageIsWaitedFor`
+
 ## Over 14 s of silence between two pieces of a message (phone log, found by an agent)
 - the second piece was made after 3 s; its result reached the page 9 s later
 - probable cause, reproduced with the fake server, not proven for the phone: the event of the page's own request came, and the poll after it died. The check for a dead poll looked only at the poll open at the request, so the result was read back after 8 s, over a slow network
 - also: the relay had one look-ahead queue, first come first served, so the piece waited 12 s behind speech for other threads
 - fix: `posted` in `v2/zulip.mjs` looks for the event itself; `overdue` asks again when a result is not there after 4 s; missed results are read back after 6 s, not 8. Look-ahead for what may play later says `warm` and yields to look-ahead for what plays now
 - kept fixed by: web scenario `pollThatDiesAfterOurPostIsNoticed`, `v2/test/guest-isolation.mjs` (both fail on the code before)
-- log lines to look for: `is late: the poll may be dead`, `the poll is dead`
+- log lines to look for: `the poll is dead`; `is late: the poll may be dead` also comes, harmlessly, when making the speech takes over 4 s
 
 ## Half a second of silence after every spoken name (measured on the engine's files)
 - the speech engine ends every text with about 0.5 s of silence, and the message after a name waits for the end of the file

@@ -758,6 +758,22 @@ scenarios.lookAheadRequestIsMarked = async ctx => {
   assert.ok([a, b].find(r => r.ahead === undefined).texts.length <= [a, b].find(r => r.ahead).texts.length, 'the chunk waited for is the small request');
 };
 
+// Several short messages to read at once: the first piece of each was asked for as if the human waited for it, and the relay made a later one first (seconds more before the first sound).
+scenarios.onlyTheFirstMessageIsWaitedFor = async ctx => {
+  const {fake, app} = await world(ctx, {topic: 'alpha', seed: fake => { for (const n of ['One', 'Two', 'Three', 'Four']) fake.post({topic: 'alpha', content: `[alpha] ${n}\n\nMessage ${n} is short.`}); }});
+  await app.waitFor('messages shown', () => document.getElementById('feed').textContent.includes('Message Four'));
+  const asked = []; fake.holdRelay(req => req.op === 'tts' && !!asked.push(req));
+  await app.page.locator('#feed .msg', {hasText: 'Message One'}).click();   // the first tap: read from here
+  await app.waitFor('loading', () => window.__voice.player.snapshot().status === 'loading');
+  await sleep(500);
+  const tts = asked.filter(r => !r.proactive && !r.warm);
+  assert.ok(tts.length >= 2, 'expected look-ahead beside the piece waited for: ' + JSON.stringify(tts.map(r => r.texts)));
+  assert.deepEqual(tts.filter(r => !r.ahead).map(r => r.texts.join(' ').match(/One|Two|Three|Four/)?.[0]), ['One'], JSON.stringify(tts.map(r => [r.ahead, r.texts])));
+  fake.holdRelay(false);
+  await app.waitFor('playing', () => window.__voice.player.snapshot().status === 'playing', undefined, 10000);
+  assert.deepEqual(app.errors, []);
+};
+
 // Playback sometimes took very long: a clip prepared minutes before it was played had a dead link ("load error
 // code=4"), and its speech was made again (seconds, and the relay's queue). A link too old is renewed when the clip is loaded: no error, no speech made twice.
 scenarios.preparedClipPlaysAfterItsLinkExpired = async ctx => {
