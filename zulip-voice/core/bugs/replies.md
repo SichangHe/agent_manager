@@ -3,6 +3,12 @@
 
 above: [all bugs](../BUGS.md)
 
+## A longer join would not replace a shorter one whose first word had changed (found by a test, before any recognizer did it)
+- `wstt record --join` names the joined segments by their first hearing. After a join that worded the first or last word differently, that hearing stands nowhere in the reply, so every later, longer join from the same segment would be refused; the reply stayed whole, with full stops at the later pauses
+- fix: `rejoin_text` in `src/voice.rs` remembers what it replaced in this reply (`rejoined`; not kept over a live update) and looks for the joined words too. A join not taken now says why in the log: no reply is open, a control word, too many other words, a single word, not in the reply (or in several places; or a part is not final)
+- a recognizer should join from the first segment on (0-1, 0-2, 0-3): a stretch that begins in the middle of a joined sentence brings a capital there
+- kept fixed by: `words_heard_again_as_one_that_grows`
+
 ## An empty reply stayed open for minutes after a send by hand (found by the daily fuzz, seed 22233)
 - symptom: end word, more speech, then the draft sent by hand: the next reply did not time out for up to 5 minutes, and the speech after the end word was not acted on
 - cause: speech after the end word is held (`held_late`) until the reply has gone; only `send` let it go, not `hand_sent`, so its transcripts counted as still to come

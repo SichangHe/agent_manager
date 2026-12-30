@@ -13,6 +13,7 @@ what went wrong before, its cause, fix and what keeps it fixed; read the file of
     - Start word's first hearing sent with the reply
     - A lag after leaving input or command mode; words said just before the next command lost
 - [spoken replies: cut, dropped, sent again](bugs/replies.md)
+    - A longer join would not replace a shorter one whose first word had changed
     - An empty reply stayed open for minutes after a send by hand
     - Neovim sent a reply after 6 s of silence, the web app after 20 s
     - A cancelled reply could not come back

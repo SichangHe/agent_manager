@@ -352,6 +352,8 @@ pub struct Core {
     end_misheard: bool,
     /// An ended utterance of the reply was just given other words (`revised`): the running one may have lost them to it, so its old wording is not kept beside the new.
     words_moved: bool,
+    /// What `rejoin_text` replaced in this reply, oldest first: the recognizer's words, and the joined ones in the reply now. The recognizer names its first words also when a longer stretch is heard again.
+    rejoined: Vec<(Vec<String>, Vec<String>)>,
     /// Since when the reading's audio is loading (`Waiting(true)`), `None` when it is not.
     loading_since: Option<u64>,
     /// How far the recognizer is (`Ev::Transcribed`; `None`: it does not say, and a snapshot does not keep it: the next one says it again), and the end word of the command mode ending.
@@ -1063,6 +1065,7 @@ impl Core {
     fn open_as(&mut self, kind: Mode, ev: reply::Ev) -> bool {
         if self.reply(ev) != Verdict::Opened { self.log("reply ledger: the session could not open"); return false; }
         self.n_opened += 1;
+        if ev == reply::Ev::Open { self.rejoined.clear(); }
         self.mode = mode::step(self.mode, Move::Close);
         self.mode = mode::step(self.mode, if kind == Mode::Command { Move::OpenCommand } else { Move::OpenInput });
         let quiet = kind == Mode::Command;
@@ -1548,15 +1551,22 @@ impl Core {
         let strip = |t: &str| after_start(t, &self.cfg.start).unwrap_or_else(|| t.to_string());   // the first segment holds the start word
         let (old, said) = (strip(old), strip(new));
         let t = clean(&said, &self.cfg);
-        let Some(s) = self.s.as_mut().filter(|_| self.mode == Mode::Input) else { return };
         let words = |t: &str| normalize(t).split(' ').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
         let (o, n) = (words(&old), words(&t));
+        let refused = |why: &str| format!("{} words heard again as one: not taken: {why}", o.len());
+        let Some(s) = self.s.as_mut().filter(|_| self.mode == Mode::Input) else { self.log(&refused("no reply is open")); return };
         let whole = normalize(&t) == normalize(&said) && normalize(&clean(&old, &self.cfg)) == normalize(&old);
         // each written word with its piece; a piece still open is a word that is never found
         let written: Vec<(u64, String)> = s.pieces.iter().flat_map(|(u, p)| if p.1 { p.0.split_whitespace().map(|w| (*u, w.to_string())).collect() } else { vec![(*u, String::new())] }).collect();
         let spoken: Vec<String> = written.iter().map(|w| normalize(&w.1)).collect();
-        let at = if whole && agree(&o, &n) { find_said(&spoken, &o) } else { None };
-        let Some((from, to)) = at else { self.log(&format!("{} words heard again as one: not taken", o.len())); return };
+        // as the recognizer said them; else with what an earlier join made of them, the last join first
+        let find = || find_said(&spoken, &o).or_else(|| self.rejoined.iter().rev().find_map(|(was, is)| {
+            let i = o.windows(was.len()).position(|w| w == was)?;
+            find_said(&spoken, &[&o[..i], is, &o[i + was.len()..]].concat())
+        }));
+        let found = if !whole { Err("a control word is in it") } else if !agree(&o, &n) { Err("too many other words") } else if o.len() < 2 { Err("a single word") }
+            else { find().ok_or(if s.pieces.values().any(|p| !p.1) { "its words are not in the reply, a part of which is not final" } else { "its words are not in the reply, or in several places" }) };
+        let (from, to) = match found { Ok(at) => at, Err(why) => { self.log(&refused(why)); return } };
         let (first, last) = (written[from].0, written[to - 1].0);
         for u in s.pieces.range(first..=last).map(|p| *p.0).collect::<Vec<_>>() {
             let part = |keep: &dyn Fn(usize) -> bool| written.iter().enumerate().filter(|(i, w)| w.0 == u && keep(*i)).map(|(_, w)| w.1.as_str()).collect::<Vec<_>>().join(" ");
@@ -1565,6 +1575,7 @@ impl Core {
             s.pieces.insert(u, (text, true));
         }
         self.log(&format!("{} words heard again as one: taken", o.len()));
+        self.rejoined.push((o, n));
         self.show();
     }
 

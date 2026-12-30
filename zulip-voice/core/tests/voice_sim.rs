@@ -2444,6 +2444,38 @@ fn words_heard_again_as_one() {
     let mut e = env(); e.start(); e.kw(Kw::Attention); e.speak("Fix the build please."); e.speak("It is red. Tomato."); e.after(6000);
     let n = e.sent.len(); e.ev(Ev::JoinedText { old: "Fix the build please. It is red.".into(), new: "Fix the build please, it is red.".into() }); e.after(6000); assert_eq!(e.sent.len(), n); assert!(!e.core.session_open());
 }
+/// The recognizer hears an ever longer stretch again, always from the same first segment, and names it by its first hearing: a word that an earlier join changed does not stop the later ones.
+/// What is not taken says why.
+#[test]
+fn words_heard_again_as_one_that_grows() {
+    let grow = |parts: &[&str], joins: &[&str]| {
+        let mut e = env(); e.start(); e.kw(Kw::Attention);
+        for p in parts { e.speak(p); }
+        for (i, j) in joins.iter().enumerate() { e.ev(Ev::JoinedText { old: parts[..i + 2].join(" "), new: (*j).into() }); e.after(300); }
+        e.kw(Kw::Tomato); e.speak("Now. Tomato."); e.after(6000); e.ok(); assert_eq!(e.sent.len(), 1, "{}", e.acts()); e.sent[0].clone()
+    };
+    let parts = ["Stack the crates.", "Behind the barn.", "Then sweep around them.", "Before the rain comes."];
+    let last = "Stack the crates behind the barn, then sweep around them before the rain comes.";
+    for (first, second) in [("Stack the crates behind the barn.", "Stack the crates behind the barn, then sweep around them."), ("Stacks the crates behind the barn.", "Stacked the crates behind the barn, then sweep around them."),
+        ("Stacks the crates behind the farm.", "Stack the crates behind the barn, then sweep around it.")] {
+        assert_eq!(grow(&parts, &[first, second, last]), format!("{last} Now."), "{first} / {second}");
+    }
+    // one that is refused in between keeps the earlier one, and the next is still taken
+    assert_eq!(grow(&parts, &["Stacks the crates behind the barn.", "Something else was heard here."]), "Stacks the crates behind the barn. Then sweep around them. Before the rain comes. Now.");
+    assert_eq!(grow(&parts, &["Stacks the crates behind the barn.", "Something else was heard here.", last]), format!("{last} Now."));
+    // the reasons
+    let mut e = env(); e.start();
+    let why = |e: &mut Env, old: &str, new: &str| { let n = e.acts.len(); e.ev(Ev::JoinedText { old: old.into(), new: new.into() });
+        e.acts[n..].iter().find_map(|(_, a)| match a { Act::Log(m) if m.contains("heard again as one") => Some(m.clone()), _ => None }).unwrap_or_default() };
+    assert!(why(&mut e, "Fix it. Now.", "Fix it now.").ends_with("no reply is open"));
+    e.kw(Kw::Attention); e.speak("Stack the crates."); e.speak("Behind the barn.");
+    for (old, new, says) in [("Stack the crates. Behind the barn.", "Stack the crates behind the barn. Potato next.", "a control word is in it"), ("Stack the crates. Behind the barn.", "Thank you.", "too many other words"),
+        ("Crates.", "Crates", "a single word"), ("Paint the fence. Green please.", "Paint the fence green please.", "or in several places"), ("Stack the crates. Behind the barn.", "Stack the crates behind the barn.", "taken")] {
+        let m = why(&mut e, old, new); assert!(m.ends_with(says), "{old} -> {new}: {m}");
+    }
+    // a new reply knows nothing of the joins before
+    e.kw(Kw::Tomato); e.speak("Now. Tomato."); e.after(6000); e.kw(Kw::Attention); e.speak("Look."); assert!(why(&mut e, "Stack the crates. Behind the barn.", "Stack the crates behind the barn.").ends_with("or in several places"));
+}
 /// A number attached to a command counts, and a move does not wait for it: the words arrive one by one ("back." -> "back three."): it moves at the first, then by what is added.
 #[test]
 fn a_number_after_a_move_counts() {
