@@ -42,6 +42,8 @@ what went wrong before, its cause, fix and what keeps it fixed; read the file of
     - Cut off randomly
     - Heard message played again after a send
 - [silence before or between pieces of speech; what the engine is given](bugs/speech_waits.md)
+    - Over 14 s of silence between two pieces of a message
+    - Half a second of silence after every spoken name
     - About 1 s of silence between the pieces of a message
     - The first sound of a message took about 5 s
     - The next part of a message came 15 s late

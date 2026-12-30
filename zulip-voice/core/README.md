@@ -22,6 +22,7 @@ Commands:
 - verify: `verus-0.2026.03.17 --crate-type=lib src/lib.rs`
 - simulate: `cargo test --release` (`SIM_RUNS=N`, `SIM_SEED=S` to replay one seed)
 - WASM: `cargo build --release --target wasm32-unknown-unknown` (`../v2/build.mjs` runs it)
-- native release: `.github/workflows/voice-core.yml` publishes Mac arm64/x86_64 and Linux x86_64 libraries as release `voice-core-abi<ABI>` on each push touching this directory; amh.nvim downloads them
+- native release: `.github/workflows/voice-core.yml` publishes Mac arm64/x86_64 and Linux x86_64 libraries as release `voice-core-abi<ABI>` on each push touching this directory; amh.nvim downloads its own copy
+  - after the run, by hand: copy the 3 libraries and the commit in the notes to the release of the same name in the amh.nvim repository (`gh release download`, `gh release upload --clobber`, `gh release edit --notes "... built from COMMIT of agent_manager."`), keeping the old files as the way back. Until then Neovim gets the old core, and amh.nvim's tests run the shared scenarios of the old one
 
 `vstd` comes from crates.io, so plain cargo builds the same `verus!` source with the proofs erased.

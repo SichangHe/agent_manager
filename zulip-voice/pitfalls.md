@@ -5,7 +5,7 @@ problems that came up before and that no test or check catches; read the part yo
 
 before you deploy the web app or restart a service
 - users may be talking: a restart loses what the relay is transcribing, a new build swaps the open page
-    - web app: only after 10 minutes without voice use; relay: only while no request runs. No script checks this
+    - web app: as soon as its tests pass, no quiet period; relay and speech server: one short restart, only while no request runs. No script checks this
 - a pushed relay or speech server fix runs nowhere yet
     - the services run from the checkout named in their launchd or systemd file, not from your worktree: `git pull --ff-only` there, then restart
     - the relay loads a core built on its machine and not in Git: when it is older than its sources, the relay's log starts with an `ERROR` that names the command; it runs on with the old one

@@ -3,6 +3,20 @@
 
 above: [all bugs](../BUGS.md)
 
+## Over 14 s of silence between two pieces of a message (phone log, found by an agent)
+- the second piece was made after 3 s; its result reached the page 9 s later
+- probable cause, reproduced with the fake server, not proven for the phone: the event of the page's own request came, and the poll after it died. The check for a dead poll looked only at the poll open at the request, so the result was read back after 8 s, over a slow network
+- also: the relay had one look-ahead queue, first come first served, so the piece waited 12 s behind speech for other threads
+- fix: `posted` in `v2/zulip.mjs` looks for the event itself; `overdue` asks again when a result is not there after 4 s; missed results are read back after 6 s, not 8. Look-ahead for what may play later says `warm` and yields to look-ahead for what plays now
+- kept fixed by: web scenario `pollThatDiesAfterOurPostIsNoticed`, `v2/test/guest-isolation.mjs` (both fail on the code before)
+- log lines to look for: `is late: the poll may be dead`, `the poll is dead`
+
+## Half a second of silence after every spoken name (measured on the engine's files)
+- the speech engine ends every text with about 0.5 s of silence, and the message after a name waits for the end of the file
+- fix, web only: requests for names and prompts say `prompt`; the relay's `trimEnd` leaves 0.12 s (0.35 to 0.38 s less on 7 real clips, all still understood by speech-to-text). Pieces of a message keep their pauses
+- not fixed: Neovim, which makes its own speech
+- kept fixed by: `v2/test/guest-isolation.mjs`
+
 ## About 1 s of silence between the pieces of a message (phone log, found by an agent)
 - web only; made more frequent by the short first chunk of the entry on the first sound below (more bundles per message)
 - cause: the player loads the next bundle into a second audio element ahead of time, but passes over elements that are still loading. An element whose sound had ended, or whose load was no longer wanted (a switch meanwhile), kept that mark for good. When all were marked, nothing was loaded ahead until the page was reloaded, and every new bundle cost its load time (1 s on the phone)
