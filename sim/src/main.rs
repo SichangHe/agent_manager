@@ -509,7 +509,14 @@ impl Amh {
             if own + manager + answers == 0 && !same {
                 wrong.push(format!("the human's message {n} was lost"));
             }
-            if own > 0 && answers == 0 && !same {
+            // amh knows times in whole seconds: a turn that began in the second in which the human wrote passes for one that knew of it.
+            let same_second = wish.posted.is_some_and(|posted| self.homes[wish.agent].iter().map(|id| &self.sessions[id]).any(|session| {
+                let read = session.items.iter().find(|(_, item)| item.contains(&wish.text)).map_or(0, |(at, _)| *at);
+                session.items.iter().any(|(began, item)| !item.contains(&wish.text) && *began < posted + S && *began / S >= posted / S && session.said.iter().any(|(end, _)| end > began && *end < read))
+            }));
+            if own > 0 && answers == 0 && !same && same_second {
+                *self.counts.entry("answers lost to a turn that began in the same second").or_default() += u64::from(last);
+            } else if own > 0 && answers == 0 && !same {
                 wrong.push(format!("the answer to the human's message {n} was lost"));
             }
             *self.counts.entry("wishes answered twice").or_default() += u64::from(last && answers > 1);
