@@ -21,3 +21,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The same seeds each time, so a red run is the fault of the push; the nights try new ones.
       - run: sim/run.sh 180 1
+      # A wrong run can be looked into only if its seed runs the same way again.
+      - run: sim/run.sh twice

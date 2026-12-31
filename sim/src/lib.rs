@@ -6,6 +6,7 @@ use std::collections::BinaryHeap;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -49,6 +50,7 @@ struct Shared {
     bad_per_million: u64,
     disk_rng: u64,
     n_bad: u64,
+    signal: u64,
 }
 
 #[repr(C)]
@@ -61,6 +63,8 @@ struct Req {
     c: u64,
     s: [u8; 232],
 }
+/// How `die` in `shim.c` ends a program.
+const CANNOT: i32 = 99;
 const HELLO: u32 = 0;
 const POINT: u32 = 1;
 const FWAIT: u32 = 2;
@@ -88,6 +92,8 @@ enum State {
 struct Thread {
     proc: usize,
     tid: u32,
+    /// Its folder in `/proc`.
+    task: PathBuf,
     ctl: Option<OwnedFd>,
     state: State,
     /// Held back by the simulation until then, as on a busy machine.
@@ -102,6 +108,8 @@ struct Proc {
     n_threads: u32,
     /// Killed after that many more points.
     kill_in: Option<i64>,
+    /// To deliver at its next turn; 0: none.
+    signal: u64,
 }
 
 /// What a program finds when it connects somewhere.
@@ -176,7 +184,7 @@ impl Sim {
         let shared = shared.cast::<Shared>();
         let mut rng = Rng(seed);
         // SAFETY: the page is ours alone until a program starts.
-        unsafe { *shared = Shared { now: S, budget: 0, epoch: 1, rng: rng.next(), epoch_s: EPOCH_S, full: 0, bad_per_million: 0, disk_rng: seed, n_bad: 0 } };
+        unsafe { *shared = Shared { now: S, budget: 0, epoch: 1, rng: rng.next(), epoch_s: EPOCH_S, full: 0, bad_per_million: 0, disk_rng: seed, n_bad: 0, signal: 0 } };
         for name in ["ctl", "net"] {
             let _ = std::fs::remove_file(dir.join(name));
         }
@@ -241,7 +249,8 @@ impl Sim {
     pub fn start(&mut self, name: &str, program: &Path, args: &[&str], env: &[(&str, String)], shim: &Path) -> std::io::Result<ProcId> {
         let file = |end: &str| std::fs::OpenOptions::new().append(true).create(true).open(self.dir.join(format!("{name}.{end}")));
         let id = self.procs.len();
-        let child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .env_clear()
             .envs(env.iter().map(|(key, value)| (key, value)))
@@ -251,10 +260,17 @@ impl Sim {
             .current_dir(&self.dir)
             .stdin(Stdio::null())
             .stdout(file("out")?)
-            .stderr(file("err")?)
-            .spawn()?;
+            .stderr(file("err")?);
+        // SAFETY: 1 system call between fork and exec. The same addresses in each run, so what depends on them repeats.
+        unsafe {
+            command.pre_exec(|| match libc::personality(libc::ADDR_NO_RANDOMIZE as libc::c_ulong) {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        let child = command.spawn()?;
         self.note(&format!("start {name} as {id}"));
-        self.procs.push(Proc { child, name: name.to_owned(), alive: true, n_threads: 0, kill_in: None });
+        self.procs.push(Proc { child, name: name.to_owned(), alive: true, n_threads: 0, kill_in: None, signal: 0 });
         self.greet(id);
         Ok(id)
     }
@@ -270,11 +286,11 @@ impl Sim {
     pub fn kill_in(&mut self, proc: ProcId, points: i64) {
         self.procs[proc].kill_in = Some(points);
     }
+    /// Deliver a signal at the next turn of one of its threads.
     pub fn signal(&mut self, proc: ProcId, signal: i32) {
         if self.procs[proc].alive {
             self.note(&format!("signal {signal} to {proc}"));
-            // SAFETY: a child of ours that was not waited for.
-            unsafe { libc::kill(self.procs[proc].child.id() as i32, signal) };
+            self.procs[proc].signal = signal as u64;
         }
     }
 
@@ -293,7 +309,8 @@ impl Sim {
         let hello = read_req(&ctl).expect("a hello");
         assert_eq!(hello.op, HELLO);
         self.procs[proc].n_threads += 1;
-        self.threads.push(Thread { proc, tid: hello.tid, ctl: Some(ctl), state: State::Ready(0), stalled_until: 0, connecting: None });
+        let task = PathBuf::from(format!("/proc/{}/task/{}", hello.a, hello.b));
+        self.threads.push(Thread { proc, tid: hello.tid, task, ctl: Some(ctl), state: State::Ready(0), stalled_until: 0, connecting: None });
     }
 
     pub fn send(&mut self, conn: ConnId, bytes: &[u8]) {
@@ -302,8 +319,14 @@ impl Sim {
             self.moved();
         }
     }
+    /// `shutdown`, not only `close`: a program that another job is starting holds a copy of the socket until it runs.
+    fn cut(&mut self, conn: ConnId) {
+        if let Some(stream) = self.conns[conn].stream.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
     pub fn hang_up(&mut self, conn: ConnId) {
-        self.conns[conn].stream = None;
+        self.cut(conn);
         self.moved();
     }
 
@@ -379,7 +402,10 @@ impl Sim {
             budget = budget.min(kill_in.max(1));
         }
         // SAFETY: as in `now`.
-        unsafe { (*self.shared).budget = budget };
+        unsafe {
+            (*self.shared).budget = budget;
+            (*self.shared).signal = std::mem::take(&mut self.procs[proc].signal);
+        }
         self.threads[i].state = State::Ready(0);
         let ctl = self.threads[i].ctl.as_ref().expect("a living thread");
         // SAFETY: 8 bytes of a local value.
@@ -430,6 +456,13 @@ impl Sim {
                 State::Ready(0)
             }
             EXIT => {
+                // Only when it is really gone, so that nothing of its end, such as giving back a lock, runs beside the next thread.
+                let began = std::time::Instant::now();
+                while runs(&self.threads[i].task) {
+                    assert!(began.elapsed().as_secs() < 20, "a thread of {} does not end", self.procs[proc].name);
+                    std::thread::yield_now();
+                }
+                self.moved();
                 self.threads[i].ctl = None;
                 State::Gone
             }
@@ -484,7 +517,7 @@ impl Sim {
                 self.conns[conn].inbox = inbox;
             }
             if end {
-                self.conns[conn].stream = None;
+                self.cut(conn);
                 world.closed(self, conn);
             }
         }
@@ -507,6 +540,8 @@ impl Sim {
         self.threads.retain(|t| t.state != State::Gone || t.proc != proc);
         self.moved();
         self.net_in(world);
+        // As when this machine has no threads left: not a fault of the program, and the run would not repeat.
+        assert!(status.code() != Some(CANNOT), "the simulation cannot go on, see {}.err in {}", self.procs[proc].name, self.dir.display());
         self.note(&format!("ended {proc} {:?}", status.code()));
         world.ended(self, proc, status.code());
     }
@@ -550,6 +585,11 @@ fn seqpacket(path: &Path) -> std::io::Result<UnixListener> {
         }
         Ok(listener)
     }
+}
+
+/// Whether a thread is still there, and not only until someone takes note of its end.
+fn runs(task: &Path) -> bool {
+    std::fs::read_to_string(task.join("stat")).is_ok_and(|stat| stat.rsplit(')').next().is_some_and(|rest| !rest.starts_with(" Z") && !rest.starts_with(" X")))
 }
 
 /// The next call of the thread at `ctl`; `None` when it is gone.

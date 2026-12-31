@@ -37,9 +37,12 @@ use
     `trace`, amhd's output and the state
     - it needs the same binary, at a path of the same length
     - first the trace: `grep` the word of the message, `sim-N` or `wish-N`
+- `sim/run.sh twice [COUNT [FIRST_SEED]]`:
+    does each seed run the same way again? Run it after a change of `sim/`
 - a release and the way back: `simrun AMH 1 40 only=stop other=OLD_AMH`
     starts the 2 versions in turn on the same state
-- each push: `.github/workflows/delivery-sim.yml`, 3 minutes, the same seeds
+- each push: `.github/workflows/delivery-sim.yml`, 3 minutes, the same seeds,
+    then 24 of them twice
 - at night: 2 hours from 03:00 with new seeds, by a timer of
     the machine at low priority; what goes wrong goes to the agent that
     maintains amh

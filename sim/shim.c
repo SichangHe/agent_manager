@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/random.h>
@@ -28,11 +29,12 @@
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 enum { HELLO, POINT, FWAIT, FWAKE, SLEEP, IO, SPAWN, SPAWNED, EXIT, JOIN, CONNECT };
-struct shared { uint64_t now; int64_t budget; uint64_t epoch; uint64_t rng; uint64_t epoch_s; uint64_t full; uint64_t bad_per_million; uint64_t disk_rng; uint64_t n_bad; };
+struct shared { uint64_t now; int64_t budget; uint64_t epoch; uint64_t rng; uint64_t epoch_s; uint64_t full; uint64_t bad_per_million; uint64_t disk_rng; uint64_t n_bad; uint64_t signal; };
 struct req { uint32_t op, tid; uint64_t a, b, c; char s[232]; };
 
 static struct shared *S;
@@ -75,6 +77,12 @@ static int64_t ask(uint32_t op, uint64_t a, uint64_t b, uint64_t c, const char *
     int64_t answer;
     do r = raw(SYS_read, ctl, (long)&answer, 8, 0, 0, 0); while (r == -EINTR);
     if (r != 8) die("simrun: the simulator is gone\n");
+    if (S->signal) {
+        // A signal of the world arrives here, at a place that the seed chose.
+        int sig = S->signal;
+        S->signal = 0;
+        raw(SYS_tgkill, raw(SYS_getpid, 0, 0, 0, 0, 0, 0), raw(SYS_gettid, 0, 0, 0, 0, 0, 0), sig, 0, 0, 0);
+    }
     errno = saved;
     return answer;
 }
@@ -88,7 +96,7 @@ static void hello(uint32_t tid) {
     raw(SYS_close, fd, 0, 0, 0, 0, 0);
     ctl = high;
     me = tid;
-    ask(HELLO, raw(SYS_getpid, 0, 0, 0, 0, 0, 0), 0, 0, NULL);
+    ask(HELLO, raw(SYS_getpid, 0, 0, 0, 0, 0, 0), raw(SYS_gettid, 0, 0, 0, 0, 0, 0), 0, NULL);
 }
 static void note(const char *what, const char *which) {
     char line[400];
@@ -130,6 +138,8 @@ __attribute__((constructor)) static void start(void) {
     S = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     raw(SYS_close, fd, 0, 0, 0, 0, 0);
     hello(0);
+    unsigned char *seeded = (void *)getauxval(AT_RANDOM);
+    if (seeded) memset(seeded, 7, 16);
     passive = 0;
 }
 
@@ -222,8 +232,8 @@ long syscall(long n, ...) {
 struct begin { void *(*f)(void *); void *arg; uint32_t tid; };
 static void *begin(void *p) {
     struct begin b = *(struct begin *)p;
-    free(p);
     hello(b.tid);
+    free(p); // in its own turn
     void *r = b.f(b.arg);
     struct req q = {EXIT, me, 0, 0, 0, {0}};
     raw(SYS_write, ctl, (long)&q, sizeof q, 0, 0, 0);
@@ -616,6 +626,16 @@ int posix_spawnp(pid_t *p, const char *f, const posix_spawn_file_actions_t *a, c
 }
 int pidfd_spawnp(int *p, const char *f, const posix_spawn_file_actions_t *a, const posix_spawnattr_t *t, char *const v[], char *const e[]) {
     return ENOSYS; // Rust then uses posix_spawnp or fork
+}
+// Stand-ins run in real time and end at once: a look whether one has ended waits for its end, or a busy machine would change the run.
+pid_t waitpid(pid_t p, int *status, int options) {
+    struct timespec pause = {0, 100000};
+    for (int i = 0; ON && options & WNOHANG && i < 100000; i++) {
+        pid_t r = sys(SYS_wait4, p, (long)status, options, 0, 0, 0);
+        if (r) return r;
+        raw(SYS_nanosleep, (long)&pause, 0, 0, 0, 0, 0);
+    }
+    return sys(SYS_wait4, p, (long)status, options, 0, 0, 0);
 }
 extern char **environ;
 int execvp(const char *f, char *const v[]) {
