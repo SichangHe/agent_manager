@@ -187,7 +187,8 @@ impl Amh {
             return self.plan(sim, now + delay, Event::HangUp { conn });
         }
         if self.fault(sim, "error_before") {
-            return self.answer(sim, conn, 503, &json!({"error": "not now"}), delay);
+            let body = error_body(sim, from_zulip, "not now");
+            return self.answer(sim, conn, 503, &body, delay);
         }
         if method == "POST" && (path.ends_with("/messages") || path.ends_with("/events")) {
             if self.fault(sim, "kill_before") && let Some(daemon) = self.daemon {
@@ -207,7 +208,8 @@ impl Amh {
             return self.plan(sim, now + delay, Event::HangUp { conn });
         }
         if self.fault(sim, "error_after") {
-            return self.answer(sim, conn, 503, &json!({"error": "timed out inside"}), delay);
+            let body = error_body(sim, from_zulip, "timed out inside");
+            return self.answer(sim, conn, 503, &body, delay);
         }
         if self.fault(sim, "break_off") {
             let body = answer.to_string();
@@ -481,6 +483,14 @@ impl Amh {
             }
         }
         wrong
+    }
+}
+
+/// The body of a 503. Zulip has words of its own, with which it may have saved the post all the same.
+fn error_body(sim: &mut Sim, from_zulip: bool, what: &str) -> Value {
+    match from_zulip && sim.rng.chance(500) {
+        true => json!({"result": "error", "msg": "Server temporarily unavailable. Please try again.", "code": "SERVER_NOT_READY"}),
+        false => json!({"error": what}),
     }
 }
 
