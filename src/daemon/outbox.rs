@@ -133,16 +133,6 @@ pub fn start(settings: Settings, state_dir: std::path::PathBuf) -> Result<(), St
 }
 
 fn start_worker(settings: Settings, state_dir: std::path::PathBuf) -> Result<(), String> {
-    let interrupted = write(
-        &state_dir,
-        one(
-            "UPDATE outbox SET state = 'pending', last_error = 'interrupted by a daemon restart after being marked sending; may be delivered twice', item_id = 'sent?' WHERE state = 'sending'",
-            vec![],
-        ),
-    );
-    if let Err(error) = interrupted {
-        return Err(format!("amh: outbox recovery: {error}"));
-    }
     let (wake, woken) = std::sync::mpsc::channel();
     let _ = WAKE.set(wake.clone());
     std::thread::Builder::new()
@@ -150,6 +140,11 @@ fn start_worker(settings: Settings, state_dir: std::path::PathBuf) -> Result<(),
         .spawn(move || {
             let settings = std::sync::Arc::new(settings);
             let flying = FLYING.get_or_init(Default::default).clone();
+            // Again until it works: 1 disk error at the start must not leave all messages unsent.
+            while let Err(error) = recover(&state_dir) {
+                eprintln!("amhd: outbox recovery: {error}");
+                std::thread::sleep(Duration::from_secs(1));
+            }
             loop {
                 if let Err(error) = dispatch(&settings, &state_dir, &flying, &wake) {
                     eprintln!("amhd: outbox: {error}");
@@ -159,6 +154,17 @@ fn start_worker(settings: Settings, state_dir: std::path::PathBuf) -> Result<(),
         })
         .map(|_| ())
         .map_err(|e| format!("amh: cannot start the outbox worker: {e}"))
+}
+
+/// Sends that the end of the last amhd interrupted are to be done again; only before this one sends anything.
+fn recover(state_dir: &Path) -> Result<Outcome, String> {
+    write(
+        state_dir,
+        one(
+            "UPDATE outbox SET state = 'pending', last_error = 'interrupted by a daemon restart after being marked sending; may be delivered twice', item_id = 'sent?' WHERE state = 'sending'",
+            vec![],
+        ),
+    )
 }
 
 type Flying = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
