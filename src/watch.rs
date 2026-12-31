@@ -1279,7 +1279,7 @@ fn attempt(
 }
 
 /// Try to deliver one pending block of a task and record the outcome: whether it is settled (else the task is retried later), and whether it is not
-/// because Omnigent or Meta Harness gave no answer, and whether the task's own agent got it. While `patient`, nobody else gets or hears of a message for want of an answer.
+/// because Omnigent or Meta Harness gave no answer, and whether the task's own agent on this machine got it. While `patient`, nobody else gets or hears of a message for want of an answer.
 fn deliver_block(
     settings: &Settings,
     store: &Store,
@@ -1375,7 +1375,9 @@ fn deliver_block(
         trace.as_ref(),
     );
     // Replaced while this was on its way: the fresh agent, whose prompt does not name a message that is still queued, gets it at the next try.
-    if matches!(outcome, Outcome::Delivered) && crate::renew::replaced_by_hand(store, &plan.target) {
+    // A post to another machine is for whichever agent the task has there, and nothing records it: it must not go out again.
+    let got_here = matches!(outcome, Outcome::Delivered) && !crate::remote::task_elsewhere(settings, task);
+    if got_here && crate::renew::replaced_by_hand(store, &plan.target) {
         log(&format!("{name} got another agent while a message went to {}; it goes to the new one too", plan.target));
         return (false, true, false);
     }
@@ -1384,8 +1386,7 @@ fn deliver_block(
     {
         // Settled now, the answer would go to nobody. The next try finds that the agent has the message, and only notes this.
         log(&error);
-        // Not for a task on another machine: nothing records that it was posted there, so it would be posted again.
-        if !crate::remote::task_elsewhere(settings, task) {
+        if got_here {
             return (false, true, false);
         }
     }
@@ -1431,7 +1432,7 @@ fn deliver_block(
         Outcome::Unreachable { error, .. } => omnigent::no_answer(error),
         Outcome::Delivered | Outcome::Rerouted { .. } => false,
     };
-    (settled.delivered, no_answer, matches!(outcome, Outcome::Delivered))
+    (settled.delivered, no_answer, got_here)
 }
 
 impl MailIntake {
