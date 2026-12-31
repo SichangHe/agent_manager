@@ -2,6 +2,18 @@
  "_note": "The source of truth. Rules: zulip-voice/speech-clean. Run by its cargo tests, speech-clean-test.py and CI.",
  "cases": [
   {
+   "in": "htop or btop, and `zswap`. Zram, nvtop",
+   "out": "H top or B top, and Z swap. Z ram, N, V top"
+  },
+  {
+   "in": "Vlad, Szabo and Dvorak use tmux, nginx, Qwen and gmail",
+   "out": "Vlad, Szabo and Dvorak use T mux, nginx, Qwen and gmail"
+  },
+  {
+   "in": "It said \"I, S, uh\" or \"the ISA\", not \"go now\".",
+   "out": "It said quote I, S, uh, unquote or quote the I, S, eh, unquote, not quote go now unquote."
+  },
+  {
    "in": "It says I, S, A, not A, P, I. A, I mean B. Plan A is a, b.",
    "out": "It says I, S, eh, not eh, P, I. eh, I mean B. Plan A is a, b."
   },
@@ -447,7 +459,7 @@
   },
   {
    "in": "Use `code` and \"a `b` c\"",
-   "out": "Use code and quote a b c unquote"
+   "out": "Use code and quote a b c, unquote"
   },
   {
    "in": "a tolerance of 1×10^-5",

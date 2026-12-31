@@ -176,6 +176,11 @@ with_han = "$1"
 regex = "(?<=\\b[A-Z], )A(?![A-Za-z0-9'’])|(?<![A-Za-z0-9'’])A(?=, [A-Z]\\b(?!['’]))"
 with = "eh"
 
+# A very short last word ("uh", a letter) runs into "unquote" and is lost: a comma makes a pause of about 0.1 s and the word longer. Not after longer words: it costs 0.15 to 0.3 s.
+[[clean.replace]]
+regex = '\b([A-Za-z0-9]{1,2}|[A-Z]{3,6}s?) unquote\b'
+with = "$1, unquote"
+
 # "µs" was read as "X"; this covers "µs" with either letter (micro sign, Greek mu).
 # After a number it becomes the unit `us` above; alone ("in µs") it is the plural word. Beside Chinese it is the Chinese word.
 [[clean.replace]]

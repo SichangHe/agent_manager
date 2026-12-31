@@ -46,6 +46,21 @@ fn letters(w: &str) -> String {
     w.to_uppercase().chars().map(|c| if c == 'A' { "eh".into() } else { c.to_string() }).collect::<Vec<_>>().join(", ")
 }
 
+/// The two consonants an English word can start with; a word starting with others ("btop") cannot be said as one.
+const ONSETS: [&str; 44] = [
+    "bl", "br", "ch", "cl", "cr", "dr", "dw", "fl", "fr", "gh", "gl", "gn", "gr", "kh", "kl", "kn", "kr", "ph", "pl", "pr", "ps", "qu", "qw", "rh", "sc", "sh", "sk", "sl", "sm", "sn", "sp", "sq", "st",
+    "sv", "sw", "th", "tr", "ts", "tw", "vl", "vr", "wh", "wr", "zh",
+];
+
+/// "btop" is "B top" and "nvtop" is "N, V top": one letter, or up to `most`, before a known word of 3 or more, when no English word starts like that.
+fn letters_then_word(lower: &str, most: usize) -> Option<String> {
+    let consonant = |c: &u8| c.is_ascii_lowercase() && !b"aeiouy".contains(c);
+    if lower.len() < 4 || !lower.as_bytes()[..2].iter().all(consonant) || ONSETS.contains(&&lower[..2]) {
+        return None;
+    }
+    (1..=most).map(|i| lower.split_at(i)).find(|(_, rest)| rest.len() >= 3 && known(rest)).map(|(head, rest)| format!("{} {rest}", letters(head)))
+}
+
 /// The singular of a plural initialism: "RCU" of "RCUs".
 fn initialism_of_plural(w: &str) -> Option<&str> {
     w.strip_suffix('s').filter(|stem| stem.len() >= 2 && stem.chars().all(|c| c.is_ascii_uppercase()))
@@ -53,6 +68,7 @@ fn initialism_of_plural(w: &str) -> Option<&str> {
 
 /// Kept when the engine knows it. An all-caps word it does not know is lowercased when that is known (JSON), else spelled when 2 to 6 letters.
 /// The plural of an all-caps word ("RCUs") is spelled when the word is, else left to the engine.
+/// Letters before a known word that no word starts with are spelled ("btop" is "B top"), also in "Btop".
 /// A lowercase one is split into known words ("plugin" is "plug in") or, when 3 letters or shorter or without a vowel, spelled.
 pub fn say(w: &str) -> String {
     if w.len() < 2 || WORDS.contains(w) {
@@ -67,7 +83,15 @@ pub fn say(w: &str) -> String {
     if w == w.to_uppercase() {
         return if known(&lower) { lower } else if w.len() <= 6 { letters(w) } else { w.into() };
     }
-    if w != lower || known(w) {
+    if known(&lower) {
+        return w.into();
+    }
+    if w[1..] == lower[1..] {
+        if let Some(said) = letters_then_word(&lower, if w == lower { 2 } else { 1 }) {   // a capital may be a name: "Szabo"
+            return said;
+        }
+    }
+    if w != lower {
         return w.into();
     }
     if let Some(pieces) = (w.len() >= 5).then(|| split_known(w, &mut HashMap::new())).flatten() {

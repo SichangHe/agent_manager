@@ -8,6 +8,10 @@ json
 config
 async
 neovim
+nvim
+gmail
+vsync
+proc
 zulip
 kokoro
 dev
