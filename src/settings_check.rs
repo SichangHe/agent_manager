@@ -242,6 +242,21 @@ fn joint(values: &BTreeMap<String, String>) -> Vec<String> {
             found.push(format!("job.{name}: does nothing: it has neither `run` nor `tell`"));
         }
     }
+    if values.keys().any(|key| key.starts_with("guest.")) {
+        for view in crate::guest::profiles(values) {
+            let set = |field: &str| !settings::get(&view, &format!("guest.{field}")).is_empty();
+            let name = match settings::get(&view, "guest.key") {
+                "" => "guest".to_owned(),
+                key => format!("guest.{key}"),
+            };
+            if !set("address") && !set("zulip_streams") {
+                found.push(format!("{name}: never gets a message: it has neither `zulip_streams` nor `address`"));
+            }
+            if !set("workdir") {
+                found.push(format!("{name}: its agent has no folder: `workdir` is not set"));
+            }
+        }
+    }
     for role in crate::decide::table_names(values, "role") {
         let tasks = settings::get(values, &format!("role.{role}.tasks"));
         if tasks.is_empty() {
@@ -303,7 +318,8 @@ mod tests {
 
     #[test]
     fn names_what_is_misspelled_or_misread() {
-        assert_eq!(found("[launch]\nstarts_per_minute = 4\n[launch.codex]\nmodel = \"m\"\n[guest.a]\naddress = \"a@b.c\"\n[zulip.report_owners]\n\"a b.c\" = \"x\""), Vec::<String>::new());
+        assert_eq!(found("[launch]\nstarts_per_minute = 4\n[launch.codex]\nmodel = \"m\"\n[guest.a]\naddress = \"a@b.c\"\nworkdir = \"/x\"\n[zulip.report_owners]\n\"a b.c\" = \"x\""), Vec::<String>::new());
+        assert_eq!(found("[guest.a]\nname = \"a\""), ["guest.a: never gets a message: it has neither `zulip_streams` nor `address`", "guest.a: its agent has no folder: `workdir` is not set"]);
         assert_eq!(found("[launch]\nstart_per_minute = 4"), ["launch.start_per_minute: amh does not read this setting; did you mean launch.starts_per_minute?"]);
         assert_eq!(found("[quota]\nredeem = \"yes\""), ["quota.redeem: must be true or false"]);
         assert_eq!(found("[limits]\nmode = \"on\"\ncpu_cores = -1").len(), 2);

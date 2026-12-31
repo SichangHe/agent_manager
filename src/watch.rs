@@ -763,9 +763,24 @@ fn watcher_lock(state_dir: &std::path::Path) -> Result<fs::File, String> {
         .truncate(false)
         .open(state_dir.join("amh-watch.lock"))
         .map_err(failed)?;
+    // `watcher_runs` holds it for an instant, which must not keep a watcher from starting.
+    for wait_ms in [20, 100, 300] {
+        if lock.try_lock().is_ok() {
+            return Ok(lock);
+        }
+        std::thread::sleep(Duration::from_millis(wait_ms));
+    }
     lock.try_lock()
         .map_err(|_| "amh watch: another watcher is already running; exiting".to_owned())?;
     Ok(lock)
+}
+
+/// Whether a watcher runs on this machine; true when that cannot be told.
+pub fn watcher_runs(state_dir: &std::path::Path) -> bool {
+    match fs::File::open(state_dir.join("amh-watch.lock")) {
+        Ok(lock) => matches!(lock.try_lock_shared(), Err(fs::TryLockError::WouldBlock)),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Commit the task notification and receipt before changing the external mailbox.
@@ -3435,7 +3450,9 @@ mod tests {
     #[test]
     fn only_one_watcher_holds_the_lock() {
         let dir = std::env::temp_dir().join(format!("amh-watch-lock-{}", std::process::id()));
+        assert!(!watcher_runs(&dir));
         let first = watcher_lock(&dir).unwrap();
+        assert!(watcher_runs(&dir));
         assert!(watcher_lock(&dir).unwrap_err().contains("already running"));
         drop(first);
         // Another test forking a process may hold the inherited descriptor until it execs, so the release can lag briefly.

@@ -47,7 +47,7 @@ These are the commands that agents use too:
 
 | Command | What it does |
 | --- | --- |
-| `amh ls` | show all agents and their open items |
+| `amh ls` | show all agents, their open items, and which agents do not work, e.g. because Claude Code is not logged in |
 | `amh view fix-login` | open the agent's live terminal; Ctrl-Q leaves, the agent goes on |
 | `amh say fix-login "Also check Firefox."` | send it a message |
 | `amh log fix-login` | show what happened in this task |
@@ -59,7 +59,7 @@ These are the commands that agents use too:
 
 - Talk to your agents in a chat instead: set up [Zulip](docs/using/zulip.md), then use [amh.nvim](https://github.com/SichangHe/amh.nvim) in Neovim, or the voice app in [zulip-voice](zulip-voice/README.md), which needs a Linux machine with an NVIDIA GPU
 - Tell new agents your own rules, and choose their model: [settings](docs/using/settings.md)
-- Have a main manager, the one agent you talk to about everything: it starts other agents, gives them work and hears about their problems. `amh new boss -m`, then `amh say boss "Become my main manager."`
+- Have a main manager, the one agent you talk to about everything: it starts other agents, gives them work and hears about their problems. `amh new boss -m "Manage my other agents."`, then `amh say boss "Become my main manager."`
 - Add machines: [machine setup](docs/using/machine-setup.md)
 - Everything else, and how the code works: [documentation](docs/README.md)
 

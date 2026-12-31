@@ -887,17 +887,20 @@ fn scratch(purpose: &str) -> PathBuf {
     std::env::temp_dir().join(format!("amh-{}-{purpose}", now.as_nanos()))
 }
 
-/// Text the human types in their editor, starting from an empty file; refused when left empty.
+const NO_WATCHER: &str = "No watcher runs on this machine, so messages to agents wait: start it with `amh manager watch` and keep it running (with systemd: `systemctl --user start amh-watch`)";
+
+/// Text the human types in their editor, below a line that says what to do; refused when left empty.
 fn typed(purpose: &str) -> Result<String, String> {
     let path = scratch(purpose);
-    fs::write(&path, "")
+    let hint = format!("<!-- amh: write your request to {purpose} below this line, then save and quit; leave it empty to do nothing -->\n");
+    fs::write(&path, &hint)
         .map_err(|error| format!("amh: cannot write {}: {error}", path.display()))?;
     let text = edit(&path).and_then(|()| {
         fs::read_to_string(&path)
             .map_err(|error| format!("amh: cannot read {}: {error}", path.display()))
     });
     let _ = fs::remove_file(&path);
-    match text? {
+    match text?.replace(hint.trim_end(), "").trim_start_matches('\n').to_owned() {
         text if text.trim().is_empty() => {
             Err("amh: nothing was typed; nothing was done".to_owned())
         }
@@ -928,7 +931,10 @@ fn queue_from_human(
     let agent_at = agents.iter().map(String::as_str).gather();
     let plan = decide::plan(&task, &agent_at, settings::get(settings, "main_manager"));
     if !plan.orphan {
-        return Ok(format!("queued for the agent of {name}; the watcher delivers it within seconds\n"));
+        return Ok(match crate::watch::watcher_runs(&store.state_dir) {
+            true => format!("queued for the agent of {name}; the watcher delivers it within seconds\n"),
+            false => format!("queued for the agent of {name}, but NOT delivered yet. {NO_WATCHER}\n"),
+        });
     }
     let why = if task.status() == "done" { "is closed" } else { "has no agent" };
     let manager = store.at(&plan.target)?.into_iter().find(Task::is_active).map(|task| task.name);
@@ -1223,6 +1229,25 @@ fn short(values: &Value) -> Result<u8, String> {
         }
         other => Err(format!("amh: no short command {other}")),
     }
+}
+
+/// For `amh ls`: the agents that failed or are gone by the watcher's last scan, since the list itself shows only what is recorded, and whether a watcher runs at all; empty when all is well.
+fn broken_note(settings: &Settings, store: &Store) -> Result<String, String> {
+    if !crate::watch::watcher_runs(&store.state_dir) {
+        return Ok(format!("\n{NO_WATCHER}\n"));
+    }
+    let Some(states) = omnigent::saved_states(&store.state_dir) else { return Ok(String::new()) };
+    let broken = store.active()?.into_iter().filter(|task| {
+        work::expects_agent(task) && !crate::remote::task_elsewhere(settings, task) && !crate::remote::task_retired(settings, task)
+    });
+    let lines: Vec<String> = broken
+        .filter_map(|task| {
+            let (state, evidence) = states.get(task.address()).filter(|(state, _)| matches!(*state, "error" | "missing"))?;
+            let why = evidence.split_once("last_task_error=").map_or(evidence.as_str(), |(_, error)| error);
+            Some(format!("  {}: {state}: {}\n", task.name, why.chars().take(200).gather::<String>()))
+        })
+        .gather();
+    Ok(if lines.is_empty() { String::new() } else { format!("\nNOT WORKING (look with `amh view NAME`):\n{}", lines.concat()) })
 }
 
 /// Serve agent states from the watcher's last scan (refreshed every minute) instead of one Omnigent request per session; a note when that scan is over a minute old.
@@ -2403,7 +2428,10 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 &roots.iter().map(String::as_str).gather::<Vec<_>>(),
                 levels,
                 |task| flag("summarize_retired") && crate::remote::task_retired(&settings, task),
-            ) + "\n"
+            ) + "\n" + &match flag("summarize_retired") {
+                true => broken_note(&settings, &store)?,
+                false => String::new(),
+            }
         }
         ("agent", "status") => {
             // This machine's Omnigent knows nothing of another machine's agent, so it would report one as missing.

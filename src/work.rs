@@ -12,6 +12,9 @@ pub const MANAGER_MESSAGE_CHARS_MAX: usize = 600;
 /// Ends the request of a task that quotes no human email, so its agent does not acknowledge to the human.
 const MANAGER_ONLY: &str = "Your manager gave you this task: do not acknowledge it to anyone. Report results and blockers to your manager with `amh tell manager`, not to the human, unless your task text says to report elsewhere or not at all. Message the human only about what the human asked for themselves, or when your manager asks you to.\n";
 
+/// Ends the request of a task without a manager, such as the first ones on a new machine.
+const NO_MANAGER: &str = "The human started you with this request, and you have no manager: report results and blockers to the human.\n";
+
 /// Mark text as coming from an agent, so the reader does not take it for the human's words.
 pub fn envelope(sender: &str, text: &str) -> String {
     format!(
@@ -130,6 +133,9 @@ pub fn request(
     goal: &str,
     quoted: Option<(&str, &str, &str)>,
 ) -> Result<String, String> {
+    if manager.is_empty() && quoted.is_none() {
+        return Ok(format!("<human_request>\n{}\n</human_request>\n{NO_MANAGER}", goal.trim()));
+    }
     let mut request = format!(
         "<manager_delegation from=\"{manager}\">\n{}\n</manager_delegation>\n",
         goal.trim()
@@ -226,7 +232,8 @@ pub fn manager_message<'a>(
     }
     let manager = task
         .field("managerat")
-        .ok_or_else(|| format!("amh: {} records no manager", task.name))?;
+        .filter(|manager| !manager.is_empty())
+        .ok_or_else(|| format!("amh: nothing sent: {} has no manager; tell the human instead: `amh tell human`", task.name))?;
     let label = if state.is_empty() {
         format!("{}: ", task.name)
     } else {
@@ -418,8 +425,13 @@ fn human_words(root: &str, human: &[String]) -> String {
     }
 }
 
-/// The request a task's first agent started with, as recorded in its task file: the first manager delegation and the human message or note that followed it.
+/// The request a task's first agent started with, as recorded in its task file: the first manager delegation and the human message or note that followed it, or the request of the human to a task without a manager.
 pub fn original_request(body: &str) -> Option<String> {
+    let delegated = body.find("<manager_delegation");
+    if let Some(start) = body.find("<human_request>\n").filter(|start| delegated.is_none_or(|other| *start < other)) {
+        let end = start + body[start..].find(NO_MANAGER)? + NO_MANAGER.len();
+        return Some(body[start..end].to_owned());
+    }
     let start = body.find("<manager_delegation")?;
     let rest = &body[start..];
     let close = "</manager_delegation>\n";
@@ -723,6 +735,9 @@ pub mod tests {
             request("m", "goal", None).unwrap(),
             format!("<manager_delegation from=\"m\">\ngoal\n</manager_delegation>\n{MANAGER_ONLY}")
         );
+        let alone = request("", " goal\n", None).unwrap();
+        assert_eq!(alone, format!("<human_request>\ngoal\n</human_request>\n{NO_MANAGER}"));
+        assert_eq!(original_request(&format!("intro\n{alone}later\n")), Some(alone));
         for bad in ["0-2", "2", "a-b", "1-", "-3", "01-2", "1-2-3"] {
             assert!(span(bad).is_err(), "{bad}");
         }
@@ -889,7 +904,7 @@ pub mod tests {
         );
         assert_eq!(
             manager_message(&main, "x", ""),
-            Err("amh: t_main.md records no manager".to_owned())
+            Err("amh: nothing sent: t_main.md has no manager; tell the human instead: `amh tell human`".to_owned())
         );
     }
 

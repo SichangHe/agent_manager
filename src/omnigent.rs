@@ -983,6 +983,12 @@ pub fn use_saved_scan(state_dir: &std::path::Path) -> Option<i64> {
     Some(chrono::Utc::now().timestamp() - at)
 }
 
+/// The agent states of the watcher's last scan, by address; `None` when there is none from the last 5 minutes.
+pub fn saved_states(state_dir: &std::path::Path) -> Option<BTreeMap<String, (&'static str, String)>> {
+    let (at, known) = parse_scan(&scan_file(state_dir))?;
+    (chrono::Utc::now().timestamp() - at <= 300).then_some(known)
+}
+
 fn parse_scan(path: &std::path::Path) -> Option<(i64, BTreeMap<String, (&'static str, String)>)> {
     let saved: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let known: BTreeMap<String, (&'static str, String)> = saved["statuses"]

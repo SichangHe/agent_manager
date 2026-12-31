@@ -490,6 +490,11 @@ fn bare_id(message_id: &str) -> &str {
         .trim_end_matches('>')
 }
 
+/// Whether amh has a way to message the human: Zulip, or the agents' own mail account and the human's address. A new install has neither.
+pub fn reaches_human(settings: &BTreeMap<String, String>) -> bool {
+    crate::zulip::enabled(settings) || ["mail.agent_address", "mail.human_address"].iter().all(|key| !settings::get(settings, key).is_empty())
+}
+
 /// Whether a send failure says the account's sending limit is reached, so trying more emails now is pointless. Pure.
 pub fn is_limit(error: &str) -> bool {
     error.contains("5.4.5") || error.to_lowercase().contains("sending limit")
@@ -905,6 +910,9 @@ pub fn send(
 ) -> Result<String, String> {
     if crate::zulip::enabled(settings) {
         return crate::zulip::send(settings, state_dir, tag, subject, body, sender, attachments);
+    }
+    if !reaches_human(settings) {
+        return Err(format!("nothing was sent: neither Zulip nor mail is set up here. The human reads you in your session (`amh view {tag}`), so write it there as your normal text and do not send it again"));
     }
     let found = Mailbox::agent(settings)
         .and_then(|mut mailbox| mailbox.search(ALL_MAIL, true, &thread_query(tag)))?;

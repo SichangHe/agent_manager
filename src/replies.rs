@@ -439,6 +439,10 @@ fn send(settings: &Settings, store: &Store, address: &str, said: &[Said]) -> Res
         return Ok("nobody: no task has this agent".to_owned());
     };
     if task.is_active() && actions::writes_to_human(settings, &task)? {
+        // Trying again would not help, and once Zulip is set up nobody wants the old replies.
+        if !crate::mail::reaches_human(settings) {
+            return Ok("nobody: neither Zulip nor mail is set up; the human reads it with `amh view`".to_owned());
+        }
         let mut left = said;
         // A try sent some from the first on, as one message.
         while let Some(n_sent) = (1..=left.len()).rev().find(|n| {

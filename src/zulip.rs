@@ -257,11 +257,20 @@ pub static PUSH_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 // Messages arrive with a short response time.
 pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::sync::mpsc::Sender<()>, log: fn(&str)) -> ! {
     let mut queue: Option<(String, i64)> = None;
+    let mut told_off = false;
     loop {
-        let step = settings_now().and_then(|settings| {
-            if !enabled(&settings) {
-                return Err("Zulip is off".to_owned());
+        // Looked at again and again, so that Zulip works soon after it is set up; said once, as many people never use it.
+        if settings_now().is_ok_and(|settings| !enabled(&settings)) {
+            PUSH_LIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+            if !told_off {
+                log("Zulip push: Zulip is not set up; waiting quietly until it is");
+                told_off = true;
             }
+            std::thread::sleep(Duration::from_secs(5));
+            continue;
+        }
+        told_off = false;
+        let step = settings_now().and_then(|settings| {
             let human = settings::get(&settings, "zulip.human_id").parse::<u64>().map_err(|_| "invalid zulip.human_id")?;
             let (id, last) = match queue.clone() {
                 Some(known) => known,
