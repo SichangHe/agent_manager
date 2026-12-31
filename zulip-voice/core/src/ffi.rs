@@ -304,12 +304,12 @@ fn prompt_fields(p: &Prompt) -> String {
 fn earcon_name(e: Earcon) -> &'static str {
     match e { Earcon::Ready => "ready", Earcon::Command => "command", Earcon::Done => "done", Earcon::Cancel => "cancel", Earcon::Empty => "empty", Earcon::Tick => "tick", Earcon::PulseInput => "pulse_input", Earcon::PulseCommand => "pulse_command",
         Earcon::Error => "error", Earcon::Nothing => "nothing", Earcon::Updated => "updated", Earcon::Interrupted => "interrupted", Earcon::Disconnected => "disconnected", Earcon::Limited => "limited", Earcon::Notice => "notice", Earcon::Reload => "reload",
-        Earcon::End => "end", Earcon::UploadFailed => "upload_failed", Earcon::TranscribeFailed => "transcribe_failed", Earcon::NoPrevious => "no_previous", Earcon::NoOther => "no_other",
+        Earcon::End => "end", Earcon::UploadFailed => "upload_failed", Earcon::TranscribeFailed => "transcribe_failed", Earcon::NoPrevious => "no_previous", Earcon::NoOther => "no_other", Earcon::NoEarlier => "no_earlier",
         Earcon::AutoplayHeld => "autoplay_held", Earcon::AutoplayOff => "autoplay_off", Earcon::AutoplayOn => "autoplay_on" }
 }
 fn earcon_of(name: &str) -> Earcon {
     use Earcon::*;
-    [Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand, Error, Nothing, Updated, Interrupted, Disconnected, Limited, Notice, Reload, End, UploadFailed, TranscribeFailed, NoPrevious, NoOther, AutoplayHeld, AutoplayOff, AutoplayOn].into_iter().find(|e| earcon_name(*e) == name).unwrap_or(Tick)
+    [Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCommand, Error, Nothing, Updated, Interrupted, Disconnected, Limited, Notice, Reload, End, UploadFailed, TranscribeFailed, NoPrevious, NoOther, NoEarlier, AutoplayHeld, AutoplayOff, AutoplayOn].into_iter().find(|e| earcon_name(*e) == name).unwrap_or(Tick)
 }
 fn act_fields(a: &voice::Act) -> Vec<String> {
     use voice::Act::*;

@@ -2975,3 +2975,21 @@ fn commands_after_an_early_move_run() {
         assert_eq!(e.acts[n..].iter().filter(|(_, a)| format!("{a:?}").contains(want)).count(), 1, "{all}: {}", e.acts());
     }
 }
+
+/// A skip with nothing to go to was silent, so it seemed to hang. The shell's answer is said also when the command ran from its partial, and the rest of that speech still counts.
+#[test]
+fn a_skip_that_finds_nothing_says_so() {
+    for (cue, words) in [(Earcon::Nothing, "nothing new to play"), (Earcon::NoEarlier, "no earlier message")] {
+        for (rest, switches) in [("Next.", 0), ("Next agent.", 1)] {
+            let mut e = env(); e.start();
+            e.kw(Kw::Potato); e.after(500);
+            e.utt += 1; let utt = e.utt;
+            e.ev(Ev::Onset { utt }); e.after(300); e.ev(Ev::Partial { utt, text: "Next".into() }); e.after(300);
+            assert!(e.acts.iter().any(|(_, a)| matches!(a, Act::Navigate(_))), "{}", e.acts());
+            e.ev(Ev::Cue(cue)); e.after(100);
+            e.ev(Ev::Final { utt, text: rest.into(), speech_ms: 600, no_speech: 0.0, logprob: -0.1 }); e.after(6000);
+            assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::Sound { sound: Sound::Say(_), .. }) && format!("{a:?}").contains(words)).count(), 1, "{}", e.acts());
+            assert_eq!(e.acts.iter().filter(|(_, a)| matches!(a, Act::SwitchNext(_))).count(), switches, "{}", e.acts());
+        }
+    }
+}

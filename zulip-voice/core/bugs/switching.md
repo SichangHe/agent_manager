@@ -3,6 +3,11 @@
 
 above: [all bugs](../BUGS.md)
 
+## "New chat" did not open the new chat (Neovim)
+- cause: the answer "Chat opened. [switch: ...]" arrived just as the command session closed and autoplay began to read it. The core's `Play` after the session then took it for a reading loaded before the session: it stopped it and loaded it again. The stop dropped what waited for the end of the reading, here the switch
+- fix (amh.nvim `handsfree.lua`, `player.lua`, `conversation.lua`): only a reading that was loaded at the session's start is dropped; what waits for the end of a reading also survives a new reading of the same thread; "Chat opened." and "Agent started." switch at once, as in the web app
+- kept fixed by: shared scenarios `new_chat_opens_after_the_command`, `switch_after_the_answer_to_a_command_is_read`
+
 ## Neovim: a switch waited for the disk before its first sound (CI, found by an agent)
 - cause: each switch writes the thread shown to `zulip_last_thread.json`, and Vim's `writefile` waits for the disk (`fsync`). Usually 1 ms; delaying only that call by 300 ms makes `switch_speed` fail in the way seen once in CI (about 0.3 s). That a slow disk was the cause in that run is likely, not proven
 - fix: that write no longer waits (`"S"`)

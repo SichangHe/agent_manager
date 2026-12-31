@@ -3,6 +3,12 @@
 
 above: [all bugs](../BUGS.md)
 
+## A skip with nothing to go to was silent (both apps)
+- symptom: "next message" at the last message gave a tick and nothing more, so the app seemed to hang
+- cause: the answer (end, no earlier message, no message of others) was only shown on the screen
+- fix: both apps ask for the cue `nothing` or `no_earlier`, which the core says in words. It is not said again after it was cut (`only_now`): after a switch it would be about the wrong thread
+- kept fixed by: shared scenarios `skip_past_the_last_message_says_so`, `skip_before_the_first_message_says_so`; core `a_skip_that_finds_nothing_says_so`
+
 ## "Previous message" went only to the beginning of the current one
 - symptom: a skip back from the first chunk of a message must reach the message before it, not restart the current one
 - cause: more than 2 s into the first chunk, "previous message" went to that message's own beginning

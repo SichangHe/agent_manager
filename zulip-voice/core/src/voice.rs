@@ -42,6 +42,8 @@ pub enum Earcon { Ready, Command, Done, Cancel, Empty, Tick, PulseInput, PulseCo
     End,
     /// Problems the shell reports by name; each is said as its own sentence (so that the human knows which problem it is).
     UploadFailed, TranscribeFailed, NoPrevious, NoOther,
+    /// A move back with no message before this one.
+    NoEarlier,
     /// Autoplay turned off unnoticed must not look like a fault. A switch then says why nothing plays, and a change of autoplay is said.
     AutoplayHeld, AutoplayOff, AutoplayOn }
 /// Spoken prompts, rendered (language, wording) by the shell. `Unrecognized` is only shown (toast and log), never spoken; `Help` carries its text, from the core's command table in the interface language.
@@ -266,6 +268,10 @@ struct Late { s: Session, to: String, wait: Vec<u64>, at: u64 }
 /// `tries`: answers that fitted nothing so far.
 struct Choice { names: Vec<String>, confirm: bool, tries: u8 }
 /// One queue owns all audio: a sound, a reading (message chunks: `Play`), or an action that waits its turn.
+const NOTHING_HERE: (&str, &str) = ("There is nothing new to play here.", "这里没有新的消息可播放。");
+const NO_EARLIER: (&str, &str) = ("There is no earlier message.", "没有更早的消息。");
+/// It answers a move in the thread shown then: once cut, it is not said again (after a switch it would be about the wrong thread).
+fn only_now(p: &Prompt) -> bool { matches!(p, Prompt::Notice(t) if [NOTHING_HERE, NO_EARLIER].iter().any(|(en, zh)| t == en || t == zh)) }
 enum Job { Sound(Sound), Chunk, Then(Act) }
 /// The answer to a control word: the start, command, done, cancel and timed-out tones. The human's speech neither cuts nor drops them.
 fn is_cue(s: &Sound) -> bool { matches!(s, Sound::Earcon(Earcon::Ready | Earcon::Command | Earcon::Done | Earcon::Cancel | Earcon::Empty)) }
@@ -634,7 +640,7 @@ impl Core {
     // problems are spoken in words, not beeped
     fn earcon(&mut self, e: Earcon) {
         let words = match e {
-            Earcon::Nothing => Some(("There is nothing new to play here.", "这里没有新的消息可播放。")),
+            Earcon::Nothing => Some(NOTHING_HERE),
             Earcon::Updated => Some(("The message was updated.", "消息已更新。")),
             Earcon::Interrupted => Some(("Playback was interrupted.", "播放中断了。")),
             Earcon::Disconnected => Some(("The connection was lost.", "连接断开了。")),
@@ -644,6 +650,7 @@ impl Core {
             Earcon::UploadFailed => Some(("The upload failed.", "上传失败了。")),
             Earcon::TranscribeFailed => Some(("The transcription failed.", "转写失败了。")),
             Earcon::NoPrevious => Some(("There is no previous conversation.", "没有上一个对话。")),
+            Earcon::NoEarlier => Some(NO_EARLIER),
             Earcon::NoOther => Some(("There is no other conversation.", "没有其他对话。")),
             Earcon::AutoplayHeld => Some(("There are new messages, but autoplay is off.", "有新消息，但自动播放已关闭。")),
             Earcon::AutoplayOff => Some(("Autoplay is off.", "自动播放已关闭。")),
@@ -673,7 +680,7 @@ impl Core {
                     self.cur_cue = is_cue(&sound);
                     self.cur_cmd_cue = matches!(sound, Sound::Earcon(Earcon::Command));
                     self.cur_announce = if let Sound::Announce(n) = &sound { Some((n.clone(), self.now)) } else { None };
-                    self.cur_notice = if let Sound::Say(p @ Prompt::Notice(_)) = &sound { let again = self.retold.iter().position(|r| r == p).map(|i| self.retold.remove(i)).is_some(); Some((p.clone(), again)) } else { None };
+                    self.cur_notice = if let Sound::Say(p @ Prompt::Notice(_)) = &sound { let again = self.retold.iter().position(|r| r == p).map(|i| self.retold.remove(i)).is_some() || only_now(p); Some((p.clone(), again)) } else { None };
                     self.out.push(Act::Sound { id, sound });
                 }
                 Some(Job::Chunk) => { self.gate_since = None; self.user_held = false; let a = self.play_act(); self.ask_play(a); }
@@ -689,7 +696,7 @@ impl Core {
     /// A problem sentence cut by the human is said again once they are done (once: a second cut drops it).
     fn keep_notices(&mut self) { if let Some((p, false)) = self.cur_notice.take() { self.notices_again.push(p); } }
     fn keep_queued_notices(&mut self) {
-        for j in &self.jobs { if let Job::Sound(Sound::Say(p @ Prompt::Notice(_))) = j { if !self.notices_again.contains(p) && !self.retold.contains(p) { self.notices_again.push(p.clone()); } } }
+        for j in &self.jobs { if let Job::Sound(Sound::Say(p @ Prompt::Notice(_))) = j { if !only_now(p) && !self.notices_again.contains(p) && !self.retold.contains(p) { self.notices_again.push(p.clone()); } } }
     }
     fn interrupt(&mut self) {
         if self.jobs.iter().any(|j| matches!(j, Job::Then(Act::Navigate(_)))) { self.jumped = None; }   // the move is dropped with the queue: nothing to correct

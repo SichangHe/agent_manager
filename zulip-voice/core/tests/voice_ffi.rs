@@ -23,6 +23,7 @@ fn problem_cues_are_sentences_through_the_sound_queue() {
         ("transcribe_failed", "The transcription failed."),
         ("no_previous", "There is no previous conversation."),
         ("no_other", "There is no other conversation."),
+        ("no_earlier", "There is no earlier message."),
         ("autoplay_held", "There are new messages, but autoplay is off."),
         ("autoplay_off", "Autoplay is off."),
         ("autoplay_on", "Autoplay is on."),

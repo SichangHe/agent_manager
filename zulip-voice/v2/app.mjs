@@ -605,9 +605,9 @@ function jump(direction, whole = false, noRestart = false, defer = false, count 
   navEv(`P ${Math.round(player.currentTime() * 1000)}`);
   // Skipping past the end stops reading and never wraps around: the core goes only to an unread chunk or past the last heard one, else reading ends.
   const r = navAsk(`N ${whole ? 1 : 0} ${direction} ${count} ${noRestart ? 0 : 1} - ${defer ? 1 : 0}`);
-  if (r.nothing) return toast(t('toast.noAgentMsgs'));
-  if (r.end) { endOfQueue(); return; }   // skipping past the last chunk ends reading: nothing plays, nothing wraps around
-  if (r.noEarlier) return toast(t('toast.noEarlier'));
+  if (r.nothing) { vctl.cue('nothing'); return toast(t('toast.noAgentMsgs')); }   // said too: a silent skip seems to hang
+  if (r.end) { endOfQueue(); vctl.cue('nothing'); return; }   // skipping past the last chunk ends reading: nothing plays, nothing wraps around
+  if (r.noEarlier) { vctl.cue('no_earlier'); return toast(t('toast.noEarlier')); }
   if (r.target) {
     skipTarget = r.target; nowMsgId = r.target.msgId; nowIdx = r.target.idx; highlight(); setFollow(true); scrollToNow();
     clearTimeout(skipTimer);

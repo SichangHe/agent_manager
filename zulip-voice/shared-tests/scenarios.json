@@ -213,6 +213,26 @@
  "steps": [{"say": "{command} switch to beta"}, {"wait": {"thread": "beta"}}, {"pause": 2000}],
  "expect": {"heard": [], "unread": ["b"], "thread": "beta", "said": ["There are new messages, but autoplay is off."]}},
 
+{"name": "new_chat_opens_after_the_command", "why": "Neovim stopped and restarted the reading of the answer after the command, and the switch that waited for its end was lost",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet."}],
+ "steps": [{"say": "{command} status"}, {"post": {"as": "one", "text": "Chat opened.\n\n[switch: beta]"}}, {"wait": {"thread": "beta"}}],
+ "expect": {"thread": "beta"}},
+
+{"name": "switch_after_the_answer_to_a_command_is_read", "why": "the same lost switch, for one that waits until its message is read", "only": "nvim",
+ "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet."}],
+ "steps": [{"say": "{command} status"}, {"post": {"as": "one", "text": "Look there.\n\n[switch: beta]"}}, {"wait": {"thread": "beta"}}],
+ "expect": {"thread": "beta"}},
+
+{"name": "skip_past_the_last_message_says_so", "why": "a silent skip seems to hang", "slow": true,
+ "seed": [{"as": "one", "topic": "alpha", "text": "Apples are red.\n\nPears are green."}],
+ "steps": [{"wait": {"started": "one"}}, {"say": "{command} next message"}, {"pause": 3000}],
+ "expect": {"thread": "alpha", "said": ["There is nothing new to play here."]}},
+
+{"name": "skip_before_the_first_message_says_so", "why": "a silent skip seems to hang", "slow": true,
+ "seed": [{"as": "one", "topic": "beta", "text": "Apples are red.\n\nPears are green."}],
+ "steps": [{"open": "beta"}, {"wait": {"started": "one"}}, {"say": "{command} previous message"}, {"pause": 3000}],
+ "expect": {"thread": "beta", "said": ["There is no earlier message."]}},
+
 {"name": "switch_with_autoplay_off_and_nothing_new", "why": "a switch must not be silent",
  "autoplay": false,
  "seed": [{"as": "b", "topic": "beta", "text": "Figs are sweet."}],
