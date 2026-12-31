@@ -1713,7 +1713,16 @@ fn record(state: &Path, entry: &Value) -> Result<(), String> {
         fs::write(&new, kept.iter().map(|known| format!("{known}\n")).gather::<String>())?;
         fs::rename(&new, &file)
     };
-    write().map_err(|error| format!("cannot record Zulip send attempt: {error}"))
+    // Again after a passing disk error: without the note of a post, the next one with the same words is taken for it and never sent.
+    let mut written = write();
+    for _ in 0..5 {
+        if written.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        written = write();
+    }
+    written.map_err(|error| format!("cannot record Zulip send attempt: {error}"))
 }
 
 /// The retained payload of an uncertain send with the same tag, subject and body, if any; of a reply, only when it was said at the same time, or when an older amh kept it without that time.
