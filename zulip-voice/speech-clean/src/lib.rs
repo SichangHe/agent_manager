@@ -186,7 +186,7 @@ impl Fixed {
             path_dot: built_in(r"(?<![0-9])\.(?=[A-Za-z0-9_/\\.])|(?<=[0-9])\.(?=[A-Za-z_/\\])"),
             code_joint: built_in(r"(?<=[A-Za-z])_(?=[A-Za-z0-9])|(?<=[0-9])_(?=[A-Za-z])|(?<=[A-Za-z0-9])-(?=[A-Za-z])"),
             identifier: built_in(r"(?<![0-9])(?<![0-9] )\b[A-Za-z][A-Za-z0-9]*\b"),
-            camel: built_in(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])"),
+            camel: built_in(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])(?![A-Z]s\b)"), // "RCUs" stays whole
             letters_digits: built_in(r"(?<![0-9A-Za-z.])[A-Za-z]+[0-9][A-Za-z0-9]*\b(?![.:]+[0-9])"),
             run: built_in("[A-Za-z]+|[0-9]+"),
             word: built_in(r"(?<![0-9])(?<![0-9] )(?<!['‘’])\b[A-Za-z]+\b(?!['’][A-Za-z])"),

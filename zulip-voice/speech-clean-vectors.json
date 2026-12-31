@@ -2,6 +2,30 @@
  "_note": "The source of truth. Rules: zulip-voice/speech-clean. Run by its cargo tests, speech-clean-test.py and CI.",
  "cases": [
   {
+   "in": "DBs, IDs and NASAs",
+   "out": "DBs, IDs and NASAs"
+  },
+  {
+   "in": "The ISA manual, by the AMA.",
+   "out": "The I, S, eh manual, by the eh, M, eh."
+  },
+  {
+   "in": "RCUs are fast.",
+   "out": "R, C, U's are fast."
+  },
+  {
+   "in": "CPUs, APIs, LLMs and ISAs",
+   "out": "C, P, U's, eh, P, I's, L, L, M's and I, S, eh's"
+  },
+  {
+   "in": "getURLs and userIDs",
+   "out": "get U, R, L's and user IDs"
+  },
+  {
+   "in": "the RCU's reader",
+   "out": "the RCU's reader"
+  },
+  {
    "in": "It acts sooner, the soonest it can, on the plugin backend.",
    "out": "It acts sooner, the soonest it can, on the plug in back end."
   },
@@ -299,7 +323,7 @@
   },
   {
    "in": "arr[n-1] and 2n - 1",
-   "out": "A, R, R n minus 1 and 2 n minus 1"
+   "out": "eh, R, R n minus 1 and 2 n minus 1"
   },
   {
    "in": "a - b - c, 10 - n, 5 - 3 = 2",
@@ -531,7 +555,7 @@
   },
   {
    "in": "Ask AMH and STT.",
-   "out": "Ask A, M, H and S, T, T."
+   "out": "Ask eh, M, H and S, T, T."
   },
   {
    "in": "the plug-in and e-mail, 2-3",
@@ -559,11 +583,11 @@
   },
   {
    "in": "built abi3 wheels for v2, mp3 and utf8; py3.12 stays",
-   "out": "built A, B, I 3 wheels for v 2, M, P 3 and U, T, F 8; py3.12 stays"
+   "out": "built eh, B, I 3 wheels for v 2, M, P 3 and U, T, F 8; py3.12 stays"
   },
   {
    "in": "check the API with curl via ssh",
-   "out": "check the A, P, I with curl via S, S, H"
+   "out": "check the eh, P, I with curl via S, S, H"
   },
   {
    "in": "the JSON and YAML config",
@@ -803,7 +827,7 @@
   },
   {
    "in": "Settings > Sound > AirPods, AMH > beta",
-   "out": "Settings, Sound, Air Pods, A, M, H, beta"
+   "out": "Settings, Sound, Air Pods, eh, M, H, beta"
   },
   {
    "in": "count > 3, x > y",

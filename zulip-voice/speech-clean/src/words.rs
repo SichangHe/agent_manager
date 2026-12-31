@@ -40,16 +40,28 @@ fn split_known<'w>(w: &'w str, memo: &mut HashMap<&'w str, Option<Vec<&'w str>>>
     best
 }
 
-/// `w` spelled letter by letter with a short pause after each: "abi" is "A, B, I".
+/// `w` spelled letter by letter with a short pause after each: "rcu" is "R, C, U".
+/// The letter A is "eh", which both engines say like the letter's name; a lone "A" they often read as the article ("I, S, uh").
 fn letters(w: &str) -> String {
-    w.to_uppercase().chars().map(String::from).collect::<Vec<_>>().join(", ")
+    w.to_uppercase().chars().map(|c| if c == 'A' { "eh".into() } else { c.to_string() }).collect::<Vec<_>>().join(", ")
+}
+
+/// The singular of a plural initialism: "RCU" of "RCUs".
+fn initialism_of_plural(w: &str) -> Option<&str> {
+    w.strip_suffix('s').filter(|stem| stem.len() >= 2 && stem.chars().all(|c| c.is_ascii_uppercase()))
 }
 
 /// Kept when the engine knows it. An all-caps word it does not know is lowercased when that is known (JSON), else spelled when 2 to 6 letters.
+/// The plural of an all-caps word ("RCUs") is spelled when the word is, else left to the engine.
 /// A lowercase one is split into known words ("plugin" is "plug in") or, when 3 letters or shorter or without a vowel, spelled.
 pub fn say(w: &str) -> String {
     if w.len() < 2 || WORDS.contains(w) {
         return w.into();
+    }
+    if let Some(stem) = initialism_of_plural(w) {
+        // "RCUs" is "R, C, U's": the engines say "U's" as the letter with a plural s, but "Us" as "us".
+        let said = say(stem);
+        return if said.contains(", ") { said + "'s" } else { w.into() };
     }
     let lower = w.to_lowercase();
     if w == w.to_uppercase() {
