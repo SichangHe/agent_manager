@@ -81,6 +81,8 @@ struct Tell {
 
 /// The whole answer to messages of the human that say `-same`, so several get the very same one.
 const SAME_WORDS: &str = "Yes.";
+/// How long amh waits for an agent that cannot be reached before it asks the manager.
+const PATIENCE: u64 = 120 * S;
 /// What an agent says in the middle of a turn: not its answer.
 const NARRATION: &str = "Looking at it.";
 
@@ -488,6 +490,14 @@ impl Amh {
             let word = format!("<{}>", wish.text.split_whitespace().next().unwrap_or_default());
             let answers = self.zulip.posts.iter().filter(|post| post.sender == zulip::BOT && post.content.contains(&word)).count();
             let same = self.homes[wish.agent].iter().any(|id| self.sessions[id].said_same.iter().any(|said| word[1..].starts_with(said.as_str())));
+            // The manager gets it only when its agent gave no answer for long: the agents here are never gone.
+            if let Some(posted) = wish.posted
+                && let Some(read) = self.sessions[MANAGER].items.iter().find(|(_, item)| item.contains(&wish.text)).map(|(at, _)| *at)
+                && read < posted + PATIENCE
+                && last
+            {
+                wrong.push(format!("the manager got the human's message {n} after only {} s", (read - posted) / S));
+            }
             if own + manager + answers == 0 && !same {
                 wrong.push(format!("the human's message {n} was lost"));
             }
@@ -867,9 +877,13 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
         }
     }
     let kind = if dice.chance(300) { "same" } else { "word" };
+    // Sometimes all go to 1 agent, so several wait for its answer at once.
+    let one = dice.chance(300).then(|| dice.below(N_AGENTS as u64) as usize);
     for n in 0..dice.below(5) as usize {
-        let agent = dice.below(N_AGENTS as u64) as usize;
-        world.wishes.push(Wish { agent, text: format!("wish-{n}-{kind}. Please do it."), posted: None });
+        let agent = one.unwrap_or_else(|| dice.below(N_AGENTS as u64) as usize);
+        // The human can ask amh itself for a fresh agent; what is written after that is for the fresh one.
+        let order = if world.rate.contains_key("replace") && dice.chance(200) { "replace this agent. " } else { "" };
+        world.wishes.push(Wish { agent, text: format!("{order}wish-{n}-{kind}. Please do it."), posted: None });
         let at = 2 * S + dice.below(spread);
         world.plan(&mut sim, at, Event::Human(n));
     }
