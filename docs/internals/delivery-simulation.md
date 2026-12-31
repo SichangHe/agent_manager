@@ -28,6 +28,10 @@ what
         syncs fail (`disk_error`); reading never fails
     - tasks get a fresh agent (`amh agent replace`) while messages are on
         their way
+    - agents are busy and read late, and say and run things during turns
+    - the human orders a fresh agent by message
+    - agents have large contexts and messages come after an hour of silence,
+        in some seeds only, as such a seed takes 10 times as long
 - it touches nothing live: files in `/dev/shm`, no real network,
     no signals to other programs; all texts are invented
 
