@@ -64,6 +64,11 @@ acting on agents
         it was still queued and was dropped, so that
         it does not start the old agent again
     - "taken" is not "read": only the agent's history shows that
+- amhd took in no more Zulip messages until its next start, and said nothing
+    - the disk was full for seconds; `println!` ends its thread when
+        it cannot print, and the log is on that disk: `watch::log` ignores this
+    - a thread that must always run is started by `every` or `keep`
+        (`src/watch.rs`), which go on after a panic
 - the human's message to a task that just got a fresh agent went unanswered
     - only the old agent had it;
         the fresh one's prompt had been written before

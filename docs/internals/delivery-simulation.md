@@ -24,6 +24,8 @@ what
         after it did the work, hangs up before or after, or
         its answer breaks off; Zulip has the same, but does not hang
     - amhd is killed anywhere, right before or after a post, or is stopped
+    - the disk is full for up to 40 s (`disk_full`), or single writes and
+        syncs fail (`disk_error`); reading never fails
     - tasks get a fresh agent (`amh agent replace`) while messages are on
         their way
 - it touches nothing live: files in `/dev/shm`, no real network,
@@ -56,6 +58,6 @@ what it cannot show
     - a new release of either can change this;
         only a look at the real one shows it
 - what a model does with a message: simulated agents always answer
-- power loss and a full or broken disk: files survive a kill here
+- power loss: files survive a kill here
 - 2 threads at the very same moment, other machines, email, voice and guests
 - that no fault is left: it shows faults that it finds

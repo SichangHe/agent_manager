@@ -111,10 +111,9 @@ pub fn log_line(text: &str) {
 }
 
 fn log(text: &str) {
-    println!(
-        "{} {text}",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
-    );
+    use std::io::Write as _;
+    // Not `println!`: it ends the thread when the disk with the log is full.
+    let _ = writeln!(std::io::stdout(), "{} {text}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
 }
 
 fn epoch_s() -> f64 {
@@ -1125,7 +1124,7 @@ fn take_in_one_guest_mail(
             let mail = mail::parse(&raw);
             let stored = guest::stored_name(settings, &uid);
             if !guest::verified(&mail, address) {
-                println!("guest mail uid {uid} rejected: the sender is not verified as {address}");
+                log(&format!("guest mail uid {uid} rejected: the sender is not verified as {address}"));
             } else {
                 store_guest_mail(settings, store, &all, &mail, &stored, None)
                     .map_err(IntakeError::Other)?;
@@ -1383,7 +1382,12 @@ fn deliver_block(
     if let (Outcome::Delivered, Source::Mail(_)) = (&outcome, decide::source_of(&block[0]))
         && let Err(error) = crate::replies::expect(&store.state_dir, &plan.target, sent_s)
     {
+        // Settled now, the answer would go to nobody. The next try finds that the agent has the message, and only notes this.
         log(&error);
+        // Not for a task on another machine: nothing records that it was posted there, so it would be posted again.
+        if !crate::remote::task_elsewhere(settings, task) {
+            return (false, true, false);
+        }
     }
     let settled = decide::settle(task, plan, &block[0], &outcome);
     // Every outcome is logged with who it went to.
@@ -2249,6 +2253,19 @@ fn park_forever() -> ! {
     }
 }
 
+/// Run `work`, which has its own endless loop, in a thread, and again whenever it panics: a duty must never stop silently.
+fn keep<T>(name: &'static str, work: impl Fn() -> T + Send + 'static) {
+    let spawned = thread::Builder::new().name(name.to_owned()).spawn(move || {
+        while std::panic::catch_unwind(std::panic::AssertUnwindSafe(&work)).is_err() {
+            log(&format!("{name}: panicked; starting again in 10 s"));
+            thread::sleep(Duration::from_secs(10));
+        }
+    });
+    if let Err(error) = spawned {
+        log(&format!("cannot start the {name} thread: {error}"));
+    }
+}
+
 /// With `wake`, a unit on it ends the sleep early.
 fn every(
     name: &'static str,
@@ -3025,16 +3042,20 @@ pub fn run() -> u8 {
         log(&error);
     }
     log("watcher started");
-    std::thread::spawn(tell_reboot);
-    std::thread::spawn(scan_agents);
-    std::thread::spawn(watch_limits);
-    std::thread::spawn(poll_mail);
-    let (zulip_wake, zulip_woken) = std::sync::mpsc::channel();
-    std::thread::spawn(move || crate::zulip::push_wakeups(settings::load, zulip_wake, log));
-    every("Zulip intake", MAIL_POLL, zulip_once, Some(zulip_woken));
-    every("turn replies", MAIL_POLL, replies_once, None);
-    every("archive", ARCHIVE_EVERY, archive_once, None);
-    every("git commit", COMMIT_EVERY, commit_once, None);
+    // amhd runs this function again when it panicked; these threads go on meanwhile, and a second set would do everything twice.
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        keep("restart notice", tell_reboot);
+        keep("agent scan", scan_agents);
+        keep("limits", watch_limits);
+        keep("mail", poll_mail);
+        let (zulip_wake, zulip_woken) = std::sync::mpsc::channel();
+        keep("Zulip push", move || crate::zulip::push_wakeups(settings::load, zulip_wake.clone(), log));
+        every("Zulip intake", MAIL_POLL, zulip_once, Some(zulip_woken));
+        every("turn replies", MAIL_POLL, replies_once, None);
+        every("archive", ARCHIVE_EVERY, archive_once, None);
+        every("git commit", COMMIT_EVERY, commit_once, None);
+    });
     loop {
         let Some(_busy) = busy() else { return 0 };
         let settings = match settings::load() {

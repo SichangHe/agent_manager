@@ -120,6 +120,19 @@ fn one(sql: &str, params: Vec<rusqlite::types::Value>) -> Write {
 /// Delivery is at-least-once: a row is durably marked `sending` (attempts + 1) before its send, and a send's result is retried into the store until it commits, so a commit failure never resends. Only a daemon crash between the send and that commit repeats a message: at boot, rows still `sending` go back to `pending` with `last_error` saying so. Omnigent has no idempotency key to deduplicate that one case; Meta Harness drops the repeat by the row's ID.
 /// Per recipient FIFO; each send runs on its own thread, so a slow recipient blocks only its own rows. A recipient held at send time gets the row dead-lettered, as `amh tell` refuses held agents. A row failing `ATTEMPTS_MAX` times is dead-lettered; otherwise it waits 2^attempts s (at most 10 min).
 pub fn start(settings: Settings, state_dir: std::path::PathBuf) -> Result<(), String> {
+    // amhd and its watcher both start it, the watcher again after a panic: a second worker would take the sends of the first for interrupted ones.
+    static RUNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if RUNS.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
+    let started = start_worker(settings, state_dir);
+    if started.is_err() {
+        RUNS.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    started
+}
+
+fn start_worker(settings: Settings, state_dir: std::path::PathBuf) -> Result<(), String> {
     let interrupted = write(
         &state_dir,
         one(

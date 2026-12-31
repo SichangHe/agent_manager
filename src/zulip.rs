@@ -258,6 +258,8 @@ pub static PUSH_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 pub fn push_wakeups(settings_now: fn() -> Result<Settings, String>, wake: std::sync::mpsc::Sender<()>, log: fn(&str)) -> ! {
     let mut queue: Option<(String, i64)> = None;
     let mut told_off = false;
+    // After a panic it still says so of the run before.
+    PUSH_LIVE.store(false, std::sync::atomic::Ordering::Relaxed);
     loop {
         // Looked at again and again, so that Zulip works soon after it is set up; said once, as many people never use it.
         if settings_now().is_ok_and(|settings| !enabled(&settings)) {

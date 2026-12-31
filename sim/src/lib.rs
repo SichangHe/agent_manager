@@ -45,6 +45,10 @@ struct Shared {
     epoch: u64,
     rng: u64,
     epoch_s: u64,
+    full: u64,
+    bad_per_million: u64,
+    disk_rng: u64,
+    n_bad: u64,
 }
 
 #[repr(C)]
@@ -172,7 +176,7 @@ impl Sim {
         let shared = shared.cast::<Shared>();
         let mut rng = Rng(seed);
         // SAFETY: the page is ours alone until a program starts.
-        unsafe { *shared = Shared { now: S, budget: 0, epoch: 1, rng: rng.next(), epoch_s: EPOCH_S } };
+        unsafe { *shared = Shared { now: S, budget: 0, epoch: 1, rng: rng.next(), epoch_s: EPOCH_S, full: 0, bad_per_million: 0, disk_rng: seed, n_bad: 0 } };
         for name in ["ctl", "net"] {
             let _ = std::fs::remove_file(dir.join(name));
         }
@@ -200,6 +204,21 @@ impl Sim {
     fn moved(&mut self) {
         // SAFETY: as in `now`.
         unsafe { (*self.shared).epoch += 1 }
+    }
+
+    /// From now on the disk is full, and of a million writes to files so many fail.
+    pub fn set_disk(&mut self, full: bool, bad_per_million: u64) {
+        self.note(&format!("disk: full {full}, failing {bad_per_million} of a million"));
+        // SAFETY: as in `now`.
+        unsafe {
+            std::ptr::write_volatile(&raw mut (*self.shared).full, u64::from(full));
+            std::ptr::write_volatile(&raw mut (*self.shared).bad_per_million, bad_per_million);
+        }
+    }
+    /// How many writes the disk refused or cut short.
+    pub fn disk_refusals(&self) -> u64 {
+        // SAFETY: as in `now`.
+        unsafe { std::ptr::read_volatile(&raw const (*self.shared).n_bad) }
     }
 
     pub fn note(&mut self, line: &str) {

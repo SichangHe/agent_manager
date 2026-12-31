@@ -56,10 +56,10 @@ fn notice_to(settings: &Settings, store: &Store, key: &str, to: &str, text: &str
         Ok(()) => {
             sent.insert(key.to_owned(), json!(chrono::Utc::now().timestamp()));
             if let Err(e) = crate::taskfile::write(&path, &Value::Object(sent).to_string()) {
-                println!("quota: cannot record notice {key}: {e}");
+                log(&format!("cannot record notice {key}: {e}"));
             }
         }
-        Err(e) => println!("quota: notice {key} not delivered to {to}: {e}"),
+        Err(e) => log(&format!("notice {key} not delivered to {to}: {e}")),
     }
 }
 
@@ -120,10 +120,9 @@ pub fn watcher_pass(settings: &Settings, store: &Store) -> Vec<String> {
 }
 
 fn log(text: &str) {
-    println!(
-        "{} quota: {text}",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
-    );
+    use std::io::Write as _;
+    // Not `println!`: it ends the thread when the disk with the log is full.
+    let _ = writeln!(std::io::stdout(), "{} quota: {text}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
 }
 
 pub fn snapshot_path(state_dir: &Path) -> PathBuf {

@@ -15,7 +15,7 @@ const MANAGER: &str = "manager";
 const N_AGENTS: usize = 3;
 
 /// Faults and how many of 1000 chances they take in a seed that has them.
-const FAULTS: [&str; 14] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace"];
+const FAULTS: [&str; 16] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace", "disk_full", "disk_error"];
 
 struct Session {
     harness: String,
@@ -51,6 +51,7 @@ enum Event {
     StartDaemon,
     KillDaemon,
     StopDaemon,
+    Disk { full: bool, bad_per_million: u64 },
     Calm,
     Check,
     Command(Vec<String>),
@@ -135,6 +136,7 @@ impl Amh {
         let mut env = self.env.clone();
         env.push(("AMH_DAEMON", "1".into()));
         env.push(("AMH_CLIENT", "0".into()));
+        env.push(("SIMRUN_LOG_FILE", "1".into()));
         // A release or its way back: each start is of the other one.
         let amh = self.other.clone().filter(|_| self.daemon_runs % 2 == 1).unwrap_or_else(|| self.amh.clone());
         let shim = self.shim.clone();
@@ -620,8 +622,13 @@ impl World for Amh {
                     sim.signal(daemon, 15);
                 }
             }
+            Event::Disk { full, bad_per_million } => {
+                *self.counts.entry("disk full").or_default() += u64::from(full);
+                sim.set_disk(full, bad_per_million);
+            }
             Event::Calm => {
                 self.calm = true;
+                sim.set_disk(false, 0);
                 sim.config.stall_per_mille = 0;
                 sim.note("calm");
                 self.plan(sim, now + 10 * S, Event::Check);
@@ -819,6 +826,17 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
         }
     }
     world.calm_at = 60 * S + spread;
+    if world.rate.contains_key("disk_error") {
+        world.plan(&mut sim, S, Event::Disk { full: false, bad_per_million: *dice.pick(&[300, 3000, 30000]) });
+    }
+    if world.rate.contains_key("disk_full") {
+        let bad_per_million = 0;
+        for _ in 0..dice.between(1, 3) {
+            let from = 2 * S + dice.below(spread + 10 * S);
+            world.plan(&mut sim, from, Event::Disk { full: true, bad_per_million });
+            world.plan(&mut sim, from + dice.between(MS, 40 * S), Event::Disk { full: false, bad_per_million });
+        }
+    }
     if world.rate.contains_key("outage") {
         let from = dice.below(10 * S);
         world.outage = (from, from + *dice.pick(&[60, 900, 1800]) * S);
@@ -841,6 +859,7 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
     }
     world.done = true;
     *world.counts.entry("daemon runs").or_default() += u64::from(world.daemon_runs);
+    *world.counts.entry("disk refusals").or_default() += sim.disk_refusals();
     *world.counts.entry("tells").or_default() += world.tells.len() as u64;
     *world.counts.entry("tells that failed").or_default() += world.tells.iter().filter(|t| t.code != Some(Some(0))).count() as u64;
     let outcome = Outcome { seed, wrong: world.wrong.clone(), counts: world.counts.clone(), digest: sim.digest, steps: sim.steps };

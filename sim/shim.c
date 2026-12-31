@@ -32,7 +32,7 @@
 #include <unistd.h>
 
 enum { HELLO, POINT, FWAIT, FWAKE, SLEEP, IO, SPAWN, SPAWNED, EXIT, JOIN, CONNECT };
-struct shared { uint64_t now; int64_t budget; uint64_t epoch; uint64_t rng; uint64_t epoch_s; };
+struct shared { uint64_t now; int64_t budget; uint64_t epoch; uint64_t rng; uint64_t epoch_s; uint64_t full; uint64_t bad_per_million; uint64_t disk_rng; uint64_t n_bad; };
 struct req { uint32_t op, tid; uint64_t a, b, c; char s[232]; };
 
 static struct shared *S;
@@ -40,6 +40,7 @@ static int passive = 1;
 static uint32_t vpid;
 static char ctl_path[108], net_path[108];
 static char root[128]; // the only folder that may be changed
+static int log_file; // what it prints goes to a file, as a service's log
 static __thread int ctl __attribute__((tls_model("initial-exec"))) = -1;
 static __thread uint32_t me __attribute__((tls_model("initial-exec")));
 #define FDS 4096
@@ -118,6 +119,7 @@ __attribute__((constructor)) static void start(void) {
     const char *dir = getenv("SIMRUN_DIR"), *pid = getenv("SIMRUN_PID");
     if (!dir || !pid) return;
     vpid = atoi(pid);
+    log_file = getenv("SIMRUN_LOG_FILE") != NULL;
     snprintf(root, sizeof root, "%s", dir);
     snprintf(ctl_path, sizeof ctl_path, "%s/ctl", dir);
     snprintf(net_path, sizeof net_path, "%s/net", dir);
@@ -284,6 +286,31 @@ static void stamp(int fd) {
     t[1] = t[0];
     raw(SYS_utimensat, fd, 0, (long)t, 0, 0, 0);
 }
+// Whether the disk refuses this write of `*n` bytes, or takes only a part of it.
+static int disk_fails(int fd, size_t *n) {
+    if (!S || passive || !(S->full | S->bad_per_million) || (fd <= 2 && !log_file)) return 0;
+    struct stat s;
+    if (raw(SYS_fstat, fd, (long)&s, 0, 0, 0, 0) || !S_ISREG(s.st_mode)) return 0;
+    S->disk_rng = S->disk_rng * 6364136223846793005ull + 1442695040888963407ull;
+    uint64_t dice = S->disk_rng >> 33;
+    if (S->full) {
+        S->n_bad++;
+        if (*n > 1 && dice % 8 == 0) { *n = 1 + dice / 8 % (*n - 1); return 0; }
+        errno = ENOSPC;
+        return 1;
+    }
+    if (fd <= 2 || dice % 1000000 >= S->bad_per_million) return 0;
+    S->n_bad++;
+    errno = EIO;
+    return 1;
+}
+// A new file or name needs space too.
+static int no_room(void) {
+    if (!S || passive || !S->full) return 0;
+    S->n_bad++;
+    errno = ENOSPC;
+    return 1;
+}
 static int opened(int fd, int flags) {
     if (fd >= 0 && fd < FDS) {
         kind[fd] = 0;
@@ -296,7 +323,7 @@ static int opened(int fd, int flags) {
     return fd;
 }
 #define MODE int mode = 0; if (flags & (O_CREAT | __O_TMPFILE)) { va_list l; va_start(l, flags); mode = va_arg(l, int); va_end(l); }
-#define OPEN_POINT if ((flags & (O_CREAT | O_TRUNC | O_WRONLY | O_RDWR)) && foreign("open", p)) return -1; if (flags & (O_CREAT | O_TRUNC)) point("open", 3000)
+#define OPEN_POINT if ((flags & (O_CREAT | O_TRUNC | O_WRONLY | O_RDWR)) && foreign("open", p)) return -1; if (flags & (O_CREAT | O_TRUNC)) { point("open", 3000); if ((flags & O_CREAT) && S && S->full && raw(SYS_access, (long)p, 0, 0, 0, 0, 0) && no_room()) return -1; }
 int open(const char *p, int flags, ...) { MODE OPEN_POINT; return opened(sys(SYS_open, (long)p, flags, mode, 0, 0, 0), flags); }
 int open64(const char *p, int flags, ...) { MODE OPEN_POINT; return opened(sys(SYS_open, (long)p, flags, mode, 0, 0, 0), flags); }
 int openat(int d, const char *p, int flags, ...) { MODE OPEN_POINT; return opened(sys(SYS_openat, d, (long)p, flags, mode, 0, 0), flags); }
@@ -306,16 +333,17 @@ int openat64(int d, const char *p, int flags, ...) { MODE OPEN_POINT; return ope
 PATH_CHANGE(rename, (const char *a, const char *b), a, b, SYS_rename, (long)a, (long)b, 0, 0, 0, 0)
 PATH_CHANGE(unlink, (const char *a), a, a, SYS_unlink, (long)a, 0, 0, 0, 0, 0)
 PATH_CHANGE(unlinkat, (int d, const char *a, int f), (d == AT_FDCWD ? a : root), root, SYS_unlinkat, d, (long)a, f, 0, 0, 0)
-PATH_CHANGE(mkdir, (const char *a, mode_t m), a, a, SYS_mkdir, (long)a, m, 0, 0, 0, 0)
+int mkdir(const char *a, mode_t m) { if (foreign("mkdir", a)) return -1; point("mkdir", 5000); if (no_room()) return -1; int r = sys(SYS_mkdir, (long)a, m, 0, 0, 0, 0); moved(); return r; }
 PATH_CHANGE(symlink, (const char *a, const char *b), b, b, SYS_symlink, (long)a, (long)b, 0, 0, 0, 0)
 PATH_CHANGE(linkat, (int d, const char *a, int e, const char *b, int f), a, b, SYS_linkat, d, (long)a, e, (long)b, f, 0)
-CHANGE(int, fsync, (int fd), SYS_fsync, 1000000, fd, 0, 0, 0, 0, 0)
-CHANGE(int, fdatasync, (int fd), SYS_fdatasync, 1000000, fd, 0, 0, 0, 0, 0)
+int fsync(int fd) { point("fsync", 1000000); size_t n = 1; if (S && !S->full && disk_fails(fd, &n)) return -1; int r = sys(SYS_fsync, fd, 0, 0, 0, 0, 0); moved(); return r; }
+int fdatasync(int fd) { point("fdatasync", 1000000); size_t n = 1; if (S && !S->full && disk_fails(fd, &n)) return -1; int r = sys(SYS_fdatasync, fd, 0, 0, 0, 0, 0); moved(); return r; }
 #define STAMPED(ret, name, args, nr, ...) ret name args { point(#name, 3000); ret r = sys(nr, __VA_ARGS__); if (r >= 0) stamp(fd); moved(); return r; }
-STAMPED(ssize_t, pwrite, (int fd, const void *p, size_t n, off_t at), SYS_pwrite64, fd, (long)p, n, at, 0, 0)
-STAMPED(ssize_t, pwrite64, (int fd, const void *p, size_t n, off64_t at), SYS_pwrite64, fd, (long)p, n, at, 0, 0)
+ssize_t pwrite (int fd, const void *p, size_t n, off_t at) { point("pwrite", 3000); if (disk_fails(fd, &n)) return -1; ssize_t r = sys(SYS_pwrite64, fd, (long)p, n, at, 0, 0); if (r >= 0) stamp(fd); moved(); return r; }
+ssize_t pwrite64 (int fd, const void *p, size_t n, off64_t at) { point("pwrite64", 3000); if (disk_fails(fd, &n)) return -1; ssize_t r = sys(SYS_pwrite64, fd, (long)p, n, at, 0, 0); if (r >= 0) stamp(fd); moved(); return r; }
 STAMPED(int, ftruncate, (int fd, off_t n), SYS_ftruncate, fd, n, 0, 0, 0, 0)
 STAMPED(int, ftruncate64, (int fd, off64_t n), SYS_ftruncate, fd, n, 0, 0, 0, 0)
+// `copy_file_range` and `sendfile` below succeed on a full disk.
 STAMPED(ssize_t, copy_file_range, (int in, off64_t *a, int fd, off64_t *b, size_t n, unsigned f), SYS_copy_file_range, in, (long)a, fd, (long)b, n, f)
 STAMPED(ssize_t, sendfile64, (int fd, int in, off64_t *at, size_t n), SYS_sendfile, fd, in, (long)at, n, 0, 0)
 
@@ -387,6 +415,7 @@ ssize_t sendto(int fd, const void *p, size_t n, int flags, const struct sockaddr
 ssize_t write(int fd, const void *p, size_t n) {
     if (ON && (KIND(fd) & 1)) return send(fd, p, n, 0);
     if (ON && fd > 2) point("write", 3000);
+    if (ON && n && disk_fails(fd, &n)) return -1;
     ssize_t r = sys(SYS_write, fd, (long)p, n, 0, 0, 0);
     if (r >= 0 && ON && fd > 2) { stamp(fd); moved(); }
     return r;
@@ -399,6 +428,8 @@ ssize_t writev(int fd, const struct iovec *v, int n) {
         return sendmsg(fd, &m, 0);
     }
     if (ON && fd > 2) point("writev", 3000);
+    size_t all = 1;
+    if (ON && disk_fails(fd, &all)) return -1;
     ssize_t r = sys(SYS_writev, fd, (long)v, n, 0, 0, 0);
     if (r >= 0 && ON && fd > 2) { stamp(fd); moved(); }
     return r;
