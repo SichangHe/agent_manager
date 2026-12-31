@@ -15,7 +15,7 @@ const MANAGER: &str = "manager";
 const N_AGENTS: usize = 3;
 
 /// Faults and how many of 1000 chances they take in a seed that has them.
-const FAULTS: [&str; 16] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace", "disk_full", "disk_error"];
+const FAULTS: [&str; 17] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace", "disk_full", "disk_error", "busy"];
 
 struct Session {
     harness: String,
@@ -264,7 +264,8 @@ impl Amh {
                 if stable.is_empty() || !session.pending.iter().any(|(id, _)| *id == stable) {
                     session.pending.push((stable, text));
                     // The agent reads it, and Omnigent records it, up to 1 s later; a busy agent reads it at its next step.
-                    let at = now + sim.rng.between(MS, 1000 * MS);
+                    let step = if session.busy_until > now && self.rate.contains_key("busy") { 100 * S } else { 1000 * MS };
+                    let at = now + sim.rng.between(MS, step);
                     let session = id.to_owned();
                     self.plan(sim, at, Event::Read { session });
                 }
@@ -596,7 +597,8 @@ impl World for Amh {
                     }
                     known.to_answer.extend(text.split_whitespace().filter(|word| word.starts_with("wish-") && !known.said.iter().any(|(_, said)| said.contains(&format!("<{word}>"))) && !known.said_same.iter().any(|said| said == word)).map(str::to_owned));
                     known.items.push((now, text));
-                    known.busy_until = known.busy_until.max(now + sim.rng.between(2 * S, 40 * S));
+                    let turn = if self.rate.contains_key("busy") && sim.rng.chance(300) { 400 * S } else { 40 * S };
+                    known.busy_until = known.busy_until.max(now + sim.rng.between(2 * S, turn));
                     let at = known.busy_until;
                     self.plan(sim, at, Event::TurnEnd { session });
                 }
@@ -654,7 +656,8 @@ impl World for Amh {
             }
             Event::Check => {
                 let wrong = self.check(&sim.dir, false);
-                self.quiet_checks = if wrong.is_empty() { self.quiet_checks + 1 } else { 0 };
+                let unread = self.sessions.values().any(|session| !session.pending.is_empty());
+                self.quiet_checks = if wrong.is_empty() && !unread { self.quiet_checks + 1 } else { 0 };
                 if self.quiet_checks >= 2 || now > self.calm_at + 2000 * S {
                     self.wrong = self.check(&sim.dir, true);
                     self.done = true;
