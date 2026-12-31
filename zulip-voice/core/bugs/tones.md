@@ -61,5 +61,8 @@ above: [all bugs](../BUGS.md)
 - symptom: at a switch the waiting sound began and was cut a moment later; a cut at full level is a jump in the wave, heard as a click or a bang in the speaker
 - cause: the waiting sound could start between a spoken switch and the agent's name, whose start stops it (seen 10 ms after its start); and every stop was hard: `src.stop()` or `pause()` on the web, the end of `ffplay` in Neovim
 - fix: no waiting sound while a switch is being carried out (`switch_wait`), it plays after the name; the web's tones and waiting sound fade out in 20 ms when stopped (`fadingSource`), as long as the microphone's audio context runs
-- not fixed: speech stopped on an `<audio>` element, tones with no microphone open, and all of Neovim, where ending `ffplay` cuts at once
-- kept fixed by: core `no_waiting_sound_is_cut_by_the_name`, web scenario `stoppedToneFadesOut` (rendered samples)
+- fix, Neovim, every sound at every speed: `wtts --play` (works-tts v0.4.14 or newer) fades out on a signal, silent after 33 ms; amh.nvim `fading_player.lua` uses it where it is there, else `ffplay`, which cannot fade
+- not fixed, web: speech and spoken prompts on an `<audio>` element, tones with no microphone open
+    - on the iPhone the page cannot fade speech: iOS ignores an element's volume, and the bytes are Zulip uploads the page may not read (no CORS)
+    - idea, not tried: the service sends the quiet moments of a clip with it, and a stop waits for the next one; that delays every stop. Not known: whether the iPhone's own pause cuts hard at all (find out first)
+- kept fixed by: core `no_waiting_sound_is_cut_by_the_name`, web scenario `stoppedToneFadesOut` (rendered samples); works-tts `scripts/play-test` (rendered samples); amh.nvim `tests/fading_player.lua`
