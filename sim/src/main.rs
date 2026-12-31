@@ -493,6 +493,11 @@ impl Amh {
             let word = format!("<{}>", wish.text.split_whitespace().find(|word| word.starts_with("wish-")).unwrap_or_default());
             let answers = self.zulip.posts.iter().filter(|post| post.sender == zulip::BOT && post.content.contains(&word)).count();
             let same = self.homes[wish.agent].iter().any(|id| self.sessions[id].said_same.iter().any(|said| word[1..].starts_with(said.as_str())));
+            // 1 order, 1 fresh agent: its first prompt has the order in it.
+            let ordered = self.homes[wish.agent].iter().filter(|id| self.sessions[*id].items.first().is_some_and(|(_, item)| item.contains("You replace the agent") && item.contains(&wish.text))).count();
+            if last && wish.text.starts_with("replace this agent") && ordered > 1 {
+                wrong.push(format!("the human's 1 order to replace an agent, message {n}, started {ordered} fresh agents"));
+            }
             // The manager gets it only when its agent gave no answer for long: the agents here are never gone.
             if let Some(posted) = wish.posted
                 && let Some(read) = self.sessions[MANAGER].items.iter().find(|(_, item)| item.contains(&wish.text)).map(|(at, _)| *at)
@@ -791,6 +796,8 @@ fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool, V
         std::fs::create_dir_all(dir.join(name)).expect("folders");
     }
     std::fs::write(dir.join("root/TODO.md"), "current:\n\nprevious:\n").expect("TODO.md");
+    // The manager has a task of its own: amh gives it the human's message when an agent of its cannot be reached for long.
+    std::fs::write(dir.join("root/manager.md"), "---\nversion: v1.0.0\nstatus: long_running\nis_manager: true\nrunat: omnigent://manager\ntool: claude\n---\nManage.\n").expect("the manager's task");
     std::fs::write(dir.join("cfg/config.toml"), "[instructions]\nworker = \"echo Work.\"\nmanager = \"echo Manage.\"\n[launch]\nstarts_per_minute = 1000\n").expect("config");
     std::fs::write(dir.join("work/prompt.md"), "Do nothing.\n").expect("a prompt");
     for (name, text) in [("getagentsmd", "#!/bin/sh\necho \"instructions $*\"\n"), ("ps", "#!/bin/sh\n"), ("systemctl", "#!/bin/sh\nexit 1\n")] {
@@ -863,7 +870,7 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
     world.calm = false;
     world.idle = world.rate.contains_key("idle");
     if world.idle {
-        write_settings(dir, "\n[renew]\nidle_min = 50\nagents = \"*\"\n");
+        write_settings(dir, "\n[renew]\nidle_min = 50\nagents = \"task0,task1,task2\"\n");
     }
     world.zulip.first = 1000;
     let config = Config { switch_every: *dice.pick(&[0, 3, 30, 300]), stall_per_mille: world.rate.get("stall").map_or(0, |_| 20), stall_max: *dice.pick(&[10 * MS, S, 20 * S]) };
