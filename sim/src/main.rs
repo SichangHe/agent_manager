@@ -25,6 +25,8 @@ struct Session {
     said: Vec<(u64, String)>,
     /// What it read in this turn of the human's messages, to answer at the end.
     to_answer: Vec<String>,
+    /// The human's messages that it answered with `SAME_WORDS`.
+    said_same: Vec<String>,
     /// Sent but not read: the stable ID and the text.
     pending: Vec<(String, String)>,
     created_s: u64,
@@ -67,6 +69,9 @@ struct Tell {
     /// How many agents its task had had when it was done.
     n_homes: usize,
 }
+
+/// The whole answer to messages of the human that say `-same`, so several get the very same one.
+const SAME_WORDS: &str = "Yes.";
 
 /// A post of the human in the thread of an agent.
 struct Wish {
@@ -218,7 +223,7 @@ impl Amh {
                 let id = format!("{:032x}", 0xabbf + self.sessions.len());
                 let tool = body["agent_id"].as_str().unwrap_or("agent-claude").trim_start_matches("agent-");
                 let created_s = EPOCH_S + now / S;
-                self.sessions.insert(id.clone(), Session { harness: format!("{tool}-native"), items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s, busy_until: 0, keys: None, made: body.clone(), stopped: false });
+                self.sessions.insert(id.clone(), Session { harness: format!("{tool}-native"), items: vec![], said: vec![], to_answer: vec![], said_same: vec![], pending: vec![], created_s, busy_until: 0, keys: None, made: body.clone(), stopped: false });
                 self.joins(sim, &id);
                 return (200, json!({"id": id}));
             }
@@ -302,7 +307,7 @@ impl Amh {
             let id = format!("{:032x}", 0xabbf + self.sessions.len());
             std::fs::create_dir_all(sim.dir.join("mh/agents").join(&id)).expect("an agent folder");
             let harness = format!("{}-native", body["tool"].as_str().unwrap_or_default());
-            self.sessions.insert(id.clone(), Session { harness, items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s: EPOCH_S + now / S, busy_until: 0, keys: Some(vec![]), made: body.clone(), stopped: false });
+            self.sessions.insert(id.clone(), Session { harness, items: vec![], said: vec![], to_answer: vec![], said_same: vec![], pending: vec![], created_s: EPOCH_S + now / S, busy_until: 0, keys: Some(vec![]), made: body.clone(), stopped: false });
             self.joins(sim, &id);
             return json!({"ok": {"id": id}});
         }
@@ -362,6 +367,14 @@ impl Amh {
     }
 
     /// Whether all is as promised; what is wrong is what waiting cannot cure or did not.
+    /// How often the agents of task `n` said `SAME_WORDS` to the human, and how often the human got them.
+    fn same_words(&self, n: usize) -> (usize, usize) {
+        let said = self.homes[n].iter().flat_map(|id| &self.sessions[id].said).filter(|(_, text)| text == SAME_WORDS).count();
+        let topic = format!("task{n}");
+        let posts = self.zulip.posts.iter().filter(|post| post.sender == zulip::BOT && post.topic == topic);
+        (said, posts.map(|post| post.content.lines().filter(|line| *line == SAME_WORDS).count()).sum())
+    }
+
     fn check(&mut self, dir: &Path, last: bool) -> Vec<String> {
         for (n, name) in self.names.iter_mut().enumerate() {
             let task = std::fs::read_to_string(dir.join(format!("root/task{n}.md"))).unwrap_or_default();
@@ -397,7 +410,11 @@ impl Amh {
                 {
                     // Whether the replaced agent had read the one before is known only once Omnigent answers again; meanwhile the fresh agent gets the next.
                     let late = self.homes[tell.agent].iter().skip(before.n_homes).any(|id| self.sessions[id].items.iter().any(|(at, text)| at == first && text.contains(&before.text)));
+                    // Each was read by another agent, the one before by the agent that was just being replaced: neither saw them in the wrong order.
+                    let reader = |at: &u64, text: &str| self.homes[tell.agent].iter().find(|id| self.sessions[*id].items.iter().any(|(read, item)| read == at && item.contains(text)));
+                    let apart = reader(first, &before.text) != reader(second, &tell.text);
                     match late {
+                        _ if apart => *self.counts.entry("overtook one that another agent read").or_default() += 1,
                         true => *self.counts.entry("overtook one that a replaced agent had not read").or_default() += 1,
                         false => wrong.push(format!("tell {n} overtook the one before it")),
                     }
@@ -421,15 +438,24 @@ impl Amh {
                 _ => wrong.push(format!("the fresh agent {name} of task{n} did not get its first prompt first")),
             }
         }
+        for (n, homes) in self.homes.iter().enumerate() {
+            let (said, shown) = self.same_words(n);
+            // What a replaced agent said may never go out: the fresh agent answers then.
+            if last && shown > said || shown < said && homes.len() == 1 {
+                wrong.push(format!("task{n} said {SAME_WORDS:?} {said} times to the human, who got it {shown} times"));
+            }
+            *self.counts.entry("same words again").or_default() += if last { shown.saturating_sub(1) as u64 } else { 0 };
+        }
         for (n, wish) in self.wishes.iter().enumerate() {
             let came = |id: &str| self.sessions[id].items.iter().filter(|(_, item)| item.contains(&wish.text)).count();
             let (own, manager) = (self.homes[wish.agent].iter().map(|id| came(id)).max().unwrap_or(0), came(MANAGER));
             let word = format!("<{}>", wish.text.split_whitespace().next().unwrap_or_default());
             let answers = self.zulip.posts.iter().filter(|post| post.sender == zulip::BOT && post.content.contains(&word)).count();
-            if own + manager + answers == 0 {
+            let same = self.homes[wish.agent].iter().any(|id| self.sessions[id].said_same.iter().any(|said| word[1..].starts_with(said.as_str())));
+            if own + manager + answers == 0 && !same {
                 wrong.push(format!("the human's message {n} was lost"));
             }
-            if own > 0 && answers == 0 {
+            if own > 0 && answers == 0 && !same {
                 wrong.push(format!("the answer to the human's message {n} was lost"));
             }
             *self.counts.entry("wishes answered twice").or_default() += u64::from(last && answers > 1);
@@ -529,6 +555,11 @@ impl World for Amh {
             Event::Answer { conn, bytes } => sim.send(conn, &bytes),
             Event::HangUp { conn } => sim.hang_up(conn),
             Event::Read { session } => {
+                let same_words_open = self.homes.iter().position(|homes| homes.contains(&session)).is_some_and(|n| {
+                    let (said, shown) = self.same_words(n);
+                    shown < said
+                });
+                let said_same: Vec<String> = self.sessions.values().flat_map(|s| s.said_same.clone()).collect();
                 let known = self.sessions.get_mut(&session).expect("a session");
                 if !known.pending.is_empty() {
                     let (_, text) = known.pending.remove(0);
@@ -538,12 +569,12 @@ impl World for Amh {
                         let words = std::fs::read_to_string(sim.dir.join("root").join(path.trim_end_matches('.'))).unwrap_or_default();
                         for word in words.split_whitespace().filter(|word| word.starts_with("wish-")) {
                             let answer = format!("<{word}>");
-                            if !known.said.iter().any(|(_, text)| text.contains(&answer)) && !self.zulip.posts.iter().any(|post| post.sender == zulip::BOT && post.content.contains(&answer)) {
+                            if !known.said.iter().any(|(_, text)| text.contains(&answer)) && !self.zulip.posts.iter().any(|post| post.sender == zulip::BOT && post.content.contains(&answer)) && (same_words_open || !said_same.iter().any(|said| said == word)) {
                                 known.to_answer.push(word.to_owned());
                             }
                         }
                     }
-                    known.to_answer.extend(text.split_whitespace().filter(|word| word.starts_with("wish-") && !known.said.iter().any(|(_, said)| said.contains(&format!("<{word}>")))).map(str::to_owned));
+                    known.to_answer.extend(text.split_whitespace().filter(|word| word.starts_with("wish-") && !known.said.iter().any(|(_, said)| said.contains(&format!("<{word}>"))) && !known.said_same.iter().any(|said| said == word)).map(str::to_owned));
                     known.items.push((now, text));
                     known.busy_until = known.busy_until.max(now + sim.rng.between(2 * S, 40 * S));
                     let at = known.busy_until;
@@ -554,7 +585,10 @@ impl World for Amh {
                 let known = self.sessions.get_mut(&session).expect("a session");
                 if !known.stopped && known.busy_until <= now && known.said.last().is_none_or(|(at, _)| *at < known.items.last().map_or(0, |(at, _)| *at)) {
                     let words = std::mem::take(&mut known.to_answer);
-                    let text = if words.is_empty() { "Noted.".to_owned() } else { format!("Done: {}", words.iter().map(|w| format!("<{w}>")).collect::<Vec<_>>().join(" ")) };
+                    let text = if words.is_empty() { "Noted.".to_owned() } else if words.iter().all(|word| word.contains("-same")) {
+                        known.said_same.extend(words);
+                        SAME_WORDS.to_owned()
+                    } else { format!("Done: {}", words.iter().map(|w| format!("<{w}>")).collect::<Vec<_>>().join(" ")) };
                     sim.note(&format!("agent {session} says {text}"));
                     known.said.push((now, text));
                 }
@@ -685,7 +719,7 @@ fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool, V
     let mut sim = Sim::new(dir, 1, Config { switch_every: 0, stall_per_mille: 0, stall_max: 0 }).expect("a simulation");
     sim.trace = std::fs::File::create(dir.join("trace")).ok();
     let mut world = world(amh, shim, dir);
-    world.sessions.insert(MANAGER.to_owned(), Session { harness: "claude-native".to_owned(), items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: None, made: Value::Null, stopped: false });
+    world.sessions.insert(MANAGER.to_owned(), Session { harness: "claude-native".to_owned(), items: vec![], said: vec![], to_answer: vec![], said_same: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: None, made: Value::Null, stopped: false });
     world.start_daemon(&mut sim);
     let (work, prompt) = (dir.join("work").display().to_string(), dir.join("work/prompt.md").display().to_string());
     for n in 0..N_AGENTS {
@@ -721,7 +755,7 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
     let mut world = world(&options.amh, &options.shim, dir);
     world.other = options.other.clone();
     for (id, harness, on_harness, made) in sessions {
-        world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: vec![], said: vec![], to_answer: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new), made: made.clone(), stopped: false });
+        world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: vec![], said: vec![], to_answer: vec![], said_same: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new), made: made.clone(), stopped: false });
         if id != MANAGER {
             world.names.push(id.clone());
             world.homes.push(vec![id.clone()]);
@@ -763,9 +797,10 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
             world.plan(&mut sim, at, Event::Tell(n));
         }
     }
+    let kind = if dice.chance(300) { "same" } else { "word" };
     for n in 0..dice.below(5) as usize {
         let agent = dice.below(N_AGENTS as u64) as usize;
-        world.wishes.push(Wish { agent, text: format!("wish-{n}-word. Please do it."), posted: None });
+        world.wishes.push(Wish { agent, text: format!("wish-{n}-{kind}. Please do it."), posted: None });
         let at = 2 * S + dice.below(spread);
         world.plan(&mut sim, at, Event::Human(n));
     }

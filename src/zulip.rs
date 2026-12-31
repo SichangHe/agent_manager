@@ -884,14 +884,15 @@ pub fn send(
     sender: &str,
     attachments: &[std::path::PathBuf],
 ) -> Result<String, String> {
-    if let Some(path) = pending_match(&state.join("amh-zulip-pending"), tag, subject, body)? {
+    let said_s: Option<i64> = settings::get(settings, REPLY_SAID_S).parse().ok();
+    if let Some(path) = pending_match(&state.join("amh-zulip-pending"), tag, subject, body, said_s)? {
         return Err(format!(
             "the same Zulip send has uncertain delivery, retained at {}; verify delivery and resolve that payload before retrying",
             path.display()
         ));
     }
-    // A duplicate message from one task within a short window is refused.
-    if sender != mail::WATCHER {
+    // A duplicate message from one task within a short window is refused; `replies` itself knows which replies it sent.
+    if sender != mail::WATCHER && said_s.is_none() {
         recent_duplicate(state, tag, subject, body)?;
     }
     let written = body;
@@ -985,7 +986,7 @@ pub fn send(
             let new = path.with_extension("new");
             let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
             file.lock()?;
-            let pending = json!({"tag":tag,"subject":subject,"body":written,"sender":sender,"fields":fields,"status":"delivery_unknown_or_refused"});
+            let pending = json!({"tag":tag,"subject":subject,"body":written,"sender":sender,"said":said_s,"fields":fields,"status":"delivery_unknown_or_refused"});
             file.write_all(pending.to_string().as_bytes())?;
             fs::rename(&new, &path)?;
             Ok::<_, std::io::Error>((path, file))
@@ -994,7 +995,7 @@ pub fn send(
     };
     // Only now: a send that ends before this leaves no mark, so it can be repeated.
     if sender != mail::WATCHER {
-        mark_sent(state, tag, subject, written)?;
+        mark_sent(state, tag, subject, written, said_s, &path)?;
     }
     // Older queued messages go first, so a new one never overtakes them.
     for line in drain_pending(settings, state) {
@@ -1010,7 +1011,7 @@ pub fn send(
         }
         std::thread::sleep(std::time::Duration::from_secs(wait_s));
         // A POST can fail with 503 after the server saved it: post again only once the channel shows the message is missing; when the channel cannot be read, queue it.
-        sent = match delivered(settings, &narrow, &content) {
+        sent = match delivered(settings, state, &path, &narrow, &content) {
             Ok(Some(id)) => Ok(json!({"id": id})),
             Ok(None) => api(settings, "POST", "messages", &fields),
             Err(_) => Err(error.clone()),
@@ -1032,6 +1033,9 @@ pub fn send(
     let id = result["id"]
         .as_u64()
         .ok_or("Zulip response has no message ID")?;
+    if let Err(error) = mark_posted(state, &path, id) {
+        eprintln!("amh: Zulip message {id} sent, but {error}");
+    }
     if let Err(error) = forget(&path) {
         eprintln!("amh: Zulip message {id} sent, but {} could not be removed: {error}", path.display());
     }
@@ -1150,14 +1154,17 @@ pub fn drain_pending(settings: &Settings, state: &Path) -> Vec<String> {
         let word = |key: &str| pending[key].as_str().unwrap_or_default();
         // The sender may have been killed before it did this.
         if word("sender") != mail::WATCHER
-            && recent_duplicate(state, word("tag"), word("subject"), word("body")).is_ok()
-            && let Err(error) = mark_sent(state, word("tag"), word("subject"), word("body"))
+            && !recent(state).iter().any(|entry| entry["send"] == send_id(&path) && entry["digest"].is_string())
+            && let Err(error) = mark_sent(state, word("tag"), word("subject"), word("body"), pending["said"].as_i64(), &path)
         {
             log.push(format!("Zulip pending {name}: {error}"));
         }
         // During an outage a retry can be answered 503 yet saved, so blind retries post copies; post again only when the channel shows the message missing.
-        match delivered(settings, &narrow_for(&fields), &content) {
-            Ok(Some(_)) => {
+        match delivered(settings, state, &path, &narrow_for(&fields), &content) {
+            Ok(Some(id)) => {
+                if let Err(error) = mark_posted(state, &path, id) {
+                    log.push(format!("Zulip pending {name}: {error}"));
+                }
                 let _ = forget(&path);
                 log.push(format!("Zulip pending {name}: already delivered; removed"));
                 continue;
@@ -1172,6 +1179,11 @@ pub fn drain_pending(settings: &Settings, state: &Path) -> Vec<String> {
         }
         match api(settings, "POST", "messages", &fields) {
             Ok(result) => {
+                if let Some(id) = result["id"].as_u64()
+                    && let Err(error) = mark_posted(state, &path, id)
+                {
+                    log.push(format!("Zulip pending {name}: {error}"));
+                }
                 let _ = forget(&path);
                 let tag = pending["tag"].as_str().unwrap_or_default();
                 let sender = pending["sender"].as_str().unwrap_or_default();
@@ -1421,6 +1433,8 @@ pub fn urgent_stream(settings: &Settings) -> Option<&str> {
 
 /// Set to "true" in the settings of one send to post it in the urgent channel.
 pub const URGENT_NOW: &str = "zulip.urgent_now";
+/// Set while `replies` sends an end-of-turn reply: when the agent said it. The same words said at another time are another reply.
+pub const REPLY_SAID_S: &str = "zulip.reply_said_s";
 
 /// The channels besides the main one whose topics name the task that gets the human's replies: report channels and the urgent channel.
 pub fn side_streams(settings: &Settings) -> Vec<String> {
@@ -1626,25 +1640,32 @@ fn digest(tag: &str, subject: &str, body: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// Whether the task sent exactly this at `since_s` or later, or amh is still sending it.
-pub fn already_sent(state: &Path, tag: &str, subject: &str, body: &str, since_s: i64) -> bool {
-    sent_at_s(state, &digest(tag, subject, body)).into_iter().any(|at_s| at_s >= since_s)
+/// Whether amh sent, or is still sending, exactly this as the reply the agent said at `said_s`, or
+/// the agent sent it with `amh tell human` at `since_s` or later, so in the same turn.
+pub fn already_sent(state: &Path, tag: &str, subject: &str, body: &str, said_s: i64, since_s: i64) -> bool {
+    let digest = digest(tag, subject, body);
+    recent(state).iter().filter(|entry| entry["digest"] == digest).any(|entry| match entry["said"].as_i64() {
+        Some(known_s) => known_s == said_s,
+        None => entry["at"].as_i64().is_some_and(|at_s| at_s >= since_s),
+    })
 }
 
-fn sent_at_s(state: &Path, digest: &str) -> Vec<i64> {
+/// The sends of the last `SENDS_KEPT_S`: one entry from `mark_sent` before the post, one from `mark_posted` after it.
+fn recent(state: &Path) -> Vec<Value> {
     let recent = fs::read_to_string(recent_sends(state)).unwrap_or_default();
-    recent
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|entry| entry["digest"] == digest)
-        .map(|entry| entry["at"].as_i64().unwrap_or(0))
-        .gather()
+    recent.lines().filter_map(|line| serde_json::from_str(line).ok()).gather()
+}
+
+/// What tells a send from another of the same words: the name of its file in `amh-zulip-pending`.
+fn send_id(path: &Path) -> &str {
+    path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default()
 }
 
 /// Refuse an identical send from the same task within the window.
 fn recent_duplicate(state: &Path, tag: &str, subject: &str, body: &str) -> Result<(), String> {
     let now = chrono::Utc::now().timestamp();
-    let sent = sent_at_s(state, &digest(tag, subject, body)).into_iter().map(|at_s| now - at_s).find(|age_s| *age_s < DUPLICATE_WINDOW_S);
+    let digest = digest(tag, subject, body);
+    let sent = recent(state).iter().filter(|entry| entry["digest"] == digest).map(|entry| now - entry["at"].as_i64().unwrap_or(0)).find(|age_s| *age_s < DUPLICATE_WINDOW_S);
     match sent {
         None => Ok(()),
         Some(age_s) => Err(format!(
@@ -1655,25 +1676,42 @@ fn recent_duplicate(state: &Path, tag: &str, subject: &str, body: &str) -> Resul
     }
 }
 
-/// Record a send for `recent_duplicate`, before it is posted, so the guard holds even when a retained payload is moved away.
-fn mark_sent(state: &Path, tag: &str, subject: &str, body: &str) -> Result<(), String> {
-    let now = chrono::Utc::now().timestamp();
-    let recent = fs::read_to_string(recent_sends(state)).unwrap_or_default();
-    let mut kept: Vec<String> = recent
-        .lines()
-        .filter(|line| serde_json::from_str::<Value>(line).is_ok_and(|entry| now - entry["at"].as_i64().unwrap_or(0) < SENDS_KEPT_S))
-        .map(str::to_owned)
-        .gather();
-    kept.push(json!({"digest": digest(tag, subject, body), "at": now}).to_string());
-    fs::write(recent_sends(state), kept.join("\n") + "\n").map_err(|error| format!("cannot record Zulip send attempt: {error}"))
+/// Record the send kept at `path`, before it is posted, so the guard holds even when a retained payload is moved away.
+fn mark_sent(state: &Path, tag: &str, subject: &str, body: &str, said_s: Option<i64>, path: &Path) -> Result<(), String> {
+    let now_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let at_s = now_ns / 1_000_000_000 - pending_age_s(path, now_ns).unwrap_or(0) as i64;
+    record(state, &json!({"digest": digest(tag, subject, body), "at": at_s, "said": said_s, "send": send_id(path)}))
 }
 
-/// The retained payload of an uncertain send with the same tag, subject and body, if any.
+/// Record which message the send kept at `path` became, so another send of the same words never takes it for its own.
+fn mark_posted(state: &Path, path: &Path, id: u64) -> Result<(), String> {
+    record(state, &json!({"posted": id, "at": chrono::Utc::now().timestamp(), "send": send_id(path)}))
+}
+
+fn record(state: &Path, entry: &Value) -> Result<(), String> {
+    let file = recent_sends(state);
+    let write = || {
+        // amhd and commands of agents write here at the same time.
+        let lock = fs::File::create(file.with_extension("lock"))?;
+        lock.lock()?;
+        let now = chrono::Utc::now().timestamp();
+        let mut kept = recent(state);
+        kept.retain(|known| now - known["at"].as_i64().unwrap_or(0) < SENDS_KEPT_S);
+        kept.push(entry.clone());
+        let new = file.with_extension("new");
+        fs::write(&new, kept.iter().map(|known| format!("{known}\n")).gather::<String>())?;
+        fs::rename(&new, &file)
+    };
+    write().map_err(|error| format!("cannot record Zulip send attempt: {error}"))
+}
+
+/// The retained payload of an uncertain send with the same tag, subject and body, if any; of a reply, only when it was said at the same time, or when an older amh kept it without that time.
 fn pending_match(
     folder: &Path,
     tag: &str,
     subject: &str,
     body: &str,
+    said_s: Option<i64>,
 ) -> Result<Option<std::path::PathBuf>, String> {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -1689,16 +1727,25 @@ fn pending_match(
         let pending: Value =
             serde_json::from_slice(&fs::read(&path).map_err(|error| error.to_string())?)
                 .map_err(|error| format!("invalid pending Zulip send: {error}"))?;
-        if pending["tag"] == tag && pending["body"] == body && pending["subject"] == subject {
+        if pending["tag"] == tag && pending["body"] == body && pending["subject"] == subject && (said_s.is_none() || pending.get("said").is_none_or(|known| known.as_i64() == said_s)) {
             return Ok(Some(path));
         }
     }
     Ok(None)
 }
 
-/// The ID of a recent message with exactly `content` in `narrow`, when an uncertain send did arrive.
-/// The ID of a recent message in `narrow` with `content`: `Ok(None)` when the channel shows it is missing, `Err` when the channel cannot be read.
-fn delivered(settings: &Settings, narrow: &Value, content: &str) -> Result<Option<u64>, String> {
+/// The ID of the message that the send kept at `path` became, among the recent ones in `narrow` with exactly `content`:
+/// `Ok(None)` when the channel shows it is missing, `Err` when the channel cannot be read. Messages of other sends do not count.
+fn delivered(settings: &Settings, state: &Path, path: &Path, narrow: &Value, content: &str) -> Result<Option<u64>, String> {
+    let posted: Vec<(u64, bool)> = recent(state)
+        .iter()
+        .filter_map(|entry| Some((entry["posted"].as_u64()?, entry["send"] == send_id(path))))
+        .gather();
+    if let Some((id, _)) = posted.iter().find(|(_, own)| *own) {
+        return Ok(Some(*id));
+    }
+    // An older message of the same words is not this one; Zulip's clock may be a little off.
+    let kept_s = send_id(path).parse::<i64>().ok().map(|kept_ns| kept_ns / 1_000_000_000);
     let recent = api(
         settings,
         "GET",
@@ -1716,8 +1763,10 @@ fn delivered(settings: &Settings, narrow: &Value, content: &str) -> Result<Optio
         .ok_or("Zulip gave no messages")?
         .iter()
         .rev()
-        .find(|message| message["content"].as_str().map(str::trim) == Some(content.trim()))
-        .and_then(|message| message["id"].as_u64()))
+        .filter(|message| message["content"].as_str().map(str::trim) == Some(content.trim()))
+        .filter(|message| message["timestamp"].as_i64().zip(kept_s).is_none_or(|(at_s, kept_s)| at_s >= kept_s - 60))
+        .filter_map(|message| message["id"].as_u64())
+        .find(|id| posted.iter().all(|(known, _)| known != id)))
 }
 
 #[cfg(test)]
@@ -1728,10 +1777,12 @@ mod uncertain_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let sent_s = chrono::Utc::now().timestamp() - 3600;
         std::fs::write(super::recent_sends(&dir), format!("{}\n", serde_json::json!({"digest": super::digest("a", "", "Yes."), "at": sent_s}))).unwrap();
-        super::mark_sent(&dir, "a", "", "other").unwrap();
-        assert!(super::already_sent(&dir, "a", "", "Yes.", sent_s - 5));
-        assert!(!super::already_sent(&dir, "a", "", "Yes.", sent_s + 5));
-        assert!(super::recent_duplicate(&dir, "a", "", "Yes.").is_ok());
+        super::mark_sent(&dir, "a", "", "other", None, "first.json".as_ref()).unwrap();
+        assert!(super::already_sent(&dir, "a", "", "Yes.", sent_s, sent_s - 5));
+        assert!(!super::already_sent(&dir, "a", "", "Yes.", sent_s + 9, sent_s + 5));
+        super::mark_sent(&dir, "a", "", "Yes.", Some(sent_s + 9), "second.json".as_ref()).unwrap();
+        assert!(super::already_sent(&dir, "a", "", "Yes.", sent_s + 9, sent_s + 5));
+        assert!(!super::already_sent(&dir, "a", "", "Yes.", sent_s + 20, sent_s + 5), "said again before the first went out");
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
@@ -1781,7 +1832,7 @@ mod tests {
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         recent_duplicate(&dir, "a", "s", "body")?;
         recent_duplicate(&dir, "a", "s", "body")?;
-        super::mark_sent(&dir, "a", "s", "body")?;
+        super::mark_sent(&dir, "a", "s", "body", None, "first.json".as_ref())?;
         assert!(recent_duplicate(&dir, "a", "s", "body").is_err());
         recent_duplicate(&dir, "b", "s", "body")?;
         recent_duplicate(&dir, "a", "s", "other")?;
@@ -1793,13 +1844,13 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("amh-pending-{}", std::process::id()));
         fs::create_dir_all(folder.join("done"))?;
         fs::write(folder.join("note.txt"), "x")?;
-        assert_eq!(super::pending_match(&folder, "t", "s", "b")?, None);
+        assert_eq!(super::pending_match(&folder, "t", "s", "b", None)?, None);
         fs::write(
             folder.join("1.json"),
             json!({"tag":"t","subject":"s","body":"b"}).to_string(),
         )?;
         assert_eq!(
-            super::pending_match(&folder, "t", "s", "b")?,
+            super::pending_match(&folder, "t", "s", "b", None)?,
             Some(folder.join("1.json"))
         );
         fs::remove_dir_all(&folder)?;

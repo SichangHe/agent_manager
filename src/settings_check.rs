@@ -335,7 +335,7 @@ mod tests {
         }
         let groups: Vec<&str> = KNOWN.iter().filter_map(|(key, _)| key.split_once('.')).map(|(group, _)| group).gather();
         // File names, event names and test text that look like settings.
-        let other = ["zulip.env", "zulip.store_and_queue", "zulip.urgent_now", "watch.status_order", "omnigent.codex_native.bypass_sandbox", "human.md", "archive.md"];
+        let other = ["zulip.env", "zulip.store_and_queue", "zulip.urgent_now", "zulip.reply_said_s", "watch.status_order", "omnigent.codex_native.bypass_sandbox", "human.md", "archive.md"];
         for word in &quoted {
             let Some((group, rest)) = word.split_once('.') else { continue };
             let like_a_key = !rest.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "._{}".contains(c));

@@ -10,9 +10,11 @@ what
 - it checks, for messages between agents and from the human
     - none is lost, none is given to an agent twice
     - none of the human's is answered twice, and no answer is lost
+        - also when several get the very same words (`wish-N-same`)
     - none overtakes the one before it
         - only counted: the one before went to an agent that was replaced,
-            and Omnigent could not say at once whether it had read it
+            and Omnigent could not say at once whether it had read it or
+            it had just read it before it was stopped
     - a fresh agent gets its first prompt before anything else, and
         the one it replaced is stopped
     - agents' messages that a replaced agent had not read reach the fresh one
