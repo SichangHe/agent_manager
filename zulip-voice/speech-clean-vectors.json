@@ -2,6 +2,10 @@
  "_note": "The source of truth. Rules: zulip-voice/speech-clean. Run by its cargo tests, speech-clean-test.py and CI.",
  "cases": [
   {
+   "in": "It is read as \"uh\", then \"yes\".",
+   "out": "It is read as quote, uh, unquote, then quote yes unquote."
+  },
+  {
    "in": "htop or btop, and `zswap`. Zram, nvtop",
    "out": "H top or B top, and Z swap. Z ram, N, V top"
   },
