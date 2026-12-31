@@ -410,9 +410,7 @@ fn merge_nudge(settings: &Settings, store: &Store, address: &str) -> Result<(), 
 
 /// Tell the human that the turn of the agent at `address` they started failed (`evidence`, from Omnigent), not before `failed_s`; returns who was told.
 fn failed_notice(settings: &Settings, store: &Store, address: &str, evidence: &str, failed_s: i64) -> Result<String, String> {
-    let why: String = evidence
-        .split_once("last_task_error=")
-        .map_or(evidence, |(_, error)| error)
+    let why: String = omnigent::why_failed(evidence)
         .chars()
         .take(300)
         .gather();

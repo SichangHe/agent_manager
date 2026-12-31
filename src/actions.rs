@@ -1243,7 +1243,7 @@ fn broken_note(settings: &Settings, store: &Store) -> Result<String, String> {
     let lines: Vec<String> = broken
         .filter_map(|task| {
             let (state, evidence) = states.get(task.address()).filter(|(state, _)| matches!(*state, "error" | "missing"))?;
-            let why = evidence.split_once("last_task_error=").map_or(evidence.as_str(), |(_, error)| error);
+            let why = omnigent::why_failed(evidence);
             Some(format!("  {}: {state}: {}\n", task.name, why.chars().take(200).gather::<String>()))
         })
         .gather();

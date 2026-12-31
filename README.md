@@ -53,6 +53,8 @@ These are the commands that agents use too:
 | `amh log fix-login` | show what happened in this task |
 | `amh stop fix-login` | close the task and stop its agent |
 
+If an agent failed because Claude Code was not logged in: log in, then `amh stop NAME` and start it again with the same `amh new`.
+
 `amh --help` explains the rest; every subcommand has its own `--help`. Agents learn `amh` the same way.
 
 ## Next steps

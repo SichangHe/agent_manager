@@ -989,6 +989,35 @@ pub fn saved_states(state_dir: &std::path::Path) -> Option<BTreeMap<String, (&'s
     (chrono::Utc::now().timestamp() - at <= 300).then_some(known)
 }
 
+/// Why an agent failed, on one line, from the evidence of `status`: only the message of its last error, which there is JSON that may be cut off at the end.
+pub fn why_failed(evidence: &str) -> String {
+    let error = evidence.split_once("last_task_error=").map_or(evidence, |(_, error)| error);
+    let message = match error.split_once("\"message\":") {
+        Some((_, rest)) if error.starts_with('{') => {
+            let rest = rest.trim_start();
+            match serde_json::Deserializer::from_str(rest).into_iter::<String>().next() {
+                Some(Ok(whole)) => whole,
+                _ => rest.trim_start_matches('"').replace("\\n", " ").replace("\\\"", "\""),
+            }
+        }
+        _ => error.to_owned(),
+    };
+    message.split_whitespace().gather::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_failure_shows_only_its_message() {
+    let login = "Not logged in · Please run /login";
+    for error in [
+        "{\"code\":\"native_turn_error\",\"message\":\"Not logged in · Please\\n\\nrun /login\"}",
+        "{\"message\": \"Not logged in · Please run /login\",\"code\":\"x",
+        "{\"message\":\"Not logged in · Please\\nrun /login",
+        login,
+    ] {
+        assert_eq!(why_failed(&format!("session_status=failed last_task_error={error}")), login);
+    }
+}
+
 fn parse_scan(path: &std::path::Path) -> Option<(i64, BTreeMap<String, (&'static str, String)>)> {
     let saved: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let known: BTreeMap<String, (&'static str, String)> = saved["statuses"]
