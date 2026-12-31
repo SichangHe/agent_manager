@@ -597,6 +597,9 @@ fn next(tool: &str, code: Option<i32>, stderr: &str) -> Next {
     }
 }
 
+/// Stands before each question of a chat. The chat program puts instructions of its own first, which may ask for notes in the form that agents read.
+const SPOKEN: &str = "Your answer is read aloud to a person as well as shown. Write complete, plain sentences in short paragraphs, as you would explain it when talking; no note fragments. Use a list, a table or code only where the person asks for it. This wins over any format named above, and over the format of earlier answers.";
+
 /// Ask the chosen chatbot through the personal browser; returns the answer and, when another one gave it, a sentence saying so.
 fn ask(settings: &Settings, store: &Store, id: u64, choice: &Choice, history: &str, prompt: &str) -> Result<(String, String), String> {
     let dir = store.state_dir.join(format!("chat-turn-{id}"));
@@ -607,10 +610,10 @@ fn ask(settings: &Settings, store: &Store, id: u64, choice: &Choice, history: &s
     let input = dir.join("prompt.txt");
     let output = dir.join("answer.md");
     let text = if history.is_empty() {
-        prompt.to_owned()
+        format!("{SPOKEN}\n\nCurrent user message:\n{prompt}")
     } else {
         format!(
-            "Continue this conversation. Prior turns as JSON lines:\n{history}\nCurrent user message:\n{prompt}"
+            "{SPOKEN}\n\nContinue this conversation. Prior turns as JSON lines:\n{history}\nCurrent user message:\n{prompt}"
         )
     };
     fs::write(&input, text).map_err(|e| e.to_string())?;

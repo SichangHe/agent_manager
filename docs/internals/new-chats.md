@@ -26,6 +26,9 @@
         Gemini is paused (exit 5: Google blocks it or
         its queue is over 15 min), ChatGPT Instant answers and
         the reply says so
+        - each question asks for plain sentences that can be listened to:
+            the chat program's own instructions may ask for notes in
+            the form that agents read
         - AMH saves turns in local SQLite and includes that
             topic’s history with each follow-up
         - exit 75 (ChatGPT) or 4 (Gemini, Perplexity)
