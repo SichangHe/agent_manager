@@ -171,6 +171,11 @@ regex = '(?<![A-Za-z0-9])‘(.+?)’(?![A-Za-z])'
 with = "quote $1 unquote"
 with_han = "$1"
 
+# Letters written out ("I, S, A"): a lone "A" is read as the article "uh"; "eh" is said as the letter's name.
+[[clean.replace]]
+regex = "(?<=\\b[A-Z], )A(?![A-Za-z0-9'’])|(?<![A-Za-z0-9'’])A(?=, [A-Z]\\b(?!['’]))"
+with = "eh"
+
 # "µs" was read as "X"; this covers "µs" with either letter (micro sign, Greek mu).
 # After a number it becomes the unit `us` above; alone ("in µs") it is the plural word. Beside Chinese it is the Chinese word.
 [[clean.replace]]

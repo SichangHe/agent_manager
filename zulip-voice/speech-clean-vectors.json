@@ -2,6 +2,10 @@
  "_note": "The source of truth. Rules: zulip-voice/speech-clean. Run by its cargo tests, speech-clean-test.py and CI.",
  "cases": [
   {
+   "in": "It says I, S, A, not A, P, I. A, I mean B. Plan A is a, b.",
+   "out": "It says I, S, eh, not eh, P, I. eh, I mean B. Plan A is a, b."
+  },
+  {
    "in": "DBs, IDs and NASAs",
    "out": "DBs, IDs and NASAs"
   },
