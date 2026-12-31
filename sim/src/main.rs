@@ -622,20 +622,22 @@ impl World for Amh {
                     let at = known.step_until + MS;
                     self.plan(sim, at, Event::Read { session });
                 } else if !known.pending.is_empty() {
-                    let (_, text) = known.pending.remove(0);
-                    sim.note(&format!("agent {session} reads {:?}", text.chars().take(80).collect::<String>()));
-                    // The first prompt of a fresh agent names the files with the human's words; the agent answers what is open there.
-                    for path in text.split([' ', ',', '\n']).filter(|word| word.starts_with("manager_mail/")) {
-                        let words = std::fs::read_to_string(sim.dir.join("root").join(path.trim_end_matches('.'))).unwrap_or_default();
-                        for word in words.split_whitespace().filter(|word| word.starts_with("wish-")) {
-                            let answer = format!("<{word}>");
-                            if !known.said.iter().any(|(_, text)| text.contains(&answer)) && !self.zulip.posts.iter().any(|post| post.sender == zulip::BOT && post.content.contains(&answer)) && (same_words_open || !said_same.iter().any(|said| said == word)) {
-                                known.to_answer.push(word.to_owned());
+                    // At its step it reads all that waits: a message sent before one that it reads is not left for another turn.
+                    for (n, (_, text)) in std::mem::take(&mut known.pending).into_iter().enumerate() {
+                        sim.note(&format!("agent {session} reads {:?}", text.chars().take(80).collect::<String>()));
+                        // The first prompt of a fresh agent names the files with the human's words; the agent answers what is open there.
+                        for path in text.split([' ', ',', '\n']).filter(|word| word.starts_with("manager_mail/")) {
+                            let words = std::fs::read_to_string(sim.dir.join("root").join(path.trim_end_matches('.'))).unwrap_or_default();
+                            for word in words.split_whitespace().filter(|word| word.starts_with("wish-")) {
+                                let answer = format!("<{word}>");
+                                if !known.said.iter().any(|(_, text)| text.contains(&answer)) && !self.zulip.posts.iter().any(|post| post.sender == zulip::BOT && post.content.contains(&answer)) && (same_words_open || !said_same.iter().any(|said| said == word)) {
+                                    known.to_answer.push(word.to_owned());
+                                }
                             }
                         }
+                        known.to_answer.extend(text.split_whitespace().filter(|word| word.starts_with("wish-") && !known.said.iter().any(|(_, said)| said.contains(&format!("<{word}>"))) && !known.said_same.iter().any(|said| said == word)).map(str::to_owned));
+                        known.items.push((now + n as u64, text));
                     }
-                    known.to_answer.extend(text.split_whitespace().filter(|word| word.starts_with("wish-") && !known.said.iter().any(|(_, said)| said.contains(&format!("<{word}>"))) && !known.said_same.iter().any(|said| said == word)).map(str::to_owned));
-                    known.items.push((now, text));
                     let turn = if self.rate.contains_key("busy") && sim.rng.chance(300) { 400 * S } else { 40 * S };
                     known.busy_until = known.busy_until.max(now + sim.rng.between(2 * S, turn));
                     let at = known.busy_until;
