@@ -1249,6 +1249,8 @@ fn attempt(
         _ => match send(&plan.target, text) {
             Tried::Got { at_s } => return (Outcome::Delivered, at_s),
             Tried::Unknown(error) => return unknown(error),
+            // Its task got another agent while this was on the way: that one gets it at the next try, not the manager.
+            Tried::Not(error) if error.starts_with(omnigent::SUPERSEDED) => return (Outcome::NoAnswer { error }, now_s()),
             Tried::Not(error) => error,
         },
     };
