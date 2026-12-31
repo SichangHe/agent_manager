@@ -252,8 +252,9 @@ fn instructions<'a>(settings: &'a Settings, key: &str) -> Result<&'a str, String
 }
 
 /// The files with the human's last messages to a task; none when the record cannot be read, as that must not stop a start.
+/// `replaced` is the task as it was with the agent that is replaced now, if one is.
 /// Only files that exist here: the records of tasks that moved from another machine name files that stayed there.
-fn human_files(store: &Store, name: &str) -> Vec<String> {
+fn human_files(store: &Store, name: &str, replaced: Option<&Task>) -> Vec<String> {
     let Ok(database) = crate::database::Database::open(&store.state_dir.join("amh.sqlite3")) else { return vec![] };
     let mut files = database.human_mail_of(name, 10).unwrap_or_default();
     // A kill between storing a message and its event leaves only the message.
@@ -262,7 +263,10 @@ fn human_files(store: &Store, name: &str) -> Vec<String> {
     let missing: Vec<String> = stored.iter().filter(|(file, _)| !files.contains(file) && new(file)).map(|(file, _)| file.clone()).gather();
     files.add_all(missing);
     // One still on its way comes to the fresh agent as a message. Its answer to one that it only read about would go to nobody.
-    files.retain(|file| !stored.iter().any(|(other, sent)| other == file && !sent));
+    // But the order that started the agent that is replaced now was in the first prompt of that one: it comes to nobody else, though amh may not have noted yet that it is done.
+    let order = replaced.and_then(|task| task.field(ORDER_DONE)).and_then(|done| done.split_once(' ')).map(|(mail, _)| mail);
+    let given = |file: &str| order.is_some() && Path::new(file).file_name() == order.and_then(|mail| Path::new(mail).file_name());
+    files.retain(|file| given(file) || !stored.iter().any(|(other, sent)| other == file && !sent));
     files.into_iter().filter(|file| store.root.join(file).is_file()).gather()
 }
 
@@ -334,7 +338,7 @@ pub fn start_agent(settings: &Settings, store: &Store, start: &Start) -> Result<
 
 fn launch_agent(settings: &Settings, store: &Store, start: &Start, renewing: Option<crate::renew::Handover<'_>>, message: &str, launched: &mut Option<String>) -> Result<String, String> {
     let previous = start.over.map(|meant| meant.load(store)).transpose()?;
-    let known = human_files(store, start.name);
+    let known = human_files(store, start.name, None);
     if let Some(existing) = &previous
         && omnigent::status(settings, existing.address()).0 == "paused"
         && existing.field("tool") == Some(start.tool)
@@ -439,7 +443,7 @@ fn launch_agent(settings: &Settings, store: &Store, start: &Start, renewing: Opt
             task.fields.push(("machine".to_owned(), machine));
         }
         // The old agent got these while this one was being started, and may be stopped before it answers.
-        let meanwhile: Vec<String> = human_files(store, start.name).into_iter().filter(|file| !known.contains(file) && !prompt.contains(file.as_str())).gather();
+        let meanwhile: Vec<String> = human_files(store, start.name, None).into_iter().filter(|file| !known.contains(file) && !prompt.contains(file.as_str())).gather();
         if !meanwhile.is_empty() {
             prompt.push_str(&format!("\n\nThe human wrote this while you were being started, in {}: {}", store.root.display(), meanwhile.join(", ")));
         }
@@ -700,7 +704,7 @@ pub fn rotate(
 ) -> Result<String, String> {
     let agent = |error: String| format!("amh: {error}");
     let (name, old) = (meant.task(), meant.address().to_owned());
-    meant.load(store)?;
+    let task = meant.load(store)?;
     let Some(id) = old.strip_prefix(omnigent::PREFIX) else {
         return Err("amh: only Omnigent managers can be rotated".to_owned());
     };
@@ -712,7 +716,7 @@ pub fn rotate(
     let effort = effort.or(Some(settings::get(settings, "launch.claude.effort")).filter(|e| !e.is_empty()));
     let [tool, model, effort, workdir] = work::relaunch(&session, tool, model, effort)?;
     let root = store.root.display().to_string();
-    let (request, record) = work::handover(name, &old, &root, &human_files(store, name));
+    let (request, record) = work::handover(name, &old, &root, &human_files(store, name, Some(&task)));
     let start = Start {
         name,
         over: Some(meant),
@@ -810,7 +814,7 @@ pub fn replace_with(
     let whole = store
         .load_whole(&task.name)
         .unwrap_or_else(|_| task.clone());
-    let request = work::replacement(&whole, &old, &root, &human_files(store, &task.name), message, &open, trust.then(|| renewing.is_none_or(|handover| handover.wrote)));
+    let request = work::replacement(&whole, &old, &root, &human_files(store, &task.name, Some(&task)), message, &open, trust.then(|| renewing.is_none_or(|handover| handover.wrote)));
     let is_manager = task.field("is_manager") == Some("true");
     let is_main = old == settings::get(settings, "main_manager");
     let record = format!("(agent replaced {why}: {old} handed over to a fresh agent)\n");
