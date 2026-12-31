@@ -102,6 +102,8 @@ struct Amh {
     rate: HashMap<&'static str, u64>,
     calm: bool,
     calm_at: u64,
+    /// How often a write or sync fails with the fault `disk_error`.
+    bad_per_million: u64,
     /// Until then Omnigent takes connections and never answers.
     outage: (u64, u64),
     wrong: Vec<String>,
@@ -143,6 +145,12 @@ impl Amh {
         let proc = sim.start("daemon", &amh, &["daemon"], &env, &shim).expect("the daemon starts");
         self.daemon = Some(proc);
         self.daemon_runs += 1;
+        // An error while it starts hurts most: what it does only once then fails.
+        if !self.calm && self.rate.contains_key("disk_error") && sim.rng.chance(500) {
+            let bad_per_million = *sim.rng.pick(&[50_000, 300_000]);
+            sim.set_disk(false, bad_per_million);
+            self.plan(sim, sim.now() + S, Event::Disk { full: false, bad_per_million: self.bad_per_million });
+        }
         if !self.calm && sim.rng.chance(self.rate.get("kill").copied().unwrap_or(0)) {
             let points = if sim.rng.chance(300) { sim.rng.below(300) } else { sim.rng.below(6000) };
             sim.kill_in(proc, points as i64 + 1);
@@ -622,6 +630,7 @@ impl World for Amh {
                     sim.signal(daemon, 15);
                 }
             }
+            Event::Disk { .. } if self.calm => {}
             Event::Disk { full, bad_per_million } => {
                 *self.counts.entry("disk full").or_default() += u64::from(full);
                 sim.set_disk(full, bad_per_million);
@@ -703,7 +712,7 @@ fn write_settings(dir: &Path) {
 fn world(amh: &Path, shim: &Path, dir: &Path) -> Amh {
     Amh {
         zulip: zulip::Zulip::default(), wishes: vec![], amh: amh.to_owned(), other: None, shim: shim.to_owned(), env: environment(dir), events: vec![], sessions: BTreeMap::new(), names: vec![], homes: vec![], replaces: vec![], daemon: None, daemon_runs: 0,
-        commands: HashMap::new(), tells: vec![], rate: HashMap::new(), calm: true, calm_at: 0, outage: (0, 0), wrong: vec![], late: vec![], counts: BTreeMap::new(), done: false, quiet_checks: 0,
+        commands: HashMap::new(), tells: vec![], rate: HashMap::new(), calm: true, calm_at: 0, bad_per_million: 0, outage: (0, 0), wrong: vec![], late: vec![], counts: BTreeMap::new(), done: false, quiet_checks: 0,
     }
 }
 
@@ -827,7 +836,9 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
     }
     world.calm_at = 60 * S + spread;
     if world.rate.contains_key("disk_error") {
-        world.plan(&mut sim, S, Event::Disk { full: false, bad_per_million: *dice.pick(&[300, 3000, 30000]) });
+        world.bad_per_million = *dice.pick(&[300, 3000, 30000]);
+        let bad_per_million = world.bad_per_million;
+        world.plan(&mut sim, S, Event::Disk { full: false, bad_per_million });
     }
     if world.rate.contains_key("disk_full") {
         let bad_per_million = 0;
