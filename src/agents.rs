@@ -742,6 +742,14 @@ pub fn replace(
     replace_with(settings, store, meant, message, to, why, false, None)
 }
 
+/// The task field that names the human's replace order carried out last, and when.
+pub const ORDER_DONE: &str = "replaced_on_order";
+
+thread_local! {
+    /// The order that the running `replace` carries out, as `ORDER_DONE` keeps it: saved with the new address, so it is not done twice.
+    pub static ORDER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Replace the agent of a task that has written its records: a fresh one takes over with them and `message`. Nobody is told, as nothing is to be done.
 pub fn renew(settings: &Settings, store: &Store, meant: &Meant, message: &str, handover: crate::renew::Handover<'_>) -> Result<String, String> {
     replace_with(settings, store, meant, message, None, "after a long silence", true, Some(handover))
@@ -810,6 +818,7 @@ pub fn replace_with(
         .is_some_and(|to| to.0 == "codex" && why != crate::claude_first::TO_CODEX)
         .then(|| (CODEX_ASKED.to_owned(), "true".to_owned()))
         .into_iter()
+        .chain(ORDER.with_borrow(|order| order.clone().map(|order| (ORDER_DONE.to_owned(), order))))
         .gather();
     let mut launched = None;
     let started = launch_agent(

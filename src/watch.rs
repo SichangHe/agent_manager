@@ -1719,6 +1719,18 @@ impl Watcher {
                 && plan.target == task.address()
                 && task.address().starts_with(omnigent::PREFIX)
             {
+                // amhd may have been killed after it replaced the agent and before it marked the order done.
+                if let Some(since_s) = task.field(crate::agents::ORDER_DONE).and_then(|done| done.strip_prefix(mail)?.trim().parse().ok()) {
+                    log(&format!("{name}: its agent was replaced on the human's order {mail} already"));
+                    if let Err(error) = crate::replies::expect_first(&store.state_dir, task.address(), since_s) {
+                        log(&error);
+                    }
+                    let _lock = store.lock()?;
+                    if let Err(error) = database.finish_message(id, true, "") {
+                        log(&error);
+                    }
+                    continue;
+                }
                 let started_s = crate::replies::now_s();
                 let (tool, model, effort, unknown) = decide::replace_target(&own);
                 let to = (!tool.is_empty() || !model.is_empty() || !effort.is_empty()).then_some((
@@ -1727,6 +1739,7 @@ impl Watcher {
                     effort.as_str(),
                 ));
                 omnigent::HUMAN_ORDER.with(|order| order.set(true));
+                crate::agents::ORDER.set(Some(format!("{mail} {started_s}")));
                 let replaced = crate::agents::replace(
                     settings,
                     store,
@@ -1736,6 +1749,7 @@ impl Watcher {
                     "on the human's order",
                 );
                 omnigent::HUMAN_ORDER.with(|order| order.set(false));
+                crate::agents::ORDER.set(None);
                 match replaced {
                     Ok(new) => {
                         replaced_now.insert(name.to_owned());
