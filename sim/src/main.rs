@@ -15,7 +15,7 @@ const MANAGER: &str = "manager";
 const N_AGENTS: usize = 3;
 
 /// Faults and how many of 1000 chances they take in a seed that has them.
-const FAULTS: [&str; 17] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace", "disk_full", "disk_error", "busy"];
+const FAULTS: [&str; 18] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace", "disk_full", "disk_error", "busy", "talk"];
 
 struct Session {
     harness: String,
@@ -23,6 +23,10 @@ struct Session {
     items: Vec<(u64, String)>,
     /// What it said at the end of its turns.
     said: Vec<(u64, String)>,
+    /// What it said and ran during its turns: the time, and 0 for words, 1 for a command, 2 for what that gave back.
+    steps: Vec<(u64, u8)>,
+    /// Until then it is between its words and their command's end, where it reads nothing.
+    step_until: u64,
     /// What it read in this turn of the human's messages, to answer at the end.
     to_answer: Vec<String>,
     /// The human's messages that it answered with `SAME_WORDS`.
@@ -44,6 +48,8 @@ enum Event {
     HangUp { conn: ConnId },
     Read { session: String },
     TurnEnd { session: String },
+    /// In the middle of a turn: the agent says what it does, and runs a command.
+    Step { session: String },
     Tell(usize),
     EndPoll { conn: ConnId },
     /// The human writes.
@@ -73,6 +79,8 @@ struct Tell {
 
 /// The whole answer to messages of the human that say `-same`, so several get the very same one.
 const SAME_WORDS: &str = "Yes.";
+/// What an agent says in the middle of a turn: not its answer.
+const NARRATION: &str = "Looking at it.";
 
 /// A post of the human in the thread of an agent.
 struct Wish {
@@ -235,7 +243,7 @@ impl Amh {
                 let id = format!("{:032x}", 0xabbf + self.sessions.len());
                 let tool = body["agent_id"].as_str().unwrap_or("agent-claude").trim_start_matches("agent-");
                 let created_s = EPOCH_S + now / S;
-                self.sessions.insert(id.clone(), Session { harness: format!("{tool}-native"), items: vec![], said: vec![], to_answer: vec![], said_same: vec![], pending: vec![], created_s, busy_until: 0, keys: None, made: body.clone(), stopped: false });
+                self.sessions.insert(id.clone(), Session { harness: format!("{tool}-native"), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], said_same: vec![], pending: vec![], created_s, busy_until: 0, keys: None, made: body.clone(), stopped: false });
                 self.joins(sim, &id);
                 return (200, json!({"id": id}));
             }
@@ -272,19 +280,24 @@ impl Amh {
                 (200, json!({"queued": true}))
             }
             ("GET", "items") => {
-                let mut items: Vec<(u64, bool, &str)> = session.items.iter().map(|(at, text)| (*at, false, text.as_str())).chain(session.said.iter().map(|(at, text)| (*at, true, text.as_str()))).collect();
-                items.sort();
-                let items: Vec<Value> = items.iter().rev().take(limit)
-                    .map(|(at, own, text)| json!({"type": "message", "role": if *own { "assistant" } else { "user" }, "created_at": EPOCH_S + at / S,
-                        "content": [{"type": if *own { "output_text" } else { "input_text" }, "text": text}]}))
+                let message = |at: u64, role: &str, kind: &str, text: &str| (at, json!({"type": "message", "role": role, "created_at": EPOCH_S + at / S, "content": [{"type": kind, "text": text}]}));
+                let mut items: Vec<(u64, Value)> = session.items.iter().map(|(at, text)| message(*at, "user", "input_text", text))
+                    .chain(session.said.iter().map(|(at, text)| message(*at, "assistant", "output_text", text)))
+                    .chain(session.steps.iter().filter(|(at, _)| *at <= now).map(|(at, what)| match what {
+                        0 => message(*at, "assistant", "output_text", NARRATION),
+                        1 => (*at, json!({"type": "function_call", "created_at": EPOCH_S + at / S, "arguments": "{\"command\": \"ls\"}"})),
+                        _ => (*at, json!({"type": "function_call_output", "created_at": EPOCH_S + at / S, "output": ""})),
+                    }))
                     .collect();
+                items.sort_by_key(|(at, _)| *at);
+                let items: Vec<Value> = items.into_iter().rev().take(limit).map(|(_, item)| item).collect();
                 (200, json!({"data": items}))
             }
             ("GET", "resources") => (200, json!({"data": [{"type": "terminal", "metadata": {"running": !session.stopped}}]})),
             _ => {
                 let status = if session.busy_until > now { "running" } else { "idle" };
                 let updated = session.items.last().map_or(session.created_s, |(at, _)| EPOCH_S + at / S);
-                (200, json!({"id": id, "status": status, "runner_online": true, "harness": session.harness, "labels": {}, "updated_at": updated, "pending_elicitations": [],
+                (200, json!({"id": id, "status": status, "active_response_id": (session.busy_until > now).then_some("r1"), "runner_online": true, "harness": session.harness, "labels": {}, "updated_at": updated, "pending_elicitations": [],
                     "title": session.made["title"], "workspace": session.made["workspace"], "model_override": session.made["model_override"], "reasoning_effort": session.made["reasoning_effort"], "terminal_launch_args": session.made["terminal_launch_args"]}))
             }
         }
@@ -320,7 +333,7 @@ impl Amh {
             let id = format!("{:032x}", 0xabbf + self.sessions.len());
             std::fs::create_dir_all(sim.dir.join("mh/agents").join(&id)).expect("an agent folder");
             let harness = format!("{}-native", body["tool"].as_str().unwrap_or_default());
-            self.sessions.insert(id.clone(), Session { harness, items: vec![], said: vec![], to_answer: vec![], said_same: vec![], pending: vec![], created_s: EPOCH_S + now / S, busy_until: 0, keys: Some(vec![]), made: body.clone(), stopped: false });
+            self.sessions.insert(id.clone(), Session { harness, items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], said_same: vec![], pending: vec![], created_s: EPOCH_S + now / S, busy_until: 0, keys: Some(vec![]), made: body.clone(), stopped: false });
             self.joins(sim, &id);
             return json!({"ok": {"id": id}});
         }
@@ -450,6 +463,10 @@ impl Amh {
                 Some((_, text)) if text.contains("You replace the agent") => {}
                 _ => wrong.push(format!("the fresh agent {name} of task{n} did not get its first prompt first")),
             }
+        }
+        let early = self.zulip.posts.iter().filter(|post| post.sender == zulip::BOT && post.content.contains(NARRATION)).count();
+        if last && early > 0 {
+            wrong.push(format!("the human got {early} times what an agent said in the middle of a turn"));
         }
         for (n, homes) in self.homes.iter().enumerate() {
             let (said, shown) = self.same_words(n);
@@ -582,7 +599,10 @@ impl World for Amh {
                 });
                 let said_same: Vec<String> = self.sessions.values().flat_map(|s| s.said_same.clone()).collect();
                 let known = self.sessions.get_mut(&session).expect("a session");
-                if !known.pending.is_empty() {
+                if now <= known.step_until && !known.pending.is_empty() {
+                    let at = known.step_until + MS;
+                    self.plan(sim, at, Event::Read { session });
+                } else if !known.pending.is_empty() {
                     let (_, text) = known.pending.remove(0);
                     sim.note(&format!("agent {session} reads {:?}", text.chars().take(80).collect::<String>()));
                     // The first prompt of a fresh agent names the files with the human's words; the agent answers what is open there.
@@ -600,7 +620,21 @@ impl World for Amh {
                     let turn = if self.rate.contains_key("busy") && sim.rng.chance(300) { 400 * S } else { 40 * S };
                     known.busy_until = known.busy_until.max(now + sim.rng.between(2 * S, turn));
                     let at = known.busy_until;
+                    if self.rate.contains_key("talk") && known.keys.is_none() {
+                        let step = now + sim.rng.between(MS, at - now);
+                        self.plan(sim, step, Event::Step { session: session.clone() });
+                    }
                     self.plan(sim, at, Event::TurnEnd { session });
+                }
+            }
+            Event::Step { session } => {
+                let known = self.sessions.get_mut(&session).expect("a session");
+                // Words and the command come within seconds, the command's end up to minutes later; all before the turn ends.
+                if !known.stopped && known.step_until < now && known.busy_until > now + 30 * S {
+                    let command = now + sim.rng.between(MS, 5 * S);
+                    let gave = command + sim.rng.between(MS, 20 * S);
+                    known.steps.extend([(now, 0), (command, 1), (gave, 2)]);
+                    known.step_until = gave;
                 }
             }
             Event::TurnEnd { session } => {
@@ -748,7 +782,7 @@ fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool, V
     let mut sim = Sim::new(dir, 1, Config { switch_every: 0, stall_per_mille: 0, stall_max: 0 }).expect("a simulation");
     sim.trace = std::fs::File::create(dir.join("trace")).ok();
     let mut world = world(amh, shim, dir);
-    world.sessions.insert(MANAGER.to_owned(), Session { harness: "claude-native".to_owned(), items: vec![], said: vec![], to_answer: vec![], said_same: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: None, made: Value::Null, stopped: false });
+    world.sessions.insert(MANAGER.to_owned(), Session { harness: "claude-native".to_owned(), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], said_same: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: None, made: Value::Null, stopped: false });
     world.start_daemon(&mut sim);
     let (work, prompt) = (dir.join("work").display().to_string(), dir.join("work/prompt.md").display().to_string());
     for n in 0..N_AGENTS {
@@ -784,7 +818,7 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
     let mut world = world(&options.amh, &options.shim, dir);
     world.other = options.other.clone();
     for (id, harness, on_harness, made) in sessions {
-        world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: vec![], said: vec![], to_answer: vec![], said_same: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new), made: made.clone(), stopped: false });
+        world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], said_same: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new), made: made.clone(), stopped: false });
         if id != MANAGER {
             world.names.push(id.clone());
             world.homes.push(vec![id.clone()]);
