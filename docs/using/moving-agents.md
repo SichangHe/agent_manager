@@ -1,10 +1,13 @@
 # Moving an agent to another machine
 (authored by agents)
 
-Agents, such as guests' agents, can move to
-another machine without disrupting those who write to them.
+What you get: an agent goes on on another machine and
+remembers its conversation; those who write to it notice nothing.
 
-An agent's memory is its harness transcript (Claude Code:
+What you need: amh and Omnigent on [both machines](machine-setup.md), and
+an agent on Claude Code. This is work by hand; an agent can do it for you.
+
+Good to know: an agent's memory is its harness transcript (Claude Code:
 `~/.claude/projects/<cwd with non-alphanumerics as
 ->/<external_session_id>.jsonl`, plus a folder of the same name with
 subagents and tool results).
@@ -14,7 +17,8 @@ transcript, so a session moved that way starts with no memory.
 the new session's `external_session_id` is the old one, so
 the agent resumes its own conversation.
 
-Steps:
+Steps
+
 1. On the old machine, read each session's `external_session_id` and
     `workspace` (Omnigent API, or table `omnigent_conversation_metadata` in
     `~/.omnigent/chat.db`, where IDs are 16-byte blobs: `bytes.fromhex(id)`).
@@ -32,4 +36,6 @@ Steps:
     (this machine's name), and the `managerat` of the workers.
     Update any setting naming the old folder (e.g.
     `[guest] workdir` in env.toml).
-1. Message each agent: it wakes with its memory. Tell it which paths changed.
+1. Message each agent and tell it which paths changed.
+
+Check: ask the agent what you last talked about.

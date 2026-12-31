@@ -21,6 +21,8 @@ Write each line exactly in this form, with nothing after it.
 
 Steps
 
+1. Start the task that shall get the mail: `amh new ci_fixer "Wait for
+    mails about failed tests and fix what they report."`
 1. Add a rule to `config.toml`:
     ```toml
     [mail_route.failed_tests]

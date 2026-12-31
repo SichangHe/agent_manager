@@ -99,6 +99,7 @@ EOF
     fi
 fi
 # The watcher runs as a user service (Linux with systemd), but only when there is an amh that starts: systemd would restart a missing one for ever.
+# It names amh by its full path: the PATH of a login `sh` may lack $bin_dir when the user sets PATH in ~/.zshrc or ~/.bashrc.
 # A login shell starts it, so a per-host XDG_STATE_HOME set in the shell profile (hosts sharing one home) applies.
 unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 if ! "$bin_dir/amh" --help >/dev/null 2>&1; then
@@ -107,7 +108,7 @@ else
 if [ "$(uname -s)" = Linux ] && command -v systemctl >/dev/null 2>&1 && [ ! -f "$unit_dir/amh-watch.service" ] \
     && [ ! -f "$state/amhd.client" ]; then
     mkdir -p "$unit_dir"
-    printf '[Unit]\nDescription=amh watcher: Zulip intake and delivery to agents on this machine\nAfter=network-online.target\n\n[Service]\nExecStart=/bin/sh -lc "exec amh manager watch"\nRestart=always\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n' > "$unit_dir/amh-watch.service"
+    printf '[Unit]\nDescription=amh watcher: Zulip intake and delivery to agents on this machine\nAfter=network-online.target\n\n[Service]\nExecStart=/bin/sh -lc "exec \\"$0\\" manager watch" "%s"\nRestart=always\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n' "$bin_dir/amh" > "$unit_dir/amh-watch.service"
     echo "wrote $unit_dir/amh-watch.service"
 fi
 # A machine on the amh daemon (amhd.service, which conflicts with amh-watch.service) keeps it.

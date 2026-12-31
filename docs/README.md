@@ -10,9 +10,8 @@ Commands are explained by `amh --help`, not here.
 
 - set up
     - [settings](using/settings.md): the 2 settings files
-    - [machine setup](using/machine-setup.md): add another machine
-    - [several machines](using/several-machines.md): how agents on
-        different machines reach each other
+    - [machine setup](using/machine-setup.md): add another machine, so that
+        agents on all of them message each other
     - [moving agents](using/moving-agents.md): take an agent to
         another machine with its memory
 - talk to agents

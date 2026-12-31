@@ -15,8 +15,9 @@ Steps
     `guest-ana`, with ONLY the guest, yourself and amh's bot:
     whatever anybody else posts there counts as the guest's.
 1. Make a folder for their files, e.g. `/home/you/guests/ana`.
-1. In `env.toml`, with the guest's numeric Zulip user ID ([where to
-    find it](zulip.md)):
+1. Find the guest's numeric Zulip user ID: in Zulip in your browser,
+    open a direct message with them; it is `12345` in `#narrow/dm/12345-Ana`.
+1. In `env.toml`:
     ```toml
     [guest.ana]
     name = "ana"
@@ -37,9 +38,14 @@ How it goes
     - `lobby_topics = "a, b"` names other topics for that
 - files the guest uploads: their agent can fetch them only with
     the API key of the guest's own Zulip account, so that
-    it gets nobody else's files.
-    Put that login into a file like `zulip.env` and name it:
-    `fetch_env_file = "/home/you/ana.env"`. Without it, let the guest send text
+    it gets nobody else's files. Put that login into a file only you can read:
+    ```sh
+    ZULIP_SITE=https://you.zulipchat.com
+    ZULIP_BOT_EMAIL=ana@example.com
+    ZULIP_BOT_API_KEY=...
+    ```
+    and name it: `fetch_env_file = "/home/you/ana.env"`.
+    Without it, let the guest send text
 - `paused = "true"` stops all answers to this guest
 - `amh task priorities --guests` shows the guests' tasks, which
     your own list leaves out

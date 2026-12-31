@@ -3,7 +3,7 @@
 
 - set up: [using Zulip](../using/zulip.md)
 - related: [new chats](new-chats.md), [guests](guests.md),
-    [several machines](../using/several-machines.md)
+    [several machines](several-machines.md)
 - `human.transport = "zulip"` switches all human updates from SMTP to Zulip
 - the human can choose to hear from Claude agents only, and to
     have only Claude make top level decisions

@@ -5,7 +5,6 @@ What you get: agents on all your machines message each other with
 the same commands, through a Zulip channel.
 One machine is the main one: it takes in your email, runs
 [scheduled jobs](scheduled-jobs.md) and passes on what belongs to no task.
-[More on this](several-machines.md)
 
 What you need: [Zulip](zulip.md) working on the first machine; there,
 your settings in `~/.config/amh/config.toml`.
@@ -47,6 +46,14 @@ Steps for each new machine
 Check: `echo hello | amh tell agent main_manager.md --from test` prints
 `sent through Zulip`, and the main manager gets it within about 10 seconds.
 
+How it goes
+
+- your Zulip messages and email reach only the main machine;
+    its main manager passes on what belongs to a task elsewhere
+- a message to a task that no machine confirms within 15 minutes:
+    the sender is told; it may still have arrived
+- `--attach FILE` sends files along, up to 25 MB each
+
 Start a task on another machine:
 `amh task start NEW.md --beside TASK.md --dir DIR --prompt FILE`, where
 TASK.md is any task there.
@@ -85,3 +92,5 @@ set `runner.idle_timeout_s` in Omnigent's settings.
     Look at `amh settings check` BEFORE you update a machine that
     agents depend on: a new amh may need new settings
 - [remove amh](../../README.md#remove-it)
+
+[How it works](../internals/several-machines.md)

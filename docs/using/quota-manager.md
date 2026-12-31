@@ -16,7 +16,23 @@ What you need
     - amh reads its management interface, so set a management key there
     - we use a build of our own; amh was not tried with a released one
     - check yourself whether your provider's terms allow such a proxy
-- Claude Code and Codex set up to use that proxy
+- Claude Code and Codex set up to use that proxy, with one of the `api-keys`
+    of the proxy's own `config.yaml` as KEY and its port, here 8317
+    - Claude Code, in `~/.claude/settings.json`:
+        ```json
+        {"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:8317", "ANTHROPIC_AUTH_TOKEN": "KEY"}}
+        ```
+    - Codex, in `~/.codex/config.toml`, with KEY in
+        the environment variable `PROXY_KEY`:
+        ```toml
+        model_provider = "proxy"   # above every [section]
+
+        [model_providers.proxy]
+        name = "proxy"
+        base_url = "http://127.0.0.1:8317/v1"
+        env_key = "PROXY_KEY"
+        wire_api = "responses"
+        ```
 
 Steps
 

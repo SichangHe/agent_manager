@@ -23,7 +23,7 @@ code (before you change it: [past problems](../past-problems/changing-amh.md))
 
 modules
 - agents on several machines through the agents'
-    Zulip channel (`src/remote.rs`): `docs/using/several-machines.md`;
+    Zulip channel (`src/remote.rs`): `docs/internals/several-machines.md`;
     another machine's setup: `docs/using/machine-setup.md`
 - Zulip (`src/zulip.rs`): human updates, uploads, task-topic replies,
     replacement deletion, and retained email migration aliases

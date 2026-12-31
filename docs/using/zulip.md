@@ -46,5 +46,5 @@ How to use it
     the others report to their manager
 - read aloud and dictate: the [voice app](../../zulip-voice/README.md)
 
-More: [other people](guests.md), [several machines](several-machines.md),
+More: [other people](guests.md), [several machines](machine-setup.md),
 [how it works](../internals/zulip.md)

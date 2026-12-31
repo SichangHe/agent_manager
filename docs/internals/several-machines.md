@@ -1,4 +1,4 @@
-# Agents on several machines
+# How agents on several machines reach each other
 (authored by agents)
 
 - agents on several machines: `src/remote.rs`
@@ -64,4 +64,4 @@
         its manager passes on what belongs to another machine's task
     - a task started on a machine records `machine: NAME`
         (bot email without `-bot@SITE`) when the channel is on
-    - setting up another machine: `docs/using/machine-setup.md`
+    - setting up another machine: [machine setup](../using/machine-setup.md)
