@@ -51,6 +51,10 @@ fn strip(object: &mut Object) {
     for key in ["Metadata", "PieceInfo", "LastModified"] {
         dict.remove(key.as_bytes());
     }
+    // MuPDF names itself here too. Elsewhere, "Info" can be the name of a picture or font.
+    if dict.has_type(b"Catalog") {
+        dict.remove(b"Info");
+    }
     dict.iter_mut().for_each(|(_, value)| strip(value));
 }
 
@@ -124,7 +128,7 @@ mod tests {
             "PieceInfo" => dictionary! {"Tool" => Object::string_literal("ourlogin")},
         });
         doc.objects.insert(pages, dictionary! {"Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1}.into());
-        let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages, "Metadata" => xmp});
+        let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages, "Metadata" => xmp, "Info" => dictionary! {"Producer" => Object::string_literal("InnerTool 1.0")}});
         let info = doc.add_object(dictionary! {"Author" => Object::string_literal("OurLogin"), "Producer" => Object::string_literal("SomeTool 1.0")});
         doc.add_object(Object::string_literal("left over /home/x"));
         doc.trailer.set("Root", catalog);
@@ -139,7 +143,7 @@ mod tests {
     fn metadata_goes_and_pages_stay() -> Result<(), String> {
         let before = pdf(|_, _| ())?;
         let after = cleaned(&before, &ours())?;
-        for word in ["OurLogin", "ourlogin", "/home/", "SomeTool", "PieceInfo"] {
+        for word in ["OurLogin", "ourlogin", "/home/", "SomeTool", "InnerTool", "PieceInfo"] {
             assert!(contains(&before, word.as_bytes()), "{word} was not there before");
             assert!(!contains(&after, word.as_bytes()), "{word} is left");
         }
