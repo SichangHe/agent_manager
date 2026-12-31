@@ -15,7 +15,7 @@ const MANAGER: &str = "manager";
 const N_AGENTS: usize = 3;
 
 /// Faults and how many of 1000 chances they take in a seed that has them.
-const FAULTS: [&str; 18] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace", "disk_full", "disk_error", "busy", "talk"];
+const FAULTS: [&str; 19] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace", "disk_full", "disk_error", "busy", "talk", "idle"];
 
 struct Session {
     harness: String,
@@ -116,6 +116,8 @@ struct Amh {
     calm_at: u64,
     /// How often a write or sync fails with the fault `disk_error`.
     bad_per_million: u64,
+    /// Agents have large contexts, and messages also come after an hour of silence.
+    idle: bool,
     /// Until then Omnigent takes connections and never answers.
     outage: (u64, u64),
     wrong: Vec<String>,
@@ -301,8 +303,9 @@ impl Amh {
             ("GET", "resources") => (200, json!({"data": [{"type": "terminal", "metadata": {"running": !session.stopped}}]})),
             _ => {
                 let status = if session.busy_until > now { "running" } else { "idle" };
-                let updated = session.items.last().map_or(session.created_s, |(at, _)| EPOCH_S + at / S);
-                (200, json!({"id": id, "status": status, "active_response_id": (session.busy_until > now).then_some("r1"), "runner_online": true, "harness": session.harness, "labels": {}, "updated_at": updated, "pending_elicitations": [],
+                let last_s = session.items.last().into_iter().chain(session.said.last()).map(|(at, _)| EPOCH_S + at / S).max();
+                let updated = last_s.unwrap_or(session.created_s).max(if self.idle { EPOCH_S } else { 0 });
+                (200, json!({"id": id, "status": status, "active_response_id": (session.busy_until > now).then_some("r1"), "runner_online": true, "harness": session.harness, "labels": {}, "updated_at": updated, "pending_elicitations": [], "last_total_tokens": self.idle.then_some(150_000),
                     "title": session.made["title"], "workspace": session.made["workspace"], "model_override": session.made["model_override"], "reasoning_effort": session.made["reasoning_effort"], "terminal_launch_args": session.made["terminal_launch_args"]}))
             }
         }
@@ -468,7 +471,7 @@ impl Amh {
         }
         for (n, name) in self.names.iter().enumerate().filter(|(n, name)| self.homes[*n].first() != Some(name)) {
             match self.sessions[name].items.first() {
-                Some((_, text)) if text.contains("You replace the agent") => {}
+                Some((_, text)) if text.contains("You replace the agent") || text.contains("You take over this task") => {}
                 _ => wrong.push(format!("the fresh agent {name} of task{n} did not get its first prompt first")),
             }
         }
@@ -487,7 +490,7 @@ impl Amh {
         for (n, wish) in self.wishes.iter().enumerate() {
             let came = |id: &str| self.sessions[id].items.iter().filter(|(_, item)| item.contains(&wish.text)).count();
             let (own, manager) = (self.homes[wish.agent].iter().map(|id| came(id)).max().unwrap_or(0), came(MANAGER));
-            let word = format!("<{}>", wish.text.split_whitespace().next().unwrap_or_default());
+            let word = format!("<{}>", wish.text.split_whitespace().find(|word| word.starts_with("wish-")).unwrap_or_default());
             let answers = self.zulip.posts.iter().filter(|post| post.sender == zulip::BOT && post.content.contains(&word)).count();
             let same = self.homes[wish.agent].iter().any(|id| self.sessions[id].said_same.iter().any(|said| word[1..].starts_with(said.as_str())));
             // The manager gets it only when its agent gave no answer for long: the agents here are never gone.
@@ -762,20 +765,20 @@ fn environment(dir: &Path) -> Vec<(&'static str, String)> {
     vec![("HOME", at("home")), ("PATH", at("bin")), ("TMPDIR", at("tmp")), ("AMH_STATE_DIR", at("state")), ("AMH_CFG_DIR", at("cfg")), ("TZ", "UTC".into())]
 }
 
-fn write_settings(dir: &Path) {
+fn write_settings(dir: &Path, more: &str) {
     let q = |path: &str| Value::from(dir.join(path).display().to_string());
     let settings = format!(
         "work_logs = {}\nmain_manager = \"omnigent://manager\"\n\n[mail]\nagent_address = \"sim@localhost.invalid\"\nhuman_address = \"sim@localhost.invalid\"\n\n[omnigent]\nurl = \"http://127.0.0.1:7001\"\ntoken = \"\"\n\n[fallback]\ncodex_to_claude = false\nproxy_url = \"http://127.0.0.1:7001\"\n\n[quota]\nproxy_url = \"http://127.0.0.1:7001\"\n\n[launch]\nharness = \"meta_harness\"\nharness_tools = \"codex\"\n\n[meta_harness]\ndir = {}\n\n[human]\ntransport = \"zulip\"\n\n[zulip]\nenv_file = {}\nhuman_id = \"7\"\nstream_id = \"1\"\n",
         q("root"), q("mh"), q("state/zulip.env")
     );
     std::fs::write(dir.join("state/zulip.env"), "ZULIP_BOT_EMAIL=bot@sim.invalid\nZULIP_BOT_API_KEY=x\nZULIP_SITE=https://127.0.0.1:7002\n").expect("settings");
-    std::fs::write(dir.join("state/env.toml"), settings).expect("settings");
+    std::fs::write(dir.join("state/env.toml"), settings + more).expect("settings");
 }
 
 fn world(amh: &Path, shim: &Path, dir: &Path) -> Amh {
     Amh {
         zulip: zulip::Zulip::default(), wishes: vec![], amh: amh.to_owned(), other: None, shim: shim.to_owned(), env: environment(dir), events: vec![], sessions: BTreeMap::new(), names: vec![], homes: vec![], replaces: vec![], daemon: None, daemon_runs: 0,
-        commands: HashMap::new(), tells: vec![], rate: HashMap::new(), calm: true, calm_at: 0, bad_per_million: 0, outage: (0, 0), wrong: vec![], late: vec![], counts: BTreeMap::new(), done: false, quiet_checks: 0,
+        commands: HashMap::new(), tells: vec![], rate: HashMap::new(), calm: true, calm_at: 0, idle: false, bad_per_million: 0, outage: (0, 0), wrong: vec![], late: vec![], counts: BTreeMap::new(), done: false, quiet_checks: 0,
     }
 }
 
@@ -794,7 +797,7 @@ fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool, V
         std::os::unix::fs::symlink("/bin/sh", dir.join("bin/sh")).ok();
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("a stand-in");
     }
-    write_settings(dir);
+    write_settings(dir, "");
     let mut sim = Sim::new(dir, 1, Config { switch_every: 0, stall_per_mille: 0, stall_max: 0 }).expect("a simulation");
     sim.trace = std::fs::File::create(dir.join("trace")).ok();
     let mut world = world(amh, shim, dir);
@@ -829,7 +832,7 @@ struct Outcome {
 fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)], dir: &Path) -> Outcome {
     let _ = std::fs::remove_dir_all(dir);
     copy(&options.template, dir);
-    write_settings(dir);
+    write_settings(dir, "");
     let mut dice = Rng(seed ^ 0x5eed);
     let mut world = world(&options.amh, &options.shim, dir);
     world.other = options.other.clone();
@@ -843,7 +846,8 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
     for fault in FAULTS {
         let on = match &options.only {
             Some(only) => only.split(',').any(|name| name == fault),
-            None => options.off.as_deref() != Some(fault) && dice.chance(400),
+            // An hour of simulated silence costs 10 times the rest of a run, so only some seeds have it.
+            None => options.off.as_deref() != Some(fault) && dice.chance(if fault == "idle" { 100 } else { 400 }),
         };
         if on {
             let rate = match fault {
@@ -855,6 +859,10 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
         }
     }
     world.calm = false;
+    world.idle = world.rate.contains_key("idle");
+    if world.idle {
+        write_settings(dir, "\n[renew]\nidle_min = 50\nagents = \"*\"\n");
+    }
     world.zulip.first = 1000;
     let config = Config { switch_every: *dice.pick(&[0, 3, 30, 300]), stall_per_mille: world.rate.get("stall").map_or(0, |_| 20), stall_max: *dice.pick(&[10 * MS, S, 20 * S]) };
     let mut sim = Sim::new(dir, seed, config).expect("a simulation");
@@ -919,6 +927,23 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
         let from = dice.below(10 * S);
         world.outage = (from, from + *dice.pick(&[60, 900, 1800]) * S);
         world.calm_at = world.calm_at.max(world.outage.1);
+    }
+    // Later messages, around when the provider forgets the context: the agent has written its records, or not, or a fresh one starts.
+    if world.idle {
+        let later = dice.between(55, 130) * 60 * S;
+        for n in world.tells.len()..world.tells.len() + dice.between(1, 4) as usize {
+            let agent = dice.below(N_AGENTS as u64) as usize;
+            world.tells.push(Tell { agent, text: format!("sim-{n}-later. Go on."), from: "sender0".into(), proc: None, code: None, after: None, n_homes: 0 });
+            let at = later + dice.below(spread);
+            world.plan(&mut sim, at, Event::Tell(n));
+        }
+        for n in world.wishes.len()..world.wishes.len() + dice.below(3) as usize {
+            let agent = dice.below(N_AGENTS as u64) as usize;
+            world.wishes.push(Wish { agent, text: format!("wish-{n}-later. Please do it."), posted: None });
+            let at = later + dice.below(spread);
+            world.plan(&mut sim, at, Event::Human(n));
+        }
+        world.calm_at = world.calm_at.max(later + spread + 60 * S);
     }
     let calm_at = world.calm_at;
     world.plan(&mut sim, calm_at, Event::Calm);
