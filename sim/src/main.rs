@@ -863,7 +863,7 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
         let on = match &options.only {
             Some(only) => only.split(',').any(|name| name == fault),
             // An hour of simulated silence costs 10 times the rest of a run, so only some seeds have it.
-            None => options.off.as_deref() != Some(fault) && dice.chance(if fault == "idle" { 100 } else { 400 }),
+            None => options.off.as_deref() != Some(fault) && dice.chance(if fault == "idle" { 30 } else { 400 }),
         };
         if on {
             let rate = match fault {

@@ -721,7 +721,8 @@ pub fn human_try(state_dir: &Path, key: &str, recipient: &str, text: &str, send:
     };
     let (body, maybe_before) = match begin() {
         Ok(begun) => begun,
-        Err(error) => return Tried::Not(error),
+        // A fault of our own database is no refusal of the agent: try again, and nobody else gets the message.
+        Err(error) => return Tried::Unknown(error),
     };
     let posted_s = std::cell::Cell::new(now_s());
     match send(&body, &posted_s) {
