@@ -7,7 +7,8 @@ above: [all bugs](../BUGS.md)
 - symptom: "next message" at the last message gave a tick and nothing more, so the app seemed to hang
 - cause: the answer (end, no earlier message, no message of others) was only shown on the screen
 - fix: both apps ask for the cue `nothing` or `no_earlier`, which the core says in words. It is not said again after it was cut (`only_now`): after a switch it would be about the wrong thread
-- kept fixed by: shared scenarios `skip_past_the_last_message_says_so`, `skip_before_the_first_message_says_so`; core `a_skip_that_finds_nothing_says_so`
+- first try: every empty skip queued the sentence, and the next reading waited behind 3 of them (amh.nvim `tests/fixes_reading.lua` failed in 5 of 15 runs); now it is said once while it plays or waits
+- kept fixed by: shared scenarios `skip_past_the_last_message_says_so`, `skip_before_the_first_message_says_so`; core `a_skip_that_finds_nothing_says_so`, `empty_skips_in_a_row_are_answered_once`
 
 ## "Previous message" went only to the beginning of the current one
 - symptom: a skip back from the first chunk of a message must reach the message before it, not restart the current one

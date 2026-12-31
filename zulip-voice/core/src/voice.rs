@@ -539,6 +539,8 @@ impl Core {
             // a generic error sound tells nothing: a problem is said by name (`UploadFailed`, ...), never as a generic error
             Ev::Cue(Earcon::Error) => self.log("cue Error not played: a generic error says nothing (the shell names the problem)"),
             Ev::Cue(Earcon::Reload) if !self.on => self.log("cue Reload not played: voice control is off"),
+            // Several empty skips in a row: once is enough, and the reading asked for next must not wait behind repetitions.
+            Ev::Cue(Earcon::Nothing | Earcon::NoEarlier) if self.cur_sound.is_some() && self.cur_notice.as_ref().is_some_and(|(p, _)| only_now(p)) || self.jobs.iter().any(|j| matches!(j, Job::Sound(Sound::Say(p)) if only_now(p))) => self.log("cue not played: it is being said"),
             Ev::Cue(e) => { if self.dictating || self.s.is_some() || self.speaking() { self.log(&format!("cue {e:?} not played: the human is in an input session")); } else { self.earcon(e); } }
             Ev::Conn(c) => self.on_conn(c),
             Ev::QueueEnd => { if self.dictating || self.s.is_some() || self.speaking() { self.log("end of messages: no beep, the human is in an input session"); } else { self.sound(Sound::Earcon(Earcon::End)); } }

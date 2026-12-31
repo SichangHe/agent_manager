@@ -2993,3 +2993,15 @@ fn a_skip_that_finds_nothing_says_so() {
         }
     }
 }
+
+/// Several empty skips in a row queued the same sentence again and again, and the reading asked for next waited behind them.
+#[test]
+fn empty_skips_in_a_row_are_answered_once() {
+    let mut e = env(); e.start();
+    let said = |e: &Env| e.acts.iter().filter(|(_, a)| matches!(a, Act::Sound { sound: Sound::Say(_), .. }) && format!("{a:?}").contains("nothing new to play")).count();
+    for _ in 0..4 { e.ev(Ev::Cue(Earcon::Nothing)); e.after(100); }
+    e.after(10_000);
+    assert_eq!(said(&e), 1, "{}", e.acts());
+    e.ev(Ev::Cue(Earcon::Nothing)); e.after(10_000);
+    assert_eq!(said(&e), 2, "the next one is answered again: {}", e.acts());
+}
