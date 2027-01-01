@@ -2126,10 +2126,10 @@ pub fn run(values: &Value) -> Result<u8, String> {
             if named.is_empty() && !values["task"].is_null() && values["task"] != serde_json::json!([]) {
                 return Err("amh: the task names cannot be read; nothing was closed".to_owned());
             }
-            if named.len() > 1 {
+            if named.len() > 1 || (flag("elsewhere") && !named.is_empty()) {
                 let caller = store.own(text("task_file")).ok();
                 let tag = caller.as_ref().map_or_else(|| settings::get(&settings, "main_manager_task").trim_end_matches(".md"), |me| me.tag());
-                let (closed, refused) = agents::close_tasks(&settings, &store, &named, caller.as_ref().map(|me| me.name.as_str()), (!flag("no_email")).then_some(tag))?;
+                let (closed, refused) = agents::close_tasks(&settings, &store, &named, caller.as_ref().map(|me| me.name.as_str()), (!flag("no_email")).then_some(tag), flag("elsewhere"))?;
                 say(&format!("closed {}: {}\n", closed.len(), closed.join(", ")));
                 return match refused.is_empty() {
                     true => Ok(0),
@@ -2573,9 +2573,22 @@ pub fn run(values: &Value) -> Result<u8, String> {
             format!("{name} now runs at {new}\n")
         }
         ("agent", "move") => {
-            let name = work::task_name(need("who"));
-            let new = agents::move_to_meta_harness(&settings, &store, &crate::meant::Meant::of(&store.load(&name)?))?;
-            format!("{name} now runs at {new}\n")
+            let mut refused = Vec::new();
+            for who in many("who") {
+                let name = work::task_name(who);
+                let moved = store.load(&name).and_then(|task| {
+                    let meant = crate::meant::Meant::of(&task);
+                    if flag("back") { agents::move_to_omnigent(&settings, &store, &meant) } else { agents::move_to_meta_harness(&settings, &store, &meant) }
+                });
+                match moved {
+                    Ok(new) => say(&format!("{name} now runs at {new}\n")),
+                    Err(why) => refused.push(why),
+                }
+            }
+            if !refused.is_empty() {
+                return Err(refused.join("\n"));
+            }
+            String::new()
         }
         ("agent", "folder") => {
             let task = store.load(&work::task_name(need("who")))?;

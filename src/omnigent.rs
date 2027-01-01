@@ -223,7 +223,8 @@ fn api_traced(
     let url = format!("{base}{path}");
     let agent: ureq::Agent = crate::http::builder()
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(30)))
+        // An import reads and stores a whole conversation.
+        .timeout_global(Some(Duration::from_secs(if path == IMPORT { 300 } else { 30 })))
         .build()
         .into();
     let token = settings
@@ -1323,6 +1324,37 @@ pub fn session_model(session: &Value) -> Option<&str> {
     given
         .or_else(|| session["model_override"].as_str())
         .filter(|model| !model.is_empty())
+}
+
+/// Where Omnigent makes a session from a conversation on a host's disk.
+const IMPORT: &str = "/v1/imports/local";
+
+/// Make a session that goes on with Claude Code's conversation `native`, which no session may have yet; its first message starts it. Returns its address.
+pub fn import_claude(settings: &Settings, native: &str, model: &str, effort: &str, workdir: &str, title: &str) -> Result<String, String> {
+    let hosts = api(settings, "GET", "/v1/hosts", None)?;
+    let online: Vec<&Value> = hosts["hosts"].as_array().into_iter().flatten().filter(|host| host["status"] == "online").gather();
+    let &[host] = &online[..] else {
+        return Err(format!("Omnigent has {} online hosts; need exactly one", online.len()));
+    };
+    let answer = api(settings, "POST", IMPORT, Some(&json!({"host_id": host["host_id"], "source": "claude", "session_id": native})))?;
+    let id = answer["sessions"][0]["session_id"].as_str().ok_or_else(|| format!("Omnigent did not take the conversation {native}: {answer}"))?;
+    let address = format!("{PREFIX}{id}");
+    let set = || {
+        // Claude Code finds a conversation only from the folder it was held in.
+        let made = api(settings, "GET", &format!("/v1/sessions/{id}?include_items=false"), None)?;
+        if made["workspace"] != workdir {
+            return Err(format!("Omnigent would start it in {} instead of {workdir}", made["workspace"]));
+        }
+        let wanted = json!({"title": title, "model_override": model, "reasoning_effort": effort, "terminal_launch_args": launch_args("claude", model)});
+        api(settings, "PATCH", &format!("/v1/sessions/{id}"), Some(&wanted))
+    };
+    match set() {
+        Ok(_) => Ok(address),
+        Err(error) => {
+            let _ = retire(settings, &address);
+            Err(error)
+        }
+    }
 }
 
 /// The launch arguments: no prompts and no sandbox, and for Codex the model itself, which Omnigent cannot drop.

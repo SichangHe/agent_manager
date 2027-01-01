@@ -7,7 +7,7 @@ use std::sync::Mutex;
 pub const QUIET_S: i64 = 3 * 60;
 
 /// Where Claude Code keeps session `id`'s transcript, found once per session.
-fn transcript(id: &str) -> Option<PathBuf> {
+pub fn transcript(id: &str) -> Option<PathBuf> {
     static FOUND: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
     if let Some(path) = FOUND.lock().ok()?.iter().find(|(known, _)| known == id).map(|(_, p)| p.clone()) {
         return Some(path);

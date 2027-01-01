@@ -372,7 +372,7 @@ impl Proxy {
     }
 }
 
-fn uuid4() -> Result<String, String> {
+pub fn uuid4() -> Result<String, String> {
     let mut b = [0u8; 16];
     fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))

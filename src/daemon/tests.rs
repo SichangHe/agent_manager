@@ -326,11 +326,14 @@ fn close_refuses_a_task_on_another_machine() -> Result {
     ].into();
     let task = crate::tasks::Task::parse("far.md", "---\nstatus: running\nmachine: far\nrunat: script:worker\npending_task_items: []\n---\n")?;
     store.save(&task)?;
-    let (closed, refused) = crate::agents::close_tasks(&settings, &store, &["far.md", "t.md"], None, None)?;
+    let (closed, refused) = crate::agents::close_tasks(&settings, &store, &["far.md", "t.md"], None, None, false)?;
     assert!(closed.is_empty() && refused.iter().any(|why| why.contains("machine far")), "{closed:?} {refused:?}");
     let alone = crate::agents::close_task(&settings, &store, &crate::meant::Meant::of(&task), true, false, false);
     assert!(alone.is_err_and(|why| why.contains("machine far")));
     assert!(store.load("far.md")?.is_active());
+    // Asked for by name, the record here is closed, and the far machine is left alone.
+    let (closed, refused) = crate::agents::close_tasks(&settings, &store, &["far.md"], None, None, true)?;
+    assert!(closed == ["far.md"] && refused.is_empty(), "{closed:?} {refused:?}");
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
@@ -341,7 +344,7 @@ fn close_refuses_an_unreachable_agent() -> Result {
     let settings = [("omnigent.url".into(), "http://127.0.0.1:9".into())].into();
     let task = crate::tasks::Task::parse("worker.md", "---\nstatus: running\nrunat: omnigent://worker\npending_task_items: []\n---\n")?;
     store.save(&task)?;
-    let (closed, refused) = crate::agents::close_tasks(&settings, &store, &["worker.md", "t.md"], None, None)?;
+    let (closed, refused) = crate::agents::close_tasks(&settings, &store, &["worker.md", "t.md"], None, None, false)?;
     assert!(closed.is_empty() && refused.iter().any(|why| why.contains("unreachable")), "{closed:?} {refused:?}");
     assert!(store.load("worker.md")?.is_active());
     std::fs::remove_dir_all(dir)?;
@@ -354,7 +357,7 @@ fn batch_close_waits_for_the_outbox() -> Result {
     let task = crate::tasks::Task::parse("worker.md", "---\nstatus: running\nrunat: script:worker\npending_task_items: []\n---\n")?;
     store.save(&task)?;
     let id = super::outbox::enqueue(&store.state_dir, task.address(), "still needed", "boss.md")?;
-    let close = || crate::agents::close_tasks(&Default::default(), &store, &["worker.md", "t.md"], None, None);
+    let close = || crate::agents::close_tasks(&Default::default(), &store, &["worker.md", "t.md"], None, None, false);
     let (closed, refused) = close()?;
     assert!(closed.is_empty() && refused.iter().any(|why| why.contains("undelivered message")), "{closed:?} {refused:?}");
     super::outbox::finish(&store.state_dir, &id, task.address(), 1, Ok(()));

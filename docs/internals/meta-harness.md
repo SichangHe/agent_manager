@@ -27,7 +27,15 @@
     - its Omnigent session is archived: when Omnigent wakes one,
         it writes the file anew from its own records, so
         later turns would be lost
-        - this is also why there is no way back with the conversation
+- `amh agent move --back TASK...` moves idle Claude agents to Omnigent with
+    their conversations (`agents::move_to_omnigent`)
+    - Omnigent imports a copy of the conversation under a new ID, as
+        it refuses IDs it knows, and the alternative, a forced import,
+        deletes the archived session; the original file stays as it was
+    - model, effort and launch arguments are set on the new session, as
+        an import has none
+    - `launch.*` settings are not looked at: to keep new agents of
+        such a task on Omnigent too, change those
 - `src/meta_harness.rs` answers calls about its agents in Omnigent's shape
     - an address stays `omnigent://ID`; the agent is Meta Harness's when
         its folder `agents/ID` exists there

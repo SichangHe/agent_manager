@@ -30,7 +30,7 @@ Omnigent
 
 Meta Harness
 - never message the old Omnigent session of a moved agent:
-    [no way back](../internals/meta-harness.md)
+    [the way back makes a new session](../internals/meta-harness.md)
 - 1 Codex program serves all its Codex agents, so
     1 heavy command can end all: each needs its own memory limit; prove it with
     `tests/codex_limits.sh` of Meta Harness on that machine

@@ -151,6 +151,19 @@ fn only_the_owning_machine_may_move_an_agent() -> Result<(), Box<dyn std::error:
 }
 
 #[test]
+fn a_copied_conversation_names_itself_and_keeps_every_line() -> Result<(), Box<dyn std::error::Error>> {
+    let (from, to) = (std::env::temp_dir().join(format!("amh-copy-{}", std::process::id())), std::env::temp_dir().join(format!("amh-copy-{}-to", std::process::id())));
+    // A conversation may quote its own file; what was said stays.
+    std::fs::write(&from, "{\"sessionId\":\"aa\",\"text\":\"see aa.jsonl: {\\\"sessionId\\\":\\\"aa\\\"}\"}\n{\"sessionId\":\"other\"}\n")?;
+    copy_conversation(&from, "aa", &to, "bb")?;
+    assert_eq!(std::fs::read_to_string(&to)?, "{\"sessionId\":\"bb\",\"text\":\"see aa.jsonl: {\\\"sessionId\\\":\\\"aa\\\"}\"}\n{\"sessionId\":\"other\"}\n");
+    assert!(copy_conversation(&from, "aa", &to, "cc").is_err(), "an existing file is never overwritten");
+    std::fs::remove_file(&from)?;
+    std::fs::remove_file(&to)?;
+    Ok(())
+}
+
+#[test]
 fn a_move_cannot_strand_a_first_prompt() -> Result<(), Box<dyn std::error::Error>> {
     let (store, settings) = moving_task("first")?;
     store.set_record("first:omnigent://old", r#"["prompt","message"]"#)?;
@@ -164,8 +177,8 @@ fn a_move_cannot_strand_a_first_prompt() -> Result<(), Box<dyn std::error::Error
 
 /// Move the idle agent of task `name` from Omnigent to Meta Harness with its conversation; returns its new address.
 ///
-/// There is no way back with the conversation: when Omnigent wakes a session, it writes the conversation's file anew from its own
-/// records, without what was said meanwhile. So the old session is archived, for nobody to wake it.
+/// When Omnigent wakes a session, it writes the conversation's file anew from its own records, without what was said meanwhile.
+/// So the old session is archived, for nobody to wake it; `move_to_omnigent` makes a new one.
 pub fn move_to_meta_harness(settings: &Settings, store: &Store, meant: &Meant) -> Result<String, String> {
     let failed = |error: String| format!("amh: {error}");
     let name = meant.task();
@@ -209,6 +222,71 @@ pub fn move_to_meta_harness(settings: &Settings, store: &Store, meant: &Meant) -
         eprintln!("amh: {name} moved, but its old session was not archived; never send it a message: {error}");
     }
     Ok(new)
+}
+
+/// Move the idle Claude agent of task `name` from Meta Harness to a new session of Omnigent with its conversation; returns its new address.
+///
+/// The session gets a copy of the conversation under an ID of its own: Omnigent takes no ID it knows, such as that of the session the
+/// agent had before Meta Harness, and the original stays as it was, whatever Omnigent does to the copy.
+pub fn move_to_omnigent(settings: &Settings, store: &Store, meant: &Meant) -> Result<String, String> {
+    let failed = |error: String| format!("amh: {error}");
+    let name = meant.task();
+    let task = meant.load(store)?;
+    if crate::remote::task_elsewhere(settings, &task) || crate::remote::task_retired(settings, &task) {
+        return Err(format!("amh: {name} belongs to machine {}; cannot move it here", task.field("machine").unwrap_or_default()));
+    }
+    let old = task.address().to_owned();
+    if !crate::meta_harness::runs(settings, omnigent::session(&old).map_err(failed)?) {
+        return Err(format!("amh: {name} does not run on Meta Harness"));
+    }
+    if crate::renew::pending(store, &old)? || crate::renew::starting(store, &old)? {
+        return Err(format!("amh: {name} has a handover in progress; try again after the first prompt arrives"));
+    }
+    let session = omnigent::session_value(settings, &old).map_err(failed)?;
+    let (state, evidence) = omnigent::classify(&session);
+    if !matches!(state, "ready" | "error") {
+        return Err(format!("amh: {name} is {state}, not idle; try again later ({evidence})"));
+    }
+    let [tool, model, effort, workdir] = work::relaunch(&session, None, None, None)?;
+    if tool != "claude" {
+        return Err(format!("amh: {name} runs on {tool}; only a Claude agent can go back with its conversation. `amh agent replace` gives it a fresh agent"));
+    }
+    let native = session["external_session_id"].as_str().unwrap_or_default();
+    let file = crate::flagged::transcript(native).ok_or_else(|| format!("amh: {name} has no conversation yet; use `amh agent replace`"))?;
+    // Never two programs on one conversation, nor a copy of half a line.
+    omnigent::stop(settings, &old).map_err(failed)?;
+    let fresh = crate::quota_observer::uuid4()?;
+    let copy = file.with_file_name(format!("{fresh}.jsonl"));
+    let made = copy_conversation(&file, native, &copy, &fresh)
+        .map_err(|error| format!("cannot copy {}: {error}", file.display()))
+        .and_then(|()| omnigent::import_claude(settings, &fresh, &model, &effort, &workdir, task.tag()));
+    let new = made.map_err(|error| {
+        let _ = fs::remove_file(&copy);
+        format!("amh: {name} was not moved; its agent {old} is stopped but keeps its conversation, and the next message wakes it there: {error}")
+    })?;
+    if !repoint(store, meant, &new)? {
+        let _ = omnigent::retire(settings, &new);
+        return Err(format!("amh: {name} changed agents or started a handover meanwhile; it was not moved. If {old} is still its agent, that one is stopped, and the next message wakes it"));
+    }
+    if let Err(error) = omnigent::retire(settings, &old) {
+        eprintln!("amh: {name} moved, but its old agent on Meta Harness was not put away: {error}");
+    }
+    Ok(new)
+}
+
+/// Copy Claude Code's conversation `id` at `from` to `to` as conversation `new`; each line names the conversation it belongs to.
+fn copy_conversation(from: &Path, id: &str, to: &Path, new: &str) -> std::io::Result<()> {
+    use std::io::{BufRead as _, Write as _};
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let (old, new) = (format!("\"sessionId\":\"{id}\""), format!("\"sessionId\":\"{new}\""));
+    let mut lines = std::io::BufReader::new(fs::File::open(from)?);
+    let mut out = std::io::BufWriter::new(fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to)?);
+    let mut line = String::new();
+    while lines.read_line(&mut line)? > 0 {
+        out.write_all(line.replace(&old, &new).as_bytes())?;
+        line.clear();
+    }
+    out.flush()
 }
 
 /// Whether a task's record names an agent and something still runs there.
@@ -565,10 +643,10 @@ fn only_there(settings: &Settings, task: &Task) -> Option<String> {
 }
 
 /// Why `task` is not closed together with others: only by a call of its own.
-fn only_alone(settings: &Settings, guests: &std::collections::BTreeSet<String>, task: &Task, caller: Option<&str>) -> Option<String> {
+fn only_alone(settings: &Settings, guests: &std::collections::BTreeSet<String>, task: &Task, caller: Option<&str>, elsewhere: bool) -> Option<String> {
     let why = if task.status() == "done" {
         return Some(format!("amh: {} is closed already", task.name));
-    } else if let Some(why) = only_there(settings, task) {
+    } else if let Some(why) = only_there(settings, task).filter(|_| !elsewhere) {
         return Some(why);
     } else if caller == Some(task.name.as_str()) || omnigent::own_address().is_ok_and(|own| own == task.address()) {
         "is your own task"
@@ -583,15 +661,17 @@ fn only_alone(settings: &Settings, guests: &std::collections::BTreeSet<String>, 
 }
 
 /// Close several finished tasks with one message to the human in the thread `tag`: returns the closed ones, and why others are not (or their agent still runs).
-pub fn close_tasks(settings: &Settings, store: &Store, names: &[&str], caller: Option<&str>, tag: Option<&str>) -> Result<(Vec<String>, Vec<String>), String> {
+/// With `elsewhere`, the records of other machines are closed here too, and nothing is done there: for tasks those machines do not have.
+pub fn close_tasks(settings: &Settings, store: &Store, names: &[&str], caller: Option<&str>, tag: Option<&str>, elsewhere: bool) -> Result<(Vec<String>, Vec<String>), String> {
     let mut names = names.to_vec();
     let mut seen = std::collections::BTreeSet::new();
     names.retain(|name| seen.insert(work::task_name(name)));
     let guests = crate::guest::guest_tasks(settings, &store.all()?);
     let (mut able, mut refused) = (Vec::new(), Vec::new());
     for name in names {
-        let checked = store.load(name).and_then(|task| match only_alone(settings, &guests, &task, caller) {
+        let checked = store.load(name).and_then(|task| match only_alone(settings, &guests, &task, caller, elsewhere) {
             Some(why) => Err(why),
+            None if crate::remote::task_elsewhere(settings, &task) => Ok(Meant::of(&task)),
             None => in_turn(settings, &task).map(|()| Meant::of(&task)),
         });
         match checked {
@@ -609,7 +689,7 @@ pub fn close_tasks(settings: &Settings, store: &Store, names: &[&str], caller: O
         for meant in able {
             let result = meant.confirm(store, &lock).and_then(|task| {
                 let (name, address) = (meant.task(), meant.address());
-                if let Some(why) = only_alone(settings, &guests, &task, caller) {
+                if let Some(why) = only_alone(settings, &guests, &task, caller, elsewhere) {
                     return Err(why);
                 }
                 if awaited.contains(address) {
@@ -632,6 +712,9 @@ pub fn close_tasks(settings: &Settings, store: &Store, names: &[&str], caller: O
     }
     let rules = crate::mail_routes::rules(settings).unwrap_or_default();
     for task in &closed {
+        if crate::remote::task_elsewhere(settings, task) {
+            continue;
+        }
         crate::request::say(&crate::mail_routes::still_named(&rules, &task.name));
         match omnigent::stop(settings, task.address()) {
             Err(error) if !error.starts_with("Omnigent answered 404") => {
