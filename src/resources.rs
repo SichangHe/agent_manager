@@ -295,7 +295,10 @@ pub fn act(values: &Value) -> Result<u8, String> {
             let text = values["pid"].as_str().unwrap_or_default();
             let found = text.parse().ok().filter(|pid| *pid > 1).and_then(process).ok_or_else(|| format!("amh: no process {text} runs here"))?;
             let program = crate::limits::command_of(found.pid);
-            let id = ledger.insert(Entry { added: true, processes: vec![found], ..entry(&settings, values, &program)? })?;
+            let recorded = entry(&settings, values, &program)?;
+            // The folder of the process, not of who records it; macOS has no `/proc` to read it from.
+            let dir = std::fs::read_link(format!("/proc/{}/cwd", found.pid)).map_or_else(|_| "an unknown folder".to_owned(), |dir| dir.display().to_string());
+            let id = ledger.insert(Entry { added: true, dir, processes: vec![found], ..recorded })?;
             println!("recorded as #{id}; the entry goes when the process ends");
             Ok(0)
         }

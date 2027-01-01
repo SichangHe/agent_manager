@@ -100,9 +100,12 @@ fn a_command_stays_listed_until_it_ends() {
     signal(pid, "-TERM");
     here.until("nothing is recorded");
 
-    let mut old = Command::new("sleep").arg("300").spawn().unwrap();
+    let mut old = Command::new("sleep").arg("300").current_dir("/").spawn().unwrap();
     here.says(&format!("add --pid {} --long-running --for old {SMALL}", old.id()));
-    assert!(here.says("list old").contains("(sleep)"));
+    assert!(here.says("list old").contains("(sleep) in "));
+    if cfg!(target_os = "linux") {
+        assert!(here.says("list old").contains("(sleep) in /\n"));
+    }
     here.says("remove 2");
     assert!(here.says("list").starts_with("nothing is recorded"));
     assert!(old.try_wait().unwrap().is_none(), "`remove` leaves the process alone");
