@@ -40,6 +40,7 @@ mod renew;
 mod release;
 mod replies;
 mod requests;
+mod resources;
 mod revive;
 mod roles;
 mod settings_check;
@@ -132,6 +133,7 @@ fn through_daemon(values: &Value) -> Option<ExitCode> {
         ) | (Some("manager"), Some("watch" | "watchers"))
             | (Some("agent"), Some("view"))
             | (Some("quota"), Some("serve"))
+            | (Some("resources"), _)
     ) || (
         // Commands that may ask the human y/N at a terminal run here, where the terminal is.
         std::io::IsTerminal::is_terminal(&std::io::stdin())
@@ -347,13 +349,23 @@ fn main() -> ExitCode {
     if let Some(code) = through_daemon(&values) {
         return code;
     }
-    let line = values.to_string();
-    // These two do not end by themselves, so their start is logged too.
+    let line = match values["group"].as_str() {
+        // Its arguments may hold secrets.
+        Some("resources") => {
+            let mut shown = values.clone();
+            let words: Vec<&str> = values["command"].as_array().into_iter().flatten().filter_map(Value::as_str).gather();
+            shown["command"] = limits::shown(&words.join(" ")).into();
+            shown.to_string()
+        }
+        _ => values.to_string(),
+    };
+    // These do not end by themselves, so their start is logged too.
     if matches!(
         (values["group"].as_str(), values["action"].as_str()),
         (Some("agent"), Some("view"))
             | (Some("manager"), Some("watch"))
             | (Some("quota"), Some("serve"))
+            | (Some("resources"), Some("run"))
     ) {
         log::record(&line, "started");
     }

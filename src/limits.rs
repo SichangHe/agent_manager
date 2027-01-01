@@ -67,7 +67,7 @@ fn is_one_of(command: &str, list: &[&str]) -> bool {
 }
 
 /// A command as it may be written down: the names only, never arguments, which can hold secrets.
-fn shown(command: &str) -> String {
+pub fn shown(command: &str) -> String {
     let script = |name: &str| {
         let ends = name.rsplit_once('.').is_some_and(|(_, end)| ["py", "js", "mjs", "cjs", "ts"].contains(&end));
         ends || name.starts_with("omnigent") || EXEMPT.contains(&name) || HARNESS.contains(&name)
@@ -426,14 +426,19 @@ fn signal(pid: i32, start: &str, signal: i32) -> bool {
 }
 
 fn ps(args: &[&str]) -> Result<String, String> {
-    let done = Command::new("ps").env("LC_ALL", "C").args(args).output().map_err(|e| format!("ps: {e}"))?;
+    let done = Command::new("ps").env("LC_ALL", "C").env("TZ", "UTC").args(args).output().map_err(|e| format!("ps: {e}"))?;
     Ok(String::from_utf8_lossy(&done.stdout).into_owned())
 }
 
-fn start_of(pid: i32) -> Option<String> {
+pub fn start_of(pid: i32) -> Option<String> {
     let text = ps(&["-o", "lstart=", "-p", &pid.to_string()]).ok()?;
     let start = text.split_whitespace().gather::<Vec<_>>().join(" ");
     (!start.is_empty()).then_some(start)
+}
+
+/// The command line of a process; empty when it is gone.
+pub fn command_of(pid: i32) -> String {
+    ps(&["-ww", "-o", "command=", "-p", &pid.to_string()]).unwrap_or_default().trim().to_owned()
 }
 
 /// "1-02:03:04", "129:05.28" or "00:01" as seconds.

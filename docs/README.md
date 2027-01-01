@@ -28,6 +28,8 @@ Commands are explained by `amh --help`, not here.
         standing agents on a schedule
     - [quota](using/quota-manager.md): track Claude and Codex quota through
         a model proxy, pause agents when it runs low
+    - [sharing a machine](using/resources.md): a queue for heavy commands,
+        and the list of what runs for long
     - [agent limits](using/agent-limits.md): CPU and memory limits on agents'
         commands on a Mac
 

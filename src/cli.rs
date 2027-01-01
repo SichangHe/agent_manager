@@ -24,7 +24,20 @@ What every agent needs to know:
 - Any task from the human that you do not finish in your reply is an open item: add it at once with `amh tell human --add 'ITEM'`.
 - If you don't need everything in your context, compact it with `amh agent compact`, no manager needed; it takes effect once your turn ends.
 - the urgent Zulip channel pushes to the human's phone; use it only for what the human must do within hours. Whatever only the human can unblock (a decision, an action, an access) goes through `amh todo ask-human`, which posts in your task's thread; ask each question once: if your message already asked it, add `--posted`, and never repeat it in later messages or your final text; add `--urgent` only when it cannot wait hours. `amh tell human --urgent` is for a real emergency (something breaks or is lost unless the human acts now), never for news, results or questions that can wait.
+- Before a command that is heavy or keeps running, see `amh resources --help`: it waits for its turn and is listed for whoever cleans up.
 - Work logs change only through amh; never edit them directly.";
+
+/// What an entry of `amh resources` says of itself.
+fn asks(command: Command) -> Command {
+    command
+        .arg(Arg::new("for").long("for").required(true).value_name("TEXT").help("what it is and for which project, in words others would search for; no secrets"))
+        .arg(Arg::new("cpu_cores").long("cpu-cores").required(true).value_name("N").help("the most it uses, e.g. 4 or 0.5"))
+        .arg(Arg::new("memory_gib").long("memory-gib").required(true).value_name("N").help("the most it uses, e.g. 6 or 0.5"))
+        .arg(Arg::new("read_gb").long("read-gb").required(true).value_name("N").help("what it reads from disks in all (long-running: per day), a whole number; 0 when little"))
+        .arg(Arg::new("write_gb").long("write-gb").required(true).value_name("N").help("the same for what it writes"))
+        .arg(Arg::new("disk").long("disk").action(ArgAction::Append).value_name("DISK").help("take the turn on this disk, for a job that reads and writes over 1 GB; repeat for a copy between two. `amh resources list` names the disks"))
+        .arg(Arg::new("long_running").long("long-running").action(ArgAction::SetTrue).help("it stays until someone stops it"))
+}
 
 /// Build the whole command tree.
 pub fn command() -> Command {
@@ -68,6 +81,20 @@ pub fn command() -> Command {
     .subcommand(Command::new("settings").about("Check amh's settings files.").subcommand_required(true)
         .subcommand(Command::new("check").about("Name every setting that amh would misread or ignore: unknown names, wrong values, missing files.").long_about("Name every setting that amh would misread or ignore: unknown names, wrong values, missing files.\n\n  amh settings check\n  amh settings check ~/.config/amh/config.toml\n\nWithout FILE: this machine's config.toml and env.toml, also together. It never prints a value. Exit status 1 when it finds a problem.")
             .arg(Arg::new("file").action(ArgAction::Append).num_args(0..).value_name("FILE"))
+        )
+    )
+    .subcommand(Command::new("resources").about("Share this machine: record heavy and long-running commands, and wait for room.").long_about("Share this machine: record heavy and long-running commands, and wait for room.\n\nRecord every command that uses several cores, runs over about 10 minutes of CPU time, reads and writes over 1 GB, or keeps running, such as a shared editor session or a server. All of this machine's entries are in one list, which others search when they clean up. Nothing is recorded by itself, and jobs on other machines are not seen.\n\n  amh resources run --for 'build of the parser' --cpu-cores 4 --memory-gib 6 --read-gb 0 --write-gb 1 -- make -j4\n  amh resources run --long-running --for 'Teamtype share of the paper' --cpu-cores 0.1 --memory-gib 0.5 --read-gb 0 --write-gb 0 -- teamtype share\n  amh resources list teamtype\n\nResources: very little CPU, memory and I/O; `run` is 1 sleeping process for as long as its command waits or runs.").subcommand_required(true)
+        .subcommand(asks(Command::new("run").about("Wait until the machine has room, then run COMMAND; the entry goes when it ends.").long_about("Wait until the machine has room, then run COMMAND; the entry goes when it ends.\n\nFirst come, first served, without a time limit on the wait: run it in the background to be woken when COMMAND ends. The exit status is that of COMMAND. Ask for all that COMMAND needs at once; inside it, another `amh resources run` uses what it got.\n\nWhere `resources.slice` is set (Linux), COMMAND and what it starts cannot use more CPU than asked for and are killed above the memory asked for: take the measured peak plus some room. Elsewhere nothing holds COMMAND to its numbers. Without --long-running it runs at the lowest CPU priority."))
+            .arg(Arg::new("command").required(true).action(ArgAction::Append).num_args(1..).last(true).value_name("COMMAND"))
+        )
+        .subcommand(asks(Command::new("add").about("Record something that already runs; the entry goes when its process ends."))
+            .arg(Arg::new("pid").long("pid").required(true).value_name("PID").help("its main process"))
+        )
+        .subcommand(Command::new("list").about("Show what runs and waits, whose it is, and what is free; with WORDs, the entries that have them all.")
+            .arg(Arg::new("word").action(ArgAction::Append).num_args(0..).value_name("WORD").help("any part of an entry, e.g. a task, a program, `long-running` or `task is closed`"))
+        )
+        .subcommand(Command::new("remove").about("Drop an entry made by `add` whose process goes on but needs no entry; the process is not touched.")
+            .arg(Arg::new("id").required(true).value_name("NUMBER"))
         )
     )
     .subcommand(Command::new("human").about("The human: note an item for yourself under `human pending`, list them, or drop one.").long_about("The human: note an item for yourself under `human pending`, list them, or drop one.\n\n  amh human 'Review the design draft'\n  amh human\n  amh human --done 'Review the design draft'\n\namh keeps the items in its own list; no agent is started and nothing is sent. Without TEXT your items are listed.")

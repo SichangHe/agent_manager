@@ -141,6 +141,12 @@ pub fn human_terminal() -> bool {
     }
 }
 
+/// What a closed task left on the machine; empty when nothing.
+fn left_running(task: &str) -> String {
+    let left = crate::resources::left_by(task);
+    if left.is_empty() { String::new() } else { format!("{task} left these running on this machine; stop what nobody needs:\n{}\n", left.join("\n")) }
+}
+
 /// Whether the human started this agent: they ran the command, or it carries their quoted message.
 fn human_started(quotes_human: bool) -> bool {
     quotes_human || human_terminal()
@@ -1195,7 +1201,7 @@ fn short(values: &Value) -> Result<u8, String> {
                 drop_open_work(&store, &crate::meant::Meant::of(&found), "the human closed the task with amh stop")?;
             }
             let at = agents::close_task(&settings, &store, &crate::meant::Meant::of(&found), !found.address().starts_with(omnigent::PREFIX), false, false)?;
-            say(&format!("closed {name} at {at}\n"));
+            say(&format!("closed {name} at {at}\n{}", left_running(name)));
             Ok(0)
         }
         "log" => {
@@ -1400,6 +1406,9 @@ pub fn run(values: &Value) -> Result<u8, String> {
     }
     if action.0 == "short" {
         return short(values);
+    }
+    if action.0 == "resources" {
+        return crate::resources::act(values);
     }
     match action {
         ("agent", "view") => {
@@ -2130,7 +2139,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 let caller = store.own(text("task_file")).ok();
                 let tag = caller.as_ref().map_or_else(|| settings::get(&settings, "main_manager_task").trim_end_matches(".md"), |me| me.tag());
                 let (closed, refused) = agents::close_tasks(&settings, &store, &named, caller.as_ref().map(|me| me.name.as_str()), (!flag("no_email")).then_some(tag), flag("elsewhere"))?;
-                say(&format!("closed {}: {}\n", closed.len(), closed.join(", ")));
+                say(&format!("closed {}: {}\n{}", closed.len(), closed.join(", "), closed.iter().map(|name| left_running(name)).gather::<String>()));
                 return match refused.is_empty() {
                     true => Ok(0),
                     false => Err(refused.join("\n")),

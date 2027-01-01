@@ -91,10 +91,13 @@ modules
     - `stop`, `saw_message` (did the session's history take the message),
         `own_address` (the caller's session variable), `launch_default`
         (model and effort per tool, `[launch.TOOL]` in `config.toml`)
+- `src/resources.rs`: the list and the queue of `amh resources`
+    (`docs/using/resources.md`); runs in the caller, never in amhd
 - action log (`src/log.rs`): every `amh` run appends one line to
     `amh-actions.log` in the state folder: time, caller (Omnigent session, else
     tmux pane, else user), exit status, and the parsed command line;
-    `agent view` and `manager watch` also get a line when they start
+    `agent view`, `manager watch` and `resources run` also get a line when
+    they start; of the command given to `resources`, only the first word
 - the agents of tasks
     - `src/work.rs`, pure: `envelope`; `problem_of` (an agent that
         is `missing`, `error`, `stuck`, or idle with open items; a blocked or

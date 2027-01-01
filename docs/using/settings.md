@@ -70,6 +70,7 @@ the background process has a short `PATH`.
 - [quota](quota-manager.md): `[quota]`
 - [scheduled jobs](scheduled-jobs.md): `[job.NAME]`, `[keep.NAME]`
 - [agent limits](agent-limits.md): `[limits]`
+- [sharing a machine](resources.md): `[resources]`
 - [several machines](machine-setup.md): `[zulip]` `agent_stream`, `main_bot`
 
 ## Passwords outside the files
