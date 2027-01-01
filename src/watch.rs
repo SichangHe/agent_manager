@@ -1395,7 +1395,7 @@ fn deliver_block(
         return (false, true, false);
     }
     if let (Outcome::Delivered, Source::Mail(_)) = (&outcome, decide::source_of(&block[0]))
-        && let Err(error) = crate::replies::expect(&store.state_dir, &plan.target, sent_s)
+        && let Err(error) = crate::replies::expect_words(&store.state_dir, &plan.target, sent_s, &text)
     {
         // Settled now, the answer would go to nobody. The next try finds that the agent has the message, and only notes this.
         log(&error);

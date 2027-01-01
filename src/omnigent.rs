@@ -1522,28 +1522,30 @@ pub fn times_got(settings: &Settings, address: &str, text: &str, since_s: i64) -
     Ok(got.into_iter().filter(|(at, words)| *at >= since_s && words == text.trim()).map(|(at, _)| at).gather())
 }
 
+/// The words of a message as they were sent: without what `send_checked` adds.
+pub fn words_of(item: &Value) -> String {
+    let parts = item["content"].as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).gather::<Vec<_>>();
+    let words = parts.join("\n");
+    let words = words.trim();
+    // `send_checked` puts a note about a moved folder before the message.
+    let words = match words.split_once("\n\n") {
+        Some((note, rest)) if note.starts_with(crate::folders::NOTE) => rest,
+        _ => words,
+    };
+    words.strip_suffix(FOLLOW_UP).unwrap_or(words).trim().to_owned()
+}
+
 /// What the agent at `address` read last, each with its time, and since when that is all it read.
 pub fn received(settings: &Settings, address: &str) -> Result<(Vec<(i64, String)>, i64), String> {
     const PAGE: usize = 500;
     let items = api(settings, "GET", &format!("/v1/sessions/{}/items?limit={PAGE}&order=desc", session(address)?), None)?;
     let items = items["data"].as_array().ok_or("Omnigent is unreachable: its answer has no items")?;
-    let words = |item: &Value| {
-        let parts = item["content"].as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).gather::<Vec<_>>();
-        let words = parts.join("\n");
-        let words = words.trim();
-        // `send_checked` puts a note about a moved folder before the message.
-        let words = match words.split_once("\n\n") {
-            Some((note, rest)) if note.starts_with(crate::folders::NOTE) => rest,
-            _ => words,
-        };
-        words.strip_suffix(FOLLOW_UP).unwrap_or(words).trim().to_owned()
-    };
     let whole_since_s = match items.len() < PAGE {
         true => 0,
         // Of the oldest second, part may be on the next page.
         false => items.iter().filter_map(|item| item["created_at"].as_i64()).min().map_or(i64::MAX, |at| at + 1),
     };
-    Ok((items.iter().filter(|item| item["role"] == "user").filter_map(|item| Some((item["created_at"].as_i64()?, words(item)))).gather(), whole_since_s))
+    Ok((items.iter().filter(|item| item["role"] == "user").filter_map(|item| Some((item["created_at"].as_i64()?, words_of(item)))).gather(), whole_since_s))
 }
 
 fn saw_text(settings: &Settings, address: &str, text: &str, full: bool) -> Result<bool, String> {

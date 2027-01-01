@@ -757,7 +757,7 @@ pub fn human_try(state_dir: &Path, key: &str, recipient: &str, text: &str, send:
 
 /// A fault of amh's own disk or database, which sending asks too.
 fn own_fault(error: &str) -> bool {
-    error.contains("amh: SQLite: ") || error.contains("amh: cannot lock ")
+    ["amh: SQLite: ", "amh: cannot lock ", "(os error 5)", "(os error 28)"].iter().any(|sign| error.contains(sign))
 }
 
 /// A failure that says nothing about the message: amh's own disk failed, the agent is paused or held for quota, no start slot, its runner is offline, or Omnigent is unreachable. Such rows keep retrying (backoff at most 10 min) and never become dead letters, as in the watcher's queue.

@@ -177,9 +177,6 @@ fn cut_turn(seen: &mut Seen, live: &Live, now_s: i64) -> bool {
     !seen.turn.is_empty() && now_s >= *seen.cut_s.get_or_insert(now_s) + GONE_S
 }
 
-/// How every message starts with which amh resumes an agent, e.g. `CUT_TEXT`.
-pub const RESUMES: [&str; 2] = ["amh: your session failed or stopped", "amh: the process that ran your session stopped"];
-
 const CUT_TEXT: &str = "amh: the process that ran your session stopped in the middle of your turn (for example a reboot of the machine). Resume from where you left off: check what your last commands really did, and your open items with `amh todo list`. Background commands and timers you had running are gone: start again those you still need.";
 
 fn lost_text(jobs: &[String]) -> String {

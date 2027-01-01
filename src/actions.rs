@@ -1624,9 +1624,8 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 }
             }
             let relayed = flag("human") || decide::relays_human(&message);
+            let sent_s = crate::replies::now_s();
             let message = work::envelope(&from, &message);
-            // Only `--human` says that these words are the human's: a second earlier, so that they do not pass for another agent's of the same second.
-            let sent_s = crate::replies::now_s() - i64::from(!decide::quotes_human(&message));
             // The human's words release a held agent, relayed or direct.
             if relayed && let Some(why) = omnigent::held(&to) {
                 omnigent::set_hold(&to, None)?;
