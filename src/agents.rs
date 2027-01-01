@@ -652,7 +652,8 @@ fn only_alone(settings: &Settings, guests: &std::collections::BTreeSet<String>, 
         "is your own task"
     } else if guests.contains(&task.name) || task.name.starts_with("guest_") {
         "belongs to a guest"
-    } else if task.field("is_manager") == Some("true") || task.status() == "long_running" {
+    } else if (task.field("is_manager") == Some("true") || task.status() == "long_running") && !crate::remote::task_elsewhere(settings, task) {
+        // A record of another machine gets here only with `elsewhere`: no role here ends with it.
         "is a standing role"
     } else {
         return None;

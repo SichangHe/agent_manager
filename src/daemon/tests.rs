@@ -324,14 +324,14 @@ fn close_refuses_a_task_on_another_machine() -> Result {
         ("zulip.agent_stream".into(), "agents".into()),
         ("zulip.env_file".into(), env.to_string_lossy().into_owned()),
     ].into();
-    let task = crate::tasks::Task::parse("far.md", "---\nstatus: running\nmachine: far\nrunat: script:worker\npending_task_items: []\n---\n")?;
+    let task = crate::tasks::Task::parse("far.md", "---\nstatus: long_running\nis_manager: true\nmachine: far\nrunat: script:worker\npending_task_items: []\n---\n")?;
     store.save(&task)?;
     let (closed, refused) = crate::agents::close_tasks(&settings, &store, &["far.md", "t.md"], None, None, false)?;
     assert!(closed.is_empty() && refused.iter().any(|why| why.contains("machine far")), "{closed:?} {refused:?}");
     let alone = crate::agents::close_task(&settings, &store, &crate::meant::Meant::of(&task), true, false, false);
     assert!(alone.is_err_and(|why| why.contains("machine far")));
     assert!(store.load("far.md")?.is_active());
-    // Asked for by name, the record here is closed, and the far machine is left alone.
+    // Asked for by name, the record here is closed, also a standing role's, and the far machine is left alone.
     let (closed, refused) = crate::agents::close_tasks(&settings, &store, &["far.md"], None, None, true)?;
     assert!(closed == ["far.md"] && refused.is_empty(), "{closed:?} {refused:?}");
     std::fs::remove_dir_all(dir)?;
