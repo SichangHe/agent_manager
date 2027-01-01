@@ -1233,6 +1233,17 @@ fn attempt(
             (state, evidence) = omnigent::status(settings, &plan.target);
         }
     }
+    // A permission prompt gets its yes now, not at the watcher's next round: a message must not go to the manager for that.
+    if state == "stuck" && plan.target == task.address() && answer_prompts_of(settings, task) {
+        // Omnigent needs a moment to close the prompt.
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(300));
+            (state, evidence) = omnigent::status(settings, &plan.target);
+            if state != "stuck" {
+                break;
+            }
+        }
+    }
     // The human's "answer immediately ..." stops the agent's running turn first, so it reads the message now.
     if state == "running"
         && let Some(reply) = reply
@@ -1851,28 +1862,34 @@ impl Watcher {
 /// Answer yes to permission prompts that agents wait on; each is only logged, a deletion as such.
 // A notice to the manager for each allowed command would wake it with its whole context, and it comes after the yes, so it could stop nothing.
 // Why Claude Code asks at all: `docs/internals/permission-prompts.md`.
-// Answering is opt-in: by default no prompt is answered.
+// Always on: agents run without permission questions, so what Claude Code still asks gets a yes.
 fn answer_prompts(settings: &Settings, store: &Store) -> Result<(), String> {
     for task in store.active()? {
         if task.address() == "retired" || crate::remote::task_elsewhere(settings, &task) || omnigent::status(settings, task.address()).0 != "stuck" {
             continue;
         }
         ask_human(settings, store, &task);
-        omnigent::forget(task.address());
-        match omnigent::approve_prompts(settings, task.address()) {
-            Ok(approved) => {
-                for (prompt, deletes) in approved {
-                    let kind = if deletes { " a deletion" } else { "" };
-                    log(&format!("answered yes{kind} for {} at {}: {prompt}", task.name, task.address()));
-                }
-            }
-            Err(error) => log(&format!(
-                "answering the prompt of {} failed: {error}",
-                task.name
-            )),
-        }
+        answer_prompts_of(settings, &task);
     }
     Ok(())
+}
+
+/// Answer yes to the permission prompts this task's agent waits on, and log each; whether there was one.
+fn answer_prompts_of(settings: &Settings, task: &Task) -> bool {
+    omnigent::forget(task.address());
+    match omnigent::approve_prompts(settings, task.address()) {
+        Ok(approved) => {
+            for (prompt, deletes) in &approved {
+                let kind = if *deletes { " a deletion" } else { "" };
+                log(&format!("answered yes{kind} for {} at {}: {prompt}", task.name, task.address()));
+            }
+            !approved.is_empty()
+        }
+        Err(error) => {
+            log(&format!("answering the prompt of {} failed: {error}", task.name));
+            false
+        }
+    }
 }
 
 /// Send the human each question with choices that an agent waits on, once.

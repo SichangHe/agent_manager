@@ -23,6 +23,9 @@
         'answered yes a deletion'`
     - Omnigent before 0.26 shows only the first 1024 characters, so
         a deletion after them is not marked
+- a message to an agent that waits on such a prompt:
+    delivery answers yes first (`watch::attempt`), then delivers; before,
+    the message went to the manager when it came before the watcher's round
 - to avoid the wait: write scripts and patches with the Write or Edit tool,
     not in a heredoc; delete by the full path,
     without a variable before a wildcard
