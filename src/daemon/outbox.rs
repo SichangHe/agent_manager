@@ -703,6 +703,11 @@ pub fn human_tried(settings: &Settings, state_dir: &Path, key: &str) -> Result<O
     Ok(unknown)
 }
 
+/// The words with which the agent at `recipient` got the message `key` of the human: those of the first try, as a later one may end with another reminder. `None` when unknown, e.g. when it got them another way.
+pub fn human_words(state_dir: &Path, key: &str, recipient: &str) -> Option<String> {
+    open(state_dir).ok()?.query_row("SELECT body FROM outbox WHERE id = ?1 AND state = 'delivered'", [format!("{key}:{recipient}")], |row| row.get(0)).ok()
+}
+
 fn got(state_dir: &Path, id: &str, at_s: i64) {
     store_result(state_dir, id, one("UPDATE outbox SET state = 'delivered', last_error = '', first_sent_at = ?2 WHERE id = ?1 AND state <> 'delivered'", vec![id.to_owned().into(), stamp(at_s).into()]));
 }

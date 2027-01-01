@@ -637,6 +637,7 @@ fn an_unclear_try_of_the_humans_message_is_looked_up_where_it_went() -> Result {
         assert!(matches!(&found, Some((who, Tried::Got { at_s: 4_000_000_000 })) if who == old), "{found:?}");
     }
     // The checks before the post can take minutes; the turn of another message that ends meanwhile is no answer to this one.
+    assert_eq!(super::outbox::human_words(state, "message:1", old).as_deref(), Some("buy milk"), "the words of the first try, not those of the last");
     let posted = human_try(state, "message:2", old, "buy bread", |_, posted_s| {
         posted_s.set(5_000_000_000);
         Ok(())

@@ -60,9 +60,9 @@ fn marks(row: &str) -> Vec<(i64, String)> {
     row.split_whitespace().filter_map(|word| word.split_once('=')).filter_map(|(at, mark)| Some((at.parse().ok()?, mark.to_owned()))).gather()
 }
 
-/// `expect`, when the human's message reaches the agent as a message of its own with exactly these `words`.
-pub fn expect_words(state_dir: &Path, address: &str, asked_s: i64, words: &str) -> Result<(), String> {
-    record(state_dir, address, asked_s, Some(mark_of(words)))
+/// `expect`, when the human's message reaches the agent as a message of its own with exactly these `words`, if they are known.
+pub fn expect_words(state_dir: &Path, address: &str, asked_s: i64, words: Option<&str>) -> Result<(), String> {
+    record(state_dir, address, asked_s, words.map(mark_of))
 }
 
 /// Remember that the human sent the agent at `address` a message at `asked_s`; earlier unanswered ones stay.
@@ -617,7 +617,7 @@ mod tests {
     #[test]
     fn the_mark_stays_with_its_message() {
         let dir = std::env::temp_dir().join(format!("amh-marks-{}", std::process::id()));
-        super::expect_words(&dir, "omnigent://a", 100, " Please do it.\n").unwrap();
+        super::expect_words(&dir, "omnigent://a", 100, Some(" Please do it.\n")).unwrap();
         super::expect(&dir, "omnigent://a", 110).unwrap();
         let row = std::fs::read_to_string(super::folder(&dir).join("a")).unwrap();
         assert_eq!((super::parse(&row), super::marks(&row)), (vec![100, 110], vec![(100, super::mark_of("Please do it."))]));
