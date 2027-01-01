@@ -3,6 +3,12 @@
 
 above: [all bugs](../BUGS.md)
 
+## A part heard again as one doubled a word at its seam, or was refused for an apostrophe (M3 log, 2027-01-01: "to to" in 1 of 15 replies; 1 refusal proven, more likely)
+- cause 1: the reply lags behind the recognizer's wording; words that differed a little were accepted at once, ended a word early or late, and the later wording brought that word again. Random reworded takes: 61 of 2997 went out wrong with adbcf9d, 30 with e515f5e. That it was the cause of this "to to" is likely, not proven
+- cause 2: "didn't" counted as two words in the join and as one in the reply, so such a sentence was never found word for word; the looser search then saw several places where it could begin ("I")
+- fix: `voice.rs` `try_join`: only the very words until the reply goes, a few different ones only then; both sides split words alike
+- kept fixed by: `random_takes_reworded_with_joins` (`tests/revised.rs`), `words_heard_again_as_one` (`tests/voice_sim.rs`)
+
 ## A part heard again as one was refused while its last words were still open (M3 log, 2027-01-01: 6 of the first 20 joins)
 - cause: a join can come while the utterance that holds its last words goes on; its words are only looked for in final parts, and a refused join was never tried again
 - fix: `voice.rs` keeps such a join (`joins_waiting`) and tries it again when a part becomes final or is worded anew, and, in open parts too, when the reply goes. Log: "waits", then "taken" or, at the send, "not taken". Not kept over a live update

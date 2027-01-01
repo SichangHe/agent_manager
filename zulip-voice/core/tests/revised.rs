@@ -169,6 +169,44 @@ fn random_takes_with_joins() {
     }
     assert!(commas > 1000, "{commas} joins seen in what went out");
 }
+/// The same while the recognizer also words the running segment anew.
+#[test]
+fn random_takes_reworded_with_joins() {
+    let mut x = 0xD1B54A32D192ED03u64;
+    let mut rnd = |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize };
+    const W: [&str; 24] = ["kite", "the", "pond", "sings", "a", "blue", "drum", "then", "goose", "naps", "under", "it", "to", "barn", "red", "we", "paint", "door", "crates", "rain", "stack", "and", "didn't", "I'm"];
+    let (mut bad, mut first, mut total) = (0, String::new(), 0);
+    for run in 0..3000 {
+        let mut n = Nvim::new(); n.start();
+        let (mut segs, mut tail, mut log): (Vec<String>, Vec<&str>, Vec<String>) = (vec![], vec![], vec![]);
+        for _ in 0..4 + rnd(12) {
+            match rnd(5) {
+                0 if !tail.is_empty() => { let i = rnd(tail.len()); tail[i] = W[rnd(24)]; }
+                1 if !tail.is_empty() => { let i = rnd(tail.len()); tail.insert(i, W[rnd(24)]); }
+                _ => {}
+            }
+            if tail.len() > 3 && rnd(2) == 0 { let t = format!("{}.", tail.join(" ")); log.push(format!("S {t}")); n.segment(segs.len() as u64, &t); segs.push(t); tail.clear();
+                if segs.len() > 1 && rnd(3) > 0 {
+                    log.push(format!("J 0-{}", segs.len() - 1));
+                    n.ev(Ev::JoinedText { old: segs.join(" "), new: format!("{}.", segs.iter().map(|t| t.trim_end_matches('.')).collect::<Vec<_>>().join(", ")) });
+                }
+            }
+            for _ in 0..rnd(4) { tail.push(W[rnd(24)]); }
+            let take = segs.iter().map(String::as_str).chain(tail.iter().copied()).collect::<Vec<_>>().join(" ");
+            if take.is_empty() { continue; }
+            for _ in 0..1 + rnd(2) { log.push(format!("P {take}")); n.partial(&take, 1500); }
+        }
+        let take = segs.iter().map(String::as_str).chain(tail.iter().copied()).collect::<Vec<_>>().join(" ");
+        if words(&take).len() < 2 { continue; }
+        n.partial(&format!("{take} Tomato."), 500); n.until(n.now + 8000); total += 1;
+        if n.sent.iter().map(|t| words(t)).collect::<Vec<_>>() != [words(&take)] {
+            bad += 1;
+            let m = format!("run {run}\n{}\nsent {:?}", log.join("\n"), n.sent);
+            if first.is_empty() || m.len() < first.len() { first = m; }
+        }
+    }
+    assert_eq!(bad, 0, "of {total}; the shortest: {first}");
+}
 /// A join that comes while the utterance with its last words goes on waits for them: it is taken when that utterance ends, or when the end word sends the reply first.
 #[test]
 fn a_join_waits_for_an_open_utterance() {

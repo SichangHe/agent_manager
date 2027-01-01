@@ -2445,6 +2445,9 @@ fn words_heard_again_as_one() {
     // the reply holds an earlier hearing of one word: still the one place that fits
     assert_eq!(go(&["First look. Stack the crates behind a barn.", "Door, then sweep around them. And stop."], old, new), "First look. Stack the crates behind the barn door, then sweep around them. And stop. Now.");
     for (old, new) in [("Look at the other file. Then close it.", "Look at the other file then close it."), (old, "Thank you."), (old, "Stack the crates behind the barn door, then sweep around them. Potato next."), ("look", "Look")] { assert_eq!(go(&parts, old, new), kept, "{old} -> {new}"); }
+    // an apostrophe or hyphen makes two words of one, and the sentence begins with a word said often (M3 log, 2027-01-01)
+    assert_eq!(go(&["I think I didn't tell him.", "So. Maybe I should say that I'm in the well-known lab."], "I think I didn't tell him. So. Maybe I should say that I'm in the well-known lab.", "I think I didn't tell him. So maybe I should say that I'm in the well-known lab."),
+        "I think I didn't tell him. So maybe I should say that I'm in the well-known lab. Now.");
     // said twice: the newest
     assert_eq!(go(&["Fix the. Build now.", "Yes.", "Fix the. Build now."], "Fix the. Build now.", "Fix the build now."), "Fix the. Build now. Yes. Fix the build now. Now.");
     // after the reply was sent nothing happens

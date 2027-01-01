@@ -360,7 +360,7 @@ pub struct Core {
     words_moved: bool,
     /// What `rejoin_text` replaced in this reply, oldest first: the recognizer's words, and the joined ones in the reply now. The recognizer names its first words also when a longer stretch is heard again.
     rejoined: Vec<(Vec<String>, Vec<String>)>,
-    /// Joins (the recognizer's words, the joined text) that named words of a part still open, oldest first: tried again when a part becomes final and when the reply goes.
+    /// Joins (the recognizer's words, the joined text) whose words are not in the final parts yet, oldest first: tried again when a part becomes final or is worded anew, and when the reply goes.
     joins_waiting: Vec<(String, String)>,
     /// Since when the reading's audio is loading (`Waiting(true)`), `None` when it is not.
     loading_since: Option<u64>,
@@ -1576,8 +1576,8 @@ impl Core {
             }
         }
     }
-    /// `Err`: how many words, why not, and whether it can still fit once an open part is final. `open_too`: also in parts that are not final.
-    fn try_join(&mut self, old: &str, new: &str, open_too: bool) -> Result<(), (usize, &'static str, bool)> {
+    /// `Err`: how many words, why not, and whether it can still fit later. `going` (the reply is being sent): also in parts that are not final, and where a few words differ.
+    fn try_join(&mut self, old: &str, new: &str, going: bool) -> Result<(), (usize, &'static str, bool)> {
         let strip = |t: &str| after_start(t, &self.cfg.start).unwrap_or_else(|| t.to_string());   // the first segment holds the start word
         let (old, said) = (strip(old), strip(new));
         let t = clean(&said, &self.cfg);
@@ -1585,18 +1585,20 @@ impl Core {
         let Some(s) = self.s.as_mut().filter(|_| self.mode == Mode::Input) else { return Err((o.len(), "no reply is open", false)) };
         let whole = normalize(&t) == normalize(&said) && normalize(&clean(&old, &self.cfg)) == normalize(&old);
         // each written word with its piece; a piece still open is a word that is never found
-        let written: Vec<(u64, String, bool)> = s.pieces.iter().flat_map(|(u, p)| if p.1 || open_too { written_words(&p.0).into_iter().map(|(w, space)| (*u, w, space)).collect() } else { vec![(*u, String::new(), true)] }).collect();
-        let spoken: Vec<String> = written.iter().map(|w| normalize(&w.1)).collect();
-        // while a part is open only the very words: else a last word still open was found in the same word earlier, and what lay between was said twice
-        let open = !open_too && s.pieces.values().any(|p| !p.1);
+        let written: Vec<(u64, String, bool)> = s.pieces.iter().flat_map(|(u, p)| if p.1 || going { written_words(&p.0).into_iter().map(|(w, space)| (*u, w, space)).collect() } else { vec![(*u, String::new(), true)] }).collect();
+        // the words to compare, each with its written one: "didn't" is two; "" (an open piece) is never found
+        let (of, spoken): (Vec<usize>, Vec<String>) = written.iter().enumerate()
+            .flat_map(|(i, w)| if w.1.is_empty() { vec![(i, String::new())] } else { normalize(&w.1).split_whitespace().map(|x| (i, x.to_string())).collect() }).unzip();
+        // only the very words until the reply goes: it lags behind the recognizer's wording, and a looser match then ended a word early or late, so that word stood twice
+        let open = !going && s.pieces.values().any(|p| !p.1);
         // as the recognizer said them; else with what an earlier join made of them, the last join first
-        let find = || find_said(&spoken, &o, open).or_else(|| self.rejoined.iter().rev().find_map(|(was, is)| {
+        let find = || find_said(&spoken, &o, !going).or_else(|| self.rejoined.iter().rev().find_map(|(was, is)| {
             let i = o.windows(was.len()).position(|w| w == was)?;
-            find_said(&spoken, &[&o[..i], is, &o[i + was.len()..]].concat(), open)
+            find_said(&spoken, &[&o[..i], is, &o[i + was.len()..]].concat(), !going)
         }));
         let found = if !whole { Err("a control word is in it") } else if !agree(&o, &n) { Err("too many other words") } else if o.len() < 2 { Err("a single word") }
             else { find().ok_or(if open { "its words are not in the reply, a part of which is not final" } else { "its words are not in the reply, or in several places" }) };
-        let (from, to) = match found { Ok(at) => at, Err(why) => return Err((o.len(), why, open && why.starts_with("its words"))) };
+        let (from, to) = match found { Ok((a, b)) => (of[a], of[b - 1] + 1), Err(why) => return Err((o.len(), why, !going && why.starts_with("its words"))) };
         let (first, last) = (written[from].0, written[to - 1].0);
         for u in s.pieces.range(first..=last).map(|p| *p.0).collect::<Vec<_>>() {
             let part = |keep: &dyn Fn(usize) -> bool| written.iter().enumerate().filter(|(i, w)| w.0 == u && keep(*i)).map(|(_, w)| if w.2 { format!(" {}", w.1) } else { w.1.clone() }).collect::<String>();
