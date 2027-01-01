@@ -40,11 +40,12 @@ fn run_status(dir: &Path, program: &str, args: &[&str]) -> Result<Option<String>
     match out.status.code() {
         Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
         Some(1) if program == "git" => Ok(None),
-        _ => Err(format!(
-            "amh: `{program} {}` failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )),
+        _ => {
+            // `cargo test` names the tests that failed on its standard output.
+            let printed = String::from_utf8_lossy(&out.stdout);
+            let lines = printed.trim().lines().gather::<Vec<_>>();
+            Err(format!("amh: `{program} {}` failed: {}\n{}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim(), lines[lines.len().saturating_sub(60)..].join("\n")))
+        }
     }
 }
 

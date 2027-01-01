@@ -674,7 +674,7 @@ fn waits_need_an_item_or_date_and_the_human_owns_items() -> Result<(), Box<dyn s
     assert!(!bare.status.success() && String::from_utf8_lossy(&bare.stderr).contains("--evidence"));
     // An edit of an existing line, with nobody to answer the question, ends and keeps the copy.
     let mut edit = workspace.command(&["edit", "a"]);
-    edit.env("EDITOR", "sed -i s/status/walking/").env_remove("VISUAL").stdin(std::process::Stdio::null());
+    edit.env("EDITOR", "perl -pi -e s/status/walking/").env_remove("VISUAL").stdin(std::process::Stdio::null());
     let edited = edit.output()?;
     let error = String::from_utf8_lossy(&edited.stderr);
     let copy = error.split("your edited copy is ").nth(1).ok_or_else(|| format!("no copy: {error}"))?.trim();
@@ -1008,7 +1008,7 @@ fn the_client_copies_what_only_it_can_read() -> Result<(), Box<dyn std::error::E
     for (args, index, expected) in [
         (vec!["tell", "agent", "a.md", "--file", "/dev/stdin"], 5, "typed here"),
         (vec!["tell", "human", "--file=/dev/fd/0"], 3, "typed here"),
-        (vec!["tell", "agent", "a.md", "hello", "--attach", "/proc/self/fd/0"], 6, "typed here"),
+        (vec!["tell", "agent", "a.md", "hello", "--attach", if cfg!(target_os = "linux") { "/proc/self/fd/0" } else { "/dev/fd/0" }], 6, "typed here"),
         (vec!["tell", "agent", "a.md", "--file", &kept], 5, "a file of its own"),
     ] {
         let mut client = workspace

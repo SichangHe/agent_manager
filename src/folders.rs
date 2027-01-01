@@ -215,6 +215,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("amh-parent-{}", std::process::id()));
         let local = root.join("local");
         std::fs::create_dir_all(&local)?;
+        // The temporary folder of macOS is behind a link.
+        let (root, local) = (root.canonicalize()?, local.canonicalize()?);
         std::os::unix::fs::symlink("../share", local.join("link"))?;
         let shares = [root.join("share")];
         let direct = on_share(&local.join("../share/work"), &shares);
