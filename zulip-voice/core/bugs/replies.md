@@ -3,6 +3,13 @@
 
 above: [all bugs](../BUGS.md)
 
+## A part heard again as one was refused while its last words were still open (M3 log, 2027-01-01: 6 of the first 20 joins)
+- cause: a join can come while the utterance that holds its last words goes on; its words are only looked for in final parts, and a refused join was never tried again
+- fix: `voice.rs` keeps such a join (`joins_waiting`) and tries it again when a part becomes final or is worded anew, and, in open parts too, when the reply goes. Log: "waits", then "taken" or, at the send, "not taken". Not kept over a live update
+- found on the way: words twice, when a join's last word was still open and the same word stood a little earlier (words are also found when a few differ). While a part is open only the very words are taken; the rest waits
+- limit: a join that comes after the reply went, or before one is open, still does nothing ("no reply is open")
+- kept fixed by: `a_join_waits_for_an_open_utterance`, `random_takes_with_joins` (`tests/revised.rs`)
+
 ## Chinese parts heard again as one were refused (found by a reviewer reading the code)
 - cause: `rejoin_text` compared words split at spaces; Chinese has none, so one full stop less made other words of a whole sentence
 - fix: `words` in `src/voice.rs` counts each Chinese character as a word; `written_words` keeps what stood around them without adding spaces

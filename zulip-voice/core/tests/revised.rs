@@ -139,6 +139,62 @@ fn a_join_and_a_later_wording() {
     n.until(n.now + 5000);
     assert_eq!(n.draft, format!("Stack the crates behind the red barn, then sweep around them. {end}"));
 }
+/// The same with joins of the segments so far at any moment, and the end word while the last words may still be open: every word goes out once, in order.
+#[test]
+fn random_takes_with_joins() {
+    let mut x = 0x9E3779B97F4A7C15u64;
+    let mut rnd = |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize };
+    const W: [&str; 12] = ["kite", "the", "pond", "sings", "a", "blue", "drum", "then", "goose", "naps", "under", "it"];
+    let mut commas = 0;
+    for run in 0..3000 {
+        let mut n = Nvim::new(); n.start();
+        let (mut segs, mut tail, mut log): (Vec<String>, Vec<&str>, Vec<String>) = (vec![], vec![], vec![]);
+        for _ in 0..4 + rnd(12) {
+            if tail.len() > 3 && rnd(2) == 0 { let t = format!("{}.", tail.join(" ")); log.push(format!("S {t}")); n.segment(segs.len() as u64, &t); segs.push(t); tail.clear(); }
+            if segs.len() > 1 && rnd(2) == 0 {
+                let to = 2 + rnd(segs.len() - 1);
+                log.push(format!("J 0-{}", to - 1));
+                n.ev(Ev::JoinedText { old: segs[..to].join(" "), new: format!("{}.", segs[..to].iter().map(|t| t.trim_end_matches('.')).collect::<Vec<_>>().join(", ")) });
+            }
+            for _ in 0..rnd(4) { tail.push(W[rnd(12)]); }
+            let take = segs.iter().map(String::as_str).chain(tail.iter().copied()).collect::<Vec<_>>().join(" ");
+            if take.is_empty() { continue; }
+            for _ in 0..1 + rnd(2) { log.push(format!("P {take}")); n.partial(&take, 1500); }
+        }
+        let take = segs.iter().map(String::as_str).chain(tail.iter().copied()).collect::<Vec<_>>().join(" ");
+        if words(&take).len() < 2 { continue; }
+        n.partial(&format!("{take} Tomato."), 500); n.until(n.now + 8000);
+        assert_eq!(n.sent.iter().map(|t| words(t)).collect::<Vec<_>>(), [words(&take)], "run {run}\n{}\n{:?}", log.join("\n"), n.sent);
+        commas += n.sent[0].matches(',').count();
+    }
+    assert!(commas > 1000, "{commas} joins seen in what went out");
+}
+/// A join that comes while the utterance with its last words goes on waits for them: it is taken when that utterance ends, or when the end word sends the reply first.
+#[test]
+fn a_join_waits_for_an_open_utterance() {
+    let (a, b, c) = ("Stack the crates behind the red.", "Barn then sweep around them.", "Before the rain.");
+    let (ab, abc) = ("Stack the crates behind the red barn, then sweep around them.", "Stack the crates behind the red barn, then sweep around them before the rain.");
+    for (longer, quiet) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut n = Nvim::new(); n.start();
+        n.partial(a, 1500); n.partial(a, 1500); n.segment(0, a);
+        n.partial(&format!("{a} {b}"), 1500);
+        n.segment(1, b);
+        n.ev(Ev::JoinedText { old: format!("{a} {b}"), new: ab.into() });
+        assert_eq!(n.draft, format!("{a} {b}"));   // open: the next partial words it anew
+        n.partial(&format!("{a} {b} {c}"), 1000);
+        if longer { n.segment(2, c); n.ev(Ev::JoinedText { old: format!("{a} {b} {c}"), new: abc.into() }); }
+        let whole = if longer { abc.to_string() } else { format!("{ab} {c}") };
+        if quiet { n.until(n.now + 5000); assert_eq!(n.draft, whole); }
+        n.partial(&format!("{a} {b} {c} Tomato."), 500); n.until(n.now + 8000);
+        assert_eq!(n.sent, [whole], "longer {longer}, quiet {quiet}");
+    }
+    // one that waited for a reply that is gone does nothing to the next
+    let mut n = Nvim::new(); n.start();
+    n.partial("Paint the door.", 1500); n.ev(Ev::JoinedText { old: "Fix it. Now please.".into(), new: "Fix it now please.".into() });
+    n.partial("Paint the door. Tomato.", 500); n.until(n.now + 8000); n.start();
+    n.partial("Paint the door. Tomato. Attention. Fix it. Now please.", 1500); n.until(n.now + 5000);
+    assert_eq!((n.sent.as_slice(), n.draft.as_str()), (&["Paint the door.".to_string()][..], "Fix it. Now please."));
+}
 /// `wstt record --standby` repeats its text only every 5 s: a committed segment is text as soon as the recognizer says that it is up to date, and is not given twice by the next partial.
 #[test]
 fn a_segment_no_partial_showed_is_text_when_the_recognizer_is_up_to_date() {
