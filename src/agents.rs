@@ -151,6 +151,40 @@ fn only_the_owning_machine_may_move_an_agent() -> Result<(), Box<dyn std::error:
 }
 
 #[test]
+fn exceptions_keep_managers_guests_and_named_tasks_off_meta_harness() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("amh-except-{}", std::process::id()));
+    let configured = |except: Option<&str>| -> Settings {
+        let mut all = vec![("launch.harness", "meta_harness".to_owned()), ("work_logs", root.join("r").display().to_string()), ("state_dir", root.join("s").display().to_string()), ("meta_harness.dir", root.join("mh").display().to_string())];
+        all.add_all(except.map(|list| ("launch.harness_except", list.to_owned())));
+        all.into_iter().map(|(key, value)| (key.to_owned(), value)).gather()
+    };
+    fs::create_dir_all(root.join("r"))?;
+    fs::create_dir_all(root.join("s"))?;
+    fs::create_dir_all(root.join("mh/agents/aa"))?;
+    let on = configured(Some("vault.md, mail_*"));
+    let store = Store { root: root.join("r"), state_dir: root.join("s") };
+    store.save(&Task::parse("guest_ann.md", "---\nstatus: running\nrunat: omnigent://ee\n---\n")?)?;
+    let goes = |settings: &Settings, name: &str, fields: &[(&str, &str)], previous: Option<&str>| {
+        let fields: Vec<(String, String)> = fields.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).gather();
+        let start = Start { name, over: None, fields: &fields, tool: "claude", model: "", effort: "", workdir: "", guide: "", request: "", record: "" };
+        let previous = previous.map(|at| Task::parse(name, &format!("---\nstatus: running\nis_manager: true\nrunat: omnigent://{at}\n---\n"))).transpose()?;
+        on_meta_harness(settings, &store, &start, previous.as_ref())
+    };
+    assert!(goes(&on, "work.md", &[("managerat", "omnigent://bb")], None)?);
+    assert!(!goes(&on, "vault.md", &[], None)?);
+    assert!(!goes(&on, "mail_intake.md", &[], None)?);
+    assert!(!goes(&on, "boss.md", &[("is_manager", "true")], None)?);
+    assert!(!goes(&on, "guest_bob.md", &[], None)?);
+    // Without the setting a replaced manager would go there, with it each replacement stays where the last agent ran.
+    assert!(goes(&configured(None), "boss.md", &[], Some("bb"))?);
+    assert!(!goes(&on, "boss.md", &[], Some("bb"))?);
+    assert!(goes(&on, "boss.md", &[], Some("aa"))?);
+    assert!(goes(&configured(Some("")), "vault.md", &[], None)?);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn a_copied_conversation_names_itself_and_keeps_every_line() -> Result<(), Box<dyn std::error::Error>> {
     let (from, to) = (std::env::temp_dir().join(format!("amh-copy-{}", std::process::id())), std::env::temp_dir().join(format!("amh-copy-{}-to", std::process::id())));
     // A conversation may quote its own file; what was said stays.
@@ -203,6 +237,9 @@ pub fn move_to_meta_harness(settings: &Settings, store: &Store, meant: &Meant) -
     let native = session["external_session_id"].as_str().filter(|native| !native.is_empty());
     let native = native.ok_or_else(|| format!("amh: {name} has no conversation yet; use `amh agent replace`"))?;
     let [tool, model, effort, workdir] = work::relaunch(&session, None, None, None)?;
+    if let Some(why) = kept_off(settings, store, name, task.field("is_manager") == Some("true"), task.field("managerat"))? {
+        return Err(format!("amh: {name} {why}, so it stays on Omnigent"));
+    }
     if !crate::meta_harness::launches(settings, &tool, &managers(store, task.field("managerat"))?) {
         return Err(format!("amh: new {tool} agents of this manager do not start on Meta Harness (settings launch.harness, launch.harness_tools, launch.harness_managers), so none is moved there"));
     }
@@ -392,11 +429,31 @@ fn managers(store: &Store, manager: Option<&str>) -> Result<Vec<Task>, String> {
     Ok(at.into_iter().filter(Task::is_active).gather())
 }
 
-/// Whether the agent that `start` asks for runs on Meta Harness. While `launch.harness_managers` limits that to some managers,
+/// The setting that names the tasks whose agents stay off Meta Harness, and keeps managers and guests' agents off it too.
+const EXCEPT: &str = "launch.harness_except";
+
+/// Why a new agent of task `name` under `manager` does not belong on Meta Harness, if `launch.harness_except` is set.
+fn kept_off(settings: &Settings, store: &Store, name: &str, is_manager: bool, manager: Option<&str>) -> Result<Option<&'static str>, String> {
+    let Some(list) = settings.get(EXCEPT) else { return Ok(None) };
+    let tag = name.trim_end_matches(".md");
+    if list.split(',').any(|entry| crate::roles::fits(entry.trim().trim_end_matches(".md"), tag)) {
+        return Ok(Some("is named in launch.harness_except"));
+    }
+    if is_manager {
+        return Ok(Some("is a manager, and launch.harness_except is set"));
+    }
+    let all = store.all()?;
+    let guests = crate::guest::guest_tasks(settings, &all);
+    // A task that does not exist yet is known only by its manager.
+    let of_guest = |task: &Task| guests.contains(&task.name) && !task.address().is_empty() && Some(task.address()) == manager;
+    Ok((guests.contains(name) || name.starts_with("guest_") || all.iter().any(of_guest)).then_some("belongs to a guest, and launch.harness_except is set"))
+}
+
+/// Whether the agent that `start` asks for runs on Meta Harness. While `launch.harness_managers` or `launch.harness_except` is set,
 /// a task stays where its last agent ran when its agent is replaced, whoever its manager is.
 fn on_meta_harness(settings: &Settings, store: &Store, start: &Start, previous: Option<&Task>) -> Result<bool, String> {
     const LIMIT: &str = "launch.harness_managers";
-    if settings.contains_key(LIMIT)
+    if (settings.contains_key(LIMIT) || settings.contains_key(EXCEPT))
         && let Some(at) = previous.map(Task::address).filter(|at| !at.is_empty())
     {
         let mut unlimited = settings.clone();
@@ -406,6 +463,11 @@ fn on_meta_harness(settings: &Settings, store: &Store, start: &Start, previous: 
     }
     let manager = start.fields.iter().find(|(key, _)| key == "managerat").map(|(_, at)| at.as_str());
     let manager = manager.or_else(|| previous.and_then(|task| task.field("managerat")));
+    let is_manager = start.fields.iter().find(|(key, _)| key == "is_manager").map(|(_, is)| is.as_str());
+    let is_manager = is_manager.or_else(|| previous.and_then(|task| task.field("is_manager"))) == Some("true");
+    if kept_off(settings, store, start.name, is_manager, manager)?.is_some() {
+        return Ok(false);
+    }
     Ok(crate::meta_harness::launches(settings, start.tool, &managers(store, manager)?))
 }
 

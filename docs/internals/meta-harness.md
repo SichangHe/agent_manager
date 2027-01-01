@@ -19,6 +19,12 @@
             it moves no task from Omnigent, and none back that `amh agent move`
             moved; `launch.harness` and `launch.harness_tools` still apply
         - limits also apply to `amh agent move`
+    - `launch.harness_except = "a.md, mail_*"`: new agents of
+        these tasks start on Omnigent, and while it is set, even empty, so
+        do managers and guests' agents with all they start (`agents::kept_off`)
+        - replacements stay where the last agent ran, as with
+            `launch.harness_managers`; it also applies to `amh agent move`
+        - for all managers: set this and remove `launch.harness_managers`
     - back: remove the setting; `amh agent replace TASK`
         gives a task a fresh agent on Omnigent
 - `amh agent move TASK` moves an idle agent there with its conversation

@@ -75,6 +75,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("launch.*.model", Text),
     ("launch.claude_only", Text),
     ("launch.harness", Text),
+    ("launch.harness_except", Text),
     ("launch.harness_managers", Text),
     ("launch.harness_tools", Text),
     ("launch.manager_tool", OneOf(crate::work::TOOLS)),
