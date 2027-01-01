@@ -44,6 +44,13 @@ what
 how
 - record `amh-replies/SESSION_ID` in the state dir: `human T1 T2 ...`,
     unanswered human message times
+    - then `T=MARK` where the words that
+        the agent got are known (`expect_words`); an older amh skips it
+    - why: times are whole seconds; without it, what else the agent read in
+        that second passed for the human's message, and its answer with it
+    - the words are those in the outbox, not those of the last try:
+        a reminder line is added at random per try
+    - no mark, e.g. for a first prompt: the time alone decides
     - time taken before sending; appended after it succeeds;
         times over 12 h old dropped
 - watcher poll `turn replies`: reads newest 500 items; sends the answers that

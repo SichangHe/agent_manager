@@ -41,6 +41,12 @@ use
     `trace`, amhd's output and the state
     - it needs the same binary, at a path of the same length
     - first the trace: `grep` the word of the message, `sim-N` or `wish-N`
+    - then `daemon.out` (`turn reply`, `delivered`), and the tables `events`
+        and `outbox` of `state/amh.sqlite3`
+    - a changed amh runs a seed differently: that
+        a wrong seed is right now proves little; only many new seeds do
+- results are printed at the end only: a run that is cut off shows nothing,
+    and 1 seed with a long outage can take 9 minutes
 - `sim/run.sh twice [COUNT [FIRST_SEED]]`:
     does each seed run the same way again? Run it after a change of `sim/`
 - a release and the way back: `simrun AMH 1 40 only=stop other=OLD_AMH`
