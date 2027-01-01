@@ -2851,7 +2851,13 @@ fn agent_post_target(settings: &Settings, store: &Store, topic: &str) -> Result<
 /// The human's messages may fail to be taken in for this long (a short loss of network) before somebody is told.
 const INTAKE_FAILS_S: i64 = 3 * 60;
 
-/// Since when an intake fails, and whether that was told.
+/// Seconds this machine was awake since the first call: `Instant` stands still while it sleeps (macOS and Linux), and a laptop that slept missed nothing.
+fn awake_s() -> i64 {
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    START.elapsed().as_secs() as i64
+}
+
+/// Since when an intake fails, in `awake_s`, and whether that was told.
 #[derive(Default)]
 struct Failing {
     since_s: Option<i64>,
@@ -2875,7 +2881,7 @@ static INTAKE: std::sync::Mutex<Failing> = std::sync::Mutex::new(Failing { since
 // The human must not send a message and get nothing back without anybody knowing.
 fn watch_intake(settings: &Settings, store: &Store, error: Option<&str>) {
     let Ok(mut intake) = INTAKE.lock() else { return };
-    if !intake.note(error.is_some(), crate::replies::now_s()) {
+    if !intake.note(error.is_some(), awake_s()) {
         return;
     }
     let error = error.unwrap_or_default();
