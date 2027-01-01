@@ -32,6 +32,9 @@
     - Omnigent imports a copy of the conversation under a new ID, as
         it refuses IDs it knows, and the alternative, a forced import,
         deletes the archived session; the original file stays as it was
+    - Omnigent may rebuild the copy from its records when the session opens:
+        all messages, commands and results stay, but the model's thinking and
+        notices of Claude Code go, and the provider's prompt cache is lost once
     - model, effort and launch arguments are set on the new session, as
         an import has none
     - `launch.*` settings are not looked at: to keep new agents of
