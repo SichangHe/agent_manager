@@ -149,10 +149,16 @@ fn text_of(item: &Value) -> Option<String> {
     Some(text.trim().to_owned()).filter(|text| !text.is_empty())
 }
 
+/// Whether a message the agent read at the whole second `asked_s`, in which the human's went to it, is surely not the human's, so its answer is not the human's either.
+fn from_another(item: &Value, asked_s: i64) -> bool {
+    let text = item["content"].as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).gather::<Vec<_>>().join("\n");
+    item["created_at"] == asked_s && (text.starts_with("<agent_message from=") && !crate::decide::quotes_human(&text) || crate::revive::RESUMES.iter().any(|start| text.starts_with(start)))
+}
+
 /// When the agent took the user messages recorded since `since_s`, oldest first.
 fn taken_s<'a>(items: impl Iterator<Item = &'a Value>, since_s: i64) -> Vec<i64> {
     let mut times: Vec<i64> = items
-        .filter(|item| item["type"] == "message" && item["role"] == "user")
+        .filter(|item| item["type"] == "message" && item["role"] == "user" && !from_another(item, since_s))
         .filter_map(|item| item["created_at"].as_i64())
         .filter(|at| *at >= since_s)
         .gather();
@@ -216,8 +222,8 @@ pub fn reply_said(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Optio
     // Without one in these items the turn is long, and the time alone decides.
     // A message sent during a turn waits for the next one; the end of the running turn is not its answer.
     let after = |at: usize, made_s: i64, asked: i64| {
-        let before = items[at + 1..].iter().find(|item| item["type"] == "message" && item["role"] == "user");
-        before.and_then(|message| message["created_at"].as_i64()).unwrap_or(made_s - 1) >= asked
+        let mut before = items[at + 1..].iter().filter(|item| item["type"] == "message" && item["role"] == "user").peekable();
+        before.peek().is_none() && made_s > asked || before.find(|message| !from_another(message, asked)).and_then(|message| message["created_at"].as_i64()).is_some_and(|taken_s| taken_s >= asked)
     };
     let mut answers: Vec<(usize, Said)> = Vec::new();
     let mut answered = Vec::new();
@@ -552,6 +558,22 @@ mod tests {
         // A message that interrupted the turn does not begin it.
         let interrupted = [said(60, "Yes."), user(50), output(49), user(41), said(40, "No.")];
         assert_eq!(super::reply_said(&interrupted, &[41], true).map(|(said, _)| said[0].since_s), Some(41));
+    }
+
+    #[test]
+    fn the_answer_to_an_agent_read_in_the_second_of_the_humans_message_is_not_the_humans() {
+        let read = |at: i64, text: &str| json!({"type":"message","role":"user","created_at":at,"content":[{"text":text}]});
+        let agent = read(10, "<agent_message from=\"script s\">\nGo on.\n</agent_message>");
+        let resumed = read(10, &format!("{}.", crate::revive::RESUMES[0]));
+        for other in [agent.clone(), resumed] {
+            let items = [said(90, "Done."), read(60, "Please do it."), said(20, "Noted."), other, said(5, "old")];
+            assert_eq!(reply(&items[2..], &[10], true), None);
+            assert_eq!(reply(&items, &[10], true), Some(("Done.".to_owned(), vec![10])));
+        }
+        // Read together, or with the human's words in it: 1 answer to all.
+        assert_eq!(reply(&[said(20, "Done."), agent.clone(), read(10, "Please do it.")], &[10], true), Some(("Done.".to_owned(), vec![10])));
+        let relayed = read(10, "<agent_message from=\"omnigent://m\">\nHuman (verbatim): Please do it.\n</agent_message>");
+        assert_eq!(reply(&[said(20, "Done."), relayed], &[10], true), Some(("Done.".to_owned(), vec![10])));
     }
 
     #[test]

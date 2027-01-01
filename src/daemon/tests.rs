@@ -660,6 +660,7 @@ fn no_message_dies_of_an_outage() {
         assert!(super::outbox::transient(error), "{error}");
     }
     assert!(!super::outbox::transient("Omnigent answered 400 for POST /v1/x: {}"));
+    assert!(super::outbox::transient("amh: SQLite: disk I/O error"), "a fault of our own disk is no refusal of the agent");
 }
 
 /// A task's agent replaced (its session changed) marks the old session superseded, durably; a queued message to it dies at

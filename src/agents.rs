@@ -385,6 +385,14 @@ fn human_files(store: &Store, name: &str, replaced: Option<&Task>) -> Vec<String
     files.into_iter().filter(|file| store.root.join(file).is_file()).gather()
 }
 
+/// Tells the fresh agent of `task` what the agents before it said to the human that amh could not post yet: it reaches the human, so saying it again would answer twice.
+fn on_the_way(store: &Store, task: &Task) -> String {
+    match crate::zulip::unsent(&store.state_dir, task.tag()).as_slice() {
+        [] => String::new(),
+        said => format!("\n\nThe agent before you already told the human this, and amh is still sending it. Do not answer the same again:\n{}\n", said.join("\n\n")),
+    }
+}
+
 /// Run the user's command and return it with what it printed.
 fn shown(command: &str) -> Result<(String, String), String> {
     use std::os::unix::process::CommandExt as _;
@@ -863,6 +871,7 @@ pub fn rotate(
     let [tool, model, effort, workdir] = work::relaunch(&session, tool, model, effort)?;
     let root = store.root.display().to_string();
     let (request, record) = work::handover(name, &old, &root, &human_files(store, name, Some(&task)));
+    let request = request + &on_the_way(store, &task);
     let start = Start {
         name,
         over: Some(meant),
@@ -960,7 +969,7 @@ pub fn replace_with(
     let whole = store
         .load_whole(&task.name)
         .unwrap_or_else(|_| task.clone());
-    let request = work::replacement(&whole, &old, &root, &human_files(store, &task.name, Some(&task)), message, &open, trust.then(|| renewing.is_none_or(|handover| handover.wrote)));
+    let request = work::replacement(&whole, &old, &root, &human_files(store, &task.name, Some(&task)), message, &open, trust.then(|| renewing.is_none_or(|handover| handover.wrote))) + &on_the_way(store, &task);
     let is_manager = task.field("is_manager") == Some("true");
     let is_main = old == settings::get(settings, "main_manager");
     let record = format!("(agent replaced {why}: {old} handed over to a fresh agent)\n");

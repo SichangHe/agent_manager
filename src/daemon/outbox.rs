@@ -746,7 +746,8 @@ pub fn human_try(state_dir: &Path, key: &str, recipient: &str, text: &str, send:
             };
             store_result(state_dir, &id, one(update, vec![id.clone().into(), error.clone().into()]));
             // Any other refusal, e.g. "no such agent", is an answer: the message was not taken.
-            match maybe {
+            // A fault of our own database, which sending asks too, says nothing about the agent: nobody else gets the message for it.
+            match maybe || own_fault(&error) {
                 true => Tried::Unknown(error),
                 false => Tried::Not(error),
             }
@@ -754,7 +755,12 @@ pub fn human_try(state_dir: &Path, key: &str, recipient: &str, text: &str, send:
     }
 }
 
-/// A failure that says nothing about the message: the agent is paused or held for quota, no start slot, its runner is offline, or Omnigent is unreachable. Such rows keep retrying (backoff at most 10 min) and never become dead letters, as in the watcher's queue.
+/// A fault of amh's own disk or database, which sending asks too.
+fn own_fault(error: &str) -> bool {
+    error.contains("amh: SQLite: ") || error.contains("amh: cannot lock ")
+}
+
+/// A failure that says nothing about the message: amh's own disk failed, the agent is paused or held for quota, no start slot, its runner is offline, or Omnigent is unreachable. Such rows keep retrying (backoff at most 10 min) and never become dead letters, as in the watcher's queue.
 pub(super) fn transient(error: &str) -> bool {
     error.contains("keep requests pending")
         || error == crate::omnigent::NO_SLOT
@@ -762,6 +768,7 @@ pub(super) fn transient(error: &str) -> bool {
         || error.contains("onnect")
         || error.contains("timed out")
         || crate::omnigent::no_answer(error)
+        || own_fault(error)
 }
 
 /// This daemon run; a request claimed by an earlier run that never stored its outcome is run again.

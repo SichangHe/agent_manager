@@ -1102,6 +1102,14 @@ fn pending_age_s(path: &Path, now_ns: i64) -> Option<u64> {
     Some((now_ns.saturating_sub(stamp) / 1_000_000_000).max(0) as u64)
 }
 
+/// What the agents of the task `tag` said to the human and `send` still retains, oldest first.
+pub fn unsent(state: &Path, tag: &str) -> Vec<String> {
+    let mut paths: Vec<_> = fs::read_dir(state.join("amh-zulip-pending")).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "json")).gather();
+    paths.shared_sort();
+    let kept = paths.iter().filter_map(|path| serde_json::from_slice::<Value>(&fs::read(path).ok()?).ok());
+    kept.filter(|send| send["tag"] == tag && send["sender"] != mail::WATCHER).filter_map(|send| send["body"].as_str().map(str::to_owned)).gather()
+}
+
 /// Retry payloads that `send` retained. Returns log lines; stops the pass at the first rate limit.
 pub fn drain_pending(settings: &Settings, state: &Path) -> Vec<String> {
     let folder = state.join("amh-zulip-pending");

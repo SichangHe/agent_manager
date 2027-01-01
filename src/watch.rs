@@ -1736,7 +1736,9 @@ impl Watcher {
                 if let Some(since_s) = task.field(crate::agents::ORDER_DONE).and_then(|done| done.strip_prefix(mail)?.trim().parse().ok()) {
                     log(&format!("{name}: its agent was replaced on the human's order {mail} already"));
                     if let Err(error) = crate::replies::expect_first(&store.state_dir, task.address(), since_s) {
+                        // Done now, the answer would go to nobody. The next pass only notes this.
                         log(&error);
+                        continue;
                     }
                     let _lock = store.lock()?;
                     if let Err(error) = database.finish_message(id, true, "") {
@@ -1783,7 +1785,9 @@ impl Watcher {
                         if let Err(error) =
                             crate::replies::expect_first(&store.state_dir, &new, started_s)
                         {
+                            // The next pass sees that the order is done, and notes only this.
                             log(&error);
+                            continue;
                         }
                         let _lock = store.lock()?;
                         let _site = crate::store::Phase::new("watch.line1200");
