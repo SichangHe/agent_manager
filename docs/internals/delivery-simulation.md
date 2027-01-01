@@ -61,6 +61,11 @@ what it cannot show
     - assumed: Omnigent keeps a message word for word in the history, and
         lists it within the time of a retry; it drops a repeat with
         the same ID only until the agent has read the message
+        - what is not read yet stands in `pending_inputs` of the session,
+            under an ID made from ours (`amh_base::pending_id`; seen on
+            0.21.0).
+            A retry looks there first, then into the history, as
+            a message goes from there to here
     - assumed: Zulip shows a saved post at once, and keeps it
     - a new release of either can change this;
         only a look at the real one shows it

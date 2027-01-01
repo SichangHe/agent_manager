@@ -2,6 +2,8 @@
 //!
 //! `simrun AMH FIRST COUNT [seconds=N] [jobs=N] [only=FAULT,…] [off=FAULT] [other=AMH] [trace] [keep] [base=DIR]`: seeds FIRST.., no new one after N seconds;
 //! prints the wrong ones and a summary; exit 1 when one was wrong. `run.sh` builds and runs it.
+#[path = "../../base/src/pending_id.rs"]
+mod pending_id;
 mod zulip;
 use serde_json::{Value, json};
 use simrun::*;
@@ -305,7 +307,7 @@ impl Amh {
                 let status = if session.busy_until > now { "running" } else { "idle" };
                 let last_s = session.items.last().into_iter().chain(session.said.last()).map(|(at, _)| EPOCH_S + at / S).max();
                 let updated = last_s.unwrap_or(session.created_s).max(if self.idle { EPOCH_S } else { 0 });
-                (200, json!({"id": id, "status": status, "active_response_id": (session.busy_until > now).then_some("r1"), "runner_online": true, "harness": session.harness, "labels": {}, "updated_at": updated, "pending_elicitations": [], "last_total_tokens": self.idle.then_some(150_000),
+                (200, json!({"id": id, "status": status, "active_response_id": (session.busy_until > now).then_some("r1"), "runner_online": true, "harness": session.harness, "labels": {}, "updated_at": updated, "pending_elicitations": [], "pending_inputs": session.pending.iter().map(|(stable, text)| json!({"pending_id": pending_id::pending_id(id, stable), "content": [{"type": "input_text", "text": text}]})).collect::<Vec<_>>(), "last_total_tokens": self.idle.then_some(150_000),
                     "title": session.made["title"], "workspace": session.made["workspace"], "model_override": session.made["model_override"], "reasoning_effort": session.made["reasoning_effort"], "terminal_launch_args": session.made["terminal_launch_args"]}))
             }
         }

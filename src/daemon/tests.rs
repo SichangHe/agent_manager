@@ -553,9 +553,17 @@ fn a_further_try_neither_loses_nor_repeats_a_message() -> Result {
     let history = std::thread::spawn(move || -> std::io::Result<()> {
         let body = r#"{"data": [{"role": "user", "created_at": 4000000000, "content": [{"text": "go on"}]}]}"#;
         for (status, body) in [("200 OK", body), ("503 Unavailable", body), ("200 OK", &body[..20]), ("200 OK", body)] {
-            let (mut socket, _) = server.accept()?;
-            let mut lines = std::io::BufReader::new(socket.try_clone()?).lines();
-            while lines.next().transpose()?.is_some_and(|line| !line.is_empty()) {}
+            // First it is asked what waits for the agent (nothing), then for the history.
+            let mut socket = loop {
+                let (mut socket, _) = server.accept()?;
+                let mut lines = std::io::BufReader::new(socket.try_clone()?).lines();
+                let asked = lines.next().transpose()?.unwrap_or_default();
+                while lines.next().transpose()?.is_some_and(|line| !line.is_empty()) {}
+                if asked.contains("/items") {
+                    break socket;
+                }
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}")?;
+            };
             write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
         }
         Ok(())
@@ -568,7 +576,7 @@ fn a_further_try_neither_loses_nor_repeats_a_message() -> Result {
         let at = connection.query_row("SELECT created_at FROM outbox WHERE id = ?1", [&id], |row| row.get(0))?;
         Ok((id, at))
     };
-    let reached = |(id, at): &(String, String), text: &str| super::outbox::reached(&settings, &store.state_dir, id, to, text, at);
+    let reached = |(id, at): &(String, String), text: &str| super::outbox::reached(&settings, &store.state_dir, id, id, to, text, at);
     let first = queue("go on")?;
     assert_eq!(reached(&first, "go on"), Ok(Some(4_000_000_000)));
     for why in ["refused", "broke off"] {
@@ -594,10 +602,18 @@ fn an_unclear_try_of_the_humans_message_is_looked_up_where_it_went() -> Result {
     let history = std::thread::spawn(move || -> std::io::Result<Vec<String>> {
         let mut asked = vec![];
         for body in [r#"{"data": []}"#, r#"{"data": [{"role": "user", "created_at": 4000000000, "content": [{"text": "buy milk"}]}]}"#] {
-            let (mut socket, _) = server.accept()?;
-            let mut lines = std::io::BufReader::new(socket.try_clone()?).lines();
-            asked.add_all(lines.next().transpose()?);
-            while lines.next().transpose()?.is_some_and(|line| !line.is_empty()) {}
+            // First it is asked what waits for the agent (nothing), then for the history.
+            let mut socket = loop {
+                let (mut socket, _) = server.accept()?;
+                let mut lines = std::io::BufReader::new(socket.try_clone()?).lines();
+                let line = lines.next().transpose()?.unwrap_or_default();
+                while lines.next().transpose()?.is_some_and(|line| !line.is_empty()) {}
+                if line.contains("/items") {
+                    asked.push(line);
+                    break socket;
+                }
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}")?;
+            };
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
         }
         Ok(asked)

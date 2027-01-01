@@ -1503,6 +1503,18 @@ pub fn saw_prompt(settings: &Settings, address: &str, text: &str) -> Result<bool
     saw_text(settings, address, text, true)
 }
 
+/// Whether the message sent with `key` waits in Omnigent for the agent to read it.
+// Ask this before `times_got`: the message goes from here to there, so in the other order it can be missed in both, and is sent twice.
+pub fn waits(settings: &Settings, address: &str, key: &str) -> Result<bool, String> {
+    let id = session(address)?;
+    let current = session_value(settings, address)?;
+    if current.is_null() {
+        return Err("Omnigent is unreachable: its answer broke off".to_owned());
+    }
+    let wanted = amh_base::pending_id::pending_id(id, &stable_id(key));
+    Ok(current["pending_inputs"].as_array().is_some_and(|waiting| waiting.iter().any(|message| message["pending_id"] == wanted.as_str())))
+}
+
 /// When the agent got exactly `text` as a message since `since_s`, newest first.
 // Omnigent keeps a message word for word; to words that merely contain these, e.g. "go on" in "please go on", a message would be lost.
 pub fn times_got(settings: &Settings, address: &str, text: &str, since_s: i64) -> Result<Vec<i64>, String> {

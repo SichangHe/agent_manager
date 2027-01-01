@@ -12,6 +12,7 @@ pub mod agent_files;
 pub mod agent_history;
 pub mod docx;
 pub mod flagged;
+pub mod pending_id;
 pub mod guest_files;
 pub mod guest_history;
 pub mod history;

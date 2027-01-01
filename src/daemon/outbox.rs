@@ -331,7 +331,7 @@ fn dispatch(
                             let key = format!("outbox:{sent_id}");
                             // The answer to an earlier try may have been lost after the agent got the message. Omnigent drops the repeat only until the agent reads it (`message_event`).
                             if attempts > 0 {
-                                match reached(&settings, &dir, &sent_id, &sent_to, &body, &created_at) {
+                                match reached(&settings, &dir, &sent_id, &key, &sent_to, &body, &created_at) {
                                     Ok(None) => {}
                                     Ok(Some(_)) => {
                                         eprintln!("amhd: outbox {sent_id} to {sent_to}: an earlier try had reached the agent; not sent again");
@@ -618,8 +618,8 @@ fn maybe(error: &str) -> rusqlite::types::Value {
 
 /// When an earlier try of message `id` reached the agent at `recipient`, `None` if none did; an error when that cannot be known now, so the message waits.
 ///
-/// Counts how often the agent, or the one that took over from it, got these words, and how often other messages with them were sent there.
-pub(super) fn reached(settings: &Settings, state_dir: &Path, id: &str, recipient: &str, body: &str, created_at: &str) -> Result<Option<i64>, String> {
+/// `key` is the one it was sent with. Counts how often the agent, or the one that took over from it, got these words, and how often other messages with them were sent there.
+pub(super) fn reached(settings: &Settings, state_dir: &Path, id: &str, key: &str, recipient: &str, body: &str, created_at: &str) -> Result<Option<i64>, String> {
     const DAY_S: i64 = 86400;
     let store = crate::store::Store { state_dir: state_dir.to_owned(), ..crate::store::Store::new(settings) };
     let mut addresses = vec![recipient.to_owned()];
@@ -628,6 +628,12 @@ pub(super) fn reached(settings: &Settings, state_dir: &Path, id: &str, recipient
     let mut got: Vec<i64> = vec![];
     let mut others = 0;
     for address in addresses {
+        // Omnigent has it and gives it to the agent: as good as read.
+        match crate::omnigent::waits(settings, &address, key) {
+            Ok(true) => return Ok(Some(now_s())),
+            Err(error) if transient(&error) => return Err(error),
+            Ok(false) | Err(_) => {}
+        }
         match crate::omnigent::times_got(settings, &address, body, created_s - DAY_S) {
             Ok(times) => got.add_all(times),
             Err(error) if transient(&error) => return Err(error),
@@ -683,7 +689,7 @@ pub fn human_tried(settings: &Settings, state_dir: &Path, key: &str) -> Result<O
         }
         let got_s = match known_s {
             Some(_) => Ok(known_s),
-            None => reached(settings, state_dir, &id, &recipient, &body, &created_at),
+            None => reached(settings, state_dir, &id, key, &recipient, &body, &created_at),
         };
         match got_s {
             Ok(Some(at_s)) => {
