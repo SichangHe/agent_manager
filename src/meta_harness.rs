@@ -276,7 +276,11 @@ fn newest_first(agent: &Value, page: &Value) -> Vec<Value> {
         json!({"type": "message", "role": role, "created_at": at_s, "content": [{"type": kind, "text": text}]})
     };
     let waiting = agent["queue"].as_array().into_iter().flatten().rev();
-    let waiting = waiting.map(|text| message("user", "input_text", text, &json!(agent["updated_ms"].as_u64().unwrap_or(0) / 1000)));
+    let waiting = waiting.map(|text| {
+        let mut waiting = message("user", "input_text", text, &json!(agent["updated_ms"].as_u64().unwrap_or(0) / 1000));
+        waiting["waiting"] = json!(true);
+        waiting
+    });
     let said = page["items"].as_array().into_iter().flatten().rev().map(|item| {
         let (text, at_s) = (&item["text"], json!(item["ms"].as_u64().unwrap_or(0) / 1000));
         match item["kind"].as_str().unwrap_or_default() {
@@ -372,6 +376,11 @@ mod tests {
         assert_eq!(crate::replies::reply(&newest_first(&agent(json!({})), &unanswered), &[1], true), None);
         let busy = json!({"items": [item(500, "human", "", "before"), item(2_100, "agent", "", "Earlier.")]});
         assert_eq!(crate::replies::reply(&newest_first(&agent(json!({"queue": ["how is it?"]})), &busy), &[1], true), None);
+        // A message that waits during a turn does not end it: the text may be followed by a tool call.
+        let middle = json!({"items": [item(1_100, "human", "", "how is it?"), item(2_100, "agent", "", "Let me look.")]});
+        let queued = newest_first(&agent(json!({"status": "running", "queue": ["and now?"]})), &middle);
+        assert_eq!(crate::replies::reply(&queued, &[1], false), None);
+        assert_eq!(crate::replies::reply(&queued, &[1], true), Some(("Let me look.".to_owned(), vec![1])));
         let waiting = newest_first(&agent(json!({"queue": ["first", "second"]})), &page("ls"));
         assert_eq!((&waiting[0]["content"][0]["text"], waiting.len()), (&json!("second"), 6));
     }

@@ -41,13 +41,28 @@ pub fn now_s() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// The unanswered human message times in a record row, oldest first; empty for an unreadable or old-format agent row.
-fn parse(row: &str) -> Vec<i64> {
+/// A message of the human that waits for its answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owed {
+    /// Since when to look for the answer: when amh began to send the message, or later.
+    pub at_s: i64,
+    /// Its words, when they are known (`mark_of`).
+    mark: Option<String>,
+}
+
+/// The unanswered human messages in a record row, oldest first; empty for an unreadable or old-format agent row.
+fn parse(row: &str) -> Vec<Owed> {
     let mut words = row.split_whitespace();
     if words.next() != Some("human") {
         return Vec::new();
     }
-    words.filter_map(|word| word.parse().ok()).gather()
+    let mut marks = marks(row);
+    // From the end: amh before Jan 2027 left the marks of answered messages before those of the others.
+    let mut owed: Vec<Owed> = words.filter_map(|word| word.parse().ok()).gather::<Vec<i64>>().into_iter().rev()
+        .map(|at_s| Owed { at_s, mark: marks.iter().rposition(|(of, _)| *of == at_s).map(|at| marks.remove(at).1) })
+        .gather();
+    owed.reverse();
+    owed
 }
 
 /// By what the words of a message are known again in the history.
@@ -77,16 +92,9 @@ fn record(state_dir: &Path, address: &str, asked_s: i64, mark: Option<String>) -
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
     let file = dir.join(id);
     let row = fs::read_to_string(&file).unwrap_or_default();
-    let mut marks = marks(&row);
-    if let Some(mark) = mark {
-        marks.push((asked_s, mark));
-    }
-    let mut times: Vec<i64> = parse(&row)
-        .into_iter()
-        .filter(|at| asked_s - at <= EXPIRY_S)
-        .gather();
-    times.push(asked_s);
-    write(&file, times, &marks).map_err(|error| format!("cannot record the reply owed by {address}: {error}"))
+    let mut owed: Vec<Owed> = parse(&row).into_iter().filter(|owed| asked_s - owed.at_s <= EXPIRY_S).gather();
+    owed.push(Owed { at_s: asked_s, mark });
+    write(&file, owed).map_err(|error| format!("cannot record the reply owed by {address}: {error}"))
 }
 
 /// The same for the first prompt of an agent that replaces another: that one prompt also stands for everything `transfer` moved here,
@@ -94,17 +102,17 @@ fn record(state_dir: &Path, address: &str, asked_s: i64, mark: Option<String>) -
 pub fn expect_first(state_dir: &Path, address: &str, asked_s: i64) -> Result<(), String> {
     let file = folder(state_dir).join(omnigent::session(address)?);
     if let Ok(row) = fs::read_to_string(&file) {
-        let later = parse(&row).into_iter().filter(|at| *at > asked_s).gather();
-        write(&file, later, &marks(&row)).map_err(|error| format!("cannot record the reply owed by {address}: {error}"))?;
+        let later = parse(&row).into_iter().filter(|owed| owed.at_s > asked_s).gather();
+        write(&file, later).map_err(|error| format!("cannot record the reply owed by {address}: {error}"))?;
     }
     expect(state_dir, address, asked_s)
 }
 
-/// Replace the row in `file` by the human message `times` and those of `marks` that belong to them.
-fn write(file: &Path, mut times: Vec<i64>, marks: &[(i64, String)]) -> std::io::Result<()> {
-    times.shared_sort();
-    let marks = marks.iter().filter(|(at, _)| times.contains(at)).map(|(at, mark)| format!("{at}={mark}"));
-    let row: Vec<String> = times.iter().map(i64::to_string).chain(marks).gather();
+/// Replace the row in `file` by the messages `owed`.
+fn write(file: &Path, mut owed: Vec<Owed>) -> std::io::Result<()> {
+    owed.shared_sort_by_key(|owed| owed.at_s);
+    let marks = owed.iter().filter_map(|owed| Some(format!("{}={}", owed.at_s, owed.mark.as_ref()?)));
+    let row: Vec<String> = owed.iter().map(|owed| owed.at_s.to_string()).chain(marks).gather();
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let temp = file.with_file_name(format!(".{name}.{}", std::process::id()));
     fs::write(&temp, format!("human {}\n", row.join(" "))).and_then(|()| fs::rename(&temp, file))
@@ -155,7 +163,7 @@ pub fn transfer(state_dir: &Path, old: &str, new: &str) -> Result<(), String> {
     let Ok(row) = fs::read_to_string(&from) else {
         return Ok(());
     };
-    if let Some(at) = parse(&row).into_iter().max() {
+    if let Some(at) = parse(&row).into_iter().map(|owed| owed.at_s).max() {
         expect(state_dir, &format!("{}{new}", omnigent::PREFIX), at)?;
     }
     fs::remove_file(&from).map_err(|error| format!("amh: cannot move the owed reply: {error}"))
@@ -172,19 +180,19 @@ fn text_of(item: &Value) -> Option<String> {
     Some(text.trim().to_owned()).filter(|text| !text.is_empty())
 }
 
-/// amh knows times in whole seconds, so what else the agent read in the second in which a message of the human went to it would pass for that message, and the answer to it for the answer to the human.
-/// Unless the human's own message, known by its mark, was read in that second too, the others count as read a second earlier.
-fn set_others_back(items: &mut [Value], owed: &[i64], marks: &[(i64, String)]) {
-    for at in owed {
-        let known = marks.iter().filter(|(of, _)| of == at).map(|(_, mark)| mark).gather::<Vec<_>>();
-        let read = |item: &Value| item["type"] == "message" && item["role"] == "user" && item["created_at"] == *at;
-        if known.len() < owed.iter().filter(|other| *other == at).count() || items.iter().any(|item| read(item) && known.contains(&&mark_of(&omnigent::words_of(item)))) {
-            continue;
-        }
-        for item in items.iter_mut().filter(|item| read(item)) {
-            item["created_at"] = Value::from(at - 1);
-        }
+/// Where in `items`, newest first, the agent read each of the messages `owed` whose words are known; of equal ones, the first owed was read first.
+// Times alone do not tell: they are whole seconds, and a slow send reaches the agent after what others sent later.
+fn read_at(items: &[&Value], owed: &[Owed]) -> Vec<Option<usize>> {
+    let mut read = Vec::new();
+    let messages: Vec<(usize, i64, String)> = items.iter().enumerate().rev()
+        .filter(|(_, item)| item["type"] == "message" && item["role"] == "user")
+        .filter_map(|(at, item)| Some((at, item["created_at"].as_i64()?, mark_of(&omnigent::words_of(item)))))
+        .gather();
+    for owed in owed {
+        let found = messages.iter().find(|(at, read_s, mark)| owed.mark.as_ref() == Some(mark) && *read_s >= owed.at_s && !read.contains(&Some(*at)));
+        read.push(found.map(|(at, ..)| *at));
     }
+    read
 }
 
 /// When the agent took the user messages recorded since `since_s`, oldest first.
@@ -198,17 +206,18 @@ fn taken_s<'a>(items: impl Iterator<Item = &'a Value>, since_s: i64) -> Vec<i64>
     times
 }
 
-/// What stays of the times `owed` once those in `answered` have their reply. Pure.
+/// What stays of the messages `owed` once those in `answered` have their reply. Pure.
 /// The rest were not in the turns that answered, so they count from after the messages of those.
-fn left(items: &[Value], owed: &[i64], answered: &[i64]) -> Vec<i64> {
+fn left(items: &[Value], owed: &[Owed], answered: &[Owed]) -> Vec<Owed> {
     let mut rest = owed.to_vec();
     for done in answered {
-        if let Some(at) = rest.iter().position(|time| time == done) {
+        if let Some(at) = rest.iter().position(|owed| owed == done) {
             rest.remove(at);
         }
     }
-    let last_taken = answered.first().and_then(|first| taken_s(items.iter(), *first).get(answered.len() - 1).copied());
-    rest.iter().map(|at| last_taken.map_or(*at, |last| (last + 1).max(*at))).gather()
+    let known = read_at(&items.iter().gather::<Vec<_>>(), answered).into_iter().flatten().filter_map(|at| items[at]["created_at"].as_i64()).max();
+    let last_taken = answered.first().and_then(|first| taken_s(items.iter(), first.at_s).get(answered.len() - 1).copied()).max(known);
+    rest.into_iter().map(|owed| Owed { at_s: last_taken.map_or(owed.at_s, |last| (last + 1).max(owed.at_s)), ..owed }).gather()
 }
 
 /// The text an agent ended a turn with.
@@ -224,15 +233,16 @@ fn joined(said: &[Said]) -> String {
     said.iter().map(|end| end.text.as_str()).gather::<Vec<_>>().join("\n\n")
 }
 
-/// The replies owed for human messages at `asked_s` from session items, newest first, and the times they answer; `None` while none has a natural end of turn yet. Pure.
+/// The replies to the human messages `owed` from session items, newest first, and the messages they answer; `None` while none has a natural end of turn yet. Pure.
 ///
 /// A natural end of turn is an assistant text the agent stopped on by itself: the next item is a user message (the agent was idle when it came), or it is the newest item and `newest_ended`.
 /// A message that interrupts a turn comes after a tool result, so the text before it is no natural end.
 /// Each human message is answered by the first natural end after it; the distinct answers go out oldest first.
-/// The second of several needs a second user message before that end, and so on: until then it waits for a later turn.
-pub fn reply_said(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Option<(Vec<Said>, Vec<i64>)> {
+/// A message whose words are known is looked up by them; while it is among `waiting`, the marks of what the agent has not read yet, it has no answer.
+/// For the others the times decide: the second of several needs a second user message before that end, and so on: until then it waits for a later turn.
+pub fn reply_said(items: &[Value], owed: &[Owed], waiting: &[String], newest_ended: bool) -> Option<(Vec<Said>, Vec<Owed>)> {
     // Older messages may be missing from a full page, so they are not counted then.
-    let whole = items.len() < ITEMS_MAX || items.last().and_then(|item| item["created_at"].as_i64()) < asked_s.first().copied();
+    let whole = items.len() < ITEMS_MAX || items.last().and_then(|item| item["created_at"].as_i64()) < owed.first().map(|owed| owed.at_s);
     // Other kinds, e.g. `resource_event`, say nothing about turns.
     let items: Vec<&Value> = items
         .iter()
@@ -246,6 +256,8 @@ pub fn reply_said(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Optio
         .enumerate()
         .filter(|(at, _)| match at {
             0 => newest_ended,
+            // Meta Harness lists what the agent has not read yet as the newest messages: they do not show that the turn ended.
+            _ if items[at - 1]["waiting"] == true => newest_ended,
             _ => items[at - 1]["type"] == "message" && items[at - 1]["role"] == "user",
         })
         .filter_map(|(at, item)| Some((at, item["created_at"].as_i64()?, text_of(item)?)))
@@ -258,18 +270,24 @@ pub fn reply_said(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Optio
         before.and_then(|message| message["created_at"].as_i64()).unwrap_or(made_s - 1) >= asked
     };
     let mut answers: Vec<(usize, Said)> = Vec::new();
-    let mut answered = Vec::new();
-    for (n_before, asked) in asked_s.iter().enumerate() {
+    let mut answered: Vec<Owed> = Vec::new();
+    for (message, read) in owed.iter().zip(read_at(&items, owed)) {
+        if read.is_none() && message.mark.as_ref().is_some_and(|mark| waiting.contains(mark)) {
+            continue;
+        }
+        let asked = &message.at_s;
+        // Whether item `at` came after the agent read this message.
+        let follows = |at: usize, made_s: i64| read.map_or_else(|| after(at, made_s, *asked), |read| at < read);
         // Omnigent records a message up to a second after it was sent, so a second one can look no later than the first one's record.
-        let taken = |at: usize| n_before == 0 || !whole || taken_s(items[at + 1..].iter().copied(), asked_s[0]).len() > n_before;
-        let Some(first) = ends.iter().rev().find(|(at, end_s, _)| after(*at, *end_s, *asked) && taken(*at)) else {
+        let taken = |at: usize| read.is_some() || answered.is_empty() || !whole || taken_s(items[at + 1..].iter().copied(), owed[0].at_s).len() > answered.len();
+        let Some(first) = ends.iter().rev().find(|(at, end_s, _)| follows(*at, *end_s) && taken(*at)) else {
             continue;
         };
-        answered.push(*asked);
+        answered.push(message.clone());
         // No duplicates to the human: a turn that already messaged the human with `amh tell human` owes no echo.
         let told = items.iter().enumerate().skip(first.0 + 1).any(|(at, item)| {
             item["type"] == "function_call"
-                && item["created_at"].as_i64().is_some_and(|made_s| after(at, made_s, *asked))
+                && item["created_at"].as_i64().is_some_and(|made_s| follows(at, made_s))
                 && told_human(item)
         });
         if !told && !answers.iter().any(|known| known.0 == first.0) {
@@ -286,10 +304,11 @@ pub fn reply_said(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Optio
     (!answered.is_empty()).then(|| (answers.into_iter().map(|(_, said)| said).gather(), answered))
 }
 
-/// `reply_said` as one text.
+/// `reply_said` as one text, for messages whose words are not known.
 #[cfg(test)]
 pub fn reply(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Option<(String, Vec<i64>)> {
-    reply_said(items, asked_s, newest_ended).map(|(said, answered)| (joined(&said), answered))
+    let owed: Vec<Owed> = asked_s.iter().map(|at_s| Owed { at_s: *at_s, mark: None }).gather();
+    reply_said(items, &owed, &[], newest_ended).map(|(said, answered)| (joined(&said), answered.iter().map(|owed| owed.at_s).gather()))
 }
 
 /// Send each owed reply whose turn ended naturally; called by the watcher every poll.
@@ -321,9 +340,9 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
             }
             log.push(line);
         };
-        let asked_s = parse(&row);
+        let owed = parse(&row);
         let address = format!("{}{}", omnigent::PREFIX, id);
-        let Some(&latest_s) = asked_s.last() else {
+        let Some(latest_s) = owed.last().map(|owed| owed.at_s) else {
             done(
                 &mut log,
                 format!("turn reply of {address}: not owed to the human; dropped"),
@@ -358,6 +377,17 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
         if state != "ready" && state != "running" {
             continue;
         }
+        // Asked before the items: a message goes from here to there, so in the other order it can be missed in both.
+        let waiting: Vec<String> = match owed.iter().any(|owed| owed.mark.is_some()).then(|| omnigent::session_value(settings, &address)) {
+            None => Vec::new(),
+            Some(Ok(session)) if !session.is_null() => {
+                session["pending_inputs"].as_array().into_iter().flatten().map(|message| mark_of(&omnigent::words_of(message))).gather()
+            }
+            Some(answer) => {
+                log.push(format!("turn reply of {address}: cannot read what waits for it: {}", answer.err().unwrap_or_else(|| "the answer broke off".to_owned())));
+                continue;
+            }
+        };
         let items = omnigent::api(
             settings,
             "GET",
@@ -365,11 +395,7 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
             None,
         );
         let items = match items {
-            Ok(items) => {
-                let mut items = items["data"].as_array().cloned().unwrap_or_default();
-                set_others_back(&mut items, &asked_s, &marks(&row));
-                items
-            }
+            Ok(items) => items["data"].as_array().cloned().unwrap_or_default(),
             Err(error) => {
                 log.push(format!(
                     "turn reply of {address}: cannot read items: {error}"
@@ -391,20 +417,16 @@ pub fn forward(settings: &Settings, store: &Store) -> Vec<String> {
                 let age = now_s() - at;
                 age >= QUIET_S || (age >= ENDED_S && state == "running" && !responding())
             });
-        let Some((said, answered)) = reply_said(&items, &asked_s, state == "ready" || quiet) else {
+        let Some((said, answered)) = reply_said(&items, &owed, &waiting, state == "ready" || quiet) else {
             continue;
         };
-        // Times recorded meanwhile stay owed.
+        // Messages recorded meanwhile stay owed.
         let settle = |log: &mut Vec<String>, line: String| {
-            let now = fs::read_to_string(&path).unwrap_or_default();
-            let owed = parse(&now);
-            let left = left(&items, &owed, &answered);
-            // A time that `left` moved on keeps its mark.
-            let marks: Vec<_> = marks(&now).into_iter().filter_map(|(at, mark)| Some((*left.iter().find(|time| **time >= at)?, mark))).gather();
+            let left = left(&items, &parse(&fs::read_to_string(&path).unwrap_or_default()), &answered);
             let kept = match left.is_empty() {
                 true if !path.exists() => Ok(()),
                 true => fs::remove_file(&path),
-                false => write(&path, left, &marks),
+                false => write(&path, left),
             };
             if let Err(error) = kept {
                 log.push(format!("cannot update {}: {error}", path.display()));
@@ -525,6 +547,7 @@ fn send(settings: &Settings, store: &Store, address: &str, said: &[Said]) -> Res
 
 #[cfg(test)]
 mod tests {
+    use super::reply;
     use crate::shared::{GatherExt as _};
     #[test]
     fn an_owed_reply_moves_to_the_replacement_and_tell_nobody_silences_it() {
@@ -535,7 +558,7 @@ mod tests {
         super::transfer(&dir, "omnigent://old", "omnigent://new").unwrap();
         assert!(!super::folder(&dir).join("old").exists());
         let row = std::fs::read_to_string(super::folder(&dir).join("new")).unwrap();
-        assert_eq!(super::parse(&row), vec![100]);
+        assert_eq!(times(&super::parse(&row)), vec![100]);
         // Two unanswered messages and the order to replace the agent: the new agent's one prompt owes one reply; a message after it owes its own.
         let owed = |id: &str| super::parse(&std::fs::read_to_string(super::folder(&dir).join(id)).unwrap());
         for at in [200, 210] {
@@ -544,7 +567,7 @@ mod tests {
         super::transfer(&dir, "omnigent://two", "omnigent://fresh").unwrap();
         super::expect(&dir, "omnigent://fresh", 230).unwrap();
         super::expect_first(&dir, "omnigent://fresh", 220).unwrap();
-        assert_eq!(owed("fresh"), [220, 230]);
+        assert_eq!(times(&owed("fresh")), [220, 230]);
         let first_turn = [said(226, "took over"), user(222)];
         assert_eq!(super::reply(&first_turn, &[220], true), Some(("took over".to_owned(), vec![220])));
         let call = serde_json::json!({"type": "function_call", "arguments": "{\"command\": \"amh tell nobody\"}"});
@@ -569,9 +592,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    use super::reply;
     use serde_json::{Value, json};
 
+    /// Messages whose words are not known.
+    fn unmarked(asked_s: &[i64]) -> Vec<super::Owed> {
+        asked_s.iter().map(|at_s| super::Owed { at_s: *at_s, mark: None }).gather()
+    }
+    fn times(owed: &[super::Owed]) -> Vec<i64> {
+        owed.iter().map(|owed| owed.at_s).gather()
+    }
+    fn left(items: &[Value], owed: &[i64], answered: &[i64]) -> Vec<i64> {
+        times(&super::left(items, &unmarked(owed), &unmarked(answered)))
+    }
+    fn reply_said(items: &[Value], asked_s: &[i64], newest_ended: bool) -> Option<(Vec<super::Said>, Vec<i64>)> {
+        super::reply_said(items, &unmarked(asked_s), &[], newest_ended).map(|(said, answered)| (said, times(&answered)))
+    }
     fn said(at: i64, text: &str) -> Value {
         json!({"type":"message","role":"assistant","created_at":at,"content":[{"type":"output_text","text":text}]})
     }
@@ -589,29 +624,62 @@ mod tests {
     fn the_same_words_as_the_answer_before_are_an_answer_of_their_own() {
         // The second message came during the turn on the first, so it is owed from just after the first was taken.
         let items = [said(4000, "Yes."), user(41), said(40, "Yes."), user(10)];
-        let rest = super::left(&items[2..], &[10, 20], &[10]);
-        assert_eq!(super::reply_said(&items, &rest, true), Some((vec![super::Said { text: "Yes.".to_owned(), said_s: 4000, since_s: 41 }], rest)));
+        let rest = left(&items[2..], &[10, 20], &[10]);
+        assert_eq!(reply_said(&items, &rest, true), Some((vec![super::Said { text: "Yes.".to_owned(), said_s: 4000, since_s: 41 }], rest)));
         // The turn before told the human itself and ended without a text: what it told is no answer to a later message.
         let after_a_silent_turn = [said(90, "Yes."), user(80), output(49), user(41), said(40, "No.")];
-        assert_eq!(super::reply_said(&after_a_silent_turn, &[79], true).map(|(said, _)| said[0].since_s), Some(79));
+        assert_eq!(reply_said(&after_a_silent_turn, &[79], true).map(|(said, _)| said[0].since_s), Some(79));
         // A message that interrupted the turn does not begin it.
         let interrupted = [said(60, "Yes."), user(50), output(49), user(41), said(40, "No.")];
-        assert_eq!(super::reply_said(&interrupted, &[41], true).map(|(said, _)| said[0].since_s), Some(41));
+        assert_eq!(reply_said(&interrupted, &[41], true).map(|(said, _)| said[0].since_s), Some(41));
     }
 
     #[test]
     fn what_else_was_read_in_the_second_of_the_humans_message_is_not_the_humans() {
         let read = |at: i64, text: &str| json!({"type":"message","role":"user","created_at":at,"content":[{"text":text}]});
-        let marks = [(10, super::mark_of("Please do it."))];
-        let answer = |mut items: Vec<Value>, marks: &[(i64, String)]| {
-            super::set_others_back(&mut items, &[10], marks);
-            reply(&items, &[10], true)
+        let mark = super::mark_of("Please do it.");
+        let answer = |items: Vec<Value>, mark: Option<&String>, waiting: &[String]| {
+            super::reply_said(&items, &[super::Owed { at_s: 10, mark: mark.cloned() }], waiting, true).map(|(said, _)| super::joined(&said))
         };
+        let (known, waits) = (Some(&mark), std::slice::from_ref(&mark));
         let noted = vec![said(20, "Noted."), read(10, "Task tag: t"), said(5, "old")];
-        assert_eq!(answer(noted.clone(), &marks), None);
-        assert_eq!(answer([vec![said(90, "Done."), read(60, "Please do it.")], noted.clone()].concat(), &marks), Some(("Done.".to_owned(), vec![10])));
-        assert_eq!(answer(vec![said(20, "Done."), read(10, "Go on."), read(10, "Please do it.")], &marks), Some(("Done.".to_owned(), vec![10])), "read together: 1 answer to all");
-        assert_eq!(answer(noted, &[]), Some(("Noted.".to_owned(), vec![10])), "words unknown, e.g. in a first prompt: the times alone decide");
+        assert_eq!(answer(noted.clone(), known, waits), None);
+        assert_eq!(answer([vec![said(90, "Done."), read(60, "Please do it.")], noted.clone()].concat(), known, &[]).as_deref(), Some("Done."));
+        assert_eq!(answer(vec![said(20, "Done."), read(10, "Go on."), read(10, "Please do it.")], known, &[]).as_deref(), Some("Done."), "read together: 1 answer to all");
+        assert_eq!(answer(noted.clone(), None, &[]).as_deref(), Some("Noted."), "words unknown, e.g. in a first prompt: the times alone decide");
+        // Sent at 10, but so slowly that the agent read another message before it.
+        let slow = vec![read(30, "Please do it."), said(25, "Noted."), read(20, "Go on.")];
+        assert_eq!(answer(slow.clone(), known, &[]), None);
+        assert_eq!(answer([vec![said(40, "Done.")], slow].concat(), known, &[]).as_deref(), Some("Done."));
+    }
+
+    #[test]
+    fn each_of_several_messages_gets_its_own_answer() {
+        let read = |at: i64, text: &str| json!({"type":"message","role":"user","created_at":at,"content":[{"text":text}]});
+        let owed = |at_s: i64, text: &str| super::Owed { at_s, mark: Some(super::mark_of(text)) };
+        let text = |answer: Option<(Vec<super::Said>, Vec<super::Owed>)>| answer.map(|(said, answered)| (super::joined(&said), answered));
+        // Both sent in second 10, and the agent read a message of another agent together with the first.
+        let both = [owed(10, "one"), owed(10, "two")];
+        let first = [said(20, "Done 1."), read(10, "Go on."), read(10, "one")];
+        let waits = [super::mark_of("two")];
+        assert_eq!(text(super::reply_said(&first, &both, &waits, true)), Some(("Done 1.".to_owned(), both[..1].to_vec())));
+        let rest = super::left(&first, &both, &both[..1]);
+        assert_eq!(rest, [owed(11, "two")], "the mark of the answered one is gone");
+        assert_eq!(super::reply_said(&first, &rest, &waits, true), None);
+        let second = [vec![said(40, "Done 2."), read(30, "two")], first.to_vec()].concat();
+        assert_eq!(text(super::reply_said(&second, &rest, &[], true)), Some(("Done 2.".to_owned(), rest.clone())));
+        // The first still waits; the second, whose words are not known, was read and answered.
+        let relayed = [owed(10, "one"), super::Owed { at_s: 12, mark: None }];
+        let second = [said(25, "Done 2."), read(20, "relayed")];
+        assert_eq!(text(super::reply_said(&second, &relayed, &[super::mark_of("one")], true)), Some(("Done 2.".to_owned(), relayed[1..].to_vec())));
+        // The same words twice, the first sent so slowly that the agent read others' messages before it.
+        let same = [owed(10, "yes"), owed(11, "yes")];
+        let first = [said(40, "Done 1."), read(30, "yes"), said(25, "Noted."), read(20, "Go on.")];
+        assert_eq!(text(super::reply_said(&first, &same, &[super::mark_of("yes")], true)), Some(("Done 1.".to_owned(), same[..1].to_vec())));
+        let rest = super::left(&first, &same, &same[..1]);
+        assert_eq!(super::reply_said(&first, &rest, &[super::mark_of("yes")], true), None, "the first answer does not go out again");
+        let second = [vec![said(60, "Done 2."), read(50, "yes")], first.to_vec()].concat();
+        assert_eq!(text(super::reply_said(&second, &rest, &[], true)), Some(("Done 2.".to_owned(), rest.clone())));
     }
 
     #[test]
@@ -620,10 +688,10 @@ mod tests {
         super::expect_words(&dir, "omnigent://a", 100, Some(" Please do it.\n")).unwrap();
         super::expect(&dir, "omnigent://a", 110).unwrap();
         let row = std::fs::read_to_string(super::folder(&dir).join("a")).unwrap();
-        assert_eq!((super::parse(&row), super::marks(&row)), (vec![100, 110], vec![(100, super::mark_of("Please do it."))]));
+        assert_eq!((times(&super::parse(&row)), super::marks(&row)), (vec![100, 110], vec![(100, super::mark_of("Please do it."))]));
         super::transfer(&dir, "omnigent://a", "omnigent://b").unwrap();
         let row = std::fs::read_to_string(super::folder(&dir).join("b")).unwrap();
-        assert_eq!((super::parse(&row), super::marks(&row)), (vec![110], vec![]), "the fresh agent reads it in its first prompt");
+        assert_eq!((times(&super::parse(&row)), super::marks(&row)), (vec![110], vec![]), "the fresh agent reads it in its first prompt");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -636,17 +704,17 @@ mod tests {
             assert_eq!(reply(&items, &owed, true), both, "{owed:?}: seen only after both turns");
             let first = reply(&items[2..], &owed, true);
             assert_eq!(first, Some(("first".to_owned(), vec![owed[0]])), "{owed:?}");
-            let rest = super::left(&items[2..], &owed, &[owed[0]]);
+            let rest = left(&items[2..], &owed, &[owed[0]]);
             assert_eq!(rest, [12]);
             assert_eq!(reply(&items[2..], &rest, true), None, "the first turn does not answer again");
             assert_eq!(reply(&items, &rest, true), Some(("second".to_owned(), rest.clone())));
-            assert!(super::left(&items, &rest, &rest).is_empty());
+            assert!(left(&items, &rest, &rest).is_empty());
         }
         // Both taken into one turn, as Codex does: one answer.
         let one_turn = [said(26, "both"), user(12), output(11), user(11)];
         assert_eq!(reply(&one_turn, &[10, 11], true), Some(("both".to_owned(), vec![10, 11])));
         // A message recorded as owed meanwhile stays as it is.
-        assert_eq!(super::left(&one_turn, &[10, 11, 30], &[10, 11]), [30]);
+        assert_eq!(left(&one_turn, &[10, 11, 30], &[10, 11]), [30]);
         // Older messages may be missing from a full page: the times alone decide.
         let long: Vec<Value> = [said(900, "end")].into_iter().chain((0..499).map(|n| output(899 - n))).gather();
         assert_eq!(reply(&long, &[10, 11], true), Some(("end".to_owned(), vec![10, 11])));

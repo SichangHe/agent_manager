@@ -371,9 +371,16 @@ impl Amh {
                     "archived": false, "created_ms": session.created_s * 1000, "updated_ms": updated, "loaded": true, "n_lost": 0, "background": [], "dir": session.made["dir"], "model": session.made["model"], "effort": session.made["effort"], "queue": queue}})
             }
             "history" => {
-                let mut items: Vec<(u64, bool, &str)> = session.items.iter().map(|(at, text)| (*at, false, text.as_str())).chain(session.said.iter().map(|(at, text)| (*at, true, text.as_str()))).collect();
-                items.sort();
-                let items: Vec<Value> = items.iter().map(|(at, own, text)| json!({"kind": if *own { "agent" } else { "human" }, "text": text, "ms": ms(*at)})).collect();
+                let mut items: Vec<(u64, &str, &str)> = session.items.iter().map(|(at, text)| (*at, "human", text.as_str()))
+                    .chain(session.said.iter().map(|(at, text)| (*at, "agent", text.as_str())))
+                    .chain(session.steps.iter().filter(|(at, _)| *at <= now).map(|(at, what)| match what {
+                        0 => (*at, "agent", NARRATION),
+                        1 => (*at, "tool", "ls"),
+                        _ => (*at, "result", ""),
+                    }))
+                    .collect();
+                items.sort_by_key(|(at, ..)| *at);
+                let items: Vec<Value> = items.iter().map(|(at, kind, text)| json!({"kind": kind, "name": if *kind == "tool" { "Bash" } else { "" }, "text": text, "ms": ms(*at)})).collect();
                 json!({"ok": {"items": items}})
             }
             "stop" | "archive" => {
@@ -648,7 +655,7 @@ impl World for Amh {
                     let turn = if self.rate.contains_key("busy") && sim.rng.chance(300) { 400 * S } else { 40 * S };
                     known.busy_until = known.busy_until.max(now + sim.rng.between(2 * S, turn));
                     let at = known.busy_until;
-                    if self.rate.contains_key("talk") && known.keys.is_none() {
+                    if self.rate.contains_key("talk") {
                         let step = now + sim.rng.between(MS, at - now);
                         self.plan(sim, step, Event::Step { session: session.clone() });
                     }

@@ -18,6 +18,8 @@ what
     - natural end = an assistant text the agent stopped on by itself
         - next conversation item is a user message: the agent was idle when
             it arrived
+            - not when that message still waits for the agent, as
+                Meta Harness lists it: the turn goes on
         - or it is the newest item and the session is `ready`, or `running`
             with it newest for 180 s
     - a message interrupting a turn arrives after a tool result, so
@@ -46,8 +48,14 @@ how
     unanswered human message times
     - then `T=MARK` where the words that
         the agent got are known (`expect_words`); an older amh skips it
-    - why: times are whole seconds; without it, what else the agent read in
-        that second passed for the human's message, and its answer with it
+    - the message is looked up by its mark in the history;
+        the first natural end after it is its answer, whatever the times say
+    - why: times are whole seconds, and
+        a slow send reaches the agent after what others sent later; by
+        time alone, another message passed for the human's, and its answer with
+        it
+    - not in the history, but in `pending_inputs`: not read yet, no answer.
+        In neither, e.g. beyond the newest 500 items: the time alone decides
     - the words are those in the outbox, not those of the last try:
         a reminder line is added at random per try
     - no mark, e.g. for a first prompt: the time alone decides
@@ -71,7 +79,11 @@ why the 180 s rule stays
     generating the next tool call is taken as the end
 
 limits
-- items only carry second timestamps;
+- the human's same words twice,
+    the second recorded only after the first was answered, as
+    its send got no reply: it takes the answer of the first, and
+    its own goes to nobody; never seen
+- items only carry second timestamps; when the words are not known,
     a natural end must be strictly later than the human message
 
 interrupting
