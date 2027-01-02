@@ -1,7 +1,7 @@
 #!/bin/bash
 # Move real agents from a private Omnigent to a private Meta Harness with their conversations: 1 minute and a little quota.
 #   tests/move_harness.sh PATH_OF_AMH PATH_OF_MH OMNIGENT_VENV [CASE...]    a CASE is `move TOOL MODEL`
-#   tests/move_harness.sh PATH_OF_AMH PATH_OF_MH OMNIGENT_VENV "unread HARNESS TOOL MODEL"    alone; 4 minutes: messages that an agent has not read when it closes its task or is stopped
+#   tests/move_harness.sh PATH_OF_AMH PATH_OF_MH OMNIGENT_VENV "unread HARNESS TOOL MODEL"    alone; 5 to 14 minutes: messages that an agent has not read when it closes its task or is stopped
 amh=$(realpath "$1") mh=$(realpath "$2") venv=$3
 t=$(mktemp -d /tmp/amh_move.XXXX); chmod 700 "$t"; mkdir -p "$t"/{records,work,bin,tmp,home/.claude,home/.codex,home/.local/state/amh,home/.config/amh}
 # Omnigent does not pass our variables on to its agents, so everything lies where this home has it by default.
@@ -88,18 +88,24 @@ unread() { # HARNESS TOOL MODEL
     close="$t/bin/amh --task-file closes.md task close --no-email"
     echo "Run this as 1 shell command in the foreground, with a time limit of 100 s: \`touch $t/began; timeout 20 tail -f /dev/null; $close\`. If it is refused, do what the messages say that you get, with \`$t/bin/amh --task-file closes.md tell manager\`, then run \`$close\`." > "$t/prompt_closes.md"
     echo "Run this in the foreground, with a time limit of 300 s, and do nothing else: \`touch $t/works; timeout 280 tail -f /dev/null\`" > "$t/prompt_stops.md"
-    start closes.md $2 $3 & start stops.md $2 $3 & wait $!; wait %%
+    sed "s/works/awake/" "$t/prompt_stops.md" > "$t/prompt_wakes.md"
+    start wakes.md $2 $3 & start closes.md $2 $3 & start stops.md $2 $3 & until [ "$(grep -l '^runat: omni' "$t"/records/{closes,stops,wakes}.md 2> /dev/null | wc -l)" = 3 ] || [ -e "$t/bad" ]; do sleep .5; done
     first=$(runat closes.md)
     within 60 "[ -e $t/began ]" "closes.md did not begin"; tell closes.md "Tell your manager only the word BLUE."
     within 60 "[ -e $t/works ]" "stops.md did not begin"; tell stops.md "Remember the number 5150."
-    sleep 5; run "$amh" agent stop stops.md > /dev/null || fail "stop"
+    within 60 "[ -e $t/awake ]" "wakes.md did not begin"; tell wakes.md "Remember the number 6160."
+    sleep 5; for task in stops.md wakes.md; do run "$amh" agent stop $task > /dev/null || fail "$task stop"; done
+    tell wakes.md "Do not run that command again. Tell your manager only the word GREEN with \`$t/bin/amh --task-file wakes.md tell manager\`."
     within 90 "said $first BLUE" "closes.md did not read the message before it closed its task"
     within 30 "state closes.md ready || grep -q '^status: done' $t/records/*/closes.md" "closes.md is not ready"
     grep -q '^status: done' "$t"/records/*/closes.md 2> /dev/null || tell closes.md "Now run \`$close\`."
     within 60 "grep -q '^status: done' $t/records/*/closes.md $t/records/closes.md 2> /dev/null" "closes.md is not closed"
-    within 220 "run $mh read $boss 300 | grep -A4 'NOT DELIVERED: the agent of stops.md' | grep -q 5150" "nobody was told that stops.md did not read its message"
+    within 60 "said $(runat wakes.md) GREEN" "wakes.md did not start again"
+    within 200 "run $mh read $boss 300 | grep -A4 'NOT DELIVERED: the agent of wakes.md' | grep -q 6160" "nobody was told that wakes.md did not read its message"
+    # Omnigent lists it as waiting for 10 minutes.
+    within 560 "run $mh read $boss 300 | grep -A4 'NOT DELIVERED: the agent of stops.md' | grep -q 5150" "nobody was told that stops.md did not read its message"
     sleep 65 # the look back at closes.md
-    [ "$(run "$mh" read $boss 300 | grep -c 'NOT DELIVERED')" = 1 ] || fail "told of something that was read: $(run "$mh" read $boss 300 | grep -A3 'NOT DELIVERED')"
+    [ "$(run "$mh" read $boss 300 | grep -c 'NOT DELIVERED')" = 2 ] || fail "told of something that was read: $(run "$mh" read $boss 300 | grep -A3 'NOT DELIVERED')"
 }
 cases=("move claude claude-haiku-5-5" "move codex gpt-6.3-astra"); [ $# -gt 3 ] && cases=("${@:4}")
 jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done

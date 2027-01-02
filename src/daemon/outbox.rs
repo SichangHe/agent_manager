@@ -448,18 +448,21 @@ fn of_human(id: &str) -> bool {
 /// amh's own words are dropped, but not such a report. Returns what to log, and whether to look again later: something still waits for the agent, or the human's message waits for the end of a hold, which it would undo. An error when Omnigent does not answer.
 pub fn give_back_unread(settings: &Settings, store: &crate::store::Store, address: &str, stopped_s: i64) -> Result<(Vec<String>, bool), String> {
     // In this order: a message goes from here to what waits, and from there to what was read.
-    let sent = delivered_to(&store.state_dir, address, stopped_s - DAY_S)?;
+    let mut sent = delivered_to(&store.state_dir, address, stopped_s - DAY_S)?;
+    // A send may have been on its way during the stop; what came later is for the agent's next run.
+    sent.retain(|(.., at)| *at <= stopped_s + 60);
     let prompted = format!("{}{address}", crate::renew::PROMPTED);
     let first_mark = store.record(&prompted)?;
     if sent.is_empty() && first_mark.is_empty() {
         return Ok((vec![], false));
     }
-    let looked = crate::omnigent::waiting(settings, address).and_then(|waiting| Ok((waiting, crate::omnigent::received(settings, address)?)));
+    let looked = crate::omnigent::waiting(settings, address).and_then(|waiting| Ok((waiting, crate::omnigent::received(settings, address, false)?)));
     let (read, whole_since_s) = match looked {
         Err(error) if transient(&error) => return Err(error),
         // Such as an agent that Omnigent does not know any more: what it read cannot be known.
         Err(error) => return Ok((vec![format!("what {address} had not read cannot be known: {error}")], false)),
-        Ok((waiting, _)) if !waiting.is_empty() => return Ok((vec![], true)),
+        // Omnigent goes on listing what waited for a stopped agent, until the agent reads something again or for 10 min.
+        Ok((waiting, _)) if sent.iter().any(|(_, body, _)| waiting.contains(body)) => return Ok((vec![], true)),
         Ok((_, received)) => received,
     };
     let tasks = store.at(address)?;
@@ -543,7 +546,7 @@ pub fn pass_on_unread(settings: &Settings, store: &crate::store::Store, old: &st
     if sent.is_empty() {
         return Ok(0);
     }
-    let (read, whole_since_s) = match crate::omnigent::received(settings, old) {
+    let (read, whole_since_s) = match crate::omnigent::received(settings, old, false) {
         Err(error) if transient(&error) => return Err(error),
         // Such as an agent that Omnigent does not know any more: what it read cannot be known.
         Err(_) => return Ok(0),

@@ -40,6 +40,9 @@ struct Session {
     took: Vec<String>,
     /// Sent but not read: the stable ID and the text.
     pending: Vec<(String, String)>,
+    /// What waited when Omnigent stopped it, listed as waiting until the time given; once it reads something, recorded as never read.
+    ghosts: Vec<(u64, String, String)>,
+    unrecorded: Vec<(u64, String)>,
     created_s: u64,
     busy_until: u64,
     /// Run by Meta Harness, with the keys of all messages it ever took.
@@ -258,7 +261,7 @@ impl Amh {
                 let id = format!("{:032x}", 0xabbf + self.sessions.len());
                 let tool = body["agent_id"].as_str().unwrap_or("agent-claude").trim_start_matches("agent-");
                 let created_s = EPOCH_S + now / S;
-                self.sessions.insert(id.clone(), Session { harness: format!("{tool}-native"), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], created_s, busy_until: 0, keys: None, made: body.clone(), stopped: false });
+                self.sessions.insert(id.clone(), Session { harness: format!("{tool}-native"), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], ghosts: vec![], unrecorded: vec![], created_s, busy_until: 0, keys: None, made: body.clone(), stopped: false });
                 self.joins(sim, &id);
                 return (200, json!({"id": id}));
             }
@@ -274,7 +277,7 @@ impl Amh {
                     session.stopped = true;
                     session.busy_until = 0;
                     session.cut.append(&mut session.to_answer);
-                    session.pending.clear();
+                    session.ghosts.extend(session.pending.drain(..).map(|(stable, text)| (now + 600 * S, stable, text)));
                     sim.note(&format!("agent {id} is stopped"));
                 }
                 if body["type"] == "message" && restarts {
@@ -309,6 +312,11 @@ impl Amh {
                         _ => (*at, json!({"type": "function_call_output", "created_at": EPOCH_S + at / S, "output": ""})),
                     }))
                     .collect();
+                for (n, (at, text)) in session.unrecorded.iter().enumerate() {
+                    let mut lost = message(*at, "user", "input_text", text);
+                    lost.1["response_id"] = json!(n);
+                    items.extend([lost, (*at, json!({"type": "error", "created_at": EPOCH_S + at / S, "response_id": n, "code": "native_prompt_not_recorded"}))]);
+                }
                 items.sort_by_key(|(at, _)| *at);
                 let items: Vec<Value> = items.into_iter().rev().take(limit).map(|(_, item)| item).collect();
                 (200, json!({"data": items}))
@@ -318,7 +326,7 @@ impl Amh {
                 let status = if session.busy_until > now { "running" } else { "idle" };
                 let last_s = session.items.last().into_iter().chain(session.said.last()).map(|(at, _)| EPOCH_S + at / S).max();
                 let updated = last_s.unwrap_or(session.created_s).max(if self.idle { EPOCH_S } else { 0 });
-                (200, json!({"id": id, "status": status, "active_response_id": (session.busy_until > now).then_some("r1"), "runner_online": true, "harness": session.harness, "labels": {}, "updated_at": updated, "pending_elicitations": [], "pending_inputs": session.pending.iter().map(|(stable, text)| json!({"pending_id": pending_id::pending_id(id, stable), "content": [{"type": "input_text", "text": text}]})).collect::<Vec<_>>(), "last_total_tokens": self.idle.then_some(150_000),
+                (200, json!({"id": id, "status": status, "active_response_id": (session.busy_until > now).then_some("r1"), "runner_online": true, "harness": session.harness, "labels": {}, "updated_at": updated, "pending_elicitations": [], "pending_inputs": session.pending.iter().cloned().chain(session.ghosts.iter().filter(|ghost| ghost.0 > now).map(|(_, stable, text)| (stable.clone(), text.clone()))).map(|(stable, text)| json!({"pending_id": pending_id::pending_id(id, &stable), "content": [{"type": "input_text", "text": text}]})).collect::<Vec<_>>(), "last_total_tokens": self.idle.then_some(150_000),
                     "title": session.made["title"], "workspace": session.made["workspace"], "model_override": session.made["model_override"], "reasoning_effort": session.made["reasoning_effort"], "terminal_launch_args": session.made["terminal_launch_args"]}))
             }
         }
@@ -354,7 +362,7 @@ impl Amh {
             let id = format!("{:032x}", 0xabbf + self.sessions.len());
             std::fs::create_dir_all(sim.dir.join("mh/agents").join(&id)).expect("an agent folder");
             let harness = format!("{}-native", body["tool"].as_str().unwrap_or_default());
-            self.sessions.insert(id.clone(), Session { harness, items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], created_s: EPOCH_S + now / S, busy_until: 0, keys: Some(vec![]), made: body.clone(), stopped: false });
+            self.sessions.insert(id.clone(), Session { harness, items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], ghosts: vec![], unrecorded: vec![], created_s: EPOCH_S + now / S, busy_until: 0, keys: Some(vec![]), made: body.clone(), stopped: false });
             self.joins(sim, &id);
             return json!({"ok": {"id": id}});
         }
@@ -677,6 +685,7 @@ impl World for Amh {
                     self.plan(sim, at, Event::Read { session });
                 } else if !known.pending.is_empty() {
                     // At its step it reads all that waits: a message sent before one that it reads is not left for another turn.
+                    known.unrecorded.extend(std::mem::take(&mut known.ghosts).into_iter().filter(|ghost| ghost.0 > now).map(|(.., text)| (now, text)));
                     for (n, (_, text)) in std::mem::take(&mut known.pending).into_iter().enumerate() {
                         sim.note(&format!("agent {session} reads {:?}", text.chars().take(80).collect::<String>()));
                         // The first prompt of a fresh agent names the files with the human's words; the agent answers what is open there.
@@ -865,7 +874,7 @@ fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<Made> {
     let mut sim = Sim::new(dir, 1, Config { switch_every: 0, stall_per_mille: 0, stall_max: 0 }).expect("a simulation");
     sim.trace = std::fs::File::create(dir.join("trace")).ok();
     let mut world = world(amh, shim, dir);
-    world.sessions.insert(MANAGER.to_owned(), Session { harness: "claude-native".to_owned(), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: None, made: Value::Null, stopped: false });
+    world.sessions.insert(MANAGER.to_owned(), Session { harness: "claude-native".to_owned(), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], ghosts: vec![], unrecorded: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: None, made: Value::Null, stopped: false });
     world.start_daemon(&mut sim);
     let (work, prompt) = (dir.join("work").display().to_string(), dir.join("work/prompt.md").display().to_string());
     for n in 0..N_AGENTS {
@@ -901,7 +910,7 @@ fn run(options: &Options, seed: u64, sessions: &[Made], dir: &Path) -> Outcome {
     let mut world = world(&options.amh, &options.shim, dir);
     world.other = options.other.clone();
     for (id, harness, on_harness, made, read) in sessions {
-        world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: read.iter().map(|text| (0, text.clone())).collect(), said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new), made: made.clone(), stopped: false });
+        world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: read.iter().map(|text| (0, text.clone())).collect(), said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], ghosts: vec![], unrecorded: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new), made: made.clone(), stopped: false });
         if id != MANAGER {
             world.names.push(id.clone());
             world.homes.push(vec![id.clone()]);

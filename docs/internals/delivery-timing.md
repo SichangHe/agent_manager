@@ -116,8 +116,12 @@ a message once
             a held agent only after its release, as it would end the hold
         - its first prompt: its manager is told to
             replace the agent (`prompted:ADDRESS` keeps a hash of the prompt)
-        - something still waits, as the agent was started again:
-            looked at again later, for a day
+        - one still waits: looked at again later, for a day
+            - Omnigent goes on listing a message that
+                a stopped agent never read, for 10 min, so
+                the report comes then
+            - started again earlier, it puts such a message into the history,
+                with an error `..._prompt_not_recorded` beside it: not read
     - not covered: agents that end in other ways, such as a killed harness;
         and what does not go through the outbox
 - the human's own messages are sent by the watcher, not from the outbox, but

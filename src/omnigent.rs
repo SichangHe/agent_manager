@@ -1518,7 +1518,7 @@ pub fn waits(settings: &Settings, address: &str, key: &str) -> Result<bool, Stri
 /// When the agent got exactly `text` as a message since `since_s`, newest first.
 // Omnigent keeps a message word for word; to words that merely contain these, e.g. "go on" in "please go on", a message would be lost.
 pub fn times_got(settings: &Settings, address: &str, text: &str, since_s: i64) -> Result<Vec<i64>, String> {
-    let (got, _) = received(settings, address)?;
+    let (got, _) = received(settings, address, true)?;
     Ok(got.into_iter().filter(|(at, words)| *at >= since_s && words == text.trim()).map(|(at, _)| at).gather())
 }
 
@@ -1550,7 +1550,9 @@ pub fn waiting(settings: &Settings, address: &str) -> Result<Vec<String>, String
 }
 
 /// What the agent at `address` read last, each with its time, and since when that is all it read.
-pub fn received(settings: &Settings, address: &str) -> Result<(Vec<(i64, String)>, i64), String> {
+///
+/// When an agent is started again, Omnigent puts what its earlier run never read into the history too, each with an error item of the same response: `with_unrecorded` counts these as read.
+pub fn received(settings: &Settings, address: &str, with_unrecorded: bool) -> Result<(Vec<(i64, String)>, i64), String> {
     const PAGE: usize = 500;
     let items = api(settings, "GET", &format!("/v1/sessions/{}/items?limit={PAGE}&order=desc", session(address)?), None)?;
     let items = items["data"].as_array().ok_or("Omnigent is unreachable: its answer has no items")?;
@@ -1559,7 +1561,8 @@ pub fn received(settings: &Settings, address: &str) -> Result<(Vec<(i64, String)
         // Of the oldest second, part may be on the next page.
         false => items.iter().filter_map(|item| item["created_at"].as_i64()).min().map_or(i64::MAX, |at| at + 1),
     };
-    Ok((items.iter().filter(|item| item["role"] == "user").filter_map(|item| Some((item["created_at"].as_i64()?, words_of(item)))).gather(), whole_since_s))
+    let unrecorded: Vec<&Value> = items.iter().filter(|item| !with_unrecorded && item["type"] == "error" && item["code"].as_str().is_some_and(|code| code.ends_with("_prompt_not_recorded"))).map(|item| &item["response_id"]).gather();
+    Ok((items.iter().filter(|item| item["role"] == "user" && !unrecorded.contains(&&item["response_id"])).filter_map(|item| Some((item["created_at"].as_i64()?, words_of(item)))).gather(), whole_since_s))
 }
 
 fn saw_text(settings: &Settings, address: &str, text: &str, full: bool) -> Result<bool, String> {
