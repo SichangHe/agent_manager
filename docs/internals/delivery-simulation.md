@@ -18,6 +18,10 @@ what
     - a fresh agent gets its first prompt before anything else, and
         the one it replaced is stopped
     - agents' messages that a replaced agent had not read reach the fresh one
+    - what an agent had not read when it was stopped:
+        an agent's message is read or given back to its sender, never both;
+        the human's is delivered again
+        - only counted: an answer that the stop itself cut off
     - sessions whose start was cut off are only counted
 - faults, mixed or alone
     - Omnigent hangs, refuses, is slow, answers 503 before or
@@ -28,6 +32,8 @@ what
         syncs fail (`disk_error`); reading never fails
     - tasks get a fresh agent (`amh agent replace`) while messages are on
         their way
+    - agents are stopped (`halt`: `amh agent stop`) and started again by
+        the next message
     - agents are busy and read late, and say and run things during turns
     - the human orders a fresh agent by message
     - agents have large contexts and messages come after an hour of silence,

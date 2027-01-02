@@ -319,6 +319,15 @@ impl Database {
         self.0.execute(sql, [name]).map_err(error).map(|_| ())
     }
 
+    /// Delete record `name` only if it still reads `old`.
+    pub fn delete_record_if(&self, name: &str, old: &str) -> Result<(), String> {
+        let sql = "DELETE FROM records WHERE name = ?1 AND text = ?2";
+        if let Some(done) = one(sql, vec![name.to_owned().into(), old.to_owned().into()]) {
+            return done;
+        }
+        self.0.execute(sql, [name, old]).map_err(error).map(|_| ())
+    }
+
     /// Set record `name` to `new` only if it still reads `old`; false when it changed meanwhile.
     pub fn replace_record_if(&self, name: &str, old: &str, new: &str) -> Result<bool, String> {
         let write = crate::daemon::commit::route(|| crate::daemon::commit::Write {

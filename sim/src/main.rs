@@ -17,7 +17,10 @@ const MANAGER: &str = "manager";
 const N_AGENTS: usize = 3;
 
 /// Faults and how many of 1000 chances they take in a seed that has them.
-const FAULTS: [&str; 19] = ["kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace", "disk_full", "disk_error", "busy", "talk", "idle"];
+const FAULTS: [&str; 20] = ["halt", "kill_at_call", "outage", "refuse", "error_before", "error_after", "cut_before", "cut_after", "slow", "kill", "stop", "stall", "kill_before", "break_off", "replace", "disk_full", "disk_error", "busy", "talk", "idle"];
+
+/// An agent of the template: ID, harness, whether on Meta Harness, what it was made from, and what it has read.
+type Made = (String, String, bool, Value, Vec<String>);
 
 struct Session {
     harness: String,
@@ -43,7 +46,9 @@ struct Session {
     keys: Option<Vec<String>>,
     /// What amh asked for when it started the agent.
     made: Value,
-    /// Its task was given to another agent, and this one was stopped.
+    /// The human's messages that it had read but not answered when it was stopped.
+    cut: Vec<String>,
+    /// Its task was given to another agent, and this one was stopped; or it was only stopped, and the next message starts it again.
     stopped: bool,
 }
 
@@ -67,6 +72,8 @@ enum Event {
     Command(Vec<String>),
     /// Someone gives a task a fresh agent.
     Replace(usize),
+    /// Someone stops a task's agent; the next message starts it again.
+    Halt(usize),
 }
 
 struct Tell {
@@ -251,7 +258,7 @@ impl Amh {
                 let id = format!("{:032x}", 0xabbf + self.sessions.len());
                 let tool = body["agent_id"].as_str().unwrap_or("agent-claude").trim_start_matches("agent-");
                 let created_s = EPOCH_S + now / S;
-                self.sessions.insert(id.clone(), Session { harness: format!("{tool}-native"), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], said_same: vec![], took: vec![], pending: vec![], created_s, busy_until: 0, keys: None, made: body.clone(), stopped: false });
+                self.sessions.insert(id.clone(), Session { harness: format!("{tool}-native"), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], created_s, busy_until: 0, keys: None, made: body.clone(), stopped: false });
                 self.joins(sim, &id);
                 return (200, json!({"id": id}));
             }
@@ -259,15 +266,19 @@ impl Amh {
         }
         let Some(rest) = path.strip_prefix("/v1/sessions/") else { return if path.starts_with("/v1/") { (404, json!({"error": "no such path"})) } else { (200, json!({})) } };
         let (id, sub) = rest.split_once('/').unwrap_or((rest, ""));
+        let restarts = self.has_task(sim, id);
         let Some(session) = self.sessions.get_mut(id) else { return (404, json!({"error": "no such session"})) };
         match (method, sub) {
             ("POST", "events") => {
                 if body["type"] == "stop_session" {
                     session.stopped = true;
                     session.busy_until = 0;
-                    session.to_answer.clear();
+                    session.cut.append(&mut session.to_answer);
                     session.pending.clear();
                     sim.note(&format!("agent {id} is stopped"));
+                }
+                if body["type"] == "message" && restarts {
+                    session.stopped = false;
                 }
                 if body["type"] == "message" && session.stopped {
                     self.late.push(format!("a message started the replaced agent {id} again"));
@@ -343,11 +354,12 @@ impl Amh {
             let id = format!("{:032x}", 0xabbf + self.sessions.len());
             std::fs::create_dir_all(sim.dir.join("mh/agents").join(&id)).expect("an agent folder");
             let harness = format!("{}-native", body["tool"].as_str().unwrap_or_default());
-            self.sessions.insert(id.clone(), Session { harness, items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], said_same: vec![], took: vec![], pending: vec![], created_s: EPOCH_S + now / S, busy_until: 0, keys: Some(vec![]), made: body.clone(), stopped: false });
+            self.sessions.insert(id.clone(), Session { harness, items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], created_s: EPOCH_S + now / S, busy_until: 0, keys: Some(vec![]), made: body.clone(), stopped: false });
             self.joins(sim, &id);
             return json!({"ok": {"id": id}});
         }
         let id = body["id"].as_str().unwrap_or_default().to_owned();
+        let restarts = self.has_task(sim, &id);
         let Some(session) = self.sessions.get_mut(&id) else { return json!({"error": "no such agent"}) };
         let ms = |at: u64| EPOCH_S * 1000 + at / MS;
         match body["op"].as_str().unwrap_or_default() {
@@ -355,6 +367,7 @@ impl Amh {
                 let key = body["key"].as_str().unwrap_or_default().to_owned();
                 let keys = session.keys.get_or_insert_default();
                 if !keys.contains(&key) {
+                    session.stopped &= !restarts;
                     keys.push(key.clone());
                     session.took.push(body["text"].as_str().unwrap_or_default().to_owned());
                     session.pending.push((key, body["text"].as_str().unwrap_or_default().to_owned()));
@@ -386,13 +399,23 @@ impl Amh {
             "stop" | "archive" => {
                 session.stopped = true;
                 session.busy_until = 0;
-                session.to_answer.clear();
+                session.cut.append(&mut session.to_answer);
                 session.pending.clear();
                 sim.note(&format!("agent {id} is stopped"));
                 json!({"ok": {}})
             }
             _ => json!({"ok": {}}),
         }
+    }
+
+    /// Whether a task names the agent `id` while agents are being stopped: a message may start it again.
+    fn has_task(&self, sim: &Sim, id: &str) -> bool {
+        self.rate.contains_key("halt") && (0..self.homes.len()).any(|n| std::fs::read_to_string(sim.dir.join(format!("root/task{n}.md"))).is_ok_and(|task| task.contains(&format!("runat: omnigent://{id}"))))
+    }
+
+    /// How often someone was told that `text` was not delivered.
+    fn given_back(&self, text: &str) -> usize {
+        self.sessions.values().flat_map(|session| &session.items).filter(|(_, item)| item.contains("NOT DELIVERED") && item.contains(text)).count()
     }
 
     /// When the agents of the task read `text`, in order.
@@ -431,10 +454,17 @@ impl Amh {
             let arrived = self.arrivals(tell.agent, &tell.text);
             let same = self.tells.iter().filter(|t| t.agent == tell.agent && t.text == tell.text);
             let (told, tried) = (same.clone().filter(|t| t.code == Some(Some(0))).count(), same.count());
+            let back = self.given_back(&tell.text);
+            if last && back > 0 {
+                *self.counts.entry("given back").or_default() += 1;
+                if arrived.len() + back > tried {
+                    wrong.push(format!("tell {n} was read {} times and given back {back} times", arrived.len()));
+                }
+            }
             match tell.code {
                 None => wrong.push(format!("tell {n} never ended")),
                 Some(code) if code != Some(0) && last && std::env::var_os("FAILS").is_some() => wrong.push(format!("tell {n} failed: {code:?}")),
-                Some(Some(0)) if arrived.len() < told => wrong.push(format!("tell {n} was lost: {:?} arrived {} times of {told}", tell.text, arrived.len())),
+                Some(Some(0)) if arrived.len() + back < told => wrong.push(format!("tell {n} was lost: {:?} arrived {} times of {told}", tell.text, arrived.len())),
                 _ => {}
             }
             if arrived.len() > tried && self.sessions[&self.names[tell.agent]].keys.is_some() {
@@ -479,6 +509,11 @@ impl Amh {
             }
         }
         for (n, name) in self.names.iter().enumerate().filter(|(n, name)| self.homes[*n].first() != Some(name)) {
+            // Stopped before it read its first prompt: its manager is told.
+            if self.given_back(&format!("the agent of task{n}.md was stopped before it read its first prompt")) > 0 {
+                *self.counts.entry("first prompts given back").or_default() += u64::from(last);
+                continue;
+            }
             match self.sessions[name].items.first() {
                 Some((_, text)) if text.contains("You replace the agent") || text.contains("You take over this task") => {}
                 _ => wrong.push(format!("the fresh agent {name} of task{n} did not get its first prompt first")),
@@ -515,10 +550,15 @@ impl Amh {
             {
                 wrong.push(format!("the manager got the human's message {n} after only {} s", (read - posted) / S));
             }
-            if own + manager + answers == 0 && !same {
+            // It may have read the message as a file that its first prompt names.
+            let cut = self.homes[wish.agent].iter().any(|id| self.sessions[id].cut.iter().any(|cut| *cut == word[1..word.len() - 1]));
+            // What was in a first prompt comes back with the fresh agent that the manager is told to start.
+            let back = self.given_back(&format!("the agent of task{}.md was stopped before it read its first prompt", wish.agent)) > 0;
+            if own + manager + answers == 0 && !same && !back && !cut {
                 wrong.push(format!("the human's message {n} was lost"));
             }
-            if own > 0 && answers == 0 && !same {
+            *self.counts.entry("answers cut off by a stop").or_default() += u64::from(last && own > 0 && answers == 0 && cut);
+            if own > 0 && answers == 0 && !same && !cut {
                 wrong.push(format!("the answer to the human's message {n} was lost"));
             }
             *self.counts.entry("wishes answered twice").or_default() += u64::from(last && answers > 1);
@@ -742,6 +782,12 @@ impl World for Amh {
                     self.replaces.push(proc);
                 }
             }
+            Event::Halt(agent) => {
+                if !self.calm {
+                    *self.counts.entry("halt").or_default() += 1;
+                    self.command(sim, "halt", &["agent", "stop", &format!("task{agent}.md")]);
+                }
+            }
             Event::Command(args) => {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 let proc = self.command(sim, "command", &args);
@@ -799,7 +845,7 @@ fn world(amh: &Path, shim: &Path, dir: &Path) -> Amh {
 }
 
 /// A state folder with tasks and their agents, made by amh itself in a run without faults; the names of the sessions.
-fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool, Value)> {
+fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<Made> {
     let _ = std::fs::remove_dir_all(dir);
     for name in ["root", "state", "cfg", "tmp", "home", "bin", "work", "mh"] {
         std::fs::create_dir_all(dir.join(name)).expect("folders");
@@ -819,7 +865,7 @@ fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool, V
     let mut sim = Sim::new(dir, 1, Config { switch_every: 0, stall_per_mille: 0, stall_max: 0 }).expect("a simulation");
     sim.trace = std::fs::File::create(dir.join("trace")).ok();
     let mut world = world(amh, shim, dir);
-    world.sessions.insert(MANAGER.to_owned(), Session { harness: "claude-native".to_owned(), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], said_same: vec![], took: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: None, made: Value::Null, stopped: false });
+    world.sessions.insert(MANAGER.to_owned(), Session { harness: "claude-native".to_owned(), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: None, made: Value::Null, stopped: false });
     world.start_daemon(&mut sim);
     let (work, prompt) = (dir.join("work").display().to_string(), dir.join("work/prompt.md").display().to_string());
     for n in 0..N_AGENTS {
@@ -836,7 +882,7 @@ fn template(amh: &Path, shim: &Path, dir: &Path) -> Vec<(String, String, bool, V
     sim.signal(daemon, 15);
     sim.run(&mut world, 200 * S);
     assert!(!sim.alive(daemon), "the daemon does not stop: {}", sim.threads());
-    world.sessions.iter().map(|(id, session)| (id.clone(), session.harness.clone(), session.keys.is_some(), session.made.clone())).collect()
+    world.sessions.iter().map(|(id, session)| (id.clone(), session.harness.clone(), session.keys.is_some(), session.made.clone(), session.items.iter().map(|(_, text)| text.clone()).collect())).collect()
 }
 
 struct Outcome {
@@ -847,15 +893,15 @@ struct Outcome {
     steps: u64,
 }
 
-fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)], dir: &Path) -> Outcome {
+fn run(options: &Options, seed: u64, sessions: &[Made], dir: &Path) -> Outcome {
     let _ = std::fs::remove_dir_all(dir);
     copy(&options.template, dir);
     write_settings(dir, "");
     let mut dice = Rng(seed ^ 0x5eed);
     let mut world = world(&options.amh, &options.shim, dir);
     world.other = options.other.clone();
-    for (id, harness, on_harness, made) in sessions {
-        world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: vec![], said: vec![], steps: vec![], step_until: 0, to_answer: vec![], said_same: vec![], took: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new), made: made.clone(), stopped: false });
+    for (id, harness, on_harness, made, read) in sessions {
+        world.sessions.insert(id.clone(), Session { harness: harness.clone(), items: read.iter().map(|text| (0, text.clone())).collect(), said: vec![], steps: vec![], step_until: 0, to_answer: vec![], cut: vec![], said_same: vec![], took: vec![], pending: vec![], created_s: EPOCH_S - 3600, busy_until: 0, keys: on_harness.then(Vec::new), made: made.clone(), stopped: false });
         if id != MANAGER {
             world.names.push(id.clone());
             world.homes.push(vec![id.clone()]);
@@ -917,6 +963,12 @@ fn run(options: &Options, seed: u64, sessions: &[(String, String, bool, Value)],
         for _ in 0..dice.between(1, 3) {
             let at = 2 * S + dice.below(spread + 10 * S);
             world.plan(&mut sim, at, Event::Replace(dice.below(N_AGENTS as u64) as usize));
+        }
+    }
+    if world.rate.contains_key("halt") {
+        for _ in 0..dice.between(1, 3) {
+            let at = 2 * S + dice.below(spread + 10 * S);
+            world.plan(&mut sim, at, Event::Halt(dice.below(N_AGENTS as u64) as usize));
         }
     }
     for (fault, event) in [("kill", (|| Event::KillDaemon) as fn() -> Event), ("stop", || Event::StopDaemon)] {

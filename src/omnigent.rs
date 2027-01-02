@@ -1535,6 +1535,20 @@ pub fn words_of(item: &Value) -> String {
     words.strip_suffix(FOLLOW_UP).unwrap_or(words).trim().to_owned()
 }
 
+/// The messages that were sent to the agent at `address` and wait for it to read them.
+pub fn waiting(settings: &Settings, address: &str) -> Result<Vec<String>, String> {
+    let id = session(address)?;
+    if crate::meta_harness::runs(settings, id) {
+        let items = api(settings, "GET", &format!("/v1/sessions/{id}/items?limit=1&order=desc"), None)?;
+        return Ok(items["data"].as_array().into_iter().flatten().filter(|item| item["waiting"] == true).map(words_of).gather());
+    }
+    let current = session_value(settings, address)?;
+    if current.is_null() {
+        return Err("Omnigent is unreachable: its answer broke off".to_owned());
+    }
+    Ok(current["pending_inputs"].as_array().into_iter().flatten().map(words_of).gather())
+}
+
 /// What the agent at `address` read last, each with its time, and since when that is all it read.
 pub fn received(settings: &Settings, address: &str) -> Result<(Vec<(i64, String)>, i64), String> {
     const PAGE: usize = 500;

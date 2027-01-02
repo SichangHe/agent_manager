@@ -100,6 +100,26 @@ a message once
         after its first prompt: at once if it was still queued, else when
         the old agent is stopped and its history lacks it (`pass_on_unread`)
     - amh's own words, such as reminders, do not go on (`renew::heir`)
+- an agent stopped, held or retired, or whose task is closed,
+    before it read a message: the harness took the message, so
+    the outbox says `delivered`, but the harness forgets what waited when
+    the agent stops
+    - `amh task close` of an agent's own task is refused while
+        a message waits that it has not read
+    - the rest, such as a message that comes in during the stop:
+        `stop_owed::look_back` notes each stop, and
+        2 min later `outbox::give_back_unread` compares what was sent with
+        the history
+        - an agent's message: its sender is told "NOT DELIVERED" with
+            the text, or a manager when the sender has no open task
+        - the human's: delivered again, for a closed task to its manager; to
+            a held agent only after its release, as it would end the hold
+        - its first prompt: its manager is told to
+            replace the agent (`prompted:ADDRESS` keeps a hash of the prompt)
+        - something still waits, as the agent was started again:
+            looked at again later, for a day
+    - not covered: agents that end in other ways, such as a killed harness;
+        and what does not go through the outbox
 - the human's own messages are sent by the watcher, not from the outbox, but
     keep a row there too (`outbox::human_try`, ID `message:ROW:MAIL:AGENT`)
     - the row is `dead` until the agent has the message, so

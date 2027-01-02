@@ -252,6 +252,9 @@ pub fn take_pending(settings: &Settings, store: &Store, address: &str) -> Result
     Ok(Some(Pending { lock, prompt, message }))
 }
 
+/// Before an agent's address: the record by which its first prompt is known again in its history.
+pub const PROMPTED: &str = "prompted:";
+
 /// The launcher, watcher after restart and later senders all finish the same prompt first.
 pub fn deliver_first(settings: &Settings, store: &Store, address: &str) -> Result<(), String> {
     let Some(first) = take_pending(settings, store, address)? else { return Ok(()) };
@@ -260,7 +263,9 @@ pub fn deliver_first(settings: &Settings, store: &Store, address: &str) -> Resul
     }
     first.lock.set_len(1).map_err(|e| e.to_string())?;
     omnigent::first_prompt(settings, address, &first.prompt)?;
-    store.database()?.ok_or("missing first prompt database")?.delete_record(&format!("first:{address}"))?;
+    let database = store.database()?.ok_or("missing first prompt database")?;
+    database.set_record(&format!("{PROMPTED}{address}"), &crate::replies::mark_of(&first.prompt))?;
+    database.delete_record(&format!("first:{address}"))?;
     let _ = std::fs::remove_file(prompt_path(store, address));
     Ok(())
 }
@@ -397,11 +402,14 @@ pub fn successor(store: &Store, address: &str) -> Option<String> {
 /// The agent that gets `text`, sent to the agent at `address`, which was replaced before it read it: what another agent wrote is still to be done.
 /// `None` for amh's own words, such as reminders.
 pub fn heir(store: &Store, address: &str, text: &str) -> Option<String> {
-    let sender = text.trim_start().strip_prefix("<agent_message from=\"")?.split('"').next()?;
-    if sender == "amh" || sender.starts_with("job ") {
-        return None;
-    }
+    sender(text)?;
     successor(store, address)
+}
+
+/// The agent that wrote the message `text`; `None` for amh's own words.
+pub fn sender(text: &str) -> Option<&str> {
+    let sender = text.trim_start().strip_prefix("<agent_message from=\"")?.split('"').next()?;
+    (sender != "amh" && !sender.starts_with("job ")).then_some(sender)
 }
 
 fn follow_inner(store: &Store, address: &str, wait: bool) -> Option<String> {

@@ -738,3 +738,27 @@ fn freed_memory_goes_back_from_every_arena() -> Result {
     assert!(kept < 4096, "{kept} KB kept");
     Ok(())
 }
+
+/// An agent that closes its own task would lose what waits for it: the harness forgets it.
+#[test]
+fn an_agent_does_not_close_its_task_over_an_unread_message() -> Result {
+    use std::io::{BufRead, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let settings = std::collections::BTreeMap::from([("omnigent.url".to_owned(), format!("http://{}", server.local_addr()?))]);
+    let answers = std::thread::spawn(move || -> std::io::Result<()> {
+        for waiting in [serde_json::json!([{"pending_id": "p", "content": [{"type": "input_text", "text": "one more thing"}]}]), serde_json::json!([])] {
+            let (mut socket, _) = server.accept()?;
+            let mut lines = std::io::BufReader::new(socket.try_clone()?).lines();
+            while lines.next().transpose()?.is_some_and(|line| !line.is_empty()) {}
+            let body = serde_json::json!({"pending_inputs": waiting}).to_string();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+        }
+        Ok(())
+    });
+    let task = crate::tasks::Task { name: "t.md".to_owned(), fields: vec![("runat".to_owned(), "omnigent://a".to_owned())], items: vec![], body: String::new() };
+    let refused = crate::agents::unread_by_closer(&settings, &task).unwrap_err();
+    assert!(refused.contains("is not closed: 1 message(s)"), "{refused}");
+    assert_eq!(crate::agents::unread_by_closer(&settings, &task), Ok(()));
+    answers.join().map_err(|_| "server panicked")??;
+    Ok(())
+}

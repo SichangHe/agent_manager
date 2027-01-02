@@ -2159,15 +2159,12 @@ pub fn run(values: &Value) -> Result<u8, String> {
                     return Err(why);
                 }
             }
-            let at = agents::close_task(
-                &settings,
-                &store,
-                &crate::meant::Meant::of(&task),
-                flag("agent_gone"),
-                !flag("no_email"),
-                // An agent may also name its own task.
-                named.is_empty() || omnigent::own_address().is_ok_and(|own| own == task.address()),
-            )?;
+            // An agent may also name its own task.
+            let own = named.is_empty() || omnigent::own_address().is_ok_and(|own| own == task.address());
+            if own && !flag("agent_gone") {
+                agents::unread_by_closer(&settings, &task)?;
+            }
+            let at = agents::close_task(&settings, &store, &crate::meant::Meant::of(&task), flag("agent_gone"), !flag("no_email"), own)?;
             format!("closed {name} at {at}\n")
         }
         ("task", "edit") => edit_task(&settings, &store, need("task"))?,
@@ -2477,6 +2474,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
         }
         ("agent", "stop") => {
             let at = agents::address_of(&store, need("who"))?;
+            crate::stop_owed::look_back(&store, &at)?;
             let said = omnigent::stop(&settings, &at).map_err(failed)?;
             // Candidates found in SQL before the lock (parsing every task under it is slow); each is read again under it.
             let names = match store.database()? {
@@ -2528,6 +2526,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                 ));
             }
             omnigent::set_hold(&at, Some(need("reason")))?;
+            crate::stop_owed::look_back(&store, &at)?;
             let said = omnigent::stop(&settings, &at).map_err(failed)?;
             format!("{at} is held: stopped, and messages wait until amh agent release\n{said}")
         }
@@ -2626,6 +2625,7 @@ pub fn run(values: &Value) -> Result<u8, String> {
                     "amh: {at} is a task's current agent; use amh agent stop or amh task close"
                 ));
             }
+            crate::stop_owed::look_back(&store, &at)?;
             omnigent::retire(&settings, &at).map_err(failed)?;
             format!("{at} is stopped and archived; its history stays readable\n")
         }

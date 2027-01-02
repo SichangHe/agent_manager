@@ -66,7 +66,7 @@ fn parse(row: &str) -> Vec<Owed> {
 }
 
 /// By what the words of a message are known again in the history.
-fn mark_of(words: &str) -> String {
+pub fn mark_of(words: &str) -> String {
     amh_base::pending_id::pending_id("", words.trim())
 }
 
@@ -95,6 +95,21 @@ fn record(state_dir: &Path, address: &str, asked_s: i64, mark: Option<String>) -
     let mut owed: Vec<Owed> = parse(&row).into_iter().filter(|owed| asked_s - owed.at_s <= EXPIRY_S).gather();
     owed.push(Owed { at_s: asked_s, mark });
     write(&file, owed).map_err(|error| format!("cannot record the reply owed by {address}: {error}"))
+}
+
+/// The agent at `address` never read the human's message with these `words`, so it owes no answer to it.
+pub fn forget(state_dir: &Path, address: &str, words: &str) -> Result<(), String> {
+    let file = folder(state_dir).join(omnigent::session(address)?);
+    let Ok(row) = fs::read_to_string(&file) else { return Ok(()) };
+    let mut owed = parse(&row);
+    let mark = mark_of(words);
+    let Some(at) = owed.iter().rposition(|owed| owed.mark.as_ref() == Some(&mark)) else { return Ok(()) };
+    owed.remove(at);
+    match owed.is_empty() {
+        true => fs::remove_file(&file),
+        false => write(&file, owed),
+    }
+    .map_err(|error| format!("cannot drop the reply owed by {address}: {error}"))
 }
 
 /// The same for the first prompt of an agent that replaces another: that one prompt also stands for everything `transfer` moved here,

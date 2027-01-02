@@ -419,23 +419,127 @@ fn to_heir(id: &str, new: &str) -> crate::database::Statement {
     )
 }
 
+/// What the agent at `address` was given since `since_s`: id, words, and a time shortly before it can have read them; newest first.
+// The minute: a send's time is noted after its answer. A send whose answer was lost may have arrived any time since the message was written.
+fn delivered_to(state_dir: &Path, address: &str, since_s: i64) -> Result<Vec<(String, String, i64)>, String> {
+    let failed = |e: rusqlite::Error| format!("amh: SQLite: {e}");
+    open(state_dir)?
+        .prepare("SELECT id, trim(body, char(9, 10, 13, 32)),
+                CAST(strftime('%s', CASE WHEN first_sent_at IS NULL OR channel = 'agent' AND item_id IS NOT NULL THEN created_at ELSE first_sent_at END) AS INTEGER) - 60
+            FROM outbox WHERE recipient = ?1 AND state = 'delivered' AND last_error = '' AND COALESCE(first_sent_at, created_at) >= ?2 ORDER BY created_at DESC, id DESC")
+        .map_err(failed)?
+        .query_map(rusqlite::params![address, stamp(since_s)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(failed)?
+        .gather::<Result<_, _>>()
+        .map_err(failed)
+}
+
+/// How far back to look for what an agent had not read: a message waits for 1 step of its agent.
+const DAY_S: i64 = 86400;
+
+/// Whether the outbox row `id` is a message that the watcher sends (`human_try`).
+fn of_human(id: &str) -> bool {
+    id.starts_with("message:")
+}
+
+/// What the agent at `address` had been sent, but had not read when it was stopped or its task was closed: nobody else would ever learn of it, as the harness forgets what waited.
+///
+/// The human's messages are delivered again, for a closed task to its manager. Of another agent's message its sender is told, or a manager when the sender is gone too; of an unread first prompt, the manager.
+/// amh's own words are dropped, but not such a report. Returns what to log, and whether to look again later: something still waits for the agent, or the human's message waits for the end of a hold, which it would undo. An error when Omnigent does not answer.
+pub fn give_back_unread(settings: &Settings, store: &crate::store::Store, address: &str, stopped_s: i64) -> Result<(Vec<String>, bool), String> {
+    // In this order: a message goes from here to what waits, and from there to what was read.
+    let sent = delivered_to(&store.state_dir, address, stopped_s - DAY_S)?;
+    let prompted = format!("{}{address}", crate::renew::PROMPTED);
+    let first_mark = store.record(&prompted)?;
+    if sent.is_empty() && first_mark.is_empty() {
+        return Ok((vec![], false));
+    }
+    let looked = crate::omnigent::waiting(settings, address).and_then(|waiting| Ok((waiting, crate::omnigent::received(settings, address)?)));
+    let (read, whole_since_s) = match looked {
+        Err(error) if transient(&error) => return Err(error),
+        // Such as an agent that Omnigent does not know any more: what it read cannot be known.
+        Err(error) => return Ok((vec![format!("what {address} had not read cannot be known: {error}")], false)),
+        Ok((waiting, _)) if !waiting.is_empty() => return Ok((vec![], true)),
+        Ok((_, received)) => received,
+    };
+    let tasks = store.at(address)?;
+    let task = tasks.iter().find(|task| task.is_active()).or(tasks.first());
+    let name = task.map_or(address, |task| task.name.as_str());
+    let closed = task.is_some_and(|task| !task.is_active());
+    let manager = task.and_then(|task| task.field("managerat")).unwrap_or_default();
+    let works = |at: &str| at != address && store.at(at).is_ok_and(|tasks| tasks.iter().any(crate::tasks::Task::is_active));
+    let told = |sender: &str| [sender, manager].into_iter().find(|at| works(at)).unwrap_or(crate::settings::get(settings, "main_manager")).to_owned();
+    let tell = |id: &str, to: &str, text: &str| super::commit::statement(
+        "INSERT OR IGNORE INTO outbox (id, channel, recipient, body, source) VALUES (?1, 'agent', ?2, ?3, 'amh')",
+        vec![format!("unread:{id}").into(), to.to_owned().into(), crate::work::envelope("amh", &format!("NOT DELIVERED: {text}")).into()],
+    );
+    let (mut log, mut later) = (vec![], false);
+    let held = crate::omnigent::held(address).is_some();
+    let to = told(manager);
+    if !first_mark.is_empty() && whole_since_s == 0 && !closed && !to.is_empty() && !read.iter().any(|(_, words)| crate::replies::mark_of(words) == first_mark) {
+        let text = format!("the agent of {name} was stopped before it read its first prompt, so it knows neither its task nor what the human wrote for it. If the task is to go on, give it a fresh agent: `amh agent replace {name}`");
+        write(&store.state_dir, Write { preconditions: vec![], statements: vec![
+            tell(&format!("first:{address}"), &to, &text),
+            super::commit::statement("DELETE FROM records WHERE name = ?1", vec![prompted.into()]),
+        ] })?;
+        log.push(format!("{name} ({address}) was stopped before it read its first prompt; {to} is told"));
+    }
+    // Oldest first, as they are to arrive again in their old order.
+    for (id, body) in unread(&sent, &read, whole_since_s).into_iter().rev() {
+        const WHY: &str = "its agent was stopped before it read this";
+        let row = || vec![id.to_owned().into(), WHY.to_owned().into()];
+        let mut statements = vec![super::commit::statement("UPDATE outbox SET state = 'dead', item_id = NULL, last_error = ?2 WHERE id = ?1", row())];
+        if of_human(id) && held {
+            later = true;
+            continue;
+        }
+        let to = if of_human(id) {
+            let Some(message) = id.split(':').nth(1).and_then(|n| n.parse::<i64>().ok()) else { continue };
+            // The next delivery expects the answer anew.
+            crate::replies::forget(&store.state_dir, address, body)?;
+            // A new message, as Meta Harness gives an agent a message with a known ID only once. The old one may not be settled yet.
+            statements.push(super::commit::statement("UPDATE messages SET state = 'sent' WHERE id = ?1", vec![message.into()]));
+            statements.push(super::commit::statement("INSERT INTO messages (channel, target, text, source) SELECT channel, target, text, source FROM messages WHERE id = ?1", vec![message.into()]));
+            "is delivered again".to_owned()
+        } else if let Some(sender) = crate::renew::sender(body).or(id.starts_with("unread:").then_some(manager)) {
+            let sender = crate::renew::successor(store, sender).unwrap_or_else(|| sender.to_owned());
+            let to = told(&sender);
+            if to.is_empty() {
+                log.push(format!("{id} to {address}: {WHY}, and there is nobody to tell"));
+                continue;
+            }
+            let (what, now) = match closed {
+                true => ("its task was closed", "The task stays closed: give it to somebody else if it is still to be done."),
+                false => ("it was stopped", "Send it again if it is still needed; that starts the agent again."),
+            };
+            statements.push(tell(id, &to, &format!("the agent of {name} never read the message below, as {what} first. {now}\n\n{body}")));
+            format!("{to} is told")
+        } else {
+            "is dropped, as amh wrote it".to_owned()
+        };
+        // Not when somebody else has dealt with it meanwhile.
+        let still = super::commit::Precondition { sql: "SELECT EXISTS (SELECT 1 FROM outbox WHERE id = ?1 AND state = 'delivered')".into(), params: vec![id.to_owned().into()] };
+        if matches!(write(&store.state_dir, Write { preconditions: vec![still], statements })?, Outcome::Committed) {
+            log.push(format!("{id} to {name} ({address}): {WHY}; {to}"));
+            // Also makes the watcher look at its queue again.
+            crate::log::event(&store.state_dir, "message not read", name, serde_json::json!({"id": id, "to": address, "then": to}))?;
+        }
+    }
+    if let Some(wake) = WAKE.get().filter(|_| !log.is_empty()) {
+        let _ = wake.send(());
+    }
+    Ok((log, later))
+}
+
 /// The messages of other agents that the agent at `old` had been sent, but had not read when it was replaced by hand and stopped, go to the agent that has its task now.
 ///
 /// Omnigent takes a message at once, but the agent reads it only at its next step. How many went on; an error when Omnigent does not answer.
 pub fn pass_on_unread(settings: &Settings, store: &crate::store::Store, old: &str) -> Result<usize, String> {
-    let failed = |e: rusqlite::Error| format!("amh: SQLite: {e}");
     if !crate::renew::replaced_by_hand(store, old) {
         return Ok(0);
     }
-    // Newest first. The last day is enough: a message waits for 1 step of its agent.
-    let sent: Vec<(String, String, i64)> = open(&store.state_dir)?
-        .prepare("SELECT id, trim(body, char(9, 10, 13, 32)), CAST(strftime('%s', created_at) AS INTEGER) FROM outbox
-            WHERE recipient = ?1 AND channel = 'agent' AND state = 'delivered' AND last_error = '' AND created_at >= ?2 ORDER BY created_at DESC, id DESC")
-        .map_err(failed)?
-        .query_map(rusqlite::params![old, stamp(now_s() - 86400)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .map_err(failed)?
-        .gather::<Result<_, _>>()
-        .map_err(failed)?;
+    let mut sent = delivered_to(&store.state_dir, old, now_s() - DAY_S)?;
+    sent.retain(|(id, ..)| !of_human(id));
     if sent.is_empty() {
         return Ok(0);
     }
@@ -465,11 +569,14 @@ fn unread<'a>(sent: &'a [(String, String, i64)], read: &[(i64, String)], whole_s
     // The same words may have been sent twice: the agent read the older ones.
     let mut n_unread: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
     let recent = || sent.iter().filter(|(_, _, at)| *at >= whole_since_s);
-    for (_, body, _) in recent() {
+    let mut first_at: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
+    for (_, body, at) in recent() {
         *n_unread.entry(body).or_default() += 1;
+        first_at.entry(body).and_modify(|first| *first = (*first).min(*at)).or_insert(*at);
     }
-    for (_, words) in read.iter().filter(|(at, _)| *at >= whole_since_s) {
-        if let Some(n) = n_unread.get_mut(words.as_str()) {
+    for (at, words) in read.iter().filter(|(at, _)| *at >= whole_since_s) {
+        // What it read before any of these was sent is an older message with the same words.
+        if let Some(n) = n_unread.get_mut(words.as_str()).filter(|_| first_at[words.as_str()] <= *at) {
             *n -= 1;
         }
     }
@@ -491,6 +598,7 @@ fn only_what_a_replaced_agent_had_not_read_goes_on() {
     assert_eq!(unread(&all, &read, 0), [("5", "again"), ("4", "new"), ("1", "old")]);
     assert_eq!(unread(&all, &read, 15), [("5", "again"), ("4", "new")], "what is not on the page is not known to be unread");
     assert!(unread(&all, &[], i64::MAX).is_empty());
+    assert_eq!(unread(&all[1..2], &[(39, "new".to_owned())], 0), [("4", "new")], "it read the same words before this message was sent");
 }
 
 /// Failed sends to this machine's main manager before the message goes to another machine's main manager instead.
@@ -620,7 +728,6 @@ fn maybe(error: &str) -> rusqlite::types::Value {
 ///
 /// `key` is the one it was sent with. Counts how often the agent, or the one that took over from it, got these words, and how often other messages with them were sent there.
 pub(super) fn reached(settings: &Settings, state_dir: &Path, id: &str, key: &str, recipient: &str, body: &str, created_at: &str) -> Result<Option<i64>, String> {
-    const DAY_S: i64 = 86400;
     let store = crate::store::Store { state_dir: state_dir.to_owned(), ..crate::store::Store::new(settings) };
     let mut addresses = vec![recipient.to_owned()];
     addresses.extend(crate::renew::destination(&store, recipient));

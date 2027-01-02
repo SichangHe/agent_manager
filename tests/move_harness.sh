@@ -1,6 +1,7 @@
 #!/bin/bash
 # Move real agents from a private Omnigent to a private Meta Harness with their conversations: 1 minute and a little quota.
 #   tests/move_harness.sh PATH_OF_AMH PATH_OF_MH OMNIGENT_VENV [CASE...]    a CASE is `move TOOL MODEL`
+#   tests/move_harness.sh PATH_OF_AMH PATH_OF_MH OMNIGENT_VENV "unread HARNESS TOOL MODEL"    alone; 4 minutes: messages that an agent has not read when it closes its task or is stopped
 amh=$(realpath "$1") mh=$(realpath "$2") venv=$3
 t=$(mktemp -d /tmp/amh_move.XXXX); chmod 700 "$t"; mkdir -p "$t"/{records,work,bin,tmp,home/.claude,home/.codex,home/.local/state/amh,home/.config/amh}
 # Omnigent does not pass our variables on to its agents, so everything lies where this home has it by default.
@@ -11,7 +12,9 @@ import json, os, re, sys
 real, home, work = sys.argv[1:]
 os.umask(0o077)
 old = json.load(open(f"{real}/.claude/settings.json"))
-json.dump({"env": old.get("env", {}), "skipDangerousModePermissionPrompt": True, "theme": "dark"}, open(f"{home}/.claude/settings.json", "w"))
+# The command that gives the key finds it from the real home.
+helper = {"apiKeyHelper": f"HOME={real} {old['apiKeyHelper']}"} if "apiKeyHelper" in old else {}
+json.dump({**helper, "env": old.get("env", {}), "skipDangerousModePermissionPrompt": True, "theme": "dark"}, open(f"{home}/.claude/settings.json", "w"))
 json.dump({"hasCompletedOnboarding": True, "projects": {work: {"hasTrustDialogAccepted": True}}}, open(f"{home}/.claude.json", "w"))
 toml = open(f"{real}/.codex/config.toml").read()
 keep = re.findall(r'^model_provider = .*$', toml, re.M)[:1] + re.findall(r'^\[model_providers\..*?(?=^\[|\Z)', toml, re.M | re.S)
@@ -76,10 +79,33 @@ move() { # TOOL MODEL
     within 45 "said $second PEAR" "$1 does not go on"
     curl -fsS "$url/v1/sessions/${first#omnigent://}?include_items=false" | grep -q '"archived": *true' || fail "$1: the old session is not archived"
 }
+unread() { # HARNESS TOOL MODEL
+    settings $1
+    run env AMH_DAEMON=1 AMH_CLIENT=0 "$amh" daemon > "$t/amhd.log" 2>&1 &
+    within 20 "[ -S $t/state/amhd.sock ]" "no amhd" || return
+    touch "$t/state/amhd.client" # commands go through amhd, whose outbox keeps what was sent
+    start() { run "$amh" task start $1 --task-file boss.md --tool $2 --model $3 --effort low --dir "$t/work" --prompt "$t/prompt_$1" > /dev/null || fail "$1 start"; }
+    close="$t/bin/amh --task-file closes.md task close --no-email"
+    echo "Run this as 1 shell command in the foreground, with a time limit of 100 s: \`touch $t/began; timeout 20 tail -f /dev/null; $close\`. If it is refused, do what the messages say that you get, with \`$t/bin/amh --task-file closes.md tell manager\`, then run \`$close\`." > "$t/prompt_closes.md"
+    echo "Run this in the foreground, with a time limit of 300 s, and do nothing else: \`touch $t/works; timeout 280 tail -f /dev/null\`" > "$t/prompt_stops.md"
+    start closes.md $2 $3 & start stops.md $2 $3 & wait $!; wait %%
+    first=$(runat closes.md)
+    within 60 "[ -e $t/began ]" "closes.md did not begin"; tell closes.md "Tell your manager only the word BLUE."
+    within 60 "[ -e $t/works ]" "stops.md did not begin"; tell stops.md "Remember the number 5150."
+    sleep 5; run "$amh" agent stop stops.md > /dev/null || fail "stop"
+    within 90 "said $first BLUE" "closes.md did not read the message before it closed its task"
+    within 30 "state closes.md ready || grep -q '^status: done' $t/records/*/closes.md" "closes.md is not ready"
+    grep -q '^status: done' "$t"/records/*/closes.md 2> /dev/null || tell closes.md "Now run \`$close\`."
+    within 60 "grep -q '^status: done' $t/records/*/closes.md $t/records/closes.md 2> /dev/null" "closes.md is not closed"
+    within 220 "run $mh read $boss 300 | grep -A4 'NOT DELIVERED: the agent of stops.md' | grep -q 5150" "nobody was told that stops.md did not read its message"
+    sleep 65 # the look back at closes.md
+    [ "$(run "$mh" read $boss 300 | grep -c 'NOT DELIVERED')" = 1 ] || fail "told of something that was read: $(run "$mh" read $boss 300 | grep -A3 'NOT DELIVERED')"
+}
 cases=("move claude claude-haiku-5-5" "move codex gpt-6.3-astra"); [ $# -gt 3 ] && cases=("${@:4}")
 jobs=(); for case in "${cases[@]}"; do $case & jobs+=($!); done
 # Both have to be refused first.
-within 90 "[ \$(ls $t/refused_* 2> /dev/null | wc -l) = ${#cases[@]} ] || [ -e $t/bad ]" "not all were tried with the setting off"; sleep 2; settings meta_harness; touch "$t/on"
+[[ ${cases[0]} = unread* ]] || within 90 "[ \$(ls $t/refused_* 2> /dev/null | wc -l) = ${#cases[@]} ] || [ -e $t/bad ]" "not all were tried with the setting off"
+[[ ${cases[0]} = unread* ]] || { sleep 2; settings meta_harness; touch "$t/on"; }
 wait "${jobs[@]}"
 finish; trap - EXIT
 [ -e "$t/bad" ] && { echo "kept $t"; exit 1; }

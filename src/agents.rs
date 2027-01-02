@@ -687,6 +687,7 @@ pub(crate) fn mark_done(store: &Store, task: Confirmed<'_>, open: &[(String, cra
     work::close(&mut task)?;
     store.save(&task)?;
     store.place(&task)?;
+    crate::stop_owed::look_back(store, task.address())?;
     Ok(task)
 }
 
@@ -705,6 +706,15 @@ pub fn in_turn(settings: &Settings, task: &crate::tasks::Task) -> Result<(), Str
         return Ok(());
     }
     Err(format!("amh: the agent of {} is in a turn; close it when that has ended (`amh agent status {}`), or end the turn first with `amh agent interrupt`", task.name, task.name))
+}
+
+/// Why an agent may not close its own task now: messages wait that it has not read, and closing ends it.
+// When the harness does not answer, the task may be closed: `stop_owed` finds what was not read later.
+pub fn unread_by_closer(settings: &Settings, task: &Task) -> Result<(), String> {
+    match omnigent::waiting(settings, task.address()).map_or(0, |waiting| waiting.len()) {
+        0 => Ok(()),
+        n => Err(format!("amh: {} is not closed: {n} message(s) to you came in that you have not read. You get them at your next step, at the latest when this turn ends: act on them, then close again.", task.name)),
+    }
 }
 
 /// Why `task` cannot be closed on this machine: its own machine writes its file and runs its agent.
